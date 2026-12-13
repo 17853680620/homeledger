@@ -1,7 +1,7 @@
 'use strict';
 /** 预算 / 周期账单 / 借贷台账 / 储蓄目标 */
 const express = require('express');
-const { all, get, run, tx, nowStr, todayStr } = require('../db');
+const { all, get, run, nowStr, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -63,8 +63,9 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
       trigger_type, rollover, alert_pct, start_date, end_date, is_active, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
     ledgerId, name.slice(0, 30), scope,
-    scope === 'category' && req.body.category_id ? Number(req.body.category_id) : null,
-    scope === 'account' && req.body.account_id ? Number(req.body.account_id) : null,
+    // 只接受本账本（或系统内置）的分类与账户
+    scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null,
+    scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null,
     ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : 'monthly',
     amount, req.body.currency || 'CNY',
     req.body.trigger_type === 'income' ? 'income' : 'expense',
@@ -87,8 +88,8 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
       rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=?`,
     String(req.body.name || b.name).slice(0, 30),
     ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : b.scope,
-    req.body.category_id ? Number(req.body.category_id) : null,
-    req.body.account_id ? Number(req.body.account_id) : null,
+    txn.pickCategory(ledgerId, req.body.category_id),
+    txn.pickAccount(ledgerId, req.body.account_id),
     ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period,
     req.body.amount ? u.parseAmountToCents(req.body.amount) : Number(b.amount_cents),
     req.body.trigger_type === 'income' ? 'income' : 'expense',
@@ -126,9 +127,9 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
      FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
   ).map((r) => {
-    let items = [];
-    try { items = JSON.parse(r.payload); } catch { items = []; }
-    if (!Array.isArray(items)) items = [items];
+    let payload = null;
+    try { payload = JSON.parse(r.payload); } catch { payload = null; }
+    const items = sch.ruleItems(payload);
     const cats = fd.flatCategories(ledgerId);
     const accs = fd.accounts(ledgerId);
     const total = items.reduce((s, i) => s + Number(i.amount_cents || 0), 0);
@@ -163,10 +164,11 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     const amt = u.parseAmountToCents(amounts[i]);
     if (!amt) return;
     items.push({
-      type: t || 'expense', amount_cents: amt,
-      category_id: cats[i] ? Number(cats[i]) : null,
-      account_id: accs[i] ? Number(accs[i]) : null,
-      note: notes[i] || name,
+      type: t === 'income' ? 'income' : 'expense', amount_cents: amt,
+      // 只接受本账本（或系统内置）的账户与分类，避免规则挂到别的账本的数据上
+      category_id: txn.pickCategory(ledgerId, cats[i]),
+      account_id: txn.pickAccount(ledgerId, accs[i]),
+      note: String(notes[i] || name).slice(0, 200),
       currency: 'CNY',
     });
   });
@@ -202,25 +204,13 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   const ledgerId = Number(res.locals.ledger.id);
   const r = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!r) { res.flash('error', '规则不存在'); return res.redirect('/recurring'); }
-  let payload;
-  try { payload = JSON.parse(r.payload); } catch { payload = []; }
-  const items = Array.isArray(payload) ? payload : [payload];
-  tx(() => {
-    for (const p of items) {
-      const amt = Math.abs(Number(p.amount_cents) || 0);
-      if (!amt) continue;
-      run(
-        `INSERT INTO transactions (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id,
-          to_account_id, category_id, user_id, txn_date, note, merchant, status, source, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        ledgerId, p.type || 'expense', amt, 'CNY', 1, amt, p.account_id || null, null, p.category_id || null,
-        req.session.userId, todayStr(), p.note || r.name, null, 'cleared', 'recurring', nowStr(), nowStr()
-      );
-    }
-    run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', nowStr(), sch.advanceDate(r.next_run_at, r), r.id);
-  });
+  let payload = null;
+  try { payload = JSON.parse(r.payload); } catch { payload = null; }
+  const items = sch.ruleItems(payload);
+  if (!items.length) { res.flash('error', '这条规则没有可记账的明细，请删除后重新创建'); return res.redirect('/recurring'); }
+  const done = sch.postRuleNow(r, items, req.session.userId);
   require('../db').recalcBalances(ledgerId);
-  res.flash('success', '已立即记账一笔，下次执行日已顺延');
+  res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
   res.redirect('/recurring');
 });
 
@@ -256,12 +246,13 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const amount = u.parseAmountToCents(req.body.amount);
   const direction = req.body.direction === 'receivable' ? 'receivable' : 'payable';
   if (!counterparty || !amount) { res.flash('error', '请填写对方名称与金额'); return res.redirect('/debts'); }
+  const accountId = txn.pickAccount(ledgerId, req.body.account_id);
 
   if (req.body.create_txn) {
     txn.createTransaction(ledgerId, req.session.userId, {
       type: direction === 'receivable' ? 'lend' : 'borrow',
       amount_cents: amount,
-      account_id: req.body.account_id || null,
+      account_id: accountId,
       txn_date: req.body.date || todayStr(),
       merchant: counterparty,
       note: req.body.note || (direction === 'receivable' ? '借出' : '借入'),
@@ -274,7 +265,7 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     `INSERT INTO debts (ledger_id, direction, counterparty, principal_cents, balance_cents, currency, account_id, due_date, status, note, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, direction, counterparty.slice(0, 40), amount, amount, req.body.currency || 'CNY',
-    req.body.account_id || null, req.body.due_date || null, 'open',
+    accountId, req.body.due_date || null, 'open',
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
   res.flash('success', '已新增台账记录（未生成流水）');
@@ -351,7 +342,7 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     ledgerId, name.slice(0, 30), req.body.icon || '🎯', target, u.parseAmountToCents(req.body.saved_amount),
-    req.body.account_id || null, req.body.target_date || null, 'active',
+    txn.pickAccount(ledgerId, req.body.account_id), req.body.target_date || null, 'active',
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
   res.flash('success', `储蓄目标「${name}」已创建`);

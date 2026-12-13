@@ -142,8 +142,9 @@ router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, async (r
 /* ------------------------------ AI 小助手对话 ------------------------------ */
 
 /**
- * 站内 AI 助手：文字或截图 → 识别 → 直接入库（source=ai_chat）。
- * 与 /api/ai/scan 的区别：一步到位自动记账，面向全局浮动助手的轻量调用。
+ * 站内 AI 助手：文字或截图 → 识别 → 按「识别后自动入库」开关决定直接入库还是先出草稿。
+ * 与 /api/ai/scan 的区别：面向全局浮动助手的轻量调用；开关关闭时（默认）返回草稿，
+ * 用户点「确认记入」后由前端调用 /api/ai/confirm 入库，避免一句话被误记成账
  */
 router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
@@ -164,7 +165,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, async (r
 
     const categories = fd.flatCategories(ledgerId);
     const accountList = fd.accounts(ledgerId);
-    // 规则引擎的识别项可能没有账户，自动落到账本第一个可用账户，保证「发出去就记好」
+    // 规则引擎的识别项可能没有账户，自动落到账本第一个可用账户，保证确认后能直接入库
     const fallbackAccountId = accountList.length ? Number(accountList[0].id) : null;
     const items = result.items.map((it) => {
       const accountId = it.account_id || fallbackAccountId;
@@ -176,36 +177,40 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, async (r
       };
     });
 
-    // 自动记账：识别成功即入库，让对话像「发出去就记好了」
+    const autoSave = ai.getAiConfig().autoSave;
     const created = [];
     const errors = [];
-    for (const it of items) {
-      try {
-        created.push(txn.createTransaction(ledgerId, req.session.userId, {
-          type: it.type || 'expense',
-          amount_cents: Number(it.amount_cents) || 0,
-          currency: it.currency || 'CNY',
-          account_id: it.account_id || null,
-          category_id: it.category_id || null,
-          txn_date: it.txn_date || todayStr(),
-          note: it.note || '',
-          merchant: it.merchant || '',
-          tags: it.tags || '',
-          is_reimbursable: it.is_reimbursable ? 1 : 0,
-          source: 'ai_chat',
-          ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
-        }));
-      } catch (e) {
-        errors.push(`${it.merchant || it.note || '一笔'}：${e.message}`);
+    if (autoSave) {
+      for (const it of items) {
+        try {
+          created.push(txn.createTransaction(ledgerId, req.session.userId, {
+            type: it.type || 'expense',
+            amount_cents: Number(it.amount_cents) || 0,
+            currency: it.currency || 'CNY',
+            account_id: it.account_id || null,
+            category_id: it.category_id || null,
+            txn_date: it.txn_date || todayStr(),
+            note: it.note || '',
+            merchant: it.merchant || '',
+            tags: it.tags || '',
+            is_reimbursable: it.is_reimbursable ? 1 : 0,
+            source: 'ai_chat',
+            ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
+          }));
+        } catch (e) {
+          errors.push(`${it.merchant || it.note || '一笔'}：${e.message}`);
+        }
       }
     }
 
-    // 附件关联：数量一致时一一对应，否则挂到第一笔
-    const linked = att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: created });
+    // 附件关联：数量一致时一一对应，否则挂到第一笔（未入库时不关联，等确认后再关联）
+    const linked = created.length
+      ? att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: created })
+      : [];
 
     auth.audit(req, 'ai.chat', {
       ledgerId, entity: 'transaction', entityId: created[0] || null,
-      detail: `${result.engine} 识别 ${items.length} 笔，入库 ${created.length}，失败 ${errors.length}`,
+      detail: `${result.engine} 识别 ${items.length} 笔，` + (autoSave ? `入库 ${created.length}，失败 ${errors.length}` : '待确认'),
     });
 
     res.json({
@@ -213,6 +218,8 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, async (r
       engine: result.engine,
       model: result.model || null,
       items,
+      auto_saved: autoSave,
+      needs_confirm: !autoSave && items.length > 0,
       created: created.length,
       ids: created,
       linked,
@@ -246,11 +253,13 @@ router.get('/attachments', auth.requireLogin, (req, res) => {
 
 router.post('/attachments/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  if (att.removeById(ledgerId, req.params.id)) {
+  // 只能删当前账本里的截图；没删掉（不存在或属于别的账本）时如实返回失败
+  const removed = att.removeById(ledgerId, req.params.id);
+  if (removed) {
     auth.audit(req, 'attachment.delete', { ledgerId, entity: 'attachment', entityId: Number(req.params.id) });
   }
-  if (req.body._json === '1') return res.json({ ok: true });
-  res.flash('success', '截图已删除');
+  if (req.body._json === '1') return res.json({ ok: removed });
+  res.flash(removed ? 'success' : 'error', removed ? '截图已删除' : '截图不存在');
   res.redirect('/attachments');
 });
 

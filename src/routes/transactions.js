@@ -110,7 +110,7 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     auth.audit(req, 'txn.create', { entity: 'transaction', entityId: id, ledgerId, detail: `${data.type} ${(data.amount_cents / 100).toFixed(2)}` });
     if (wantsJson) return res.json({ ok: true, id, redirect: '/transactions' });
     res.flash('success', '已记一笔 ✓');
-    res.redirect(req.body.back || '/transactions');
+    res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
     if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
     const form = fd.txFormData(ledgerId, req.session.userId);
@@ -138,7 +138,8 @@ router.get('/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
   });
 });
 
-router.post('/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+// id 只匹配数字：否则 /transactions/bulk 会先落到这条路由上（id='bulk'），批量操作永远不可达
+router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   const data = readForm(req.body);
@@ -146,7 +147,7 @@ router.post('/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     txn.updateTransaction(id, ledgerId, req.session.userId, data);
     auth.audit(req, 'txn.update', { entity: 'transaction', entityId: id, ledgerId });
     res.flash('success', '已保存修改');
-    res.redirect(req.body.back || '/transactions');
+    res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
     const form = fd.txFormData(ledgerId, req.session.userId);
     const t = txn.getTransaction(id, ledgerId);
@@ -164,7 +165,7 @@ router.post('/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res
   auth.audit(req, 'txn.delete', { entity: 'transaction', entityId: Number(req.params.id), ledgerId });
   if (req.body._json === '1') return res.json({ ok });
   res.flash(ok ? 'success' : 'error', ok ? '已删除' : '记录不存在');
-  res.redirect(req.body.back || '/transactions');
+  res.redirect(auth.safeNext(req.body.back) || '/transactions');
 });
 
 /* --------------------------------- 批量操作 -------------------------------- */
@@ -175,7 +176,8 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const action = req.body.action || '';
   if (!ids.length) {
     res.flash('error', '请先勾选记录');
-    return res.redirect(req.body.back || '/transactions');
+    const backToList = auth.safeNext(req.body.back) || '/transactions';
+    return res.redirect(backToList);
   }
   const placeholders = ids.map(() => '?').join(',');
   switch (action) {
@@ -201,7 +203,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     }
     case 'reimburse': {
       try {
-        const r = txn.markReimbursed(ids, ledgerId, req.session.userId, req.body.account_id ? Number(req.body.account_id) : null);
+        const r = txn.markReimbursed(ids, ledgerId, req.session.userId, txn.pickAccount(ledgerId, req.body.account_id));
         res.flash('success', `已标记 ${r.count} 笔为已报销，生成入账 ${(r.total / 100).toFixed(2)}`);
       } catch (e) {
         res.flash('error', e.message);
@@ -221,7 +223,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     default:
       res.flash('error', '未知操作');
   }
-  res.redirect(req.body.back || '/transactions');
+  res.redirect(auth.safeNext(req.body.back) || '/transactions');
 });
 
 module.exports = router;

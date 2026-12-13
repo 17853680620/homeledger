@@ -54,7 +54,8 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
       bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, name.slice(0, 30), type, req.body.icon || ACCOUNT_TYPE_MAP[type].icon, req.body.currency || 'CNY',
+    ledgerId, name.slice(0, 30), type, u.safeIcon(req.body.icon, ACCOUNT_TYPE_MAP[type].icon),
+    String(req.body.currency || 'CNY').toUpperCase().slice(0, 8),
     initial, initial,
     req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
     req.body.bill_day ? Number(req.body.bill_day) : null,
@@ -76,24 +77,29 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
   const initial = req.body.initial_balance !== undefined ? u.parseAmountToCents(req.body.initial_balance) : Number(acc.initial_cents);
+  // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
+  const keepOrSet = (field, max) => (req.body[field] !== undefined ? (req.body[field] ? String(req.body[field]).slice(0, max) : null) : acc[field]);
+  const cardNo = req.body.card_no !== undefined
+    ? (req.body.card_no ? String(req.body.card_no).slice(-4) : null)
+    : acc.card_no;
   run(
     `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
-      institution=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
+      institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
     String(req.body.name || acc.name).slice(0, 30),
     ACCOUNT_TYPE_MAP[req.body.type] ? req.body.type : acc.type,
-    req.body.icon || acc.icon,
-    req.body.currency || acc.currency,
+    u.safeIcon(req.body.icon, acc.icon),
+    String(req.body.currency || acc.currency).toUpperCase().slice(0, 8),
     initial,
     req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
     req.body.bill_day ? Number(req.body.bill_day) : null,
     req.body.due_day ? Number(req.body.due_day) : null,
-    req.body.institution ? String(req.body.institution).slice(0, 40) : null,
-    req.body.note ? String(req.body.note).slice(0, 200) : null,
+    keepOrSet('institution', 40),
+    cardNo,
+    keepOrSet('note', 200),
     req.body.include_in_net ? 1 : 0,
     Number(req.body.sort_order) || acc.sort_order,
     id
   );
-  txn.recalcBalancesLedger = undefined;
   require('../db').recalcBalances(ledgerId);
   auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId });
   res.flash('success', '账户已更新');
@@ -132,6 +138,7 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
   const actual = u.parseAmountToCents(req.body.actual_balance);
+  // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
   const delta = actual - Number(acc.balance_cents);
   if (delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }
   txn.createTransaction(ledgerId, req.session.userId, {
@@ -200,15 +207,16 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
   const name = String(req.body.name || '').trim();
   const kind = req.body.kind === 'income' ? 'income' : 'expense';
   if (!name) { res.flash('error', '请填写分类名称'); return res.redirect('/categories'); }
-  const parentId = req.body.parent_id ? Number(req.body.parent_id) : null;
-  let color = String(req.body.color || '#8c8c8c');
-  if (parentId) {
-    const p = get('SELECT color FROM categories WHERE id = ?', parentId);
-    if (p && !req.body.color) color = p.color;
+  const parentId = req.body.parent_id ? txn.pickCategory(ledgerId, req.body.parent_id) : null;
+  // 上级分类必须是同收支类型的一级分类
+  const parent = parentId ? get('SELECT kind, parent_id, color FROM categories WHERE id = ?', parentId) : null;
+  if (parentId && (!parent || parent.parent_id || parent.kind !== kind)) {
+    res.flash('error', '上级分类无效，请重新选择'); return res.redirect('/categories');
   }
+  const color = u.safeColor(req.body.color, parent ? parent.color : '#8c8c8c');
   run(
     'INSERT INTO categories (ledger_id, name, kind, parent_id, icon, color, is_system, sort_order) VALUES (?,?,?,?,?,?,0,?)',
-    ledgerId, name.slice(0, 20), kind, parentId, req.body.icon || '🏷️', color, 999
+    ledgerId, name.slice(0, 20), kind, parentId, u.safeIcon(req.body.icon), color, 999
   );
   auth.audit(req, 'category.create', { entity: 'category', ledgerId, detail: name });
   res.flash('success', `分类「${name}」已添加`);
@@ -224,7 +232,7 @@ router.post('/categories/:id', auth.requireLogin, auth.requireLedgerWrite, (req,
     return res.redirect('/categories');
   }
   run('UPDATE categories SET name=?, icon=?, color=? WHERE id = ?',
-    String(req.body.name || c.name).slice(0, 20), req.body.icon || c.icon, req.body.color || c.color, id);
+    String(req.body.name || c.name).slice(0, 20), u.safeIcon(req.body.icon, c.icon), u.safeColor(req.body.color, c.color), id);
   res.flash('success', '分类已更新');
   res.redirect('/categories');
 });
@@ -237,13 +245,17 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
     res.flash('error', '系统内置分类不可删除');
     return res.redirect('/categories');
   }
-  const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE category_id = ?', id)?.c || 0);
+  // 子分类下有记录时同样不能删：连同子分类一起归档
+  const childIds = all('SELECT id FROM categories WHERE parent_id = ?', id).map((r) => Number(r.id));
+  const family = [id, ...childIds];
+  const marks = family.map(() => '?').join(',');
+  const used = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks})`, ...family)?.c || 0);
   if (used > 0) {
-    run('UPDATE categories SET is_archived = 1 WHERE id = ?', id);
-    res.flash('success', '该分类下已有记录，已改为「归档」不再出现在选择列表');
+    run(`UPDATE categories SET is_archived = 1 WHERE id IN (${marks})`, ...family);
+    res.flash('success', '该分类或它的子分类下已有记录，已改为「归档」不再出现在选择列表');
   } else {
-    run('DELETE FROM categories WHERE id = ?', id);
     run('DELETE FROM categories WHERE parent_id = ?', id);
+    run('DELETE FROM categories WHERE id = ?', id);
     res.flash('success', '分类已删除');
   }
   res.redirect('/categories');
@@ -270,7 +282,7 @@ router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   if (get('SELECT id FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name)) {
     res.flash('error', '标签已存在'); return res.redirect('/tags');
   }
-  run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name.slice(0, 20), req.body.color || u.colorFor(name));
+  run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name.slice(0, 20), u.safeColor(req.body.color, u.colorFor(name)));
   res.flash('success', '标签已创建');
   res.redirect('/tags');
 });
@@ -279,7 +291,7 @@ router.post('/tags/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   run('UPDATE tags SET name = ?, color = ? WHERE id = ? AND ledger_id = ?',
-    String(req.body.name || '').slice(0, 20), req.body.color || '#4f7cff', id, ledgerId);
+    String(req.body.name || '').slice(0, 20), u.safeColor(req.body.color, '#4f7cff'), id, ledgerId);
   res.flash('success', '标签已更新');
   res.redirect('/tags');
 });

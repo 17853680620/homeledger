@@ -8,6 +8,7 @@ const auth = require('../lib/auth');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
+const txn = require('../lib/txn');
 
 const router = express.Router();
 
@@ -30,7 +31,7 @@ const PRESETS = [
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** 表单 → 订阅字段 */
-function readForm(body, userId) {
+function readForm(body, userId, ledgerId) {
   const name = String(body.name || '').trim();
   const amount = u.parseAmountToCents(body.amount);
   const cycle = subs.cycleOf(body.cycle);
@@ -49,15 +50,17 @@ function readForm(body, userId) {
 
   return {
     name: name.slice(0, 40),
-    icon: String(body.icon || '🧾').slice(0, 8) || '🧾',
+    icon: u.safeIcon(body.icon, '🧾'),
     plan: body.plan ? String(body.plan).slice(0, 40) : null,
-    vendor_url: body.vendor_url ? String(body.vendor_url).slice(0, 200) : null,
+    // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
+    vendor_url: u.safeUrl(body.vendor_url),
     amount_cents: Math.abs(amount),
-    currency: body.currency || 'CNY',
+    currency: String(body.currency || 'CNY').toUpperCase().slice(0, 8),
     cycle, cycle_n: cycleN,
     anchor_month: anchorMonth, anchor_day: anchorDay,
-    account_id: body.account_id ? Number(body.account_id) : null,
-    category_id: body.category_id ? Number(body.category_id) : null,
+    // 扣费账户与分类只接受本账本（或系统内置）的，避免挂到别的账本数据上
+    account_id: txn.pickAccount(ledgerId, body.account_id),
+    category_id: txn.pickCategory(ledgerId, body.category_id),
     auto_renew: body.auto_renew ? 1 : 0,
     trial_ends_on: trialEnds,
     next_charge_at: next,
@@ -103,7 +106,7 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
 
 router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const d = readForm(req.body, req.session.userId);
+  const d = readForm(req.body, req.session.userId, ledgerId);
   if (!d.name) { res.flash('error', '请填写订阅名称'); return res.redirect('/subscriptions'); }
   if (!d.amount_cents) { res.flash('error', '请填写每期扣费金额'); return res.redirect('/subscriptions'); }
   run(
@@ -127,7 +130,7 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
   const id = Number(req.params.id);
   const old = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!old) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  const d = readForm(req.body, req.session.userId);
+  const d = readForm(req.body, req.session.userId, ledgerId);
   if (!d.name || !d.amount_cents) { res.flash('error', '名称与金额不能为空'); return res.redirect(`/subscriptions/${id}/edit`); }
   run(
     `UPDATE subscriptions SET name=?, icon=?, plan=?, vendor_url=?, amount_cents=?, currency=?, cycle=?, cycle_n=?,
@@ -174,12 +177,20 @@ router.post('/subscriptions/:id/toggle', auth.requireLogin, auth.requireLedgerWr
   const ledgerId = Number(res.locals.ledger.id);
   const sub = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!sub) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
+  const today = todayStr();
+  // 恢复时把已过期的扣费日顺延到未来：否则定时任务会一次性补扣最多 6 期
+  let next = sub.next_charge_at;
+  for (let guard = 0; next <= today && guard < 500; guard++) next = subs.advance(next, sub);
+  // 试用期还没结束的订阅，恢复后仍是「试用中」，不能直接变成生效
   const back = sub.status === 'paused' || sub.status === 'canceled';
+  const restored = back && sub.trial_ends_on && sub.trial_ends_on >= today ? 'trial' : 'active';
   run(
-    'UPDATE subscriptions SET status = ?, canceled_at = ? WHERE id = ?',
-    back ? 'active' : 'paused', back ? null : sub.canceled_at, sub.id
+    'UPDATE subscriptions SET status = ?, next_charge_at = ?, canceled_at = ? WHERE id = ?',
+    back ? restored : 'paused', back ? next : sub.next_charge_at, back ? null : sub.canceled_at, sub.id
   );
-  res.flash('success', back ? `「${sub.name}」已恢复订阅` : `「${sub.name}」已暂停，不再自动扣费`);
+  res.flash('success', back
+    ? `「${sub.name}」已恢复订阅，下次扣费 ${next}`
+    : `「${sub.name}」已暂停，不再自动扣费`);
   res.redirect('/subscriptions');
 });
 
