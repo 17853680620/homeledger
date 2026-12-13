@@ -1,8 +1,12 @@
 'use strict';
 /**
  * 演示数据种子脚本（仅用于演示/截图，独立 DATA_DIR，不影响真实数据）
- * 用法：DATA_DIR=./data-demo node scripts/seed-demo.js
+ * 用法：SEED_ADMIN_PASSWORD=你的演示口令 DATA_DIR=./data-demo node scripts/seed-demo.js
+ *
+ * 口令必须通过环境变量传入（至少 8 位），脚本不内置任何默认口令或 API Key。
  */
+require('../src/lib/env').loadEnvFile();
+
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -22,18 +26,24 @@ function main() {
     console.log('已有用户，跳过种子');
     return;
   }
+  const password = String(process.env.SEED_ADMIN_PASSWORD || '');
+  if (password.length < 8) {
+    console.error('请通过环境变量 SEED_ADMIN_PASSWORD 提供演示账号口令（至少 8 位）');
+    process.exit(1);
+  }
   // 1. 管理员 + 默认账本/账户
   const info = db.run(
     'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
-    'admin', auth.hashPassword('admin123456'), '小夏', util.colorFor('demo'), db.nowStr()
+    'admin', auth.hashPassword(password), '小夏', util.colorFor('demo'), db.nowStr()
   );
   const uid = Number(info.lastInsertRowid);
   const ledgerId = Number(db.createDefaultLedger(uid, '小夏'));
   db.run('UPDATE ledgers SET name = ? WHERE id = ?', '家的账本', ledgerId);
   db.setSetting('site.name', '家账簿');
+  // 演示环境不配 AI Key：AI 记账走内置规则引擎，零外部依赖
   db.setSetting('ai.enabled', 'true');
   db.setSetting('ai.auto_save', 'true');
-  db.setSetting('ai.api_key', 'sk-demo-key-0000000000000000');
+  db.setSetting('ai.api_key', '');
   db.setSetting('ai.model', 'glm-4v-flash');
 
   const acc = {};
@@ -47,7 +57,7 @@ function main() {
   const cid = (name) => cat[name] || topCat[name] || null;
 
   // 2. 账单图片（演示收据）
-  const receiptPath = path.join(__dirname, '..', '..', 'wechat-article', 'assets', 'receipt.png');
+  const receiptPath = path.join(__dirname, '..', 'test', 'fixtures', 'receipt.png');
   let receiptDataUrl = null;
   if (fs.existsSync(receiptPath)) {
     receiptDataUrl = 'data:image/png;base64,' + fs.readFileSync(receiptPath).toString('base64');
@@ -99,7 +109,7 @@ function main() {
   // 4. 把演示收据挂到 AI 识别的那笔（鲜丰超市 86.5）
   if (receiptDataUrl) {
     const row = db.get(
-      "SELECT id FROM transactions WHERE ledger_id = ? AND source = 'ai' ORDER BY id DESC LIMIT 1", ledgerId
+      "SELECT id FROM transactions WHERE ledger_id = ? AND source = 'ai_screenshot' ORDER BY id DESC LIMIT 1", ledgerId
     );
     if (row) {
       const img = att.saveDataUrlImage({

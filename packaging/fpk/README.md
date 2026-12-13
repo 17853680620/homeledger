@@ -46,6 +46,14 @@ python packaging/fpk/make-fpk.py . dist/homeledger-<版本>.fpk ../fpk-work
 1. `.fpk` 上传到 NAS 任意目录
 2. 飞牛桌面 → **应用中心** → 右上角 **设置** → **手动安装应用** → 选择 `.fpk`
 3. 桌面出现「家账簿」图标，浏览器打开，端口 **5111**
+4. **首次打开会引导创建管理员**（没有默认口令）。如需自动创建管理员、设置会话密钥或信任反向代理，在应用数据目录（`/vol1/@appdata/homeledger/`）下建一个 `app.env`，每行一个 `KEY=VALUE`：
+   ```env
+   ADMIN_USER=admin
+   ADMIN_PASSWORD=你的强密码
+   SESSION_SECRET=openssl rand -hex 32 的结果
+   TRUST_PROXY=1
+   ```
+   写好后停用再启动应用即可生效。
 
 ## 包内结构
 

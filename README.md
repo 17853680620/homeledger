@@ -27,9 +27,11 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
-      SESSION_SECRET: "请改成随机长字符串"
-      ADMIN_USER: "admin"
-      ADMIN_PASSWORD: "请改成你的强密码"
+      # 可选：同时填写时首次启动自动创建管理员；留空则首次打开页面时引导创建
+      # ADMIN_USER: "admin"
+      # ADMIN_PASSWORD: "你的强密码"
+      # 可选：留空时自动生成随机密钥并存入数据库，重启不掉登录
+      # SESSION_SECRET: "openssl rand -hex 32 的结果"
     ports:
       - "5111:5111"
     volumes:
@@ -47,8 +49,8 @@ docker compose up -d
 | 配置项 | 说明 |
 | --- | --- |
 | `image` | 官方预构建镜像（GitHub Actions 自动发布），无需本地构建 |
-| `SESSION_SECRET` | 改成随机长字符串（`openssl rand -hex 32`），否则重启后登录态失效 |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | 首次启动自动创建的管理员（仅当库中还没有用户时生效） |
+| `SESSION_SECRET` | 可选。留空时自动生成随机密钥并存入数据库（重启不掉登录）；也可填 `openssl rand -hex 32` 的结果 |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | 可选。同时填写时，首次启动自动创建管理员（仅当库中还没有用户时生效）；留空则首次打开页面时引导你创建 |
 | `ports` | 左侧为对外访问端口，冲突可改；右侧保持 5111 |
 | `volumes` | 账本数据、截图附件全部落在宿主机 `./data` 目录，**删容器不丢账**，备份就是拷这个目录 |
 | `restart: unless-stopped` | 开机自启、异常自动拉起 |
@@ -57,7 +59,7 @@ docker compose up -d
 
 ```bash
 docker run -d --name homeledger --restart unless-stopped -p 5111:5111 \
-  -e TZ=Asia/Shanghai -e SESSION_SECRET="请改成随机长字符串" \
+  -e TZ=Asia/Shanghai \
   -v "$PWD/data:/data" ghcr.io/sucraft-hub/homeledger:latest
 ```
 
@@ -70,20 +72,16 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 
 ### 首次启动
 
-程序会自动创建管理员，并在控制台打印账号：
+**没有内置默认账号。** 第一次打开页面时，程序会引导你创建管理员（用户名 + 至少 8 位的密码），创建完直接进入。
 
-| 用户名 | 密码 |
-| --- | --- |
-| `admin` | `admin888` |
+也可以在启动前用环境变量指定，启动时自动创建（仅当库里还没有任何用户时生效）：
 
-> ⚠️ **首次登录后请立即在「设置 → 账号安全」修改密码。**
-> 若要在首次启动时自定义账号，先在目录下建 `.env`（参考 `.env.example`）：
-> ```env
-> ADMIN_USER=你的用户名
-> ADMIN_PASSWORD=你的强密码
-> SESSION_SECRET=一串足够长的随机字符串
-> ```
-> `SESSION_SECRET` 强烈建议修改，否则重启后所有登录态失效（并不影响数据）。
+```env
+ADMIN_USER=你的用户名
+ADMIN_PASSWORD=你的强密码
+```
+
+> 镜像与源码运行都支持仓库根目录下的 `.env`（参考 `.env.example`）：程序启动时自动加载，已存在的环境变量优先于文件里的值。
 
 ### 其他部署方式
 
@@ -112,9 +110,9 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 
 ### AI 记账
 
-- **站内 AI 小助手**：全站右下角浮动助手，发文字或截图**直接自动记账**（识别 + 入库一步完成），未配置模型时规则引擎兜底
+- **站内 AI 小助手**：全站右下角浮动助手，发文字或截图即可识别，识别结果先列出来、你点「确认记入」后入账（开启「识别后自动入库」后才直接记账）；未配置模型时规则引擎兜底
 - **截图记账**：拖拽 / 粘贴 / 选择账单截图 → 视觉大模型识别 → 生成结构化草稿 → 二次确认后入库
-- **截图自动存档**：记账用的账单图会一并保存并关联到对应记录，交易列表有 📎 标记、详情页可回看原图
+- **截图自动存档**：记账用的账单图会一并保存并关联到对应记录，交易列表有 📎 标记、详情页可回看原图；识别后一直没确认入库的截图会在 30 天后自动清理
 - **文本记账**：「晚餐 88 打车 26.5」这类自然语言直接拆成多笔
 - **模型可切换**：设置页一键读取接口的可用模型列表，下拉切换；也可手填任意 OpenAI 兼容模型名
 - **双引擎设计**：
@@ -125,6 +123,7 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 ### 家庭多人共享
 
 - 一个账本可邀请多名成员，角色分 **所有者 / 管理员 / 成员 / 只读**
+- 邀请链接打开后先显示确认页，确认后才加入；邀请码只对账本管理员可见
 - 邀请码加入，成员可各自记账，报表支持按成员维度拆分
 - 支持多账本切换（个人账本 / 家庭账本 / 旅行账本…）
 
@@ -238,20 +237,23 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | `POST /api/open/transactions` | 直接记一笔（支持中文类型、按名称解析分类/账户、缺账户自动创建） |
 | `POST /api/open/ai/bill` | 截图 / 文字识别记账；`confirm:false` 返回草稿，`confirm:true` 直接入库 |
 | `GET /api/open/transactions/recent?limit=10` | 最近记账（每笔含 `images`：已关联的账单截图） |
-| `GET /api/open/attachments/:id` | 取回某张账单截图（也可直接访问网页端的 `/uploads/...`） |
+| `GET /api/open/attachments/:id` | 取回某张账单截图（需令牌） |
 
 **账单截图会随记录一起存档。** `confirm:true` 入库时，发来的图片会保存到附件库并关联到这批记录上
 （一图一笔则一一对应，否则整组图挂在第一笔），响应里给出对应关系：
 
 ```json
 { "ok": true, "created": 1, "ids": [128],
-  "images": [{ "id": 7, "path": "/uploads/202609/1730f3a2.png", "size": 42813, "txn_id": 128 }] }
+  "images": [{ "id": 7, "path": "/uploads/202609/1730f3a2.png?s=…&e=…", "size": 42813, "txn_id": 128 }] }
 ```
+
+- 响应里的 `path` 是**带签名的临时链接**（30 天内有效、不需要登录），可以直接拼到家账簿地址后面在聊天里回执原图；过期后改用带令牌的 `GET /api/open/attachments/:id`
+- 网页端的 `/uploads/...` 需要登录且是附件所属账本的成员，没有「知道链接就能看」这回事
 
 - 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`
 - 网页端「AI 截图记账 → 识别历史」和「设置旁的『账单截图』」页面可查看全部存档，交易列表有 📎 标记、编辑页可直接看图
 
-安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；所有调用记入审计日志。令牌只绑定创建者当前账本，请勿泄露——拿到令牌就能写账。
+安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；所有调用记入审计日志。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本或账号被禁用后，令牌立即失效。令牌等于写账权限，请勿泄露。
 
 ---
 
@@ -288,11 +290,14 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ## 七、安全说明
 
 - 密码用 **scrypt** 加盐哈希存储，不存明文
+- **没有默认口令，也没有默认会话密钥**；自助注册默认关闭
 - 会话持久化在 SQLite，重启不掉线
 - 全站 **CSRF 令牌**保护所有写操作
-- 登录失败 **限流**，防暴力破解
-- 角色权限（只读 / 成员 / 管理员 / 所有者）在服务端强制校验
-- 建议：**只在局域网内使用**；若要暴露到公网，请套一层反向代理 + HTTPS，并设置 `COOKIE_SECURE=true`
+- 登录失败 **限流**，防暴力破解（默认不信任 `X-Forwarded-For`，见 `TRUST_PROXY`）
+- 账单截图与头像需登录且属于该账本，或带有效签名链接
+- 角色权限（只读 / 成员 / 管理员 / 所有者）在服务端强制校验，账本管理按目标账本逐个校验
+- 导出的 CSV 会对以 `=`、`+`、`@` 开头的文本做转义，避免 Excel 把它当公式执行
+- 建议：**只在局域网内使用**；若要暴露到公网，请套一层反向代理 + HTTPS，设置 `COOKIE_SECURE=true`，并把 `TRUST_PROXY` 设为 `1`（或你的代理网段）
 
 ---
 
@@ -307,20 +312,21 @@ homeledger/
 │   │   ├── auth.js         # scrypt 哈希、会话存储、权限、CSRF、审计、通知
 │   │   ├── txn.js          # 交易写入/查询/统计聚合
 │   │   ├── ai.js           # 双引擎 AI（大模型 + 关键词规则）
-│   │   ├── attachments.js  # 账单截图存档（Web 与开放 API 统一路径）
+│   │   ├── attachments.js  # 账单截图存档、签名链接、/uploads 读取守卫
 │   │   ├── subscriptions.js# 订阅扣费：周期生成、摊平月均、到期提醒
 │   │   ├── importers.js    # 支付宝/微信/通用 CSV 解析与入库
 │   │   ├── charts.js       # 服务端 SVG 图表引擎
 │   │   ├── scheduler.js    # 周期账单、订阅扣费、预算预警、到期提醒
 │   │   ├── about.js        # 关于页数据（仓库地址、版本日志）
+│   │   ├── env.js          # 启动时加载 .env
 │   │   ├── formdata.js     # 表单下拉数据
-│   │   └── util.js         # 金额/日期/转义工具
+│   │   └── util.js         # 金额/日期/转义/输入校验工具
 │   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / about / openapi
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
-├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js
+├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js
 ├── data/                   # SQLite 数据库 + 上传的附件（备份就拷这个）
 ├── Dockerfile
 └── docker-compose.yml
@@ -331,11 +337,12 @@ homeledger/
 改完代码提交前跑一遍（每个套件自动起独立实例、独立数据目录，互不污染）：
 
 ```bash
-node test/run-all.js            # 全量 7 套件，约 30 秒，全绿即通过
-node test/selfcheck-static.js   # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用
+npm test                       # 全量 9 套件，约 1 分钟，全绿即通过
+node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用
 ```
 
-单个套件手动跑：先 `PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify node server.js` 起隔离实例，再 `node test/verify-xxx.js`（套件会读 `DATA_DIR` 环境变量核对落盘文件）。
+跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
+单独复跑某个套件：先 `PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true node server.js` 起隔离实例，再 `HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js`。
 
 ---
 
@@ -345,7 +352,7 @@ node test/selfcheck-static.js   # 静态自检：模板编译 / JS 语法 / 版�
 改 `.env` 里的 `PORT`，或用 `PORT=9000 npm start`。
 
 **Q：忘记管理员密码？**
-先试默认账号 `admin / admin888`（仅当库里没有用户时才会创建）。改过密码且忘记时，用仓库自带的**密码重置脚本**（数据不会丢）：
+没有默认账号可试。改过密码且忘记时，用仓库自带的**密码重置脚本**（数据不会丢）：
 
 ```bash
 # 1. 找到数据目录（NAS 上可执行下面这句定位）

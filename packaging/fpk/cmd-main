@@ -127,7 +127,20 @@ start_process() {
     fi
 
     APP_DIR="${APP_BASE}/${PKG_NAME}"
-    CMD="env PORT=5111 HOST=0.0.0.0 DATA_DIR=${TRIM_PKGVAR}/data TZ=Asia/Shanghai \"${NODE_BIN}\" --no-warnings \"${APP_DIR}/server.js\""
+
+    # 可选配置：数据目录下的 app.env（KEY=VALUE），用于覆盖端口、时区、会话密钥与初始管理员
+    # 例：SESSION_SECRET=...  ADMIN_USER=admin  ADMIN_PASSWORD=...  TRUST_PROXY=1
+    # 不存在时不加载；初始管理员留空则首次打开页面按提示完成初始化
+    ENV_FILE="${TRIM_PKGVAR}/app.env"
+    if [ -f "${ENV_FILE}" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        . "${ENV_FILE}"
+        set +a
+        log_msg "ENV: 已加载 ${ENV_FILE}"
+    fi
+
+    CMD="env PORT=${PORT:-5111} HOST=${HOST:-0.0.0.0} DATA_DIR=${TRIM_PKGVAR}/data TZ=${TZ:-Asia/Shanghai} \"${NODE_BIN}\" --no-warnings \"${APP_DIR}/server.js\""
 
     mkdir -p "${TRIM_PKGVAR}/data"
     log_msg "APP_BASE=${APP_BASE} NODE_BIN=${NODE_BIN} ($(${NODE_BIN} -v 2>&1))"

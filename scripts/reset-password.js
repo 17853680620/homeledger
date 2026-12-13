@@ -13,6 +13,8 @@
  *   - 重置后立即生效，并清除该用户的全部登录会话
  *   - 密码会出现在命令行/Shell 历史中，重置完成后建议再从网页端改一次
  */
+require('../src/lib/env').loadEnvFile();
+
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');

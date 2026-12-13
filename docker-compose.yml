@@ -12,17 +12,18 @@ services:
       TZ: Asia/Shanghai
       PORT: "5111"
       DATA_DIR: /data
-      # 支持在命令行直接覆盖，不用编辑本文件：
-      #   SESSION_SECRET=$(openssl rand -hex 32) ADMIN_PASSWORD=你的密码 docker compose up -d
-      SESSION_SECRET: "${SESSION_SECRET:-please-change-this-session-secret}"
-      # 首次启动自动创建管理员（仅当库中还没有任何用户时生效）
-      ADMIN_USER: "${ADMIN_USER:-admin}"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin888}"
-      ALLOW_REGISTER: "true"
-      # 若 NAS 上跑了 Ollama，可在此指定本机推理地址（也可登录后在网页里配置）
-      OLLAMA_BASE_URL: "http://host.docker.internal:11434/v1"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      # 以下都支持在命令行或同目录的 .env 里覆盖，不用编辑本文件。
+      # 管理员账号留空时不自动创建：首次打开页面按提示完成初始化（推荐做法）
+      ADMIN_USER: "${ADMIN_USER:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # 留空则自动生成随机密钥并存进数据库（重启不掉线）；也可填 `openssl rand -hex 32` 的结果
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      # 自助注册默认关闭；需要时改为 true
+      ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"
+      # 前面有 Nginx / Traefik 等反向代理时填 1（跳数），直连部署留空
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+      # 通过 HTTPS 对外提供时设为 true
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
     volumes:
       # 飞牛 NAS：把左侧换成你自己的共享文件夹路径，例如
       #   /vol1/1000/docker/homeledger/data
@@ -32,3 +33,4 @@ services:
 # 1. 所有数据（SQLite 数据库 + 账单截图附件）都在 ./data 目录下，
 #    备份时直接复制该目录即可，迁移时整目录搬走即可。
 # 2. 部署完成后访问 http://<NAS内网IP>:5111
+# 3. AI 识别在登录后到「设置 → AI 记账」里配置（接口地址、Key、模型名）。

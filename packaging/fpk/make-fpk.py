@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """家账簿 → 飞牛 fnOS .fpk 打包（Python 实现，显式控制 Unix 权限位）
 
-用法: python make-fpk.py <源码目录> <输出.fpk> [版本号] [--work <工作目录>]
+用法: python make-fpk.py <源码目录> <输出.fpk> [工作目录]
 依赖: Node 运行时二进制需已放在 <工作目录>/app/runtime/node
 """
 import os
@@ -9,12 +9,22 @@ import sys
 import tarfile
 import shutil
 import tempfile
+from pathlib import Path
 
 DIR_MODE = 0o755
 FILE_MODE = 0o644
 EXEC_NAMES = {"node"}
 EXEC_RELPATH_PREFIX = ("homeledger/node_modules/.bin/",)
 EXEC_SUFFIX = (".sh",)
+
+
+def safe_join(root, *parts):
+    """拼接路径并确保结果仍在 root 之内（参数里夹带 ../ 时直接报错，不写到预期之外的位置）"""
+    root_abs = Path(root).resolve()
+    target = root_abs.joinpath(*parts).resolve()
+    if target != root_abs and root_abs not in target.parents:
+        raise SystemExit(f"❌ 路径越界：{target} 不在 {root_abs} 内")
+    return target
 
 
 def add_tree(tf, src_root, arc_root, app_root):
@@ -102,11 +112,27 @@ RESOURCE = '''{
 '''
 
 
-def write_text(path, content):
-    if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
+UI_CONFIG = '''{
+    ".url": {
+        "homeledger.Application": {
+            "title": "家账簿",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "http",
+            "port": "5111",
+            "url": "/",
+            "allUsers": false
+        }
+    }
+}
+'''
+
+
+def write_text(root, rel_path, content):
+    path = safe_join(root, rel_path)
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def build_fpk(outer_dir, out_path):
@@ -166,39 +192,23 @@ def main():
             version = json.load(f).get("version", "1.0.0")
     except Exception:
         version = "1.0.0"
-    write_text(os.path.join(outer_dir, "manifest"), MANIFEST_TMPL.format(version=version))
-    write_text(os.path.join(outer_dir, "config", "privilege"), PRIVILEGE)
-    write_text(os.path.join(outer_dir, "config", "resource"), RESOURCE)
+    write_text(outer_dir, "manifest", MANIFEST_TMPL.format(version=version))
+    write_text(outer_dir, os.path.join("config", "privilege"), PRIVILEGE)
+    write_text(outer_dir, os.path.join("config", "resource"), RESOURCE)
     for name, stub in CALLBACK_STUBS.items():
-        write_text(os.path.join(outer_dir, "cmd", name), stub)
+        write_text(outer_dir, os.path.join("cmd", name), stub)
     for name in ("cmd-main",):
-        dst = os.path.join(outer_dir, "cmd", "main")
+        dst = safe_join(outer_dir, "cmd", "main")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(os.path.join(pkg, name), dst)
     for icon in ("ICON.PNG", "ICON_256.PNG"):
         p = os.path.join(pkg, icon)
         if os.path.isfile(p):
-            shutil.copy(p, os.path.join(outer_dir, icon))
-            shutil.copy(p, os.path.join(app_dir, "ui", "images",
+            shutil.copy(p, safe_join(outer_dir, icon))
+            shutil.copy(p, safe_join(app_dir, "ui", "images",
                         "icon_64.png" if icon == "ICON.PNG" else "icon_256.png"))
-    # ui/config 由调用方提供，缺省写出
-    ui_cfg = os.path.join(app_dir, "ui", "config")
-    if not os.path.isfile(ui_cfg):
-        with open(ui_cfg, "w", encoding="utf-8") as f:
-            f.write('''{
-    ".url": {
-        "homeledger.Application": {
-            "title": "家账簿",
-            "icon": "images/icon_{0}.png",
-            "type": "iframe",
-            "protocol": "http",
-            "port": "5111",
-            "url": "/",
-            "allUsers": false
-        }
-    }
-}
-''')
+    # ui/config 由调用方提供，缺省写出（已存在则不覆盖）
+    write_text(app_dir, os.path.join("ui", "config"), UI_CONFIG)
 
     # 3. 打包
     print("==> 生成 app.tgz（显式权限位）")
