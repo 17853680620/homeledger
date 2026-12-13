@@ -1,0 +1,181 @@
+#!/bin/bash
+# 家账簿目标机侧部署脚本 —— 跑在部署目标机（NAS）上，由 scripts/deploy.sh 通过帮手容器调用
+#
+# 用法（环境变量注入）：
+#   IMAGE=localhost:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
+#   DEPLOY_ROOT=/volume1/docker HEALTH_URL=http://127.0.0.1:5111/healthz bash remote-deploy.sh
+#
+# 职责：拉镜像 → 换容器 → 健康检查 → 失败自动回滚（状态文件留在本机）
+# 幂等：同样参数重复执行结果一致
+set -euo pipefail
+
+log() { printf '[remote-deploy] %s\n' "$*"; }
+err() { printf '[remote-deploy][ERROR] %s\n' "$*" >&2; }
+
+: "${IMAGE:?必须注入 IMAGE}"
+: "${TAG:?必须注入 TAG}"
+: "${SERVICE:?必须注入 SERVICE}"
+
+DEPLOY_ROOT="${DEPLOY_ROOT:-/volume1/docker}"
+SERVICE_DIR="${DEPLOY_ROOT}/${SERVICE}"
+STATE_FILE="${SERVICE_DIR}/.deploy-state"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
+HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
+ROLLBACK_ON_FAIL="${ROLLBACK_ON_FAIL:-true}"
+
+# 部署互斥锁必须落在部署目录里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，
+# 那个容器没挂 /tmp → 锁落进容器私有 /tmp = 每次全新容器 = 并发部署各拿各的锁 = 互斥失效
+# （mm-studio 2026-11-17 因此出过一次服务下线事故）。第一道保险是 Jenkinsfile 的 disableConcurrentBuilds()。
+DEPLOY_LOCK="${DEPLOY_LOCK:-${SERVICE_DIR}/.deploy.lock}"
+DEPLOY_LOCK_WAIT="${DEPLOY_LOCK_WAIT:-900}"
+DEPLOY_LOCK_REQUIRE_SHARED="${DEPLOY_LOCK_REQUIRE_SHARED:-1}"
+
+log "服务=${SERVICE}  镜像=${IMAGE}:${TAG}"
+log "目录=${SERVICE_DIR}"
+
+command -v docker >/dev/null || { err "docker 不可用"; exit 1; }
+docker compose version >/dev/null 2>&1 || { err "docker compose 插件不可用"; exit 1; }
+[ -f "${SERVICE_DIR}/docker-compose.yaml" ] || { err "缺少 ${SERVICE_DIR}/docker-compose.yaml"; exit 1; }
+
+cd "$SERVICE_DIR"
+
+# ---------- 锁位置自检 ----------
+if [ "$DEPLOY_LOCK_REQUIRE_SHARED" = "1" ]; then
+  case "$DEPLOY_LOCK" in
+    "${SERVICE_DIR}"/*) log "部署锁落在共享的部署目录 ✓（${DEPLOY_LOCK}）" ;;
+    *)
+      err "部署锁 ${DEPLOY_LOCK} 不在部署目录 ${SERVICE_DIR} 里 → 中止部署（并发重建会打下线服务）"
+      exit 1
+      ;;
+  esac
+fi
+
+# ---------- 部署互斥锁 ----------
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$DEPLOY_LOCK"
+  if ! flock -w "$DEPLOY_LOCK_WAIT" 9; then
+    err "等部署锁超时（${DEPLOY_LOCK_WAIT}s）—— 已有别的部署在进行，本次放弃（不并发重建）"
+    exit 1
+  fi
+  log "已拿到部署锁 ✓"
+elif [ "${DEPLOY_LOCK_ALLOW_NO_FLOCK:-0}" = "1" ]; then
+  log "flock 不可用，但 DEPLOY_LOCK_ALLOW_NO_FLOCK=1 → 放行（只剩 disableConcurrentBuilds 一道保险）"
+else
+  err "flock 不可用 → 无法保证部署互斥，中止部署（并发重建会打下线服务）"
+  exit 1
+fi
+
+# ---------- 记录当前版本（回滚基准） ----------
+PREV_TAG=""
+[ -f "$STATE_FILE" ] && PREV_TAG="$(cat "$STATE_FILE" 2>/dev/null || true)"
+log "当前版本=${PREV_TAG:-<首次部署>}"
+
+# compose 的回滚备份由编排方（deploy.sh）在覆盖之前生成
+COMPOSE_BAK="${COMPOSE_BAK:-${SERVICE_DIR}/.docker-compose.yaml.bak}"
+[ -f "$COMPOSE_BAK" ] && log "compose 回滚基准=${COMPOSE_BAK}" || log "无 compose 回滚基准"
+
+# ---------- 同一个 sha 已部署过 → 跳过（别白重启一次服务）----------
+# 一次 push 会触发两个构建（webhook + SCM 轮询），镜像内容完全一样 → 第二次不再重启容器。
+# TAG 形如 `<构建号>-<sha7>` → 只比 sha 部分。
+NEW_SHA="${TAG##*-}"
+PREV_SHA="${PREV_TAG##*-}"
+if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
+  log "同一版本已部署（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
+  docker compose ps | sed 's/^/    /'
+  exit 0
+fi
+
+# ---------- 拉镜像 ----------
+log "拉取 ${IMAGE}:${TAG}"
+if ! docker pull "${IMAGE}:${TAG}"; then
+  err "镜像拉取失败: ${IMAGE}:${TAG}"
+  exit 1
+fi
+
+# ---------- 回滚 ----------
+# 两条失败路径（compose up 失败 / 健康检查不过）共用；失败时旧容器已被 compose 停掉，
+# 不回滚就是服务下线。
+rollback() {
+  if [ "$ROLLBACK_ON_FAIL" != "true" ]; then
+    log "已禁用回滚（ROLLBACK_ON_FAIL=${ROLLBACK_ON_FAIL}）"
+    return
+  fi
+  if [ -n "$PREV_TAG" ]; then
+    log "回滚到 ${PREV_TAG}"
+    export TAG="$PREV_TAG"
+    [ -f "$COMPOSE_BAK" ] && cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"
+    if docker compose up -d --no-deps --force-recreate; then
+      log "回滚完成 ✓ 版本=${PREV_TAG}"
+    else
+      err "回滚失败！人工介入，目标版本=${PREV_TAG}"
+    fi
+  elif [ -f "$COMPOSE_BAK" ]; then
+    # 首次部署（没有 .deploy-state）：回到流水线覆盖之前的 compose。
+    # 现网首次切换就是这种情况 —— 旧 compose 指向原来的镜像，还原它即恢复原服务。
+    log "首次部署，无历史版本记录 → 还原部署前的 compose（${COMPOSE_BAK}）"
+    cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"
+    if docker compose up -d --no-deps --force-recreate; then
+      log "已恢复部署前的服务 ✓"
+    else
+      err "恢复失败！人工介入"
+    fi
+  else
+    log "首次部署且没有 compose 备份 → 无从回滚，人工介入"
+  fi
+  docker compose ps 2>&1 | sed 's/^/    /' || true
+}
+
+# ---------- 重建容器 ----------
+export IMAGE TAG
+log "重建容器"
+if ! docker compose up -d --remove-orphans; then
+  err "docker compose up 失败 → 走回滚（否则旧容器已停、新容器没起来 → 服务下线）"
+  rollback
+  exit 1
+fi
+
+# ---------- 健康检查 ----------
+check_health() {
+  # 容器状态优先看 healthcheck（镜像自带）；没有 healthcheck 的容器退化为看 running
+  local cids cid st
+  cids="$(docker compose ps -q 2>/dev/null || true)"
+  [ -n "$cids" ] || { echo "no-container"; return 1; }
+  for cid in $cids; do
+    st="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || echo unknown)"
+    case "$st" in
+      healthy|running) ;;
+      *) echo "$st"; return 1 ;;
+    esac
+  done
+  echo "healthy"
+  return 0
+}
+
+http_probe() {
+  case "$1" in
+    http://*|https://*) curl -fsS -m 5 -o /dev/null "$1" ;;
+    *) log "HEALTH_URL 非 http(s)，忽略"; return 1 ;;
+  esac
+}
+
+log "健康检查（最长 ${HEALTH_TIMEOUT}s）"
+DEADLINE=$(( $(date +%s) + HEALTH_TIMEOUT ))
+LAST="unknown"
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  LAST="$(check_health || true)"
+  if [ "$LAST" = "healthy" ] || [ "$LAST" = "running" ]; then
+    if [ -n "${HEALTH_URL:-}" ] && ! http_probe "$HEALTH_URL"; then
+      log "容器=${LAST} 但 HTTP 探针未过，继续等"
+    else
+      printf '%s' "$TAG" > "$STATE_FILE"
+      log "部署成功 ✓ 版本=${TAG}"
+      docker compose ps | sed 's/^/    /'
+      exit 0
+    fi
+  fi
+  sleep "$HEALTH_INTERVAL"
+done
+
+err "健康检查未通过（最后状态=${LAST}）"
+rollback
+exit 1

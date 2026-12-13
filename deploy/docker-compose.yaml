@@ -1,0 +1,29 @@
+# 家账簿 NAS 侧部署描述 —— 由流水线同步到 /volume1/docker/homeledger/
+# .env 与 data 卷在部署目录，不进 git。
+services:
+  homeledger:
+    image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
+    container_name: homeledger
+    restart: unless-stopped
+    # 现网数据目录属主是 root（数据库文件 root:root）→ 保持 root 运行，不改属主
+    user: "0:0"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      # 前面有 Lucky 反代：信任最后一层代理转发的客户端 IP，登录限流与审计才是真实来源
+      - TRUST_PROXY=1
+    ports:
+      - "0.0.0.0:5111:5111"
+    volumes:
+      - ./data:/data
+    # 健康检查沿用镜像自带的那条（node 探 /healthz），这里不覆盖
+    # Docker 默认 json-file 不轮转 → 日志无限增长；20m × 5 份封顶
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    # 上限不是预留：平时不占，只是「不许超过」，跑飞了被内核 OOM 杀掉而不是拖垮宿主
+    mem_limit: 1g
+    cpus: 2.0

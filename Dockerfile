@@ -8,9 +8,9 @@ ENV TZ=Asia/Shanghai \
 
 WORKDIR /app
 
-# 先装依赖，利用镜像层缓存
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+# 先装依赖，利用镜像层缓存；按锁文件装（npm ci），保证每次构建的依赖版本一致
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 
 # 再拷贝源码
 COPY . .

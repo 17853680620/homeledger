@@ -324,12 +324,14 @@ homeledger/
 │   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / about / openapi
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
-├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据
+├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署
+├── deploy/                 # NAS 部署描述（docker-compose.yaml）与部署目录说明
+├── Jenkinsfile             # NAS Jenkins 流水线：测试 → 构建推 Harbor → 就地部署
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
 ├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js
 ├── data/                   # SQLite 数据库 + 上传的附件（备份就拷这个）
-├── Dockerfile
-└── docker-compose.yml
+├── Dockerfile              # 运行时镜像（npm ci 按锁文件装依赖）
+└── docker-compose.yml      # 本地 / 自建部署用
 ```
 
 ### 回归测试
@@ -343,6 +345,14 @@ node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版�
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
 单独复跑某个套件：先 `PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true node server.js` 起隔离实例，再 `HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js`。
+
+### NAS 自动部署（Jenkins）
+
+NAS 上的 Jenkins 流水线（`Jenkinsfile`）：push → 容器里跑静态自检与全部回归套件（失败不部署）→ 构建镜像推到本机 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 就地重建 `/volume1/docker/homeledger` 的容器 → 健康检查，失败自动回滚。数据卷 `./data` 不动。
+
+- 触发：GitHub webhook（秒级）+ SCM 轮询（兜底）；禁止并发构建
+- 手动发布：Build with Parameters → 勾 `CONFIRM_DEPLOY`；只构建不部署勾 `DRY_RUN`
+- 部署目录里有什么、怎么手动回滚：见 `deploy/README.md`
 
 ---
 
@@ -362,7 +372,7 @@ find /vol1 -name homeledger.db 2>/dev/null
 DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码"
 ```
 
-脚本会更新密码哈希并清除该用户的全部登录会话，立即生效。也可以用 sqlite 工具删除 `users` 表中该记录后重启，程序会重新引导创建默认管理员（账本成员关系会丢失，不推荐）。
+脚本会更新密码哈希并清除该用户的全部登录会话，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。
 
 **Q：导入后账户余额不对？**
 导入的记录按账单里的「收/付款方式」自动建/匹配账户。若你的账户名和账单里的不一致，请在「账户」里改名对齐后再重新导入，或导入后在账户页手动调整初始余额。

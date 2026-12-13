@@ -1,0 +1,6 @@
+# 流水线与部署脚本必须在 Linux 上是 LF：CRLF 会让 bash 把 `set -euo pipefail` 读成
+# `set -euo pipefail\r`（invalid option，脚本一个错都不报地不跑），也会让 `#!/bin/bash` 找不到解释器。
+# 这里显式锁 LF，不受各机器 core.autocrlf 影响（Jenkins 容器与 NAS 都是 Linux）。
+*.sh text eol=lf
+Jenkinsfile text eol=lf
+deploy/*.yaml text eol=lf
