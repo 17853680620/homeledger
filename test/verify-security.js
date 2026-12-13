@@ -60,6 +60,43 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   // 缺少管理权限的账本（只读）同样不行
   check('B 仍可管理自己的账本', (await bob.post(`/ledgers/${bobLedger}`, { name: 'B的账本', kind: 'personal', currency: 'CNY' })).status === 200);
 
+  /* ------------------------------ 跨账本写入 ------------------------------ */
+  // 「按请求里的 id 写库」必须先确认这个 id 属于当前账本，否则会改到别人账本的数据
+  const aAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId).id);
+  const bAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', bobLedger).id);
+  const today0 = localDate();
+  await admin.post('/transactions', { type: 'expense', amount: '12.34', account_id: aAcc, txn_date: today0, note: '跨账本夹具', tags: '夹具标签' });
+  const aTxn = Number(one(db, 'SELECT id FROM transactions WHERE ledger_id = ? AND note = ? ORDER BY id DESC LIMIT 1', ledgerId, '跨账本夹具').id);
+  const aTag = Number(one(db, 'SELECT id FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, '夹具标签').id);
+
+  // 1) 删标签：B 拿 A 的标签 id 来删，A 的「流水↔标签」关联不能被清掉
+  const aTagLinks = () => count('SELECT COUNT(*) AS c FROM transaction_tags WHERE tag_id = ?', aTag);
+  const linksBefore = aTagLinks();
+  await bob.post(`/tags/${aTag}/delete`, {});
+  check('B 删 A 的标签不会清掉 A 的标签关联', linksBefore > 0 && aTagLinks() === linksBefore
+    && Number(one(db, 'SELECT COUNT(*) AS c FROM tags WHERE id = ?', aTag).c) === 1, `${linksBefore} → ${aTagLinks()}`);
+
+  // 2) 批量打标签：B 不能把自己的标签挂到 A 的流水上
+  const aTxnLinks = () => count('SELECT COUNT(*) AS c FROM transaction_tags WHERE transaction_id = ?', aTxn);
+  const txnLinksBefore = aTxnLinks();
+  await bob.post('/transactions/bulk', { action: 'tag', tag: '越权标签', ids: [aTxn] });
+  check('B 不能给 A 的流水打标签', aTxnLinks() === txnLinksBefore, `${txnLinksBefore} → ${aTxnLinks()}`);
+
+  // 3) 分账组：B 带着 A 的 group_id 新建带分账的流水，不能覆盖 A 的分账
+  await admin.post('/transactions', { type: 'expense', amount: '20.00', account_id: aAcc, txn_date: today0, note: '分账夹具', split_name: ['甲'], split_amount: ['20.00'] });
+  const aGroup = one(db, 'SELECT group_id AS g FROM transactions WHERE ledger_id = ? AND note = ? ORDER BY id DESC LIMIT 1', ledgerId, '分账夹具').g;
+  const aSplits = () => count('SELECT COUNT(*) AS c FROM splits WHERE group_id = ? AND ledger_id = ?', aGroup, ledgerId);
+  const splitsBefore = aSplits();
+  await bob.post('/transactions', { type: 'expense', amount: '5.00', account_id: bAcc, txn_date: today0, note: '越权分账', group_id: aGroup, split_name: ['乙'], split_amount: ['5.00'] });
+  const bGroup = (one(db, 'SELECT group_id AS g FROM transactions WHERE ledger_id = ? AND note = ? ORDER BY id DESC LIMIT 1', bobLedger, '越权分账') || {}).g;
+  check('B 不能用 A 的分账组覆盖 A 的分账', splitsBefore > 0 && aSplits() === splitsBefore && bGroup !== aGroup, `A 分账 ${splitsBefore} → ${aSplits()}，B 的组 ${bGroup}`);
+
+  // 4) 只带组号不带分账也不行：删自己的流水时会按 group_id 连带删掉同组的分账
+  await bob.post('/transactions', { type: 'expense', amount: '1.00', account_id: bAcc, txn_date: today0, note: '越权组号', group_id: aGroup });
+  const bTxn2 = Number(one(db, 'SELECT id FROM transactions WHERE ledger_id = ? AND note = ? ORDER BY id DESC LIMIT 1', bobLedger, '越权组号').id);
+  await bob.post(`/transactions/${bTxn2}/delete`, {});
+  check('B 用 A 的组号建流水再删除，不会删掉 A 的分账', aSplits() === splitsBefore, `A 分账 ${splitsBefore} → ${aSplits()}`);
+
   /* ------------------------------ 账单截图访问 ------------------------------ */
   // （在 B 加入账本之前做：B 加入后就是成员，读取会被放行）
   const scan = await admin.postJson('/api/ai/scan', { images: [{ dataUrl: TINY_PNG, name: 'a.png' }], text: '' });

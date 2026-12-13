@@ -299,8 +299,11 @@ router.post('/tags/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
 router.post('/tags/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  run('DELETE FROM transaction_tags WHERE tag_id = ?', id);
-  run('DELETE FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  // 先确认标签属于当前账本：否则第一条 DELETE 会把别的账本里这个标签的流水关联一并清掉
+  const tag = get('SELECT id FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!tag) { res.flash('error', '标签不存在'); return res.redirect('/tags'); }
+  run('DELETE FROM transaction_tags WHERE tag_id = ?', tag.id);
+  run('DELETE FROM tags WHERE id = ? AND ledger_id = ?', tag.id, ledgerId);
   res.flash('success', '标签已删除');
   res.redirect('/tags');
 });

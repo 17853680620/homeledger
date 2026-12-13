@@ -212,14 +212,14 @@ function createTransaction(ledgerId, userId, d) {
     d.merchant ? String(d.merchant).slice(0, 60) : null,
     d.status === 'pending' ? 'pending' : 'cleared',
     d.is_reimbursable ? 1 : 0,
-    d.group_id || null,
+    null, // 分账组号只由 saveSplits 生成，不接受客户端传值（见 saveSplits 的说明）
     d.source || 'manual',
     d.ai_json || null,
     nowStr(), nowStr()
   );
   const id = info.lastInsertRowid;
   applyTags(id, ledgerId, d.tags);
-  if (d.splits && d.splits.length) saveSplits(ledgerId, id, d.group_id, d.splits);
+  if (d.splits && d.splits.length) saveSplits(ledgerId, id, null, d.splits);
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
   return id;
@@ -301,6 +301,8 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
 /* ---------------------------------- 标签 ---------------------------------- */
 
 function applyTags(txnId, ledgerId, tagsInput, replace = false) {
+  // 流水必须属于当前账本：否则「批量打标签」能把标签挂到别的账本的流水上
+  if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId)) return;
   const names = String(tagsInput || '')
     .split(/[,，\s]+/)
     .map((s) => s.trim())
@@ -328,7 +330,11 @@ function colorFromName(name) {
 /* ---------------------------------- 分账 ---------------------------------- */
 
 function saveSplits(ledgerId, txnId, groupId, splits) {
-  const gid = groupId || `sp_${Date.now()}_${uid(4)}`;
+  // 只沿用「本账本 + 本交易」已有的分账组：否则下面的 DELETE 会把别的账本里同名的组删掉
+  const own = groupId
+    ? get('SELECT 1 AS ok FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ? LIMIT 1', groupId, ledgerId, txnId)
+    : null;
+  const gid = own ? groupId : `sp_${Date.now()}_${uid(4)}`;
   run('DELETE FROM splits WHERE group_id = ?', gid);
   for (const s of splits) {
     const share = Math.round(Number(s.share_cents) || 0);
