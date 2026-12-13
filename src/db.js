@@ -672,11 +672,14 @@ function txnEffects(t) {
   return out;
 }
 
-/** 重算某账本全部账户余额（幂等，写入后调用） */
+/**
+ * 重算某账本全部账户余额（幂等，写入后调用）
+ * shortcut: 每次写入都整本账重扫一遍，十万级流水时单次写入会到几十毫秒；到那时再改成「余额列 + 增量 delta」
+ */
 function recalcBalances(ledgerId) {
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ?', ledgerId);
   const rows = all(
-    'SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL',
+    'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL',
     ledgerId
   );
   const delta = new Map();

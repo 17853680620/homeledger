@@ -42,6 +42,7 @@
     <div class="card-head"><h2>💾 数据库文件备份</h2></div>
     <p class="small muted mb12">
       下载整个 SQLite 数据库文件。<b>最推荐的做法</b>：直接在 NAS 上对 <span class="mono">data/</span> 目录做快照或定时复制——整个数据目录就包含了会计数据和账单截图。
+      <br>注意：<b>这里下载的 .db 只含账目数据，不含账单截图</b>（截图在 <span class="mono">data/uploads/</span> 里）。只还原 .db 的话，记录还在，但 📎 会变成死链。
     </p>
     <% if (isAdmin) { %>
       <a class="btn" href="/backup/db">下载 .db 数据库</a>
@@ -57,6 +58,7 @@
   <div class="notice warn mb12">
     <b>恢复会覆盖当前全部数据。</b>系统会先把当前数据另存为一份安全备份，然后把上传的数据库放到数据目录并生成一份操作说明，
     你需要按说明手动替换文件并重启容器。恢复前请务必先下载一份当前数据。
+    恢复只替换数据库文件，<span class="mono">data/uploads/</span> 里的账单截图不受影响。
   </div>
   <div class="row wrap">
     <input type="file" id="restore-file" accept=".db,application/octet-stream" style="max-width:340px">

@@ -125,8 +125,29 @@ function serveUploads(req, res) {
 }
 
 /**
+ * 按魔数识别图片的真实类型，识别不出返回 null。
+ * 只信 dataURL 里声明的类型，等于让调用方决定存成什么——把 HTML 声明成 image/png 也能落盘
+ */
+function sniffImageMime(buf) {
+  const head = buf.subarray(0, 12);
+  const hex = head.toString('hex');
+  if (hex.startsWith('89504e470d0a1a0a')) return 'image/png';
+  if (hex.startsWith('ffd8ff')) return 'image/jpeg';
+  if (head.subarray(0, 4).toString('ascii') === 'GIF8') return 'image/gif';
+  if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (head.subarray(0, 2).toString('ascii') === 'BM') return 'image/bmp';
+  if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = head.subarray(8, 12).toString('ascii');
+    if (/^(avif|avis)$/.test(brand)) return 'image/avif';
+    if (/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(brand)) return 'image/heic';
+    return 'image/heif'; // 其他 ISO-BMFF 容器（厂商变体）：按 heif 放行，避免误拒真实照片
+  }
+  return null;
+}
+
+/**
  * 解析 dataURL → { mime, buf }
- * 非法时抛错（错误信息面向用户，可直接展示）
+ * mime 以魔数识别出的真实类型为准；非法时抛错（错误信息面向用户，可直接展示）
  */
 function parseDataUrl(dataUrl) {
   const m = String(dataUrl || '').trim().match(/^data:([^;]+);base64,(.+)$/s);
@@ -136,7 +157,9 @@ function parseDataUrl(dataUrl) {
   const buf = Buffer.from(m[2], 'base64');
   if (!buf.length) throw new Error('图片内容为空');
   if (buf.length > MAX_IMAGE_BYTES) throw new Error('单张图片请小于 8MB');
-  return { mime, buf };
+  const real = sniffImageMime(buf);
+  if (!real) throw new Error('图片内容无法识别（不是有效的图片文件）');
+  return { mime: real, buf };
 }
 
 /**

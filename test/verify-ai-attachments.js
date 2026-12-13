@@ -231,6 +231,14 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   res = await req('GET', '/attachments');
   check('附件库能看到已关联截图', res.status === 200 && res.text.includes(String(scanImg.url || '')), `HTTP ${res.status}`);
 
+  /* ⑩ 伪装成图片的脚本必须被拒（按魔数识别，不信 dataURL 里声明的类型） */
+  const fake = 'data:image/png;base64,' + Buffer.from('<html><script>alert(1)</script></html>').toString('base64');
+  const filesBeforeFake = uploadFiles().length;
+  const bad = await post('/api/ai/scan', { images: [{ dataUrl: fake, name: 'evil.png' }], text: '' });
+  check('伪装成 png 的 HTML 被拒且不落盘',
+    bad.status === 400 && /图片内容无法识别/.test(bad.json.error || '') && uploadFiles().length === filesBeforeFake,
+    `HTTP ${bad.status} ${JSON.stringify(bad.json).slice(0, 120)}`);
+
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   stub.close();
   process.exit(fail ? 1 : 0);

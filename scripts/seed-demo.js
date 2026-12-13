@@ -18,7 +18,9 @@ const att = require('../src/lib/attachments');
 
 function d(offsetDays) {
   const t = new Date(Date.now() - offsetDays * 86400000);
-  return t.toISOString().slice(0, 10);
+  // 取本地日期：toISOString 是 UTC，凌晨跑种子会把「昨天」记成「前天」
+  const p = (n) => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
 }
 
 function main() {

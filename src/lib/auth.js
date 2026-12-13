@@ -283,6 +283,8 @@ function notify(userId, { kind = 'info', title, body = null, link = null, ledger
  * 该提醒是否已经推送过。
  * 去重键统一以「正文 … |key」的形式写在 body 末尾，所以必须用包含匹配；
  * 用全等匹配会导致同一条提醒每次定时任务都重复推送。
+ * shortcut: 前导通配符用不上索引，只能全表扫；家庭账本的通知量下是亚毫秒，
+ *           通知涨到几万条后要改成独立的 dedupe_key 列 + 索引（需要一次迁移，届时再说）
  */
 function alreadyNotified(dedupeKey) {
   if (!dedupeKey) return false;

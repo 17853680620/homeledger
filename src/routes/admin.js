@@ -15,6 +15,7 @@ const importer = require('../lib/importers');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
+const { aiLimit } = require('../lib/ratelimit');
 
 const router = express.Router();
 
@@ -275,7 +276,7 @@ router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireA
  * 测试连接：只用页面上填的值试一次，不写库。
  * 「测试」不该顺手把半截配置存下来
  */
-router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, async (req, res) => {
+router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, async (req, res) => {
   const saved = ai.getAiConfig();
   const override = {};
   const baseUrl = String(req.body.base_url || '').trim();
@@ -297,7 +298,7 @@ router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdm
  * 拉取可用模型列表（只查询、不写库）
  * 允许带上页面上还没保存的 base_url / api_key，方便「先填地址 → 拉列表 → 选模型 → 保存」
  */
-router.post('/api/ai/models', auth.requireLogin, require('../lib/auth').requireAdmin, async (req, res) => {
+router.post('/api/ai/models', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, async (req, res) => {
   try {
     const out = await ai.listModels({
       baseUrl: String(req.body.base_url || '').trim(),
@@ -569,7 +570,8 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
 router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const cached = previewCache.get(String(req.body.token || ''));
-  if (!cached || cached.ledgerId !== ledgerId) {
+  // 预览是「谁上传谁提交」：同账本的其他成员拿到 token 也不该替别人提交
+  if (!cached || cached.ledgerId !== ledgerId || cached.userId !== req.session.userId) {
     return res.status(400).json({ ok: false, error: '预览已过期，请重新上传文件' });
   }
   try {

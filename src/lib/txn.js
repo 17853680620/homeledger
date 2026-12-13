@@ -240,7 +240,7 @@ function createTransaction(ledgerId, userId, d) {
   return id;
 }
 
-function updateTransaction(id, ledgerId, userId, d) {
+function updateTransaction(id, ledgerId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
   if (!old) throw new Error('记录不存在');
   const type = TXN_TYPE_MAP[d.type] ? d.type : old.type;
@@ -272,10 +272,16 @@ function updateTransaction(id, ledgerId, userId, d) {
   return id;
 }
 
-function softDelete(id, ledgerId) {
-  const t = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!t) return false;
+/** 只打软删标记、不重算余额；返回这次是否真的删了一笔（已删过或不存在返回 false） */
+function markDeleted(id, ledgerId) {
+  const t = get('SELECT id, deleted_at FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!t || t.deleted_at) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
+  return true;
+}
+
+function softDelete(id, ledgerId) {
+  if (!markDeleted(id, ledgerId)) return false;
   // 分摊明细随交易留着：这里硬删的话，「恢复」后 AA 分摊就永久丢了（列表与报表都不读已删交易的分摊）
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
@@ -285,7 +291,12 @@ function softDelete(id, ledgerId) {
 function bulkDelete(ids, ledgerId) {
   let n = 0;
   tx(() => {
-    for (const id of ids) if (softDelete(Number(id), ledgerId)) n++;
+    // 逐笔走 softDelete 会让 N 笔删除变成 N 次整本账重算 + N 次台账重建：先全部打标记，最后只重算一次
+    for (const id of ids) if (markDeleted(Number(id), ledgerId)) n++;
+    if (n) {
+      recalcBalances(ledgerId);
+      syncDebts(ledgerId);
+    }
   });
   return n;
 }
@@ -540,7 +551,9 @@ function netWorthTrend(ledgerId, months = 6) {
      WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY txn_date`,
     ledgerId
   );
-  const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ?', ledgerId);
+  // 口径必须与 accountOverview().net 一致（未归档 + 勾了「计入净资产」），否则同一页上曲线末端和「当前净资产」对不上
+  const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1', ledgerId);
+  const inNet = new Set(accounts.map((a) => Number(a.id)));
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
   const { txnEffects } = require('../db');
   const out = [];
@@ -549,7 +562,7 @@ function netWorthTrend(ledgerId, months = 6) {
   for (const m of list) {
     const end = `${m}-31`;
     while (idx < allTxns.length && allTxns[idx].txn_date <= end) {
-      for (const e of txnEffects(allTxns[idx])) cum += e.delta;
+      for (const e of txnEffects(allTxns[idx])) if (inNet.has(e.accountId)) cum += e.delta;
       idx++;
     }
     out.push({ month: m, value: cum });

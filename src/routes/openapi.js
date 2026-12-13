@@ -12,6 +12,7 @@ const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
+const rateLimit = require('../lib/ratelimit');
 const { MIME_EXT } = att;
 
 const router = express.Router();
@@ -68,6 +69,14 @@ function requireToken(req, res, next) {
 
 router.use(requireToken);
 
+// 令牌等于写账权限：跑飞的脚本或泄露的令牌不该无限记账、按名字无限建账户。按令牌计数，互不影响
+router.use(rateLimit.middleware({
+  key: (req) => `open:${req.openAuth.tokenId}`,
+  max: 120,
+  windowMs: 60 * 1000,
+  message: '请求过于频繁，请稍后重试',
+}));
+
 /* --------------------------------- 连通性 -------------------------------- */
 
 router.get('/ping', (req, res) => {
@@ -117,11 +126,16 @@ function resolveAccount(ledgerId, name, { autoCreate = true, created = null } = 
   return Number(info.lastInsertRowid);
 }
 
-function parseAmount(body) {
-  if (body.amount_cents != null) return Math.abs(Math.round(Number(body.amount_cents) || 0));
+function parseAmount(body, type) {
+  // 余额调整保留正负号（与网页端一致）；其余类型一律取正
+  const signed = type === 'adjust';
+  if (body.amount_cents != null) {
+    const cents = Math.round(Number(body.amount_cents) || 0);
+    return signed ? cents : Math.abs(cents);
+  }
   const yuan = Number(body.amount);
-  if (!Number.isFinite(yuan) || yuan <= 0) return 0;
-  return Math.abs(Math.round(yuan * 100));
+  if (!Number.isFinite(yuan) || (signed ? yuan === 0 : yuan <= 0)) return 0;
+  return signed ? Math.round(yuan * 100) : Math.abs(Math.round(yuan * 100));
 }
 
 /* -------------------------------- 记一笔 --------------------------------- */
@@ -131,7 +145,7 @@ router.post('/transactions', (req, res) => {
   const body = req.body || {};
   try {
     const type = TYPE_ALIASES[String(body.type || 'expense').trim()] || 'expense';
-    const amountCents = parseAmount(body);
+    const amountCents = parseAmount(body, type);
     if (!amountCents) return res.status(400).json({ ok: false, error: '金额无效（请传 amount，单位：元）' });
 
     const createdAccounts = [];

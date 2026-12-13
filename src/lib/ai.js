@@ -64,14 +64,14 @@ function isLocalUrl(url) {
 }
 
 /** 配置是否完整：填了地址与模型，且要么有 Key、要么是本地推理 */
-function isAiReady() {
-  const c = getAiConfig();
-  return !!c.baseUrl && !!c.model && (!!c.apiKey || isLocalUrl(c.baseUrl));
+function isAiReady(cfg = getAiConfig()) {
+  return !!cfg.baseUrl && !!cfg.model && (!!cfg.apiKey || isLocalUrl(cfg.baseUrl));
 }
 
 /** 配置完整且已启用 */
 function isAiUsable() {
-  return getAiConfig().enabled && isAiReady();
+  const cfg = getAiConfig();
+  return cfg.enabled && isAiReady(cfg);
 }
 
 /* --------------------------- 规则引擎：关键词分类 --------------------------- */

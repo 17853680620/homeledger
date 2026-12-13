@@ -321,6 +321,33 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check('清理后不再为已删账本产生扣费', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) === 0);
   }
 
+  /* ------------------------------ 净资产口径一致（回归） ------------------------------ */
+  // 曲线（netWorthTrend）必须与「当前净资产」卡片（accountOverview.net）同口径：
+  // 上面已停用了一个有余额的账户，旧实现把它算进曲线，两个数字就对不上
+  const repNet = await admin.get('/reports');
+  const cardNet = (repNet.text.match(/当前净资产\s*<b class="amount">¥([^<]+)<\/b>/) || [])[1];
+  const curve = [...repNet.text.matchAll(/<title>净资产 [^：]*：([^<]+)<\/title>/g)].map((m) => m[1]);
+  check('净资产曲线末端与「当前净资产」一致（已归档账户不计入）',
+    !!cardNet && curve.length > 0 && curve[curve.length - 1] === cardNet,
+    `曲线 ${curve[curve.length - 1]} / 卡片 ${cardNet}`);
+
+  /* ------------------------------ 归档账本不再预警（回归） ------------------------------ */
+  // 预算 / 借贷 / 目标预警都 JOIN 了 ledgers 过滤归档账本；JOIN 写错会被 runDaily 的 try/catch 吞掉、预警静默失效
+  await admin.post('/budgets', { name: '预警回归预算', scope: 'overall', period: 'monthly', amount: '0.01', trigger_type: 'expense', alert_pct: '80' });
+  await admin.post('/admin/run-scheduler', {});
+  check('在用账本的预算预警仍会推送', count("SELECT COUNT(*) AS c FROM notifications WHERE title LIKE '%预警回归预算%'") >= 1);
+
+  await admin.post('/ledgers', { name: '归档预警账本', kind: 'project', currency: 'CNY', with_default_accounts: '1' });
+  const archLedgerId = Number(one(db, "SELECT id FROM ledgers WHERE name = '归档预警账本'").id);
+  const archLedgerAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', archLedgerId).id);
+  await admin.post('/budgets', { name: '归档后不该预警', scope: 'overall', period: 'monthly', amount: '0.01', trigger_type: 'expense', alert_pct: '80' });
+  await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '1.00', account_id: archLedgerAcc, txn_date: today, note: '归档账本支出' },
+  });
+  await admin.post(`/ledgers/${archLedgerId}/archive`, {});
+  await admin.post('/admin/run-scheduler', {});
+  check('已归档账本不再推送预算预警', count("SELECT COUNT(*) AS c FROM notifications WHERE title LIKE '%归档后不该预警%'") === 0);
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

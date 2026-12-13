@@ -113,6 +113,8 @@ app.set('trust proxy', parseTrustProxy(TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
+// 截图接口单独放宽：文档承诺的「最多 6 张 × 8MB」转成 base64 后约 64MB，30MB 的通用上限根本发不上去
+app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill'], express.json({ limit: '64mb' }));
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
 app.use(express.json({ limit: '30mb' }));
 

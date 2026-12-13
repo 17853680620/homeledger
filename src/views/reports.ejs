@@ -190,7 +190,7 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>净资产走势（近 12 个月）</h2><span class="muted small">含所有账户余额累计</span></div>
+  <div class="card-head"><h2>净资产走势（近 12 个月）</h2><span class="muted small">与下方「当前净资产」同口径：只算未归档且勾选「计入净资产」的账户</span></div>
   <div class="chart-box">
     <%- charts.lineChart({
       labels: netWorth.map(function(t){ return helpers.monthShort(t.month); }),

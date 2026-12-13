@@ -211,7 +211,10 @@ function budgetUsedInRange(b, start, end) {
 }
 
 function checkBudgets() {
-  const budgets = all('SELECT * FROM budgets WHERE is_active = 1');
+  // 已归档账本不再预警（口径与周期账单、订阅扣费一致）
+  const budgets = all(
+    'SELECT b.* FROM budgets b JOIN ledgers l ON l.id = b.ledger_id WHERE b.is_active = 1 AND l.is_archived = 0'
+  );
   const ref = new Date();
   let alerted = 0;
   for (const b of budgets) {
@@ -244,7 +247,8 @@ function checkBudgets() {
 function checkDebts() {
   const today = todayStr();
   const soon = all(
-    `SELECT * FROM debts WHERE status = 'open' AND due_date IS NOT NULL AND due_date <= date(?, '+3 day')`,
+    `SELECT d.* FROM debts d JOIN ledgers l ON l.id = d.ledger_id
+     WHERE d.status = 'open' AND d.due_date IS NOT NULL AND d.due_date <= date(?, '+3 day') AND l.is_archived = 0`,
     today
   );
   let n = 0;
@@ -271,7 +275,11 @@ function checkDebts() {
 
 function checkGoals() {
   const today = todayStr();
-  const goals = all("SELECT * FROM goals WHERE status = 'active' AND target_date IS NOT NULL AND target_date <= date(?, '+7 day')", today);
+  const goals = all(
+    `SELECT g.* FROM goals g JOIN ledgers l ON l.id = g.ledger_id
+     WHERE g.status = 'active' AND g.target_date IS NOT NULL AND g.target_date <= date(?, '+7 day') AND l.is_archived = 0`,
+    today
+  );
   let n = 0;
   for (const g of goals) {
     const dedupeKey = `goal:${g.id}:${g.target_date}`;

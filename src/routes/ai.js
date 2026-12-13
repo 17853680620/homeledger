@@ -7,6 +7,7 @@ const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
+const { aiLimit } = require('../lib/ratelimit');
 
 const router = express.Router();
 
@@ -33,7 +34,7 @@ router.get('/ai', auth.requireLogin, (req, res) => {
 
 /* ------------------------------- 截图识别 -------------------------------- */
 
-router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, async (req, res) => {
+router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];
@@ -79,7 +80,7 @@ router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, async (r
 
 /* ------------------------------- 确认入库 -------------------------------- */
 
-router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLimit, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const items = Array.isArray(req.body.items) ? req.body.items : [];
   const imageIds = (Array.isArray(req.body.image_ids) ? req.body.image_ids : []).map(Number).filter(Boolean);
@@ -118,7 +119,7 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, (req,
 
 /* ------------------------------ 文本快速识别 ------------------------------ */
 
-router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, async (req, res) => {
+router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const text = String(req.body.text || '').slice(0, 4000);
@@ -146,7 +147,7 @@ router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, async (r
  * 与 /api/ai/scan 的区别：面向全局浮动助手的轻量调用；开关关闭时（默认）返回草稿，
  * 用户点「确认记入」后由前端调用 /api/ai/confirm 入库，避免一句话被误记成账
  */
-router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, async (req, res) => {
+router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];

@@ -144,7 +144,7 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const id = Number(req.params.id);
   const data = readForm(req.body);
   try {
-    txn.updateTransaction(id, ledgerId, req.session.userId, data);
+    txn.updateTransaction(id, ledgerId, data);
     auth.audit(req, 'txn.update', { entity: 'transaction', entityId: id, ledgerId });
     res.flash('success', '已保存修改');
     res.redirect(auth.safeNext(req.body.back) || '/transactions');

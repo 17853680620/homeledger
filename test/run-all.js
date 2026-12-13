@@ -25,6 +25,7 @@ const SUITES = [
   'verify-ai-attachments.js',
   'verify-model-list.js',
   'verify-subscriptions.js',
+  'verify-ratelimit.js',
 ];
 
 function healthz(timeoutMs) {
