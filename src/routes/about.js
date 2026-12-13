@@ -6,6 +6,7 @@ const express = require('express');
 const { get, DATA_DIR, DB_FILE } = require('../db');
 const auth = require('../lib/auth');
 const about = require('../lib/about');
+const att = require('../lib/attachments');
 
 const router = express.Router();
 
@@ -17,24 +18,12 @@ function safeSize(p) {
   try { return fs.statSync(p).size; } catch { return 0; }
 }
 
-function dirSize(dir) {
-  let total = 0;
-  try {
-    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, f.name);
-      if (f.isDirectory()) total += dirSize(p);
-      else { try { total += fs.statSync(p).size; } catch { /* ignore */ } }
-    }
-  } catch { /* ignore */ }
-  return total;
-}
-
 router.get('/about', auth.requireLogin, (req, res) => {
   const stats = {
     txns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0),
     ledgers: Number(get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0),
     attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
-    dataSize: safeSize(DB_FILE) + dirSize(path.join(DATA_DIR, 'uploads')),
+    dataSize: safeSize(DB_FILE) + att.uploadsSize(),
   };
   // 运行天数：从第一笔记账（或首个账本创建）算起（created_at 为本地时间）
   const first = get(
