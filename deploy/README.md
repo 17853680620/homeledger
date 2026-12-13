@@ -20,8 +20,14 @@
 
 ## 手动回滚到上一版
 
+版本号在 `.deploy-state` 里，镜像地址固定为 Harbor 的 `127.0.0.1:5000/homeledger/app`。
+compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以必须显式带上再 `up`：
+
 ```bash
 cd /volume1/docker/homeledger
-cp .docker-compose.yaml.bak docker-compose.yaml
-docker compose up -d
+IMAGE=127.0.0.1:5000/homeledger/app TAG="$(cat .deploy-state)" docker compose up -d
 ```
+
+`.docker-compose.yaml.bak` 只是「上一次部署前的 compose 文件」备份，内容与现役的 `docker-compose.yaml` 相同、
+**不含版本信息**，单独拿它 `docker compose up -d` 会因为缺 `IMAGE`/`TAG` 直接报错。
+首次部署（还没有 `.deploy-state`）时没有可回滚的版本，只能手动指定一个 Harbor 里已有的 tag。

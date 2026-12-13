@@ -98,16 +98,19 @@ wizard/               安装向导（空）
 - `checkport=true`：安装时若 5111 被占用会提示，需先释放端口
 - AI 截图识别需在应用内配置模型服务（见 README「配置 AI 识别」）
 
-### 桌面打开方式：url vs iframe（v1.1.1 起）
+### 桌面打开方式：url vs iframe
 
 `ui/config` 入口的 `type` 字段决定桌面点图标的行为：
 
 | type | 行为 | 适用 |
 | --- | --- | --- |
 | `url` | 浏览器新标签页打开 | 老版本 fnOS 不支持 iframe 时的兜底 |
-| `iframe` | 飞牛桌面内嵌窗口打开（v1.1.1 默认） | 桌面体验一致，不跳浏览器 |
+| `iframe` | 飞牛桌面内嵌窗口打开 | 桌面体验一致，不跳浏览器 |
+
+**当前两条打包路径写的不一样**：`build-fpk.sh` 写 `url`，`make-fpk.py` 写 `iframe`。
+要统一就改对应脚本里 `app/ui/config` 的 `type` 字段，然后重新打包。
 
 注意：
 - iframe 模式要求应用**不发送** `X-Frame-Options` / CSP `frame-ancestors` 响应头，否则内嵌空白。家账簿未设置这些头，天然支持；若以后引入 helmet 之类中间件需关掉 frameguard。
 - 两种模式 URL 拼接都是 `{protocol}://{桌面地址的 hostname}:{port}{url}`，改了 `protocol`/`port` 要同步 manifest 的 `service_port`。
-- 改动只涉及 `ui/config`，服务端代码无需变更；重打包仍走上面的 make-fpk.py 流程。
+- 改动只涉及 `ui/config`，服务端代码无需变更。

@@ -15,59 +15,42 @@
 
 ## 一、快速开始：Docker / Compose 部署（推荐）
 
-### 方式 A：Docker Compose（复制粘贴即可安装）
+> **本仓库不发布预构建镜像。** 镜像由 NAS 上的 Jenkins 流水线构建并推到本机 Harbor（见第八节），
+> 所以这里统一**从源码构建**：需要机器上有 Git 与 Docker。
+> （上游项目在 GHCR 上有镜像，但那是上游代码，不含本仓库的修复，别直接拉来用。）
 
-新建一个空目录，把下面整块内容保存为 `docker-compose.yml`：
-
-```yaml
-services:
-  homeledger:
-    image: ghcr.io/sucraft-hub/homeledger:latest
-    container_name: homeledger
-    restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-      # 可选：同时填写时首次启动自动创建管理员；留空则首次打开页面时引导创建
-      # ADMIN_USER: "admin"
-      # ADMIN_PASSWORD: "你的强密码"
-      # 可选：留空时自动生成随机密钥并存入数据库，重启不掉登录
-      # SESSION_SECRET: "openssl rand -hex 32 的结果"
-    ports:
-      - "5111:5111"
-    volumes:
-      - ./data:/data
-```
-
-然后在同目录执行一条命令：
+### 方式 A：Docker Compose（推荐）
 
 ```bash
-docker compose up -d
+git clone https://github.com/17853680620/homeledger.git
+cd homeledger
+docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本地构建）
 ```
 
 打开 `http://<NAS或服务器的IP>:5111` 即可使用。
 
+仓库自带的 `docker-compose.yml` 已配好端口、数据卷与环境变量，常见可调项：
+
 | 配置项 | 说明 |
 | --- | --- |
-| `image` | 官方预构建镜像（GitHub Actions 自动发布），无需本地构建 |
-| `SESSION_SECRET` | 可选。留空时自动生成随机密钥并存入数据库（重启不掉登录）；也可填 `openssl rand -hex 32` 的结果 |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | 可选。同时填写时，首次启动自动创建管理员（仅当库中还没有用户时生效）；留空则首次打开页面时引导你创建 |
 | `ports` | 左侧为对外访问端口，冲突可改；右侧保持 5111 |
 | `volumes` | 账本数据、截图附件全部落在宿主机 `./data` 目录，**删容器不丢账**，备份就是拷这个目录 |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | 可选。同时填写时，首次启动自动创建管理员（仅当库中还没有用户时生效）；留空则首次打开页面时引导你创建 |
+| `SESSION_SECRET` | 可选。留空时自动生成随机密钥并存入数据库（重启不掉登录）；也可填 `openssl rand -hex 32` 的结果 |
+| `ALLOW_REGISTER` | 可选，默认 `false`（自助注册关闭） |
+| `DATA_DIR` | 可选，默认 `/data`（容器内路径），一般不用改 |
+| `HOST` | 可选，默认 `0.0.0.0`；只本机访问可改 `127.0.0.1` |
+| `COOKIE_SECURE` / `TRUST_PROXY` | 可选。走 HTTPS 反代时按第七节设置 |
 | `restart: unless-stopped` | 开机自启、异常自动拉起 |
 
 ### 方式 B：纯 Docker（不想用 Compose）
 
 ```bash
+git clone https://github.com/17853680620/homeledger.git && cd homeledger
+docker build -t homeledger:local .
 docker run -d --name homeledger --restart unless-stopped -p 5111:5111 \
   -e TZ=Asia/Shanghai \
-  -v "$PWD/data:/data" ghcr.io/sucraft-hub/homeledger:latest
-```
-
-### 方式 C：从源码构建（不想用预构建镜像）
-
-```bash
-git clone https://github.com/sucraft-hub/homeledger.git && cd homeledger
-docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本地构建）
+  -v "$PWD/data:/data" homeledger:local
 ```
 
 ### 首次启动
@@ -91,7 +74,7 @@ ADMIN_PASSWORD=你的强密码
   npm install          # 仅 3 个纯 JS 依赖，80 个包，无原生编译
   npm start            # 打开 http://localhost:5111
   ```
-- **飞牛 fnOS 原生应用**：无需 Docker，下载 Releases 里的 `.fpk` 一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
+- **飞牛 fnOS 原生应用**：无需 Docker，自行打包成 `.fpk` 后一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
 
 ---
 
@@ -101,7 +84,7 @@ ADMIN_PASSWORD=你的强密码
 
 - **14 种交易类型**：支出 / 收入 / 转账 / 借出 / 借入 / 还款（收/付）/ 报销 / 退款 / 手续费 / 利息 / 投资买入 / 投资卖出 等
   - 转账、借贷、投资买卖 **不计入收支统计**，只影响账户余额，统计口径更准确
-- **10 种账户类型**：现金 / 储蓄卡 / 信用卡 / 电子钱包 / 投资 / 应收 / 应付 / 固定资产 / 负债 / 其他
+- **10 种账户类型**：现金 / 储蓄卡 / 信用卡 / 虚拟账户（支付宝、微信）/ 储值卡、预付 / 投资账户 / 应收款 / 应付款 / 贷款、负债 / 其他
   - 信用卡支持额度、账单日、还款日
 - **209 个内置分类**（支出 176 + 收入 33），两级树形，可自由增删改
 - **标签**、**商家**、**备注**、**附件凭证**
@@ -167,8 +150,8 @@ ADMIN_PASSWORD=你的强密码
 - 审计日志（谁在什么时候改了什么）
 - 通知中心
 - **关于页**（`/about`）：产品介绍、功能亮点、版本日志、隐私声明、运行环境展示；
-  「提功能需求」一键跳转 GitHub Issues（在 `src/lib/about.js` 的 `GITHUB_REPO`
-  或环境变量 `HOMELEDGER_GITHUB_REPO` 中填入仓库地址即可开启，未配置时按钮置灰）
+  「提功能需求」一键跳转 GitHub Issues。**内置默认值目前指向上游仓库**（`src/lib/about.js` 的 `GITHUB_REPO`），
+  本部署要指到自己的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖；留空则按钮置灰
 - PWA：手机可「添加到主屏幕」，像 App 一样用
 - 浅色 / 深色主题自动跟随系统
 - 移动端适配：底部导航栏 + 悬浮记账按钮
@@ -181,11 +164,15 @@ ADMIN_PASSWORD=你的强密码
 
 | 项 | 说明 |
 | --- | --- |
+| **启用 AI 识别** | **总开关，默认关闭。不勾选的话，下面几项填得再全也只会走规则引擎，而且不会有任何提示**（「测试连接」照样显示成功，因为它不检查这个开关） |
 | 服务地址 | OpenAI 兼容的 `base_url`，例如智谱 `https://open.bigmodel.cn/api/paas/v4` |
 | API Key | 你的密钥 |
 | 模型名 | **自由填写，不固定**。填该 `base_url` 支持的任意模型名即可，例如 `glm-4v-flash`、`qwen-vl-plus`、`gpt-4o-mini`、`qwen2.5vl:7b`。截图记账必须填**能读图的视觉模型** |
 | 模型支持图片（视觉） | **截图记账必须勾选**。取消勾选后程序不会把图片发给模型，会提示「当前模型未开启视觉能力」 |
-| 自动入库 | 开启后识别结果直接记账；默认关闭，先出草稿让你确认 |
+| 识别后自动入库 | 开启后识别结果直接记账；默认关闭，先出草稿让你确认 |
+| 超时时间（毫秒） | 单次模型调用的超时，默认 `90000`；慢模型可调大（后台钳制在 5 秒 ~ 10 分钟之间） |
+
+> AI 配置属于系统级设置，**只有管理员可以修改**。
 
 **不填任何配置也能用** —— 会走内置规则引擎，截图识别不可用，但文本记账和账单 CSV 导入照常工作。
 
@@ -212,7 +199,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 
 > 数据安全提示：截图识别会把图片发往你配置的模型服务。若账目敏感，可指向局域网内的 Ollama，数据不出内网。
 
-> **局域网地址 ≠ 一定不用填 Key。** 系统把 `localhost` / `127.0.0.1` / `192.168.*` / `10.*` 视为「本地推理」，允许 Key 留空（直连 Ollama 就是这种）。但如果你在 NAS 上跑的是 one-api、LiteLLM 这类**带鉴权的网关**，仍然必须填 Key —— 否则请求会返回 `401`，界面会提示「该接口需要 API Key」。
+> **局域网地址 ≠ 一定不用填 Key。** 系统把 `localhost` / `127.0.0.1` / `0.0.0.0` / `host.docker.internal` / `192.168.*` / `10.*` / `172.16-31.*` 视为「本地推理」，允许 Key 留空（直连 Ollama 就是这种）。但如果你在 NAS 上跑的是 one-api、LiteLLM 这类**带鉴权的网关**，仍然必须填 Key —— 否则请求会返回 `401`，界面会提示「该接口需要 API Key」。
 
 ---
 
@@ -253,7 +240,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`
 - 网页端「AI 截图记账 → 识别历史」和「设置旁的『账单截图』」页面可查看全部存档，交易列表有 📎 标记、编辑页可直接看图
 
-安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；所有调用记入审计日志。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本或账号被禁用后，令牌立即失效。令牌等于写账权限，请勿泄露。
+安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**写操作**（`POST /transactions`、`POST /ai/bill`）记入审计日志，三个 GET 接口不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本或账号被禁用后，令牌立即失效。令牌等于写账权限，请勿泄露。
 
 ---
 
@@ -261,7 +248,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 
 无需 Docker，应用内置 Node.js 运行时，以飞牛应用形式安装到系统应用中心：
 
-1. 下载 `.fpk`（见 GitHub Releases，或自行打包：`bash packaging/fpk/build-fpk.sh`）
+1. 自行打包出 `.fpk`：`bash packaging/fpk/build-fpk.sh`（本仓库的 Releases 里没有 `.fpk` 产物）
 2. 飞牛桌面 → **应用中心** → 右上角 **设置** → **手动安装应用** → 选择 `.fpk`
 3. 安装后桌面出现「家账簿」图标，点击在浏览器打开，默认端口 **5111**
 4. 账本数据存放在飞牛托管的应用数据目录（`TRIM_PKGVAR/data`），**升级/覆盖安装不丢数据**；只有卸载（且勾选「清除本地数据」）才会删除 —— 升级请**直接覆盖安装，不要先卸载**
@@ -280,7 +267,7 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ```
 
 - Docker 部署：NAS 上的 `./data` 目录
-- 也可在「系统管理 → 备份」里直接下载 `.db` 文件
+- 也可在网页「导出与备份」页（`/export`）直接下载 `.db` 文件（下载前会先把 WAL 落盘，给的是完整快照）
 - **还原**：停服务 → 用备份覆盖 `data/` → 启动
 
 建议配合 NAS 的快照/同步套件（如飞牛的备份、Hyper Backup）做定期异地备份。
@@ -306,6 +293,9 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ```
 homeledger/
 ├── server.js               # 入口：初始化、中间件、路由挂载、优雅关闭
+├── package.json            # 3 个生产依赖（ejs / express / express-session）+ scripts
+├── package-lock.json       # 锁版本（80 个包，npm ci 按它装）
+├── .env.example            # 环境变量模板
 ├── src/
 │   ├── db.js               # 建表、种子数据、预编译语句、余额重算引擎
 │   ├── lib/
@@ -326,12 +316,15 @@ homeledger/
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署
 ├── deploy/                 # NAS 部署描述（docker-compose.yaml）与部署目录说明
+├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
+├── .github/workflows/ci.yml# GitHub Actions：跑静态自检与回归 + 只构建不推送镜像
 ├── Jenkinsfile             # NAS Jenkins 流水线：测试 → 构建推 Harbor → 就地部署
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
-├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js
-├── data/                   # SQLite 数据库 + 上传的附件（备份就拷这个）
+├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js + fixtures/
+├── data/                   # 运行时生成（被 .gitignore 忽略）：SQLite 数据库 + 上传的附件，备份就拷这个
 ├── Dockerfile              # 运行时镜像（npm ci 按锁文件装依赖）
-└── docker-compose.yml      # 本地 / 自建部署用
+├── .dockerignore           # 构建镜像时排除的文件
+└── docker-compose.yml      # 本地 / 自建部署用（build: .）
 ```
 
 ### 回归测试
