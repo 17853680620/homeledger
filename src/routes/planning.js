@@ -92,10 +92,13 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     txn.pickAccount(ledgerId, req.body.account_id),
     ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period,
     req.body.amount ? u.parseAmountToCents(req.body.amount) : Number(b.amount_cents),
-    req.body.trigger_type === 'income' ? 'income' : 'expense',
-    req.body.rollover ? 1 : 0,
+    // 编辑表单不提交 trigger_type / rollover / 起止日期：缺失时保留原值，
+    // 否则一次普通编辑就把收入型预算改成支出型、滚存与自定义区间静默清空
+    req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
+    req.body.rollover === undefined ? Number(b.rollover) : (req.body.rollover ? 1 : 0),
     Number(req.body.alert_pct) || Number(b.alert_pct),
-    req.body.start_date || null, req.body.end_date || null,
+    req.body.start_date === undefined ? b.start_date : (req.body.start_date || null),
+    req.body.end_date === undefined ? b.end_date : (req.body.end_date || null),
     req.body.is_active ? 1 : 0, id
   );
   res.flash('success', '预算已更新');
@@ -278,7 +281,10 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
   const id = Number(req.params.id);
   const d = get('SELECT * FROM debts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!d) { res.flash('error', '台账不存在'); return res.redirect('/debts'); }
-  const amount = Math.min(u.parseAmountToCents(req.body.amount) || Number(d.balance_cents), Number(d.balance_cents));
+  // 负数必须拦下：createTransaction 会取绝对值记成一笔真实还款，而这里台账余额会反向增加
+  const input = u.parseAmountToCents(req.body.amount);
+  if (input < 0) { res.flash('error', '金额不能为负数'); return res.redirect('/debts'); }
+  const amount = Math.min(input || Number(d.balance_cents), Number(d.balance_cents));
   if (!amount) { res.flash('error', '金额无效'); return res.redirect('/debts'); }
 
   txn.createTransaction(ledgerId, req.session.userId, {

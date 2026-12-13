@@ -25,6 +25,11 @@
   var amountValue = t.amount !== undefined ? t.amount : (t.amount_cents !== undefined && t.amount_cents !== null ? (t.amount_cents / 100).toFixed(2) : '');
   if (typeof amountValue === 'number') amountValue = amountValue.toFixed(2);
   var action = mode === 'edit' ? ('/transactions/' + t.id) : '/transactions';
+  // 编辑时把这笔正在用的已归档账户也列进下拉：否则没有匹配项会落到空项，保存后 account_id 被清空、金额从余额里消失
+  var accOptions = form.accounts.slice();
+  (form.archivedAccounts || []).forEach(function(a){
+    if (Number(a.id) === Number(t.account_id) || Number(a.id) === Number(t.to_account_id)) accOptions.push(a);
+  });
 %>
 
 <% if (typeof error !== 'undefined' && error) { %>
@@ -80,8 +85,8 @@
             <label id="acc-label">支付账户</label>
             <select name="account_id" id="f-account">
               <option value="">请选择账户…</option>
-              <% form.accounts.forEach(function(a){ %>
-                <option value="<%= a.id %>" <%= Number(t.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %>（<%= helpers.fmtAmount(a.balance_cents) %>）</option>
+              <% accOptions.forEach(function(a){ %>
+                <option value="<%= a.id %>" <%= Number(t.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %><%= a.is_archived ? '（已归档）' : '' %>（<%= helpers.fmtAmount(a.balance_cents) %>）</option>
               <% }); %>
             </select>
           </div>
@@ -89,8 +94,8 @@
             <label>转入 / 投资账户</label>
             <select name="to_account_id">
               <option value="">请选择账户…</option>
-              <% form.accounts.forEach(function(a){ %>
-                <option value="<%= a.id %>" <%= Number(t.to_account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option>
+              <% accOptions.forEach(function(a){ %>
+                <option value="<%= a.id %>" <%= Number(t.to_account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %><%= a.is_archived ? '（已归档）' : '' %></option>
               <% }); %>
             </select>
           </div>
@@ -273,15 +278,21 @@
         : '账户';
     }
   }
+  // 切换类型：隐藏域必须跟着变——早先只有主类型那一排会写 #f-type，
+  // 点「更多类型」只切了界面显隐，提交的还是进入页面时的类型（选余额调整会被记成支出）
+  function setType(type){
+    var fType = document.getElementById('f-type');
+    if (fType) fType.value = type;
+    document.querySelectorAll('.type-tabs [data-type]').forEach(function(b){ b.classList.toggle('active', b.dataset.type === type); });
+    document.querySelectorAll('.chip[data-type]').forEach(function(b){ b.classList.toggle('primary', b.dataset.type === type); });
+    applyType(type);
+  }
   applyType(curType);
   document.querySelectorAll('.type-tabs [data-type]').forEach(function(btn){
-    btn.addEventListener('click', function(){ applyType(btn.dataset.type); });
+    btn.addEventListener('click', function(){ setType(btn.dataset.type); });
   });
   document.querySelectorAll('.chip[data-type]').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      document.querySelectorAll('.chip[data-type]').forEach(function(b){ b.classList.toggle('primary', b === btn); });
-      applyType(btn.dataset.type);
-    });
+    btn.addEventListener('click', function(){ setType(btn.dataset.type); });
   });
   // 分类父级跳转
   document.querySelectorAll('.cat-parent').forEach(function(p){

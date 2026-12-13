@@ -367,14 +367,13 @@ router.post('/ledgers/:id/archive', auth.requireLogin, auth.requireTargetLedgerM
   res.redirect('/ledgers');
 });
 
-router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
-  const id = Number(req.params.id);
-  const l = get('SELECT * FROM ledgers WHERE id = ? AND owner_id = ?', id, req.session.userId);
-  if (!l) { res.flash('error', '只有账本拥有者可以删除账本'); return res.redirect('/ledgers'); }
-  if (String(req.body.confirm || '') !== l.name) {
-    res.flash('error', '请准确输入账本名称以确认删除');
-    return res.redirect('/ledgers');
-  }
+/**
+ * 彻底删除一个账本及其全部从属数据，并清理磁盘上的账单截图。
+ * 删除账本与删除用户两条路径共用：早先删用户只 `DELETE FROM ledgers`，
+ * 留下孤儿流水与孤儿订阅——订阅还会被定时任务继续自动扣费。
+ * @returns {{files:number}} 实际删除的截图文件数
+ */
+function deleteLedgerCascade(id) {
   // 磁盘上的账单截图：事务提交后再删文件（事务里只删数据库记录）
   const shots = all('SELECT id, rel_path FROM attachments WHERE ledger_id = ?', id);
   tx(() => {
@@ -406,6 +405,18 @@ router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
     if (!abs.startsWith(root + path.sep)) continue;
     try { fs.unlinkSync(abs); removedFiles++; } catch { /* 文件可能已不存在 */ }
   }
+  return { files: removedFiles };
+}
+
+router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
+  const id = Number(req.params.id);
+  const l = get('SELECT * FROM ledgers WHERE id = ? AND owner_id = ?', id, req.session.userId);
+  if (!l) { res.flash('error', '只有账本拥有者可以删除账本'); return res.redirect('/ledgers'); }
+  if (String(req.body.confirm || '') !== l.name) {
+    res.flash('error', '请准确输入账本名称以确认删除');
+    return res.redirect('/ledgers');
+  }
+  const { files: removedFiles } = deleteLedgerCascade(id);
   auth.audit(req, 'ledger.delete', { entity: 'ledger', entityId: id, detail: l.name });
   if (Number(req.session.ledgerId) === id) req.session.ledgerId = null;
   res.flash('success', `账本「${l.name}」及其全部数据已删除` + (removedFiles ? `（含 ${removedFiles} 张账单截图）` : ''));
@@ -638,26 +649,31 @@ router.get('/export/json', auth.requireLogin, (req, res) => {
   res.send(JSON.stringify(dump, null, 2));
 });
 
+/**
+ * 复制一份完整、可直接使用的数据库文件。
+ * 库是 WAL 模式：裸拷主库文件会漏掉 WAL 里已提交但尚未 checkpoint 的流水，拷贝期间撞上 checkpoint 还可能撕裂；
+ * 先把 WAL 完整落盘并截断，确认没有别的事务占用，再拷主库。
+ */
+function safeCopyDb(target) {
+  const r = get('PRAGMA wal_checkpoint(TRUNCATE)') || {};
+  if (Number(r.busy) === 1 || Number(r.log) !== Number(r.checkpointed)) {
+    throw new Error('数据库正忙，备份未完成，请稍后重试');
+  }
+  fs.copyFileSync(DB_FILE, target);
+}
+
 /** 备份：下载 SQLite 数据库文件 */
 router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
+  const target = path.join(DATA_DIR, `backup-${todayStr()}-${Date.now()}.db`);
   try {
-    // 用 SQLite 自身的一致性备份，避免边写边拷导致损坏
-    const { backup } = require('node:sqlite');
-    const target = path.join(DATA_DIR, `backup-${todayStr()}-${Date.now()}.db`);
-    if (typeof backup === 'function') {
-      // Node 22/24 的 backup 为异步 API，这里回退到同步复制
-    }
-    fs.copyFileSync(DB_FILE, target);
-    for (const suffix of ['-wal', '-shm']) {
-      const extra = DB_FILE + suffix;
-      if (fs.existsSync(extra)) { try { fs.copyFileSync(extra, target + suffix); } catch { /* ignore */ } }
-    }
+    safeCopyDb(target);
     auth.audit(req, 'backup.download');
     res.download(target, `homeledger-${todayStr()}.db`, (err) => {
       try { fs.unlinkSync(target); } catch { /* ignore */ }
       if (err && !res.headersSent) next(err);
     });
   } catch (e) {
+    try { fs.unlinkSync(target); } catch { /* ignore */ }
     next(e);
   }
 });
@@ -677,7 +693,7 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) 
       return fail('文件不是有效的 SQLite 数据库');
     }
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}.db`);
-    fs.copyFileSync(DB_FILE, safety);
+    safeCopyDb(safety);
     fs.writeFileSync(path.join(DATA_DIR, 'restore-pending.db'), buf);
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
       `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n`);
@@ -741,7 +757,7 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       for (const l of owned) {
         const others = get('SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? LIMIT 1', l.id, id);
         if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
-        else run('DELETE FROM ledgers WHERE id = ?', l.id);
+        else deleteLedgerCascade(l.id);
       }
       run('DELETE FROM ledger_members WHERE user_id = ?', id);
       run('DELETE FROM sessions WHERE user_id = ?', id);

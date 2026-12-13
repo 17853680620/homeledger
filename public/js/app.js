@@ -56,26 +56,8 @@
     const form = $('#txn-form');
     if (!form) return;
 
-    // 类型切换（保留已填内容）
-    $$('.type-tabs [data-type]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const type = btn.dataset.type;
-        $('#f-type').value = type;
-        $$('.type-tabs [data-type]').forEach((b) => b.classList.toggle('active', b === btn));
-        $$('[data-for-type]').forEach((el) => {
-          const kinds = el.dataset.forType.split(',');
-          el.classList.toggle('hidden', !kinds.includes(type));
-        });
-        $$('[data-not-type]').forEach((el) => {
-          const kinds = el.dataset.notType.split(',');
-          el.classList.toggle('hidden', kinds.includes(type));
-        });
-        if (type === 'transfer') $('#f-cat-wrap') && $('#f-cat-wrap').classList.add('hidden');
-        else $('#f-cat-wrap') && $('#f-cat-wrap').classList.remove('hidden');
-        $$('.cat-kind').forEach((el) => el.classList.toggle('hidden', el.dataset.catKind !== (type === 'income' ? 'income' : 'expense')));
-      });
-    });
+    // 类型切换由模板内联脚本统一处理（主类型 + 更多类型都写 #f-type）。
+    // 这里原先还有一份只绑主类型的副本：两套实现互相覆盖，且「更多类型」漏写隐藏域会记错类型。
 
     // 分类选择
     $$('.cat-item').forEach((item) => {
@@ -133,10 +115,10 @@
       });
     }
 
-    // 金额输入：只允许数字
+    // 金额输入：只允许数字与负号（余额调整要能填负数；服务端对非 adjust 类型会取绝对值）
     const amt = $('#f-amount');
     if (amt) {
-      amt.addEventListener('input', () => { amt.value = amt.value.replace(/[^\d.]/g, ''); });
+      amt.addEventListener('input', () => { amt.value = amt.value.replace(/[^\d.-]/g, ''); });
       if (!amt.value) setTimeout(() => amt.focus(), 120);
     }
 
@@ -582,6 +564,14 @@
         if (!confirm(f.dataset.confirm)) e.preventDefault();
       });
     });
+    // 批量表单混着无损操作（改分类/加标签），不能整表挂 data-confirm，只拦「删除」
+    const bulkForm = $('#bulk-form');
+    if (bulkForm) {
+      bulkForm.addEventListener('submit', (e) => {
+        const action = e.submitter && e.submitter.value;
+        if (action === 'delete' && !confirm('确认删除选中的记录？')) e.preventDefault();
+      });
+    }
   }
 
   /* ============================ 图片灯箱 ============================ */

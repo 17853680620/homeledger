@@ -183,6 +183,25 @@ function pickCategory(ledgerId, id) {
 }
 
 /**
+ * 账户组合校验（创建与编辑共用）。
+ * 每种类型都会影响账户余额：单边类型缺账户 → 报表记了钱、余额不动；
+ * 转账/投资缺一边或两边相同 → 凭空多钱或少钱（见 db.js txnEffects）。
+ */
+const NEED_ACCOUNT = ['expense', 'income', 'lend', 'borrow', 'repay_pay', 'repay_receive', 'fee', 'interest', 'refund', 'reimburse', 'adjust'];
+const NEED_PAIR = ['transfer', 'invest_buy', 'invest_sell'];
+
+function assertAccounts(type, accountId, toAccountId) {
+  if (NEED_PAIR.includes(type)) {
+    if (!accountId || !toAccountId) {
+      throw new Error(type === 'transfer' ? '转账需要选择转出与转入账户' : '投资交易需要选择资金账户与投资账户');
+    }
+    if (accountId === toAccountId) throw new Error('转出与转入账户不能相同');
+    return;
+  }
+  if (NEED_ACCOUNT.includes(type) && !accountId) throw new Error('请选择账户');
+}
+
+/**
  * 写入一笔交易
  * @param {object} d 表单数据
  */
@@ -194,11 +213,7 @@ function createTransaction(ledgerId, userId, d) {
   const currency = d.currency || 'CNY';
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
-  if (['expense', 'income', 'lend', 'borrow', 'repay_pay', 'repay_receive', 'fee', 'interest'].includes(type) && !accountId) {
-    throw new Error('请选择账户');
-  }
-  if (type === 'transfer' && (!accountId || !toAccountId)) throw new Error('转账需要选择转出与转入账户');
-  if (type === 'transfer' && accountId === toAccountId) throw new Error('转出与转入账户不能相同');
+  assertAccounts(type, accountId, toAccountId);
 
   const txnDate = /^\d{4}-\d{2}-\d{2}$/.test(String(d.txn_date || '')) ? d.txn_date : todayStr();
   const info = run(
@@ -233,12 +248,15 @@ function updateTransaction(id, ledgerId, userId, d) {
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const rate = parseRate(d.rate);
   const base = baseAmount(amount, rate);
+  const accountId = pickAccount(ledgerId, d.account_id);
+  const toAccountId = pickAccount(ledgerId, d.to_account_id);
+  assertAccounts(type, accountId, toAccountId);
   run(
     `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
        to_account_id=?, category_id=?, txn_date=?, note=?, merchant=?, status=?, is_reimbursable=?,
        updated_at=? WHERE id=?`,
     type, amount, d.currency || old.currency, rate, base,
-    pickAccount(ledgerId, d.account_id), pickAccount(ledgerId, d.to_account_id),
+    accountId, toAccountId,
     pickCategory(ledgerId, d.category_id),
     /^\d{4}-\d{2}-\d{2}$/.test(String(d.txn_date || '')) ? d.txn_date : old.txn_date,
     d.note ? String(d.note).slice(0, 300) : null,
@@ -258,7 +276,7 @@ function softDelete(id, ledgerId) {
   const t = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!t) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
-  if (t.group_id) run('DELETE FROM splits WHERE group_id = ?', t.group_id);
+  // 分摊明细随交易留着：这里硬删的话，「恢复」后 AA 分摊就永久丢了（列表与报表都不读已删交易的分摊）
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
   return true;

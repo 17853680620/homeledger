@@ -92,10 +92,16 @@
               </select></div>
               <div class="field" style="flex:2;min-width:140px"><label>分类</label><select name="category_id">
                 <option value="">—</option>
+                <% if (b.category_id && !form.expenseCats.some(function(c){ return c.parent_id && Number(c.id) === Number(b.category_id); })) { %>
+                  <option value="<%= b.category_id %>" selected><%= b.category_name || '原分类' %>（当前值）</option>
+                <% } %>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= Number(b.category_id) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option><% } }); %>
               </select></div>
               <div class="field" style="flex:2;min-width:140px"><label>账户</label><select name="account_id">
                 <option value="">—</option>
+                <% if (b.account_id && !form.accounts.some(function(a){ return Number(a.id) === Number(b.account_id); })) { %>
+                  <option value="<%= b.account_id %>" selected><%= b.account_name || '原账户' %>（当前值）</option>
+                <% } %>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= Number(b.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% }); %>
               </select></div>
               <div class="field" style="flex:1;min-width:100px"><label>状态</label><select name="is_active">

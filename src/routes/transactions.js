@@ -217,6 +217,9 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     }
     case 'restore': {
       run(`UPDATE transactions SET deleted_at = NULL WHERE ledger_id = ? AND id IN (${placeholders})`, ledgerId, ...ids);
+      // 必须重算：软删时余额与借贷台账已按「已删除」重算过，只把 deleted_at 清空会让余额与流水对不上
+      require('../db').recalcBalances(ledgerId);
+      txn.syncDebts(ledgerId);
       res.flash('success', '已恢复');
       break;
     }

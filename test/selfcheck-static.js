@@ -65,6 +65,15 @@ ok('根目录无遗留临时文件', leftovers.length === 0, leftovers.join(', '
 ok('public/css/app.css 与 public/js/app.js 存在', fs.existsSync(path.join(ROOT, 'public/css/app.css')) && fs.existsSync(path.join(ROOT, 'public/js/app.js')));
 ok('fpk 打包脚本存在', fs.existsSync(path.join(ROOT, 'packaging/fpk/make-fpk.py')));
 
+// 8) 前端交互护栏：套件没有浏览器 E2E，这几条只能靠源码断言防止回退
+const txnFormSrc = fs.readFileSync(path.join(viewsDir, 'txn-form.ejs'), 'utf8');
+const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+ok('「更多类型」切换会写隐藏域 #f-type（否则会按进入页面时的类型入账）',
+  txnFormSrc.includes("getElementById('f-type')") && txnFormSrc.includes('.chip[data-type]'));
+ok('app.js 不再重复绑定类型切换（避免两套实现互相覆盖）', !appJs.includes("$$('.type-tabs [data-type]')"));
+ok('金额输入允许负号（余额调整要能调减）', appJs.includes('replace(/[^\\d.-]/g'));
+ok('批量删除有二次确认', appJs.includes('e.submitter') && appJs.includes("action === 'delete'"));
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

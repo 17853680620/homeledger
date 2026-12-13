@@ -15,8 +15,12 @@
  *   · 删除账本时清理订阅 / 令牌 / 截图文件
  *   · CSV 导出的公式注入转义与完整性
  */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const {
-  requireAdminPassword, check, summary, makeClient, openDb, one, many, uploadFiles, localDate,
+  requireAdminPassword, check, summary, makeClient, openDb, one, many, uploadFiles, localDate, DATA_DIR,
 } = require('./lib/harness');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -197,6 +201,125 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const rows = count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
   const lines = csv.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).length;
   check('导出没有静默截断', lines === rows + 1, `${lines} 行 / ${rows + 1}`);
+
+  /* ------------------------------ 账户组合校验（回归） ------------------------------ */
+  await admin.post('/accounts', { name: '投资账户', type: 'investment', currency: 'CNY', initial_balance: '0' });
+  const investAccId = Number(one(db, "SELECT id FROM accounts WHERE name = '投资账户' ORDER BY id DESC LIMIT 1").id);
+  // 只填投资账户、不填付款账户：单边入账会让净资产凭空增加，必须拒绝
+  const halfBuy = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'invest_buy', amount: '100.00', to_account_id: investAccId, txn_date: today, note: '单边买入' },
+  });
+  check('投资买入缺付款账户被拒',
+    halfBuy.status === 400 && halfBuy.json && /投资交易需要选择资金账户与投资账户/.test(halfBuy.json.error || ''), JSON.stringify(halfBuy.json));
+  const sameAcc = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'invest_sell', amount: '100.00', account_id: accId, to_account_id: accId, txn_date: today, note: '同账户卖出' },
+  });
+  check('投资卖出两侧同一账户被拒', sameAcc.status === 400 && sameAcc.json && sameAcc.json.error === '转出与转入账户不能相同', JSON.stringify(sameAcc.json));
+  const noAccRefund = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'refund', amount: '10.00', account_id: '', txn_date: today, note: '无账户退款' },
+  });
+  check('退款缺账户被拒（不再出现「报表记了钱、余额不动」）',
+    noAccRefund.status === 400 && noAccRefund.json && noAccRefund.json.error === '请选择账户', JSON.stringify(noAccRefund.json));
+
+  /* ------------------------------ 编辑保留已停用账户（回归） ------------------------------ */
+  await admin.post('/accounts', { name: '待停用账户', type: 'cash', currency: 'CNY', initial_balance: '0' });
+  const archAccId = Number(one(db, "SELECT id FROM accounts WHERE name = '待停用账户' ORDER BY id DESC LIMIT 1").id);
+  const archTxn = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '7.00', account_id: archAccId, category_id: catId, txn_date: today, note: '停用账户交易' },
+  });
+  await admin.post(`/accounts/${archAccId}/archive`, {});
+  const editPage = await admin.get(`/transactions/${archTxn.json.id}/edit`);
+  check('编辑页仍列出已停用账户并保持选中',
+    new RegExp(`value="${archAccId}"[^>]*selected`).test(editPage.text) && editPage.text.includes('（已归档）'), `HTTP ${editPage.status}`);
+  const archBal = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b);
+  const blankEdit = await admin.req('POST', `/transactions/${archTxn.json.id}`, {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '7.00', account_id: '', category_id: catId, txn_date: today, note: '停用账户交易' },
+  });
+  check('编辑时把账户清空会被拒绝（不再静默把金额从余额里抹掉）',
+    blankEdit.status === 400 && blankEdit.text.includes('请选择账户'), `HTTP ${blankEdit.status}`);
+  check('被拒后账户与余额都没变',
+    Number(one(db, 'SELECT account_id AS a FROM transactions WHERE id = ?', archTxn.json.id).a) === archAccId
+    && Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b) === archBal);
+
+  /* ------------------------------ 软删恢复：分摊保留 + 余额重算（回归） ------------------------------ */
+  const splitTxn = await admin.req('POST', '/transactions', {
+    form: {
+      _csrf: admin.csrf, _json: '1', type: 'expense', amount: '40.00', account_id: accId, category_id: catId, txn_date: today,
+      note: '分摊恢复', split_name: ['甲', '乙'], split_amount: ['20.00', '20.00'],
+    },
+  });
+  const balBeforeDel = balance();
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [splitTxn.json.id], back: '/transactions' });
+  check('软删后余额已按删除重算', balance() === balBeforeDel + 4000, `${balBeforeDel} → ${balance()}`);
+  check('软删不再硬删分摊明细', count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', splitTxn.json.id) === 2);
+  const restored = await admin.post('/transactions/bulk', { action: 'restore', ids: [splitTxn.json.id], back: '/transactions' });
+  check('恢复成功', restored.status === 200 && restored.text.includes('已恢复'), `HTTP ${restored.status}`);
+  check('恢复后余额重算回原值', balance() === balBeforeDel, `${balance()} vs ${balBeforeDel}`);
+  check('恢复后分摊明细仍在', count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', splitTxn.json.id) === 2);
+
+  /* ------------------------------ 编辑预算保留未提交字段（回归） ------------------------------ */
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const monthEnd = `${today.slice(0, 7)}-28`;
+  await admin.post('/budgets', {
+    name: '收入型预算', scope: 'overall', period: 'custom', amount: '5000', trigger_type: 'income',
+    alert_pct: '80', start_date: monthStart, end_date: monthEnd,
+  });
+  const incBudget = one(db, "SELECT * FROM budgets WHERE name = '收入型预算'");
+  // 编辑表单只提交 name/amount/period/alert_pct/scope/category_id/account_id/is_active
+  await admin.post(`/budgets/${incBudget.id}`, {
+    name: '收入型预算', scope: 'overall', period: 'custom', amount: '6000', alert_pct: '80',
+    category_id: '', account_id: '', is_active: '1',
+  });
+  const afterBudget = one(db, 'SELECT * FROM budgets WHERE id = ?', incBudget.id);
+  check('编辑预算不会把收入型改成支出型',
+    afterBudget.trigger_type === 'income' && Number(afterBudget.amount_cents) === 600000,
+    `${afterBudget.trigger_type} / ${afterBudget.amount_cents}`);
+  check('编辑预算保留自定义区间起止日期',
+    afterBudget.start_date === monthStart && afterBudget.end_date === monthEnd,
+    `${afterBudget.start_date} ~ ${afterBudget.end_date}`);
+
+  /* ------------------------------ 备份包含最新数据（回归） ------------------------------ */
+  const marker = `备份前刚写入-${Date.now()}`;
+  await createTxn({ type: 'expense', amount: '1.00', note: marker });
+  const bk = await admin.get('/backup/db');
+  const bkFile = path.join(os.tmpdir(), `hl-backup-${Date.now()}.db`);
+  fs.writeFileSync(bkFile, bk.buf);
+  let bkFound = -1;
+  try {
+    const bdb = new DatabaseSync(bkFile, { readOnly: true });
+    bkFound = Number(one(bdb, 'SELECT COUNT(*) AS c FROM transactions WHERE note = ?', marker).c);
+    bdb.close();
+  } catch (e) { bkFound = -1; console.log('  （备份文件无法打开：' + e.message + '）'); }
+  fs.unlinkSync(bkFile);
+  check('下载的备份包含刚写入的流水（WAL 已先 checkpoint）', bk.status === 200 && bkFound === 1, `HTTP ${bk.status} / 命中 ${bkFound}`);
+  const leftovers = DATA_DIR ? fs.readdirSync(DATA_DIR).filter((f) => /^backup-.*\.db-(wal|shm)$/.test(f)) : [];
+  check('备份不再残留 backup-*.db-wal/-shm', leftovers.length === 0, leftovers.join(','));
+
+  /* ------------------------------ 删用户连带清理其独享账本（回归） ------------------------------ */
+  const victim = makeClient();
+  const vName = `victim${Date.now()}`;
+  await victim.get('/register');
+  const reg = await victim.post('/register', { username: vName, password: 'Victim-Pass-1234', password2: 'Victim-Pass-1234', display_name: '待删用户' });
+  const vUser = one(db, 'SELECT id FROM users WHERE username = ?', vName);
+  const vLedger = vUser ? one(db, 'SELECT id FROM ledgers WHERE owner_id = ?', vUser.id) : null;
+  check('注册第二个用户并自动建账本', reg.status === 200 && !!vLedger, `HTTP ${reg.status}`);
+  if (vLedger) {
+    const vAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', vLedger.id).id);
+    await victim.post('/subscriptions', {
+      name: '孤儿订阅', amount: '9.9', cycle: 'monthly', anchor_day: '1', account_id: vAcc,
+      auto_renew: '1', next_charge_at: today, status: 'active',
+    });
+    check('待删用户名下有订阅', count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ?', vLedger.id) === 1);
+    const delUser = await admin.post(`/admin/users/${vUser.id}`, { action: 'delete', hard: '1' });
+    check('删除用户成功', delUser.status === 200, `HTTP ${delUser.status}`);
+    check('其独享账本已级联清理（订阅 / 流水 / 账户都不留孤儿）',
+      count('SELECT COUNT(*) AS c FROM ledgers WHERE id = ?', vLedger.id) === 0
+      && count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ?', vLedger.id) === 0
+      && count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) === 0
+      && count('SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ?', vLedger.id) === 0);
+    await admin.post('/admin/run-scheduler', {});
+    check('清理后不再为已删账本产生扣费', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) === 0);
+  }
 
   db.close();
   process.exit(summary('记账内核与规划功能'));

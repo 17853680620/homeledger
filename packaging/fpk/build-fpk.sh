@@ -99,6 +99,16 @@ EOF
 
 cp "$(dirname "$0")/cmd-main" "${FPK_DIR}/cmd/main" && chmod +x "${FPK_DIR}/cmd/main"
 
+# 图标：外层 ICON.PNG / ICON_256.PNG 供 fnpack 打进 fpk，app/ui/images 供桌面入口引用。
+# 缺了它们 fnpack 打包与最后的 tar 都会失败（与 make-fpk.py 的处理保持一致）。
+for icon in ICON.PNG ICON_256.PNG; do
+  src="$(dirname "$0")/${icon}"
+  [ -f "$src" ] || { echo "❌ 缺少图标文件 ${src}"; exit 1; }
+  cp "$src" "${FPK_DIR}/${icon}"
+  if [ "$icon" = "ICON.PNG" ]; then cp "$src" "${FPK_DIR}/app/ui/images/icon_64.png"
+  else cp "$src" "${FPK_DIR}/app/ui/images/icon_256.png"; fi
+done
+
 echo "==> 5/6 fnpack build"
 mkdir -p "${REPO_ROOT}/dist"
 (cd "${FPK_DIR}" && "${FNPACK_BIN}" build)

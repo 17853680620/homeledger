@@ -108,11 +108,12 @@ function advanceDate(dateStr, rule) {
       break;
     case 'monthly':
     default: {
+      // 先定位目标年月再定日：直接在原日期上 setMonth 会让 31 号溢出到下下个月（1/31 → 3/3），
+      // 锚点 29/30/31 的月付规则会整月跳过（2、4、6、9、11 月）。与 subscriptions.advance 同一写法。
       const day = Number(rule.day_of_month) || d.getDate();
-      d.setMonth(d.getMonth() + n);
-      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      d.setDate(Math.min(day, last));
-      break;
+      const target = new Date(d.getFullYear(), d.getMonth() + n, 1);
+      const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+      return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(Math.min(day, last))}`;
     }
   }
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

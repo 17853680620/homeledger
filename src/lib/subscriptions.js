@@ -236,10 +236,12 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
  * @returns {{charged:number, renewed:number, notified:number}}
  */
 function runDue(today = todayStr()) {
+  // 已归档账本不再自动扣费（与周期账单 scheduler.js 的口径一致）；JOIN 同时挡掉账本已被删除的孤儿订阅
   const due = all(
-    `SELECT * FROM subscriptions
-     WHERE status IN ('active','trial') AND next_charge_at <= ?
-     ORDER BY next_charge_at, id`,
+    `SELECT s.* FROM subscriptions s
+     JOIN ledgers l ON l.id = s.ledger_id
+     WHERE s.status IN ('active','trial') AND s.next_charge_at <= ? AND l.is_archived = 0
+     ORDER BY s.next_charge_at, s.id`,
     today
   );
   const stat = { charged: 0, renewed: 0, notified: 0 };
@@ -291,7 +293,11 @@ function runDue(today = todayStr()) {
 
 /** 扣费前 / 试用到期提醒（每天最多各一条） */
 function checkReminders(today = todayStr()) {
-  const items = all("SELECT * FROM subscriptions WHERE status IN ('active','trial')");
+  const items = all(
+    `SELECT s.* FROM subscriptions s
+     JOIN ledgers l ON l.id = s.ledger_id
+     WHERE s.status IN ('active','trial') AND l.is_archived = 0`
+  );
   let n = 0;
   for (const sub of items) {
     const days = daysUntil(sub.next_charge_at);

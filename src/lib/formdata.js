@@ -58,6 +58,8 @@ function txFormData(ledgerId, userId) {
     expenseTree: categoryTree(ledgerId, 'expense'),
     incomeTree: categoryTree(ledgerId, 'income'),
     accounts: accounts(ledgerId),
+    // 编辑页要用：某笔交易正在用的账户可能已归档，下拉里必须仍能选到它
+    archivedAccounts: archivedAccounts(ledgerId),
     members: members(ledgerId),
     tags: tags(ledgerId),
   };

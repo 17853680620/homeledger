@@ -99,7 +99,17 @@ app.disable('x-powered-by');
 // 反向代理：默认不信任 X-Forwarded-For（否则登录限流可被伪造的请求头绕过）。
 // 前面有 Nginx / Traefik 等反代时设置 TRUST_PROXY=1（跳数）或 loopback / 网段
 const TRUST_PROXY = String(process.env.TRUST_PROXY || 'false').trim();
-app.set('trust proxy', envBool('TRUST_PROXY') ? true : (TRUST_PROXY.toLowerCase() === 'false' ? false : TRUST_PROXY));
+/**
+ * 纯数字 = 信任的跳数（1 表示只信任最近一层代理，伪造的 X-Forwarded-For 会被忽略）；
+ * true/yes/on = 信任全部跳数（取 XFF 最左值，可被伪造）；其余按 express 的写法透传（loopback / 网段）。
+ * 早先把 "1" 当成布尔真，等于让任何直连客户端都能用伪造的 XFF 绕过登录限流。
+ */
+function parseTrustProxy(v) {
+  if (/^\d+$/.test(v)) return Number(v);
+  if (['true', 'yes', 'on'].includes(v.toLowerCase())) return true;
+  return v === '' || v.toLowerCase() === 'false' ? false : v;
+}
+app.set('trust proxy', parseTrustProxy(TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 

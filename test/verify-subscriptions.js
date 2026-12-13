@@ -187,6 +187,31 @@ const alert1 = sched.checkBudgets();
 const alert2 = sched.checkBudgets();
 check('预算预警重复执行不产生重复通知', alert1 >= 1 && alert2 === 0, `第一次 ${alert1} 条 / 第二次 ${alert2} 条`);
 
+/* --- 周期账单（scheduler.advanceDate）月末锚点：不能跳月 --- */
+check('周期账单 每月 31 号：1/31 → 2/28（不再跳到 3/31）',
+  sched.advanceDate('2026-01-31', { frequency: 'monthly', day_of_month: 31 }) === '2026-02-28',
+  sched.advanceDate('2026-01-31', { frequency: 'monthly', day_of_month: 31 }));
+check('周期账单 每月 31 号：2/28 → 3/31（回到锚点）',
+  sched.advanceDate('2026-02-28', { frequency: 'monthly', day_of_month: 31 }) === '2026-03-31');
+check('周期账单 每月 31 号：4/30 → 5/31',
+  sched.advanceDate('2026-04-30', { frequency: 'monthly', day_of_month: 31 }) === '2026-05-31');
+check('周期账单 缺省锚点沿用当前日：1/30 → 2/28',
+  sched.advanceDate('2026-01-30', { frequency: 'monthly' }) === '2026-02-28');
+check('周期账单 每 2 月：1/31 → 3/31',
+  sched.advanceDate('2026-01-31', { frequency: 'monthly', day_of_month: 31, interval_n: 2 }) === '2026-03-31');
+
+/* --- 归档账本不再自动扣费 / 不再提醒 --- */
+const archivedLedgerId = Number(db.createDefaultLedger(uid, '归档账本'));
+const archivedAccountId = Number(db.get('SELECT id FROM accounts WHERE ledger_id = ? LIMIT 1', archivedLedgerId).id);
+db.run('UPDATE ledgers SET is_archived = 1 WHERE id = ?', archivedLedgerId);
+const idArchDue = addSub({ ledger_id: archivedLedgerId, account_id: archivedAccountId, name: '归档到期订阅', amount_cents: 1500, next_charge_at: shift(-1), anchor_day: 1 });
+const idArchSoon = addSub({ ledger_id: archivedLedgerId, account_id: archivedAccountId, name: '归档即将扣费', amount_cents: 1500, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
+const statArchived = subs.runDue(today);
+check('归档账本的订阅不被自动扣费',
+  Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE subscription_id = ?', idArchDue).c) === 0 && statArchived.charged === 0,
+  `charged=${statArchived.charged}`);
+check('归档账本的订阅不发扣费提醒', subs.checkReminders(today) === 0, `提醒 ${subs.checkReminders(today)} 条`);
+
 /* --- 统计与视图 --- */
 const sums = subs.overview(ledgerId);
 const liveMonthly = sums.live.reduce((s, x) => s + Number(x.monthly_cents), 0);
