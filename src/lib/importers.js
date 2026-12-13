@@ -87,7 +87,8 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
   const dir = String(direction || '').trim();
   let type = 'expense';
   let neutral = false;
-  if (/不计/.test(dir)) {
+  // 微信账单用「/」表示不计收支；支付宝写「不计收支」
+  if (dir === '/' || /不计/.test(dir)) {
     // 转账 / 提现 / 充值 等「不计收支」记录：默认不导入（成对记录只导一半会破坏余额）
     type = 'transfer';
     neutral = true;
@@ -198,19 +199,23 @@ function importRecords({
   const createdAccounts = [];
   let imported = 0, skipped = 0, failed = 0;
   const list = includeNeutral ? records.concat(neutralRecords) : records.slice();
+  // 去重指纹：日期 + 金额 + 商家 + 订单号。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔
+  const fingerprint = (date, cents, merchant, orderNo) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}`;
   const dupSet = new Set();
   // 预载已有记录指纹，避免重复导入
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
+    'SELECT txn_date, amount_base_cents, merchant, ai_json FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
     ledgerId, 'import'
   )) {
-    dupSet.add(`${t.txn_date}|${t.amount_base_cents}|${t.merchant || ''}`);
+    let orderNo = null;
+    try { orderNo = t.ai_json ? JSON.parse(t.ai_json).order_no : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
+    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, orderNo));
   }
 
   tx(() => {
     for (const rec of list) {
       try {
-        const fp = `${rec.txn_date}|${rec.amount_cents}|${rec.merchant || ''}`;
+        const fp = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no);
         if (dupSet.has(fp)) { skipped++; continue; }
 
         let categoryId = null;
@@ -265,9 +270,16 @@ function importRecords({
 
 /* --------------------------------- 导出 ---------------------------------- */
 
+/**
+ * CSV 单元格转义。
+ * 以 = + - @ 或制表符开头的内容在 Excel 里会被当成公式执行（CSV 注入），
+ * 这类单元格前面加一个单引号；纯数字（金额、日期）保持原样，否则求和会失效
+ */
 function csvEscape(v) {
   const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const risky = /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s);
+  const out = risky ? `'${s}` : s;
+  return /[",\n]/.test(out) ? `"${out.replace(/"/g, '""')}"` : out;
 }
 
 function toCsv(header, rows) {

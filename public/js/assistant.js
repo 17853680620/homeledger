@@ -138,8 +138,17 @@
           + '</div>';
       }
       h += '</div>';
-      const tag = data.engine === 'llm' ? (data.model ? `模型 ${data.model}` : 'AI 识别') : '规则解析';
-      h += `<div class="ai-meta"><span>已记 ${data.created} 笔</span><span>·</span><span>${esc(tag)}</span><span>·</span><a href="/transactions">查看明细 →</a></div>`;
+      if (data.needs_confirm) {
+        // 未开启「识别后自动入库」：先让用户核对，再决定记不记
+        h += '<div class="ai-meta"><span>识别到 ' + data.items.length + ' 笔，确认后入账</span></div>'
+          + '<div class="ai-actions">'
+          + `<button type="button" class="ai-send ai-confirm-btn">确认记入 ${data.items.length} 笔</button>`
+          + '<button type="button" class="ai-icon-btn ai-cancel-btn" title="不要记这笔">取消</button>'
+          + '</div>';
+      } else {
+        const tag = data.engine === 'llm' ? (data.model ? `模型 ${data.model}` : 'AI 识别') : '规则解析';
+        h += `<div class="ai-meta"><span>已记 ${data.created} 笔</span><span>·</span><span>${esc(tag)}</span><span>·</span><a href="/transactions">查看明细 →</a></div>`;
+      }
     }
     if (data.errors && data.errors.length) {
       h += `<div class="ai-warn">⚠ ${esc(data.errors.join('；'))}</div>`;
@@ -148,6 +157,60 @@
       h += `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>`;
     }
     return h;
+  }
+
+  /** 把识别结果转成 /api/ai/confirm 需要的字段 */
+  function toDrafts(items) {
+    return items.map((it) => ({
+      type: it.type || 'expense',
+      amount_cents: Number(it.amount_cents) || 0,
+      currency: it.currency || 'CNY',
+      txn_date: it.txn_date,
+      category_id: it.category_id || null,
+      account_id: it.account_id || null,
+      note: it.note || '',
+      merchant: it.merchant || '',
+    }));
+  }
+
+  /** 草稿气泡上的「确认记入 / 取消」 */
+  function bindConfirm(bubble, data) {
+    const okBtn = bubble.querySelector('.ai-confirm-btn');
+    const noBtn = bubble.querySelector('.ai-cancel-btn');
+    if (noBtn) {
+      noBtn.addEventListener('click', () => {
+        bubble.innerHTML = esc('好的，没有记账。');
+      });
+    }
+    if (!okBtn) return;
+    okBtn.addEventListener('click', async () => {
+      okBtn.disabled = true;
+      okBtn.textContent = '记入中…';
+      try {
+        const res = await fetch('/api/ai/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
+          body: JSON.stringify({
+            items: toDrafts(data.items),
+            image_ids: (data.images || []).map((i) => i.id),
+            source: 'ai_chat',
+          }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok || !out.ok) {
+          throw new Error(out.error || (out.errors || []).join('；') || '记入失败');
+        }
+        bubble.innerHTML = resultHtml({ ...data, needs_confirm: false, created: out.created, errors: out.errors });
+        msgs.scrollTop = msgs.scrollHeight;
+      } catch (e) {
+        okBtn.disabled = false;
+        okBtn.textContent = '确认记入';
+        const warn = document.createElement('div');
+        warn.className = 'ai-warn';
+        warn.textContent = '⚠ ' + e.message;
+        bubble.appendChild(warn);
+      }
+    });
   }
 
   /* ------------------------------ 发送 ------------------------------ */
@@ -183,7 +246,8 @@
       } else if (!data.items || !data.items.length) {
         addBubble('bot', '没有识别到可记账的内容 🤔 试试像这样描述：<em>午饭 35 元</em>、<em>昨天加油 300</em>，或发一张账单截图。');
       } else {
-        addBubble('bot', resultHtml(data));
+        const bubble = addBubble('bot', resultHtml(data));
+        if (data.needs_confirm) bindConfirm(bubble, data);
       }
     } catch (e) {
       hideTyping();

@@ -14,11 +14,21 @@ const txn = require('../lib/txn');
 const importer = require('../lib/importers');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
+const attachments = require('../lib/attachments');
 
 const router = express.Router();
 
 /* ------------------------------ 导入预览缓存 ------------------------------ */
 const previewCache = new Map(); // token -> { records, source, fileName, encoding, createdAt }
+/** 预览缓存条数上限：超过就淘汰最旧的一条，避免占着内存不释放 */
+const PREVIEW_CACHE_MAX = 50;
+function cachePreview(token, value) {
+  if (previewCache.size >= PREVIEW_CACHE_MAX) {
+    const oldest = previewCache.keys().next().value;
+    previewCache.delete(oldest);
+  }
+  previewCache.set(token, value);
+}
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of previewCache) if (now - v.createdAt > 30 * 60 * 1000) previewCache.delete(k);
@@ -36,8 +46,10 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   let adminData = null;
   if (isAdmin) {
     adminData = {
+      // 只取页面要用的列，不把 password_hash 一起查出来
       users: all(
-        `SELECT u.*,
+        `SELECT u.id, u.username, u.email, u.display_name, u.avatar_color, u.avatar_path, u.theme, u.is_admin,
+            u.status, u.last_login_at, u.created_at,
           (SELECT COUNT(*) FROM ledger_members m WHERE m.user_id = u.id) AS ledger_count,
           (SELECT COUNT(*) FROM transactions t WHERE t.user_id = u.id AND t.deleted_at IS NULL) AS txn_count
          FROM users u ORDER BY u.id`
@@ -48,7 +60,7 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         txns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0),
         attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
         dbSize: safeSize(DB_FILE),
-        uploadsSize: dirSize(path.join(DATA_DIR, 'uploads')),
+        uploadsSize: attachments.uploadsSize(),
       },
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
     };
@@ -90,6 +102,11 @@ function hashToken(plain) {
 }
 
 router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
+  // 令牌等价于该账本的写权限：只读成员不能签发
+  if (!res.locals.ledger || !auth.canWrite(res.locals.ledger.role)) {
+    res.flash('error', '你在当前账本没有写入权限，无法创建开放 API 令牌');
+    return res.redirect('/settings#api');
+  }
   const name = String(req.body.name || '').trim().slice(0, 30) || 'API 令牌';
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
   run(
@@ -148,7 +165,7 @@ const AVATAR_TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', we
 
 /** 从 dataUrl 解析图片，嗅探真实格式（防止改扩展名伪装），非法返回 null */
 function parseAvatarDataUrl(dataUrl) {
-  const m = /^data:image\/([a-z+]+);base64,(.+)$/i.exec(String(dataUrl || ''));
+  const m = String(dataUrl || '').match(/^data:image\/([a-z+]+);base64,(.+)$/i);
   if (!m) return null;
   let buf;
   try { buf = Buffer.from(m[2], 'base64'); } catch (e) { return null; }
@@ -197,6 +214,8 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
   if (pw.length < 6) { res.flash('error', '新密码至少 6 位'); return res.redirect('/settings'); }
   if (pw !== pw2) { res.flash('error', '两次输入的新密码不一致'); return res.redirect('/settings'); }
   run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), req.session.userId);
+  // 改完密码后，其他设备上的登录态全部失效（当前会话保留）
+  run('DELETE FROM sessions WHERE user_id = ? AND sid != ?', req.session.userId, req.sessionID);
   auth.audit(req, 'user.password_change', { entity: 'user', entityId: req.session.userId });
   res.flash('success', '密码已修改');
   res.redirect('/settings');
@@ -206,11 +225,19 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
 router.get('/theme/:mode', auth.requireLogin, (req, res) => {
   const mode = req.params.mode === 'dark' ? 'dark' : 'light';
   run('UPDATE users SET theme = ? WHERE id = ?', mode, req.session.userId);
-  res.redirect(req.get('referer') || '/');
+  // 只回到站内页面（Referer 可被伪造，不能直接拿来跳转）
+  const back = auth.safeNext(req.get('referer'), req.get('host')) || '/';
+  res.redirect(back);
 });
 
 router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdmin, async (req, res) => {
   const keys = ['ai.enabled', 'ai.base_url', 'ai.api_key', 'ai.model', 'ai.vision', 'ai.timeout_ms', 'ai.auto_save'];
+  const baseUrl = String(req.body['ai.base_url'] || '').trim();
+  // 先校验再写库，避免存了一半
+  if (baseUrl && !/^https?:\/\/\S+$/i.test(baseUrl)) {
+    res.flash('error', '接口地址需以 http:// 或 https:// 开头');
+    return res.redirect('/settings#ai');
+  }
   const before = ai.getAiConfig();
   const rawKey = String(req.body['ai.api_key'] == null ? '' : req.body['ai.api_key']).trim();
   if (req.body.clear_api_key) {
@@ -224,12 +251,12 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   } else {
     setSetting('ai.api_key', rawKey);
   }
-  setSetting('ai.base_url', String(req.body['ai.base_url'] || '').trim());
+  setSetting('ai.base_url', baseUrl);
   setSetting('ai.model', String(req.body['ai.model'] || '').trim());
   setSetting('ai.enabled', req.body['ai.enabled'] ? 'true' : 'false');
   setSetting('ai.vision', req.body['ai.vision'] ? 'true' : 'false');
   setSetting('ai.auto_save', req.body['ai.auto_save'] ? 'true' : 'false');
-  setSetting('ai.timeout_ms', String(Number(req.body['ai.timeout_ms']) || 90000));
+  setSetting('ai.timeout_ms', String(Math.min(600000, Math.max(5000, Number(req.body['ai.timeout_ms']) || 90000))));
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');
@@ -239,24 +266,30 @@ router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireA
   if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
   if (req.body['site.currency']) setSetting('site.currency', String(req.body['site.currency']).slice(0, 8));
   setSetting('site.allow_register', req.body['site.allow_register'] ? 'true' : 'false');
-  setSetting('security.login_max_fail', String(Number(req.body['security.login_max_fail']) || 10));
+  setSetting('security.login_max_fail', String(Math.min(50, Math.max(3, Number(req.body['security.login_max_fail']) || 10))));
   res.flash('success', '站点设置已保存');
   res.redirect('/settings#site');
 });
 
+/**
+ * 测试连接：只用页面上填的值试一次，不写库。
+ * 「测试」不该顺手把半截配置存下来
+ */
 router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, async (req, res) => {
-  // 允许用表单里未保存的值直接测试
-  if (req.body.base_url) setSetting('ai.base_url', String(req.body.base_url).trim());
-  if (req.body.model) setSetting('ai.model', String(req.body.model).trim());
+  const saved = ai.getAiConfig();
+  const override = {};
+  const baseUrl = String(req.body.base_url || '').trim();
+  const model = String(req.body.model || '').trim();
   const key = String(req.body.api_key == null ? '' : req.body.api_key).trim();
+  if (baseUrl) override.baseUrl = baseUrl.replace(/\/+$/, '');
+  if (model) override.model = model;
   if (key && !ai.isMaskedSecret(key)) {
-    // 传了真实新 Key 才覆盖；留空或仍是页面掩码 → 沿用已保存的 Key
     if (!ai.isHeaderSafe(key)) {
       return res.json({ ok: false, error: 'API Key 含有非法字符（复制时可能带入了全角符号或中文标点），请重新粘贴' });
     }
-    setSetting('ai.api_key', key);
+    override.apiKey = key;
   }
-  const r = await ai.testConnection();
+  const r = await ai.testConnection({ ...saved, ...override, timeoutMs: 30000 });
   res.json(r.ok ? { ok: true, message: '连接成功，模型响应正常', raw: r.raw } : { ok: false, error: r.error });
 });
 
@@ -310,7 +343,8 @@ router.post('/ledgers', auth.requireLogin, (req, res) => {
   res.redirect('/ledgers');
 });
 
-router.post('/ledgers/:id', auth.requireLogin, auth.requireLedgerManage, (req, res) => {
+/** 账本信息与归档：权限按 URL 里的账本 id 校验，而不是「当前账本」 */
+router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (req, res) => {
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) { res.flash('error', '账本不存在'); return res.redirect('/ledgers'); }
@@ -324,7 +358,7 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireLedgerManage, (req, r
   res.redirect('/ledgers');
 });
 
-router.post('/ledgers/:id/archive', auth.requireLogin, auth.requireLedgerManage, (req, res) => {
+router.post('/ledgers/:id/archive', auth.requireLogin, auth.requireTargetLedgerManage, (req, res) => {
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) return res.redirect('/ledgers');
@@ -341,6 +375,8 @@ router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
     res.flash('error', '请准确输入账本名称以确认删除');
     return res.redirect('/ledgers');
   }
+  // 磁盘上的账单截图：事务提交后再删文件（事务里只删数据库记录）
+  const shots = all('SELECT id, rel_path FROM attachments WHERE ledger_id = ?', id);
   tx(() => {
     const ids = all('SELECT id FROM transactions WHERE ledger_id = ?', id).map((r) => r.id);
     for (const tid of ids) run('DELETE FROM transaction_tags WHERE transaction_id = ?', tid);
@@ -354,14 +390,25 @@ router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
     run('DELETE FROM debts WHERE ledger_id = ?', id);
     run('DELETE FROM tags WHERE ledger_id = ?', id);
     run('DELETE FROM categories WHERE ledger_id = ?', id);
+    // 订阅不删的话，删除账本后仍会被定时任务自动扣费；令牌、通知同理
+    run('DELETE FROM subscriptions WHERE ledger_id = ?', id);
+    run('DELETE FROM api_tokens WHERE ledger_id = ?', id);
+    run('DELETE FROM notifications WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_members WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_invites WHERE ledger_id = ?', id);
     run('DELETE FROM import_jobs WHERE ledger_id = ?', id);
     run('DELETE FROM ledgers WHERE id = ?', id);
   });
+  const root = path.resolve(attachments.uploadsRoot());
+  let removedFiles = 0;
+  for (const s of shots) {
+    const abs = path.resolve(root, String(s.rel_path));
+    if (!abs.startsWith(root + path.sep)) continue;
+    try { fs.unlinkSync(abs); removedFiles++; } catch { /* 文件可能已不存在 */ }
+  }
   auth.audit(req, 'ledger.delete', { entity: 'ledger', entityId: id, detail: l.name });
   if (Number(req.session.ledgerId) === id) req.session.ledgerId = null;
-  res.flash('success', `账本「${l.name}」及其全部数据已删除`);
+  res.flash('success', `账本「${l.name}」及其全部数据已删除` + (removedFiles ? `（含 ${removedFiles} 张账单截图）` : ''));
   res.redirect('/ledgers');
 });
 
@@ -372,7 +419,10 @@ router.get('/members', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const members = fd.members(ledgerId);
-  const invites = all('SELECT i.*, u.display_name AS creator FROM ledger_invites i LEFT JOIN users u ON u.id = i.created_by WHERE i.ledger_id = ? ORDER BY i.id DESC LIMIT 20', ledgerId);
+  // 邀请码等于账本的门禁钥匙：只有管理员及以上能看到邀请记录
+  const invites = auth.canManage(ledger.role)
+    ? all('SELECT i.*, u.display_name AS creator FROM ledger_invites i LEFT JOIN users u ON u.id = i.created_by WHERE i.ledger_id = ? ORDER BY i.id DESC LIMIT 20', ledgerId)
+    : [];
   const stats = txn.memberBreakdown(ledgerId, `${todayStr().slice(0, 7)}-01`, `${todayStr().slice(0, 7)}-31`);
   const statMap = new Map(stats.map((s) => [Number(s.id), s]));
   res.render('members', {
@@ -405,6 +455,8 @@ router.post('/members/:id', auth.requireLogin, auth.requireLedgerManage, (req, r
   if (m.role === 'owner') { res.flash('error', '拥有者角色不可修改'); return res.redirect('/members'); }
   const role = ['viewer', 'member', 'admin'].includes(req.body.role) ? req.body.role : m.role;
   run('UPDATE ledger_members SET role = ?, nickname = ? WHERE id = ?', role, req.body.nickname ? String(req.body.nickname).slice(0, 20) : null, id);
+  // 降为只读后，签发过的开放 API 令牌也要一并吊销
+  if (!auth.canWrite(role)) auth.revokeUserTokens(m.user_id, { ledgerId });
   res.flash('success', '成员权限已更新');
   res.redirect('/members');
 });
@@ -416,6 +468,7 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
   if (!m) return res.redirect('/members');
   if (m.role === 'owner') { res.flash('error', '不能移除账本拥有者'); return res.redirect('/members'); }
   run('DELETE FROM ledger_members WHERE id = ?', id);
+  auth.revokeUserTokens(m.user_id, { ledgerId });
   auth.audit(req, 'member.remove', { ledgerId, detail: String(m.user_id) });
   res.flash('success', '成员已移出账本');
   res.redirect('/members');
@@ -434,7 +487,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const { dataUrl, fileName } = req.body;
-    const m = /^data:.*?;base64,(.+)$/s.exec(String(dataUrl || ''));
+    const m = String(dataUrl || '').match(/^data:.*?;base64,(.+)$/s);
     if (!m) return res.status(400).json({ ok: false, error: '请选择 CSV 账单文件' });
     const buf = Buffer.from(m[1], 'base64');
     if (buf.length > 20 * 1024 * 1024) return res.status(400).json({ ok: false, error: '文件请小于 20MB' });
@@ -442,7 +495,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
     if (parsed.error) return res.status(400).json({ ok: false, error: parsed.error });
 
     const token = u.uid(24);
-    previewCache.set(token, {
+    cachePreview(token, {
       records: parsed.records, neutralRecords: parsed.neutralRecords || [],
       source: parsed.source, fileName: fileName || 'bill.csv', encoding: parsed.encoding,
       createdAt: Date.now(), ledgerId, userId: req.session.userId,
@@ -550,14 +603,9 @@ router.get('/export/csv', auth.requireLogin, (req, res) => {
     categoryId: req.query.category_id ? Number(req.query.category_id) : null,
     sort: 'date_asc',
   };
-  const rows = [];
-  let page = 1;
-  for (;;) {
-    const r = txn.listTransactions(ledgerId, { ...f, page, pageSize: 200 });
-    rows.push(...r.rows);
-    if (page >= r.pages || page > 100) break;
-    page++;
-  }
+  // 一次查全量再导出：分页循环会悄悄截断在上限处，导出的账目就不完整了
+  const { sql, params } = txn.buildWhere(ledgerId, f);
+  const rows = all(`${txn.TXN_SELECT} WHERE ${sql} ORDER BY t.txn_date ASC, t.id ASC`, ...params).map(txn.decorate);
   const csv = importer.toCsv(importer.EXPORT_HEADER, importer.exportRows(ledgerId, rows));
   const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}.csv`;
   auth.audit(req, 'export.csv', { ledgerId, detail: `${rows.length} 行` });
@@ -580,6 +628,7 @@ router.get('/export/json', auth.requireLogin, (req, res) => {
     splits: all('SELECT * FROM splits WHERE ledger_id = ?', ledgerId),
     budgets: all('SELECT * FROM budgets WHERE ledger_id = ?', ledgerId),
     recurring_rules: all('SELECT * FROM recurring_rules WHERE ledger_id = ?', ledgerId),
+    subscriptions: all('SELECT * FROM subscriptions WHERE ledger_id = ?', ledgerId),
     goals: all('SELECT * FROM goals WHERE ledger_id = ?', ledgerId),
     debts: all('SELECT * FROM debts WHERE ledger_id = ?', ledgerId),
   };
@@ -615,13 +664,17 @@ router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) 
 
 /** 恢复：保存上传文件并替换数据库（需重启容器生效） */
 router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) => {
+  // 前端用 fetch 调用：接受 JSON 时直接返回结果，否则走原来的「提示 + 回跳」
+  const wantsJson = (req.headers.accept || '').includes('application/json');
+  const fail = (message) => (wantsJson
+    ? res.status(400).json({ ok: false, error: message })
+    : (res.flash('error', message), res.redirect('/export')));
   try {
-    const m = /^data:.*?;base64,(.+)$/s.exec(String(req.body.dataUrl || ''));
-    if (!m) { res.flash('error', '请选择 .db 数据库文件'); return res.redirect('/export'); }
+    const m = String(req.body.dataUrl || '').match(/^data:.*?;base64,(.+)$/s);
+    if (!m) return fail('请选择 .db 数据库文件');
     const buf = Buffer.from(m[1], 'base64');
     if (buf.length < 100 || buf.slice(0, 15).toString('utf8') !== 'SQLite format 3') {
-      res.flash('error', '文件不是有效的 SQLite 数据库');
-      return res.redirect('/export');
+      return fail('文件不是有效的 SQLite 数据库');
     }
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}.db`);
     fs.copyFileSync(DB_FILE, safety);
@@ -629,11 +682,12 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) 
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
       `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n`);
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });
-    res.flash('success', `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`);
+    const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`;
+    if (wantsJson) return res.json({ ok: true, message });
+    res.flash('success', message);
     res.redirect('/export');
   } catch (e) {
-    res.flash('error', '恢复失败：' + e.message);
-    res.redirect('/export');
+    return fail('恢复失败：' + e.message);
   }
 });
 
@@ -643,18 +697,6 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) 
 router.get('/admin', auth.requireLogin, auth.requireAdmin, (req, res) => {
   res.redirect('/settings#admin');
 });
-
-function dirSize(dir) {
-  let total = 0;
-  try {
-    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, f.name);
-      if (f.isDirectory()) total += dirSize(p);
-      else { try { total += fs.statSync(p).size; } catch { /* ignore */ } }
-    }
-  } catch { /* ignore */ }
-  return total;
-}
 
 router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res) => {
   const id = Number(req.params.id);
@@ -677,7 +719,9 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
     case 'disable':
       run("UPDATE users SET status = 'disabled' WHERE id = ?", id);
       run('DELETE FROM sessions WHERE user_id = ?', id);
-      res.flash('success', `${user.display_name} 已被禁用`);
+      // 令牌不随会话失效：不吊销的话，被禁用的人仍能通过开放 API 记账
+      auth.revokeUserTokens(id);
+      res.flash('success', `${user.display_name} 已被禁用（登录会话与 API 令牌已清除）`);
       break;
     case 'enable':
       run("UPDATE users SET status = 'active' WHERE id = ?", id);
@@ -686,7 +730,10 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
     case 'reset': {
       const pw = String(req.body.new_password || '').trim() || ('hl' + u.uid(8));
       run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), id);
-      res.flash('success', `已重置 ${user.display_name} 的密码为：${pw}（请转告本人后尽快修改）`);
+      // 管理员重置密码：清掉该用户的登录会话与 API 令牌，避免旧凭据继续可用
+      run('DELETE FROM sessions WHERE user_id = ?', id);
+      auth.revokeUserTokens(id);
+      res.flash('success', `已重置 ${user.display_name} 的密码为：${pw}（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
       break;
     }
     case 'delete': {
@@ -698,6 +745,7 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       }
       run('DELETE FROM ledger_members WHERE user_id = ?', id);
       run('DELETE FROM sessions WHERE user_id = ?', id);
+      auth.revokeUserTokens(id);
       run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
       if (String(req.body.hard || '') === '1') run('DELETE FROM users WHERE id = ?', id);
       res.flash('success', '用户已删除（其名下账本已转交或清理）');

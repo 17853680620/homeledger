@@ -86,7 +86,8 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
       ledgerId ?? req?.session?.ledgerId ?? null,
       action, entity, entityId,
       detail ? String(detail).slice(0, 500) : null,
-      req?.ip || req?.headers?.['x-forwarded-for'] || null,
+      // 只记 req.ip（是否信任代理由 TRUST_PROXY 决定），不直接读可伪造的 X-Forwarded-For
+      req?.ip || null,
       (req?.headers?.['user-agent'] || '').slice(0, 200),
       nowStr()
     );
@@ -98,8 +99,8 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
 const attempts = new Map(); // key -> { count, firstAt, lockedUntil }
 
 function loginKey(req, username) {
-  const ip = req.ip || req.headers['x-forwarded-for'] || 'unknown';
-  return `${ip}|${String(username || '').toLowerCase()}`;
+  // 只用 req.ip：是否信任反向代理由 TRUST_PROXY 决定，不能让请求头直接决定限流键
+  return `${req.ip || 'unknown'}|${String(username || '').toLowerCase()}`;
 }
 function tooManyAttempts(req, username, max = 10) {
   const k = loginKey(req, username);
@@ -127,6 +128,28 @@ setInterval(() => {
     if ((v.lockedUntil || 0) < now && now - v.firstAt > 30 * 60 * 1000) attempts.delete(k);
   }
 }, 10 * 60 * 1000).unref?.();
+
+/**
+ * 只放行站内相对路径，防开放重定向（用于登录后的 next、表单里的 back）。
+ * 传入 host 时，同源的完整 URL 也接受，但只取其路径部分（用于 Referer 这类来源地址）
+ * @returns {string} 不合法时返回空串，由调用方决定兜底地址
+ */
+function safeNext(target, host = null) {
+  const s = String(target || '').trim();
+  if (!s || /[\x00-\x1f\x7f\\]/.test(s)) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  if (host) {
+    try {
+      const u = new URL(s);
+      if (u.host.toLowerCase() === String(host).toLowerCase()) {
+        const p = u.pathname + u.search + u.hash;
+        // 同源但以 // 开头的路径，浏览器会当成协议相对地址跳到别的站点
+        return p.startsWith('//') ? '' : p;
+      }
+    } catch { /* 不是合法 URL */ }
+  }
+  return '';
+}
 
 /* --------------------------------- 中间件 --------------------------------- */
 
@@ -212,6 +235,20 @@ function requireLedgerManage(req, res, next) {
   next();
 }
 
+/**
+ * 校验「URL 里那个账本」的管理权限。
+ * requireLedgerManage 只看当前账本，用在 /ledgers/:id 这类按 id 操作的路由上
+ * 会让任何人对自己的账本是管理员就能改别人的账本
+ */
+function requireTargetLedgerManage(req, res, next) {
+  const id = Number(req.params.id);
+  const m = id && membership(req.session?.userId, id);
+  if (!m || !canManage(m.role)) {
+    return res.status(403).render('error', { title: '权限不足', message: '需要该账本的管理员及以上权限' });
+  }
+  next();
+}
+
 /* ---------------------------------- CSRF --------------------------------- */
 
 function csrfToken(req) {
@@ -260,12 +297,27 @@ function ledgerWriterIds(ledgerId) {
   ).map((r) => Number(r.user_id));
 }
 
+/**
+ * 吊销开放 API 令牌。用户被禁用 / 删除、被移出账本、账本被删除时都要调用，
+ * 否则令牌不随会话一起失效，被禁用的人仍能通过开放 API 记账
+ * @param {{ledgerId?: number|null}} [o] 传 ledgerId 时只吊销绑定该账本的令牌
+ */
+function revokeUserTokens(userId, { ledgerId = null } = {}) {
+  if (ledgerId) {
+    return run('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND ledger_id = ? AND revoked_at IS NULL',
+      nowStr(), Number(userId), Number(ledgerId)).changes;
+  }
+  return run('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+    nowStr(), Number(userId)).changes;
+}
+
 module.exports = {
   hashPassword, verifyPassword,
   SqliteSessionStore,
   audit, context, requireLogin, requireAdmin,
-  membership, requireLedgerWrite, requireLedgerManage,
-  csrfToken, csrfProtect,
+  membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,
+  csrfToken, csrfProtect, safeNext,
+  revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
   notify, ledgerWriterIds, alreadyNotified,
   tooManyAttempts, recordFailure, clearFailures,

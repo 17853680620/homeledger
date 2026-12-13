@@ -263,17 +263,29 @@ function parseDateWords(text, today = todayStr()) {
   return today;
 }
 
-/** 从一行文本里抽金额 */
+/**
+ * 从一行文本里抽金额。
+ * 优先带货币标记的数字（支持「万 / 千 / 百」单位）；都没有时退而取最大的数字，
+ * 但排除像年份的四位数（1900–2100），避免「2026 年计划存 5 万」被记成 2026 元；
+ * 整行只有年份时视为没有金额
+ */
+const UNIT_MULT = { 万: 1e4, 千: 1e3, 百: 1e2 };
+const toCents = (num, unit) => parseAmountToCents(num) * (UNIT_MULT[unit] || 1);
+const isYearLike = (n) => /^\d{4}$/.test(n) && Number(n) >= 1900 && Number(n) <= 2100;
+
 function extractAmount(text) {
   const s = String(text || '');
   const m =
-    s.match(/(?:¥|￥|RMB|CNY)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
-    s.match(/([\d,]+(?:\.\d{1,2})?)\s*(?:元|块钱|块|圆)/) ||
-    s.match(/(?:金额|总计|合计|实付|支付|付款|收入|支出)[:：\s]*([\d,]+(?:\.\d{1,2})?)/);
-  if (m) return parseAmountToCents(m[1]);
-  const nums = s.match(/\d+(?:\.\d{1,2})?/g);
-  if (!nums) return 0;
-  return parseAmountToCents(nums.sort((a, b) => Number(b) - Number(a))[0]);
+    s.match(/(?:¥|￥|RMB|CNY)\s*([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?/i) ||
+    s.match(/([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?\s*(?:元|块钱|块|圆)/) ||
+    s.match(/(?:金额|总计|合计|实付|支付|付款|收入|支出)[:：\s]*([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?/);
+  if (m) return toCents(m[1], m[2]);
+  const found = [];
+  for (const hit of s.matchAll(/(\d+(?:\.\d{1,2})?)\s*(万|千|百)?/g)) {
+    if (!hit[2] && isYearLike(hit[1])) continue;
+    found.push(toCents(hit[1], hit[2]));
+  }
+  return found.length ? Math.max(...found) : 0;
 }
 
 /** 规则引擎：纯文本 → 账单草稿数组 */
@@ -573,9 +585,12 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
   return { engine: 'rule', model: null, items: [], warnings };
 }
 
-/** 测试连接 */
-async function testConnection() {
-  const cfg = getAiConfig();
+/**
+ * 测试连接。传入 override 可用页面上尚未保存的值试连（不写库）
+ * @param {object} [override] 覆盖 getAiConfig() 的部分字段
+ */
+async function testConnection(override = {}) {
+  const cfg = { ...getAiConfig(), ...override };
   if (!cfg.baseUrl || !cfg.model) return { ok: false, error: '请先填写接口地址与模型名称' };
   try {
     const out = await callModel(
@@ -583,7 +598,7 @@ async function testConnection() {
         { role: 'system', content: '你是一个测试助手，只输出 JSON。' },
         { role: 'user', content: '请输出 {"ok":true,"msg":"连接正常"}' },
       ],
-      { ...cfg, timeoutMs: 30000 }
+      { ...cfg, timeoutMs: Number(cfg.timeoutMs) || 30000 }
     );
     return { ok: true, raw: out.slice(0, 300) };
   } catch (e) {

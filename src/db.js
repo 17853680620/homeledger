@@ -46,8 +46,15 @@ const run = (sql, ...p) => {
   const r = prep(sql).run(...p);
   return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
 };
+/**
+ * 事务嵌套深度。写入函数常在事务内被再次调用（如批量删除时逐笔重算余额），
+ * 内层不再 BEGIN（SQLite 不允许嵌套开启事务），而是并入外层，随外层一起提交或回滚
+ */
+let txDepth = 0;
 function tx(fn) {
+  if (txDepth > 0) return fn();
   db.exec('BEGIN');
+  txDepth = 1;
   try {
     const r = fn();
     db.exec('COMMIT');
@@ -55,6 +62,8 @@ function tx(fn) {
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw e;
+  } finally {
+    txDepth = 0;
   }
 }
 
@@ -234,6 +243,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_att_txn ON attachments(txn_id);
+CREATE INDEX IF NOT EXISTS idx_att_path ON attachments(rel_path);
 
 CREATE TABLE IF NOT EXISTS budgets (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -491,10 +501,14 @@ const INCOME_SEED = [
 
 /* ---------------------------------- 系统设置 -------------------------------- */
 
+/** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
+const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+
 const DEFAULT_SETTINGS = {
   'site.name': '家账簿',
   'site.currency': 'CNY',
-  'site.allow_register': (process.env.ALLOW_REGISTER || 'true') === 'true' ? 'true' : 'false',
+  // 自助注册默认关闭：需要邀请家人时，由管理员在「站点设置」里打开
+  'site.allow_register': envBool('ALLOW_REGISTER') ? 'true' : 'false',
   'ai.enabled': 'false',
   'ai.base_url': 'https://open.bigmodel.cn/api/paas/v4',
   'ai.api_key': '',
@@ -503,7 +517,6 @@ const DEFAULT_SETTINGS = {
   'ai.timeout_ms': '90000',
   'ai.auto_save': 'false',
   'security.login_max_fail': '10',
-  'security.force_https': 'false',
 };
 
 function getSetting(key, def = null) {

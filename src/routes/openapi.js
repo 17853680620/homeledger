@@ -12,6 +12,7 @@ const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
+const { MIME_EXT } = att;
 
 const router = express.Router();
 
@@ -29,21 +30,36 @@ function mintToken() {
 /* ------------------------------- 鉴权中间件 ------------------------------- */
 
 function requireToken(req, res, next) {
-  const m = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
+  const m = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
   const plain = m ? m[1].trim() : '';
   if (!plain) return res.status(401).json({ ok: false, error: '缺少 Bearer 令牌（Authorization: Bearer <令牌>）' });
 
   const row = get(
-    `SELECT t.*, u.username FROM api_tokens t JOIN users u ON u.id = t.user_id
+    `SELECT t.*, u.username, u.status AS user_status FROM api_tokens t JOIN users u ON u.id = t.user_id
      WHERE t.token_hash = ? AND t.revoked_at IS NULL`,
     hashToken(plain)
   );
-  if (!row) return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
+  // 令牌不随登录会话失效：用户被禁用 / 删除后，令牌必须一并作废
+  if (!row || row.user_status !== 'active') return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
 
-  const ledgerId = Number(row.ledger_id) ||
-    Number(get('SELECT ledger_id FROM ledger_members WHERE user_id = ? ORDER BY ledger_id LIMIT 1', row.user_id)?.ledger_id) ||
-    0;
-  if (!ledgerId) return res.status(403).json({ ok: false, error: '该令牌未绑定账本，且用户名下没有可用账本' });
+  // 令牌绑定账本时，写入权限按「该账本的成员角色」实时判定：
+  // 被移出账本或降为只读后，令牌立刻失去写入能力
+  const bound = Number(row.ledger_id);
+  let ledgerId = 0;
+  if (bound) {
+    const member = get('SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?', bound, row.user_id);
+    if (!member || !auth.canWrite(member.role)) {
+      return res.status(403).json({ ok: false, error: '令牌绑定的账本已无权写入（成员已移出或权限已变更）' });
+    }
+    ledgerId = bound;
+  } else {
+    const member = get(
+      "SELECT ledger_id FROM ledger_members WHERE user_id = ? AND role IN ('owner','admin','member') ORDER BY ledger_id LIMIT 1",
+      row.user_id
+    );
+    ledgerId = Number(member?.ledger_id) || 0;
+  }
+  if (!ledgerId) return res.status(403).json({ ok: false, error: '该令牌未绑定账本，且用户名下没有可写的账本' });
 
   req.openAuth = { userId: Number(row.user_id), username: row.username, ledgerId, tokenId: Number(row.id), tokenName: row.name };
   run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), row.id);
@@ -171,7 +187,7 @@ router.post('/ai/bill', async (req, res) => {
     const images = [];
     for (const img of rawImages) {
       const url = String((img && (img.dataUrl || img.url)) || img || '');
-      const m = /^data:([^;]+);base64,(.+)$/.exec(url);
+      const m = url.match(/^data:([^;]+);base64,(.+)$/);
       if (!m) return res.status(400).json({ ok: false, error: 'images 元素必须是 dataURL（data:image/...;base64,xxx）' });
       if (Buffer.byteLength(m[2], 'base64') > MAX_IMAGE_BYTES) {
         return res.status(400).json({ ok: false, error: '单张图片请小于 8MB' });
@@ -198,10 +214,12 @@ router.post('/ai/bill', async (req, res) => {
     const warnings = [...(result.warnings || []), ...saveWarnings];
 
     if (!confirm) {
+      // 草稿模式显式要求留档的图片：标记为保留，不参与「未关联截图」的定期清理
+      for (const s of savedImages) run("UPDATE attachments SET ai_status = 'kept' WHERE id = ?", s.id);
       return res.json({
         ok: true, engine: result.engine, model: result.model || null,
         warnings, drafts: result.items, confirmed: false,
-        images: savedImages.map((s) => ({ id: s.id, path: `/uploads/${s.rel}`, size: s.size, txn_id: null })),
+        images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel), size: s.size, txn_id: null })),
         hint: '检查 drafts 无误后，用 confirm=true 重新调用即可直接入库（图片会随记录一起保存并关联）',
       });
     }
@@ -251,7 +269,7 @@ router.post('/ai/bill', async (req, res) => {
       confirmed: true, created: created.length, ids: created, errors,
       images: savedImages.map((s) => ({
         id: s.id,
-        path: `/uploads/${s.rel}`,
+        path: att.signedUrl(s.rel),
         size: s.size,
         txn_id: (linked.find((l) => l.image_id === s.id) || {}).txn_id ?? null,
       })),
@@ -283,17 +301,18 @@ router.get('/transactions/recent', (req, res) => {
     count: rows.length,
     transactions: rows.map((r) => ({
       ...r,
-      images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: `/uploads/${i.rel_path}`, size: i.size })),
+      images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path), size: i.size })),
     })),
   });
 });
 
-/** 取回某张账单截图（需令牌；网页端 /uploads/<rel_path> 同样可直接访问） */
+/** 取回某张账单截图（需令牌）。网页端的 /uploads/<路径> 需要登录或带签名 */
 router.get('/attachments/:id', (req, res) => {
   const { ledgerId } = req.openAuth;
   const found = att.resolveFile(ledgerId, req.params.id);
   if (!found) return res.status(404).json({ ok: false, error: '截图不存在' });
-  res.type(found.row.mime || 'application/octet-stream');
+  res.type(MIME_EXT[found.row.mime] ? found.row.mime : 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(found.abs);
 });

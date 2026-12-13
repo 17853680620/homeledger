@@ -1,0 +1,26 @@
+<div class="card" style="max-width:520px;margin:40px auto">
+  <div class="card-head"><h2>📨 加入账本</h2></div>
+
+  <p class="mb12">
+    <b><%= inviter %></b> 邀请你加入账本
+    <b><%= ledger.icon %> <%= ledger.name %></b>，加入后的角色是
+    <span class="chip primary"><%= roleLabel %></span>
+  </p>
+
+  <% if (already) { %>
+    <div class="notice mb12">你已经是该账本的成员。确认后只会切换到该账本，不会改变你现有的角色。</div>
+  <% } else { %>
+    <div class="notice info mb12">
+      <% if (role === 'viewer') { %>只读成员可以浏览和导出，但不能记账或修改。
+      <% } else if (role === 'admin') { %>管理员可以管理成员、账本设置与导入导出。
+      <% } else { %>成员可以记账、编辑记录并查看统计。
+      <% } %>
+    </div>
+  <% } %>
+
+  <form method="post" action="/join/<%= encodeURIComponent(code) %>" class="row" style="gap:10px">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <button class="btn btn-primary" type="submit"><%= already ? '切换到该账本' : '确认加入' %></button>
+    <a class="btn btn-ghost" href="/">取消</a>
+  </form>
+</div>

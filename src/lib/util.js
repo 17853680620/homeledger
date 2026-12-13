@@ -1,5 +1,6 @@
 'use strict';
 /** 通用格式化 / 日期 / 金额辅助函数（服务端与模板共用） */
+const crypto = require('node:crypto');
 
 const CURRENCY_SYMBOL = {
   CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: '¥', GBP: '£',
@@ -169,12 +170,54 @@ function initials(name) {
   return s.slice(0, 2).toUpperCase();
 }
 
-/** 生成随机 id */
+/**
+ * 生成随机 id。CSRF 令牌、邀请码、附件文件名、重置后的初始密码都出自这里，
+ * 必须用密码学安全的随机源，不能用 Math.random
+ */
 function uid(len = 16) {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  // 256 不是 36 的整数倍：拒绝采样，避免排在前的字符出现概率略高
+  const limit = 256 - (256 % chars.length);
   let s = '';
-  for (let i = 0; i < len; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  while (s.length < len) {
+    for (const b of crypto.randomBytes(len * 2)) {
+      if (b >= limit) continue;
+      s += chars[b % chars.length];
+      if (s.length === len) break;
+    }
+  }
   return s;
+}
+
+/** 颜色值白名单：只接受 #RGB / #RRGGBB / #RRGGBBAA。颜色会被拼进 style 与 SVG 属性，不能放任意字符串 */
+const COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function safeColor(v, fallback = '#8c8c8c') {
+  const s = String(v == null ? '' : v).trim();
+  return COLOR_RE.test(s) ? s.toLowerCase() : fallback;
+}
+
+/** 图标：一个 emoji 或很短的文本，限制长度并排除 HTML 敏感字符（图标会原样输出或内联进脚本） */
+function safeIcon(v, fallback = '🏷️') {
+  const s = String(v == null ? '' : v).trim();
+  if (!s || Array.from(s).length > 8 || /[<>"'&`\\]/.test(s)) return fallback;
+  return s;
+}
+
+/** 外链地址：只放行 http(s)，防止 javascript: 等伪协议进入 href */
+function safeUrl(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s || s.length > 2000 || !/^https?:\/\//i.test(s)) return null;
+  try { return ['http:', 'https:'].includes(new URL(s).protocol) ? s : null; } catch { return null; }
+}
+
+/** 把数据安全地内联进 <script>：转义 < 等字符，防止内容里的 </script> 提前闭合脚本块 */
+function jsonForScript(value) {
+  return (JSON.stringify(value) ?? 'null')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 /** 汇率换算 */
@@ -279,6 +322,7 @@ module.exports = {
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, monthDays, firstWeekday,
   pct, clamp, esc, truncate, colorFor, initials, uid, toBase, barPct,
+  safeColor, safeIcon, safeUrl, jsonForScript,
   auditAction, auditTarget, auditDetail, avatarUrl,
   PALETTE,
 };

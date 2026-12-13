@@ -7,11 +7,91 @@
  *  - 失效邀请码与会话清理
  * 每天执行一次 + 每 30 分钟兜底轮询
  */
-const { all, get, run, tx, nowStr, todayStr } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
-const { addMonths, pad, monthOf } = require('./util');
+const { addDays, pad } = require('./util');
+const { INCOME_TYPES, EXPENSE_TYPES } = require('./txn');
+const attach = require('./attachments');
+
+/** 始终没有关联到交易的账单截图（识别失败、草稿留档等）保留多少天后清理 */
+const ORPHAN_ATTACHMENT_DAYS = 30;
 
 /* ------------------------------ 周期账单自动记账 ----------------------------- */
+
+/**
+ * 解析周期规则的 payload。写入格式是 { items: [...], user_id }，兼容早期的纯数组 / 单个明细
+ * @returns {object[]} 可记账的明细，解析不出时为空数组
+ */
+function ruleItems(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.items)) return payload.items;
+  return [];
+}
+
+/** 周期账单的记账人：规则创建者优先（仍需是账本的可写成员），否则落到账本拥有者 */
+function rulePostUser(rule, payload) {
+  for (const id of [payload && payload.user_id, rule.ledger_owner_id]) {
+    const m = id && get(
+      "SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id = ? AND role IN ('owner','admin','member')",
+      rule.ledger_id, Number(id)
+    );
+    if (m) return Number(m.user_id);
+  }
+  return null;
+}
+
+/** 把执行日推进到下一个周期 */
+function advanceRule(rule) {
+  run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?',
+    rule.next_run_at, advanceDate(rule.next_run_at, rule), rule.id);
+}
+
+/** 把一条规则的明细写成流水（不推进执行日、不开事务）；返回入账笔数 */
+function insertRuleItems(rule, items, userId, date) {
+  let n = 0;
+  for (const p of items) {
+    const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
+    const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
+    if (!amount || !Number.isFinite(amount)) continue;
+    run(
+      `INSERT INTO transactions
+       (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
+        user_id, txn_date, note, merchant, status, source, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      rule.ledger_id, type, amount, p.currency || 'CNY', 1, amount,
+      p.account_id || null, p.to_account_id || null, p.category_id || null,
+      userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring', nowStr(), nowStr()
+    );
+    n++;
+  }
+  return n;
+}
+
+/** 定时任务：按计划日期入账，执行日推进一个周期；返回入账笔数 */
+function postRule(rule, items, userId) {
+  return tx(() => {
+    const n = insertRuleItems(rule, items, userId, rule.next_run_at);
+    advanceRule(rule);
+    return n;
+  });
+}
+
+/**
+ * 手动「立即记一笔」：以今天为交易日入账，执行日直接顺延到今天之后的下一个周期
+ * （规则可能积压了好几期，不应要求用户连点好几次才追上）
+ * @returns {{count:number, next:string}} 入账笔数与新的执行日
+ */
+function postRuleNow(rule, items, userId) {
+  const today = todayStr();
+  let next = today;
+  for (let guard = 0; next <= today && guard < 500; guard++) next = advanceDate(next, rule);
+  const count = tx(() => {
+    const n = insertRuleItems(rule, items, userId, today);
+    run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', nowStr(), next, rule.id);
+    return n;
+  });
+  return { count, next };
+}
 
 function advanceDate(dateStr, rule) {
   const d = new Date(`${dateStr}T00:00:00`);
@@ -39,43 +119,42 @@ function advanceDate(dateStr, rule) {
 }
 
 function runDueRecurring(today = todayStr()) {
-  const rules = all('SELECT * FROM recurring_rules WHERE is_active = 1 AND next_run_at <= ?', today);
+  // 已归档的账本不再自动记账
+  const rules = all(
+    `SELECT r.*, l.owner_id AS ledger_owner_id FROM recurring_rules r
+     JOIN ledgers l ON l.id = r.ledger_id
+     WHERE r.is_active = 1 AND l.is_archived = 0 AND r.next_run_at <= ?`,
+    today
+  );
   let created = 0;
   for (const rule of rules) {
     let payload;
-    try { payload = JSON.parse(rule.payload); } catch { continue; }
-    const items = Array.isArray(payload) ? payload : [payload];
-    tx(() => {
-      for (const p of items) {
-        const amount = Math.abs(Number(p.amount_cents) || 0);
-        if (!amount) continue;
-        run(
-          `INSERT INTO transactions
-           (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-            user_id, txn_date, note, merchant, status, source, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          rule.ledger_id, p.type || 'expense', amount, p.currency || 'CNY', 1, amount,
-          p.account_id || null, p.to_account_id || null, p.category_id || null,
-          payload.user_id || rule.created_by_user_id || 1, rule.next_run_at,
-          p.note || rule.name, p.merchant || null, 'cleared', 'recurring', nowStr(), nowStr()
-        );
-        created++;
+    try { payload = JSON.parse(rule.payload); } catch { payload = null; }
+    const items = ruleItems(payload);
+
+    if (!rule.auto_post) {
+      // 「仅提醒」模式：不入账，也不推进执行日（推进了就再也不会提醒）；同一执行日只提醒一次
+      const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}`;
+      if (alreadyNotified(dedupeKey)) continue;
+      for (const uid of ledgerWriterIds(rule.ledger_id)) {
+        notify(uid, {
+          kind: 'recurring', ledgerId: rule.ledger_id,
+          title: `周期账单待确认：${rule.name}`,
+          body: `计划日期 ${rule.next_run_at} |${dedupeKey}`,
+          link: '/recurring',
+        });
       }
-      if (rule.auto_post) {
-        run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', rule.next_run_at, advanceDate(rule.next_run_at, rule), rule.id);
-      }
-    });
-    if (rule.auto_post) continue;
-    // 非自动模式：只提醒
-    for (const uid of ledgerWriterIds(rule.ledger_id)) {
-      notify(uid, {
-        kind: 'recurring', ledgerId: rule.ledger_id,
-        title: `周期账单待确认：${rule.name}`,
-        body: `计划日期 ${rule.next_run_at}`,
-        link: '/recurring',
-      });
+      continue;
     }
-    run('UPDATE recurring_rules SET last_run_at = ? WHERE id = ?', nowStr(), rule.id);
+
+    // 规则里没有可记的明细：只推进执行日，避免每次轮询都被取出来
+    if (!items.length) { advanceRule(rule); continue; }
+    // 账本暂时没有可写成员：等有了再记
+    const postAs = rulePostUser(rule, payload);
+    if (!postAs) continue;
+
+    const n = postRule(rule, items, postAs);
+    if (n) { recalcBalances(rule.ledger_id); created += n; }
   }
   return created;
 }
@@ -84,23 +163,7 @@ function runDueRecurring(today = todayStr()) {
 
 /** 计算某预算在指定月的已用金额（分） */
 function budgetUsed(b, month) {
-  const start = `${month}-01`;
-  const end = `${month}-31`;
-  const params = [b.ledger_id, start, end];
-  let sql = `SELECT COALESCE(SUM(amount_base_cents),0) AS s FROM transactions
-             WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= ? AND txn_date <= ?`;
-  const typeCond = b.trigger_type === 'income' ? "AND type IN ('income')" : "AND type IN ('expense','lend','repay_pay','fee','invest_buy')";
-  sql += ` ${typeCond}`;
-  if (b.scope === 'category' && b.category_id) {
-    sql += ' AND (category_id = ? OR category_id IN (SELECT id FROM categories WHERE parent_id = ?))';
-    params.push(b.category_id, b.category_id);
-  }
-  if (b.scope === 'account' && b.account_id) {
-    sql += ' AND account_id = ?';
-    params.push(b.account_id);
-  }
-  const r = get(sql, ...params);
-  return Number(r?.s || 0);
+  return budgetUsedInRange(b, `${month}-01`, `${month}-31`);
 }
 
 function budgetPeriodRange(b, ref = new Date()) {
@@ -125,11 +188,16 @@ function budgetPeriodRange(b, ref = new Date()) {
   }
 }
 
+/**
+ * 预算已用金额。收支口径与报表一致（见 txn.INCOME_TYPES / EXPENSE_TYPES）：
+ * 转账、借贷、投资买卖不计入，否则同一页上「本月支出」和预算进度会两个数字对不上
+ */
 function budgetUsedInRange(b, start, end) {
-  const params = [b.ledger_id, start, end];
-  const typeCond = b.trigger_type === 'income' ? "AND type IN ('income')" : "AND type IN ('expense','lend','repay_pay','fee','invest_buy')";
+  const types = b.trigger_type === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
+  const params = [b.ledger_id, start, end, ...types];
   let sql = `SELECT COALESCE(SUM(amount_base_cents),0) AS s FROM transactions
-             WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ? ${typeCond}`;
+             WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ?
+               AND type IN (${types.map(() => '?').join(',')})`;
   if (b.scope === 'category' && b.category_id) {
     sql += ' AND (category_id = ? OR category_id IN (SELECT id FROM categories WHERE parent_id = ?))';
     params.push(b.category_id, b.category_id);
@@ -240,6 +308,12 @@ function cleanup() {
   try {
     run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
     run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr());
+    // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
+    // 开放 API 草稿模式显式要求留档的（ai_status='kept'）不动
+    const cutoff = `${addDays(todayStr(), -ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
+    for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND created_at < ? AND ai_status != 'kept'", cutoff)) {
+      try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
+    }
   } catch { /* ignore */ }
 }
 
@@ -276,4 +350,4 @@ function initScheduler() {
   return timer;
 }
 
-module.exports = { initScheduler, runDaily, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, budgetPeriodRange, budgetUsedInRange, budgetUsed, advanceDate };
+module.exports = { initScheduler, runDaily, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, budgetPeriodRange, budgetUsedInRange, budgetUsed, advanceDate, ruleItems, postRuleNow };

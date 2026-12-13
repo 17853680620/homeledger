@@ -9,23 +9,17 @@ const router = express.Router();
 
 const USERNAME_RE = /^[A-Za-z0-9_.@-]{3,32}$/;
 
-function safeNext(next) {
-  if (!next || typeof next !== 'string') return '/';
-  if (!next.startsWith('/') || next.startsWith('//')) return '/';
-  return next;
-}
-
 /* ---------------------------------- 登录 ---------------------------------- */
 
 router.get('/login', (req, res) => {
   if (res.locals.user) return res.redirect('/');
-  res.render('login', { title: '登录', next: safeNext(req.query.next), layout: 'layout-blank', error: null, username: '' });
+  res.render('login', { title: '登录', next: auth.safeNext(req.query.next) || '/', layout: 'layout-blank', error: null, username: '' });
 });
 
 router.post('/login', (req, res) => {
   const username = String(req.body.username || '').trim();
   const password = String(req.body.password || '');
-  const next = safeNext(req.body.next);
+  const next = auth.safeNext(req.body.next) || '/';
   const maxFail = Number(getSetting('security.login_max_fail', '10')) || 10;
 
   const locked = auth.tooManyAttempts(req, username, maxFail);
@@ -154,37 +148,82 @@ router.post('/ledgers/switch', auth.requireLogin, (req, res) => {
   const id = Number(req.body.ledger_id);
   const m = auth.membership(req.session.userId, id);
   if (m) req.session.ledgerId = id;
-  const back = safeNext(req.body.back);
+  const back = auth.safeNext(req.body.back) || '/';
   res.redirect(back);
 });
 
-/** 通过邀请码加入账本 */
-router.get('/join/:code', auth.requireLogin, (req, res) => {
-  const code = String(req.params.code || '').trim();
-  const invite = get('SELECT * FROM ledger_invites WHERE code = ?', code);
-  if (!invite) return res.status(404).render('error', { title: '邀请无效', message: '邀请链接不存在或已被删除。' });
+/* ------------------------------- 邀请加入账本 ------------------------------ */
+
+/**
+ * 取出并校验邀请码。
+ * @returns {{ok:true, invite:object, ledger:object}|{ok:false, status:number, title:string, message:string}}
+ */
+function checkInvite(code, userId) {
+  const invite = get('SELECT * FROM ledger_invites WHERE code = ?', String(code || '').trim());
+  if (!invite) return { ok: false, status: 404, title: '邀请无效', message: '邀请链接不存在或已被删除。' };
   if (invite.expires_at && invite.expires_at < require('../db').todayStr()) {
-    return res.status(410).render('error', { title: '邀请已过期', message: '请让账本管理员重新生成邀请链接。' });
+    return { ok: false, status: 410, title: '邀请已过期', message: '请让账本管理员重新生成邀请链接。' };
   }
-  if (Number(invite.used_by) && Number(invite.used_by) !== Number(req.session.userId)) {
-    return res.status(410).render('error', { title: '邀请已使用', message: '该邀请链接已被其他成员使用。' });
+  if (Number(invite.used_by) && Number(invite.used_by) !== Number(userId)) {
+    return { ok: false, status: 410, title: '邀请已使用', message: '该邀请链接已被其他成员使用。' };
   }
   const ledger = get('SELECT * FROM ledgers WHERE id = ?', invite.ledger_id);
-  if (!ledger) return res.status(404).render('error', { title: '账本不存在', message: '该账本已被删除。' });
+  if (!ledger) return { ok: false, status: 404, title: '账本不存在', message: '该账本已被删除。' };
+  return { ok: true, invite, ledger };
+}
 
-  require('../db').addLedgerMember(invite.ledger_id, req.session.userId, invite.role || 'member');
-  run('UPDATE ledger_invites SET used_by = ?, used_at = ? WHERE id = ?', req.session.userId, nowStr(), invite.id);
+function inviteError(res, r) {
+  return res.status(r.status).render('error', { title: r.title, message: r.message });
+}
+
+/** 第一步：打开链接只展示确认页，不做任何改动 */
+router.get('/join/:code', auth.requireLogin, (req, res) => {
+  const r = checkInvite(req.params.code, req.session.userId);
+  if (!r.ok) return inviteError(res, r);
+  const role = r.invite.role || 'member';
+  res.render('join', {
+    title: '加入账本',
+    activeNav: 'ledgers',
+    code: r.invite.code,
+    ledger: r.ledger,
+    role,
+    roleLabel: auth.ROLE_LABEL[role] || role,
+    inviter: get('SELECT display_name FROM users WHERE id = ?', r.invite.created_by)?.display_name || '账本管理员',
+    already: !!auth.membership(req.session.userId, r.invite.ledger_id),
+  });
+});
+
+/** 第二步：用户确认后才加入。已是成员时只切换账本，不改动现有角色（避免误点邀请链接被降级） */
+router.post('/join/:code', auth.requireLogin, (req, res) => {
+  const r = checkInvite(req.params.code, req.session.userId);
+  if (!r.ok) return inviteError(res, r);
+  const { invite, ledger } = r;
+  const userId = req.session.userId;
+  const existing = auth.membership(userId, invite.ledger_id);
+
+  if (!existing) {
+    run(
+      'INSERT INTO ledger_members (ledger_id, user_id, role, nickname, joined_at) VALUES (?,?,?,?,?)',
+      invite.ledger_id, userId, invite.role || 'member', null, nowStr()
+    );
+  }
+  if (Number(invite.used_by) !== Number(userId)) {
+    run('UPDATE ledger_invites SET used_by = ?, used_at = ? WHERE id = ?', userId, nowStr(), invite.id);
+  }
   req.session.ledgerId = Number(invite.ledger_id);
-  auth.audit(req, 'ledger.join', { ledgerId: Number(invite.ledger_id), detail: `邀请码 ${code}` });
+  auth.audit(req, 'ledger.join', { ledgerId: Number(invite.ledger_id), detail: `邀请码 ${invite.code}` });
   for (const uid of auth.ledgerWriterIds(invite.ledger_id)) {
-    if (Number(uid) === Number(req.session.userId)) continue;
+    if (Number(uid) === Number(userId)) continue;
     auth.notify(uid, {
       kind: 'info', ledgerId: Number(invite.ledger_id),
       title: `${res.locals.user.display_name} 加入了账本「${ledger.name}」`,
       link: '/members',
     });
   }
-  req.session.flash = { type: 'success', message: `已加入账本「${ledger.name}」` };
+  req.session.flash = {
+    type: 'success',
+    message: existing ? `你已经在账本「${ledger.name}」中，已切换过去` : `已加入账本「${ledger.name}」`,
+  };
   res.redirect('/');
 });
 

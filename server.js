@@ -4,6 +4,11 @@
  * 纯后端：Express + EJS 服务端渲染 + SQLite，零前端框架、零原生依赖
  */
 const path = require('node:path');
+const crypto = require('node:crypto');
+
+// 先加载 .env，再引入会读取环境变量的模块
+require('./src/lib/env').loadEnvFile();
+
 const express = require('express');
 const session = require('express-session');
 
@@ -12,11 +17,16 @@ const auth = require('./src/lib/auth');
 const util = require('./src/lib/util');
 const charts = require('./src/lib/charts');
 const scheduler = require('./src/lib/scheduler');
+const attachments = require('./src/lib/attachments');
 
 const PORT = Number(process.env.PORT || 5111);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = __dirname;
 const APP_VERSION = require('./package.json').version;
+
+/** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
+const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+const COOKIE_SECURE = envBool('COOKIE_SECURE');
 
 /** 静态资源缓存戳：应用版本 + 文件 mtime（36 进制），文件一改就变 */
 function assetStamp(rel) {
@@ -32,12 +42,24 @@ function assetStamp(rel) {
 db.init();
 bootstrapAdmin();
 
-/** 首次启动且库中无任何用户时，按环境变量自动创建管理员 */
+/**
+ * 首次启动且库中无任何用户时，按环境变量自动创建管理员。
+ * 没有配置 ADMIN_USER / ADMIN_PASSWORD 时不创建任何账号：页面会引导进入 /setup 完成初始化。
+ * 不内置默认口令——固定口令 + 开放注册等于把账本送人
+ */
 function bootstrapAdmin() {
   const c = db.get('SELECT COUNT(*) AS c FROM users');
   if (Number(c?.c || 0) > 0) return;
-  const username = (process.env.ADMIN_USER || 'admin').trim();
-  const password = process.env.ADMIN_PASSWORD || 'admin888';
+  const username = String(process.env.ADMIN_USER || '').trim();
+  const password = String(process.env.ADMIN_PASSWORD || '');
+  if (!username || !password) {
+    console.log('');
+    console.log('  ℹ️  还没有任何用户：打开页面按提示完成初始化（设置管理员账号）');
+    console.log('     也可以设置环境变量 ADMIN_USER / ADMIN_PASSWORD 后重启，自动创建管理员');
+    console.log('');
+    return;
+  }
+  if (password.length < 8) console.warn('  ⚠️  ADMIN_PASSWORD 少于 8 位，建议换更强的密码');
   const info = db.run(
     'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
     username, auth.hashPassword(password), username, util.colorFor(username), db.nowStr()
@@ -47,40 +69,73 @@ function bootstrapAdmin() {
   console.log('');
   console.log('  ✅ 已为你创建初始管理员账号');
   console.log(`     用户名：${username}`);
-  console.log(`     密  码：${password}`);
-  console.log('     ⚠️  请登录后立即在「设置 → 账号安全」中修改密码');
+  console.log('     密码为 ADMIN_PASSWORD 的值（出于安全考虑不打印），请登录后立即修改');
   console.log('');
+}
+
+/**
+ * 会话签名密钥：优先用环境变量 SESSION_SECRET；
+ * 没配就生成一段随机密钥存进设置表——不内置固定密钥，否则所有部署共用同一把钥匙
+ */
+function sessionSecret() {
+  const fromEnv = String(process.env.SESSION_SECRET || '').trim();
+  if (fromEnv) {
+    if (fromEnv.length < 32) console.warn('  ⚠️  SESSION_SECRET 少于 32 位，建议用 `openssl rand -hex 32` 重新生成');
+    return fromEnv;
+  }
+  let s = String(db.getSetting('session.secret', '') || '');
+  if (s.length < 32) {
+    s = crypto.randomBytes(32).toString('hex');
+    db.setSetting('session.secret', s);
+  }
+  return s;
 }
 
 /* ---------------------------------- 应用 ---------------------------------- */
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', true);
+
+// 反向代理：默认不信任 X-Forwarded-For（否则登录限流可被伪造的请求头绕过）。
+// 前面有 Nginx / Traefik 等反代时设置 TRUST_PROXY=1（跳数）或 loopback / 网段
+const TRUST_PROXY = String(process.env.TRUST_PROXY || 'false').trim();
+app.set('trust proxy', envBool('TRUST_PROXY') ? true : (TRUST_PROXY.toLowerCase() === 'false' ? false : TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
 app.use(express.json({ limit: '30mb' }));
+
+// 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
+// 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  if (COOKIE_SECURE) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  next();
+});
+
 app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
-app.use('/uploads', express.static(path.join(db.DATA_DIR, 'uploads'), { maxAge: '30d' }));
 
 app.use(
   session({
     name: 'hl.sid',
     store: new auth.SqliteSessionStore(),
-    secret: process.env.SESSION_SECRET || 'homeledger-dev-secret-please-change',
+    secret: sessionSecret(),
     resave: false,
     saveUninitialized: false,
     rolling: true,
     cookie: {
       httpOnly: true,
       sameSite: 'lax',
-      secure: String(process.env.COOKIE_SECURE || 'false') === 'true',
+      secure: COOKIE_SECURE,
       maxAge: 30 * 24 * 60 * 60 * 1000,
     },
   })
 );
+
+// 账单截图与头像：需登录且属于该账本，或带有效签名（开放 API 下发的临时链接）
+app.use('/uploads', attachments.serveUploads);
 
 /* --------------------------------- 全局上下文 -------------------------------- */
 
@@ -191,8 +246,9 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, _next) => {
+  // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息
   console.error('[error]', err);
-  const message = err?.message || '服务器内部错误';
+  const message = '服务器内部错误，请稍后重试';
   if ((req.headers.accept || '').includes('application/json') || req.xhr) {
     return res.status(500).json({ ok: false, error: message });
   }

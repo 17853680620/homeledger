@@ -29,13 +29,16 @@
             <button class="btn btn-sm btn-primary">切换到该账本</button>
           </form>
         <% } %>
-        <a class="btn btn-sm" href="/ledgers?edit=<%= l.id %>#edit-<%= l.id %>">编辑</a>
-        <form method="post" action="/ledgers/<%= l.id %>/archive" style="display:inline">
-          <input type="hidden" name="_csrf" value="<%= csrf %>">
-          <button class="btn btn-sm btn-ghost"><%= l.is_archived ? '取消归档' : '归档' %></button>
-        </form>
+        <% if (canManage(l.role)) { %>
+          <a class="btn btn-sm" href="/ledgers?edit=<%= l.id %>#edit-<%= l.id %>">编辑</a>
+          <form method="post" action="/ledgers/<%= l.id %>/archive" style="display:inline">
+            <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <button class="btn btn-sm btn-ghost"><%= l.is_archived ? '取消归档' : '归档' %></button>
+          </form>
+        <% } %>
       </div>
 
+      <% if (canManage(l.role)) { %>
       <div class="ledger-edit-form <%= String(q.edit) === String(l.id) ? '' : 'hidden' %> mt12" id="edit-<%= l.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
         <form method="post" action="/ledgers/<%= l.id %>">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
@@ -65,6 +68,7 @@
           </form>
         <% } %>
       </div>
+      <% } %>
     </div>
   <% }); %>
 </div>

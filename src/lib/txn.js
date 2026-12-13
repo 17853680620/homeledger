@@ -1,8 +1,34 @@
 'use strict';
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances } = require('../db');
-const { monthOf, pad, lastMonths, toBase } = require('./util');
+const { lastMonths, toBase, uid } = require('./util');
 const attach = require('./attachments');
+
+/** 入库金额上限（分）：防止 Infinity 或超出整数范围的数值写进库 */
+const MAX_AMOUNT_CENTS = 1e15;
+
+/**
+ * 解析入账金额（分）。除「余额调整」外一律取正；余额调整用正负表示调增 / 调减，
+ * 取了绝对值就会把「下调」记成「上调」
+ */
+function parseAmount(type, value) {
+  const n = Math.round(Number(value) || 0);
+  if (!Number.isFinite(n) || Math.abs(n) > MAX_AMOUNT_CENTS) throw new Error('金额无效');
+  return type === 'adjust' ? n : Math.abs(n);
+}
+
+/** 汇率：必须是有限的正数，否则按 1 处理（Infinity 会被 SQLite 存成实数） */
+function parseRate(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
+/** 折算本位币金额，越界视为非法 */
+function baseAmount(amount, rate) {
+  const base = toBase(amount, rate);
+  if (!Number.isSafeInteger(base)) throw new Error('折算金额无效');
+  return base;
+}
 
 /** 计入「收入」统计的类型 */
 const INCOME_TYPES = ['income', 'interest', 'refund', 'reimburse'];
@@ -162,9 +188,9 @@ function pickCategory(ledgerId, id) {
  */
 function createTransaction(ledgerId, userId, d) {
   const type = TXN_TYPE_MAP[d.type] ? d.type : 'expense';
-  const amount = Math.abs(Math.round(Number(d.amount_cents) || 0));
-  if (!amount) throw new Error('金额必须大于 0');
-  const rate = Number(d.rate) > 0 ? Number(d.rate) : 1;
+  const amount = parseAmount(type, d.amount_cents);
+  if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  const rate = parseRate(d.rate);
   const currency = d.currency || 'CNY';
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
@@ -180,7 +206,7 @@ function createTransaction(ledgerId, userId, d) {
      (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
       user_id, txn_date, note, merchant, status, is_reimbursable, group_id, source, ai_json, created_at, updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, type, amount, currency, rate, toBase(amount, rate), accountId, toAccountId,
+    ledgerId, type, amount, currency, rate, baseAmount(amount, rate), accountId, toAccountId,
     pickCategory(ledgerId, d.category_id), userId, txnDate,
     d.note ? String(d.note).slice(0, 300) : null,
     d.merchant ? String(d.merchant).slice(0, 60) : null,
@@ -203,14 +229,15 @@ function updateTransaction(id, ledgerId, userId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
   if (!old) throw new Error('记录不存在');
   const type = TXN_TYPE_MAP[d.type] ? d.type : old.type;
-  const amount = Math.abs(Math.round(Number(d.amount_cents) || 0));
-  if (!amount) throw new Error('金额必须大于 0');
-  const rate = Number(d.rate) > 0 ? Number(d.rate) : 1;
+  const amount = parseAmount(type, d.amount_cents);
+  if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  const rate = parseRate(d.rate);
+  const base = baseAmount(amount, rate);
   run(
     `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
        to_account_id=?, category_id=?, txn_date=?, note=?, merchant=?, status=?, is_reimbursable=?,
        updated_at=? WHERE id=?`,
-    type, amount, d.currency || old.currency, rate, toBase(amount, rate),
+    type, amount, d.currency || old.currency, rate, base,
     pickAccount(ledgerId, d.account_id), pickAccount(ledgerId, d.to_account_id),
     pickCategory(ledgerId, d.category_id),
     /^\d{4}-\d{2}-\d{2}$/.test(String(d.txn_date || '')) ? d.txn_date : old.txn_date,
@@ -245,14 +272,15 @@ function bulkDelete(ids, ledgerId) {
   return n;
 }
 
-/** 报销：把若干笔标记为已报销，并生成一笔报销入账 */
+/** 报销：把若干笔尚未报销过的支出标记为已报销，并生成一笔报销入账（已报销过的不再重复入账） */
 function markReimbursed(ids, ledgerId, userId, accountId) {
   const rows = all(
-    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
-    ledgerId, ...ids
+    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND reimbursed_at IS NULL
+       AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) AND id IN (${ids.map(() => '?').join(',')})`,
+    ledgerId, ...EXPENSE_TYPES, ...ids
   );
   const total = rows.reduce((a, b) => a + Number(b.amount_base_cents), 0);
-  if (!rows.length || !total) throw new Error('没有可报销的记录');
+  if (!rows.length || !total) throw new Error('没有可报销的记录（只能报销尚未报销过的支出）');
   return tx(() => {
     const txnId = createTransaction(ledgerId, userId, {
       type: 'reimburse',
@@ -300,7 +328,7 @@ function colorFromName(name) {
 /* ---------------------------------- 分账 ---------------------------------- */
 
 function saveSplits(ledgerId, txnId, groupId, splits) {
-  const gid = groupId || `sp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const gid = groupId || `sp_${Date.now()}_${uid(4)}`;
   run('DELETE FROM splits WHERE group_id = ?', gid);
   for (const s of splits) {
     const share = Math.round(Number(s.share_cents) || 0);
@@ -507,6 +535,7 @@ function netWorthTrend(ledgerId, months = 6) {
 
 module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
+  pickAccount, pickCategory, buildWhere,
   listTransactions, groupByDate, getTransaction,
   createTransaction, updateTransaction, softDelete, bulkDelete, markReimbursed,
   applyTags, saveSplits, splitsOf,

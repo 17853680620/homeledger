@@ -9,7 +9,9 @@ const u = require('../lib/util');
 
 const router = express.Router();
 
-function parseRange(q) {
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseRange(q, ledgerId) {
   const today = todayStr();
   const curMonth = today.slice(0, 7);
   const preset = q.preset || 'month';
@@ -17,8 +19,10 @@ function parseRange(q) {
     const y = /^\d{4}$/.test(String(q.year || '')) ? q.year : today.slice(0, 4);
     return { start: `${y}-01-01`, end: `${y}-12-31`, label: `${y}年`, preset, key: y };
   }
-  if (preset === 'custom' && q.from && q.to) {
-    return { start: q.from, end: q.to, label: `${q.from} ~ ${q.to}`, preset, key: `${q.from}_${q.to}` };
+  if (preset === 'custom' && DAY_RE.test(String(q.from || '')) && DAY_RE.test(String(q.to || ''))) {
+    const from = q.from <= q.to ? q.from : q.to;
+    const to = q.from <= q.to ? q.to : q.from;
+    return { start: from, end: to, label: `${from} ~ ${to}`, preset, key: `${from}_${to}` };
   }
   if (preset === 'quarter') {
     const m = Number(curMonth.slice(5, 7));
@@ -32,7 +36,8 @@ function parseRange(q) {
     };
   }
   if (preset === 'all') {
-    const first = get('SELECT MIN(txn_date) AS d FROM transactions WHERE ledger_id = ?', Number(q.ledger_id) || 0);
+    // 起始日取「当前账本」最早的一笔交易；账本里还没有记录时退回本月
+    const first = get('SELECT MIN(txn_date) AS d FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
     return { start: first?.d || `${curMonth}-01`, end: today, label: '全部时间', preset, key: 'all' };
   }
   const month = /^\d{4}-\d{2}$/.test(String(q.month || '')) ? q.month : curMonth;
@@ -43,7 +48,7 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const range = parseRange(req.query);
+  const range = parseRange(req.query, ledgerId);
   const kind = req.query.kind === 'income' ? 'income' : 'expense';
 
   const sum = txn.summary(ledgerId, range.start, range.end);
@@ -56,7 +61,6 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   const overview = txn.accountOverview(ledgerId);
 
   // 同期对比
-  const monthCount = Number(range.start.slice(0, 4) + (Number(range.start.slice(5, 7)))) ;
   let compare = null;
   if (range.preset === 'month' && range.month) {
     const prevMonth = u.addMonths(range.month, -1);
@@ -76,11 +80,12 @@ router.get('/reports', auth.requireLogin, (req, res) => {
     weekday[wd] += d.expense;
   }
 
-  // 消费笔数 & 均值
+  // 消费笔数 & 均值（口径与报表的「支出」一致，见 txn.EXPENSE_TYPES）
   const expenseCount = get(
     `SELECT COUNT(*) AS c, COALESCE(AVG(amount_base_cents),0) AS avg FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ? AND type IN ('expense','fee')`,
-    ledgerId, range.start, range.end
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ?
+       AND type IN (${txn.EXPENSE_TYPES.map(() => '?').join(',')})`,
+    ledgerId, range.start, range.end, ...txn.EXPENSE_TYPES
   );
   const maxDay = days.reduce((a, b) => (b.expense > (a?.expense || 0) ? b : a), null);
 

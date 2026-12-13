@@ -14,7 +14,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { all, get, run, nowStr, todayStr, DATA_DIR } = require('../db');
+const crypto = require('node:crypto');
+const { all, get, run, nowStr, todayStr, DATA_DIR, getSetting, setSetting } = require('../db');
 const { uid } = require('./util');
 
 const MIME_EXT = {
@@ -34,15 +35,101 @@ const MAX_IMAGES = 6;
 
 const uploadsRoot = () => path.join(DATA_DIR, 'uploads');
 
-/** 附件在网页端的访问地址 */
+/** 附件在网页端的访问地址（需登录且属于该账本，或带有效签名） */
 const webUrl = (rel) => `/uploads/${String(rel).split(path.sep).join('/')}`;
+
+/* ------------------------------ 签名链接 ------------------------------ */
+
+/** 签名链接默认有效期：30 天 */
+const SIGNED_URL_TTL_SEC = 30 * 24 * 60 * 60;
+
+/**
+ * 签名密钥：优先用 SESSION_SECRET，否则生成一段随机密钥存进设置表（重启后链接不失效）
+ */
+function signSecret() {
+  const fromEnv = String(process.env.SESSION_SECRET || '').trim();
+  if (fromEnv.length >= 32) return fromEnv;
+  let s = String(getSetting('media.sign_secret', '') || '');
+  if (s.length < 32) {
+    s = crypto.randomBytes(32).toString('hex');
+    setSetting('media.sign_secret', s);
+  }
+  return s;
+}
+
+const signOf = (rel, exp) => crypto.createHmac('sha256', signSecret()).update(`${rel}|${exp}`).digest('base64url');
+
+/** 生成某个附件路径的签名与过期时间（Unix 秒） */
+function signPath(rel, ttlSec = SIGNED_URL_TTL_SEC) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSec;
+  return { sig: signOf(rel, exp), exp };
+}
+
+/** 校验签名：签名与过期时间都要对得上 */
+function verifyPath(rel, sig, exp) {
+  if (!sig || !exp) return false;
+  const e = Number(exp);
+  if (!Number.isInteger(e) || e < Math.floor(Date.now() / 1000)) return false;
+  const a = Buffer.from(String(sig));
+  const b = Buffer.from(signOf(rel, e));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** 带签名的访问地址：给开放 API 的调用方用（聊天机器人回执原图等），过期后需改走令牌接口 */
+function signedUrl(rel, ttlSec = SIGNED_URL_TTL_SEC) {
+  const { sig, exp } = signPath(rel, ttlSec);
+  return `${webUrl(rel)}?s=${encodeURIComponent(sig)}&e=${exp}`;
+}
+
+/* --------------------------- /uploads 读取守卫 --------------------------- */
+
+const AVATAR_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+
+/**
+ * /uploads 的读取中间件（挂在 session 之后）。放行条件二选一：
+ *   1) 带有效签名（开放 API 下发的临时链接）；
+ *   2) 已登录，且是附件所属账本的成员（头像则任意登录用户可见）。
+ * 不满足时不泄露文件是否存在以外的任何信息
+ */
+function serveUploads(req, res) {
+  let rel;
+  try { rel = decodeURIComponent(req.path).replace(/^\/+/, ''); } catch { return res.status(400).end(); }
+  if (!rel || rel.includes('\0')) return res.status(404).end();
+  const root = path.resolve(uploadsRoot());
+  const abs = path.resolve(root, rel);
+  if (!abs.startsWith(root + path.sep)) return res.status(403).end();
+  let st;
+  try { st = fs.statSync(abs); } catch { return res.status(404).end(); }
+  if (!st.isFile()) return res.status(404).end();
+
+  const isAvatar = rel.startsWith('avatars/');
+  const signed = verifyPath(rel, req.query.s, req.query.e);
+  const row = isAvatar ? null : get('SELECT ledger_id, mime FROM attachments WHERE rel_path = ?', rel);
+  if (!signed) {
+    const userId = req.session?.userId;
+    if (!userId) return res.status(401).end();
+    if (!isAvatar) {
+      if (!row) return res.status(404).end();
+      const member = get('SELECT 1 AS ok FROM ledger_members WHERE ledger_id = ? AND user_id = ?', row.ledger_id, userId);
+      if (!member) return res.status(403).end();
+    }
+  }
+
+  // 只按白名单里的类型输出，并禁止浏览器嗅探类型：避免把伪装成图片的脚本当页面执行
+  const mime = isAvatar ? AVATAR_MIME[path.extname(abs).toLowerCase()] : (row && MIME_EXT[row.mime] ? row.mime : null);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', signed ? 'private, max-age=86400' : 'private, no-cache');
+  if (!mime) res.setHeader('Content-Disposition', 'attachment');
+  res.type(mime || 'application/octet-stream');
+  return res.sendFile(abs);
+}
 
 /**
  * 解析 dataURL → { mime, buf }
  * 非法时抛错（错误信息面向用户，可直接展示）
  */
 function parseDataUrl(dataUrl) {
-  const m = /^data:([^;]+);base64,(.+)$/s.exec(String(dataUrl || '').trim());
+  const m = String(dataUrl || '').trim().match(/^data:([^;]+);base64,(.+)$/s);
   if (!m) throw new Error('图片格式无法识别（需要 data:image/...;base64,xxx）');
   const mime = m[1].toLowerCase().split(';')[0];
   if (!mime.startsWith('image/')) throw new Error(`不支持的图片类型：${mime}`);
@@ -177,9 +264,23 @@ function removeById(ledgerId, id) {
   return true;
 }
 
+/** uploads 目录占用（字节）。目录固定为 uploads 根目录，sub 只在递归时由 readdir 得到的子目录名拼接 */
+function uploadsSize(sub = '') {
+  const dir = path.join(uploadsRoot(), sub);
+  let total = 0;
+  try {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (f.isDirectory()) total += uploadsSize(path.join(sub, f.name));
+      else { try { total += fs.statSync(path.join(dir, f.name)).size; } catch { /* ignore */ } }
+    }
+  } catch { /* ignore */ }
+  return total;
+}
+
 module.exports = {
   MIME_EXT, MAX_IMAGE_BYTES, MAX_IMAGES,
-  uploadsRoot, webUrl, parseDataUrl,
+  uploadsRoot, webUrl, parseDataUrl, uploadsSize,
+  signPath, verifyPath, signedUrl, serveUploads, SIGNED_URL_TTL_SEC,
   saveDataUrlImage, linkImagesToTxns,
   listByTxnIds, listByTxn, countByTxnIds, attachCounts,
   getById, resolveFile, removeById,

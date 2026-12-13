@@ -544,7 +544,8 @@
         }
         const dataUrl = await fileToDataUrl(f);
         const res = await postJson('/backup/restore', { dataUrl });
-        toast(res.ok ? '已接收，请按提示完成恢复' : '失败：' + res.error, res.ok ? 'success' : 'error');
+        // 服务端成功时返回 { ok: true, message }；失败时返回 { ok: false, error }
+        toast(res.ok ? '已接收，请按页面提示完成恢复' : '失败：' + (res.error || '请求失败'), res.ok ? 'success' : 'error');
         restoreInput.value = '';
         setTimeout(() => window.location.reload(), 1500);
       });
