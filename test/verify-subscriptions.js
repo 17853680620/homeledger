@@ -13,6 +13,16 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+
+// 管理员口令由 run-all.js 随机生成后通过环境变量传入；进程内造数据用的口令同样随机
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = process.env.HL_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PW) {
+  console.error('缺少 HL_TEST_ADMIN_PASSWORD：请用 `node test/run-all.js` 运行，或先设置该环境变量');
+  process.exit(1);
+}
+const SUB_TEST_PASSWORD = crypto.randomBytes(16).toString('hex');
 
 const SUB_DATA_DIR = path.join(__dirname, '..', 'data-verify-sub');
 process.env.DATA_DIR = SUB_DATA_DIR;
@@ -78,7 +88,7 @@ check('周期文案：每 2 月 / 每季 / 每周', subs.cycleLabel('monthly', 2
 /* --- 造数据：一个可写的账本 --- */
 const uid = Number(db.run(
   'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
-  'subadmin', auth.hashPassword('sub-pass-123'), '订阅测试', '#4f7cff', db.nowStr()
+  'subadmin', auth.hashPassword(SUB_TEST_PASSWORD), '订阅测试', '#4f7cff', db.nowStr()
 ).lastInsertRowid);
 const ledgerId = Number(db.createDefaultLedger(uid, '订阅测试'));
 const accountId = Number(db.get('SELECT id FROM accounts WHERE ledger_id = ? LIMIT 1', ledgerId).id);
@@ -232,7 +242,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   }
 
   let r = await req('GET', '/login');
-  const login = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: 'admin', password: 'admin888' } });
+  const login = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   check('管理员登录', login.status === 302, `HTTP ${login.status}`);
 
   /* 未登录不可见 */
@@ -250,17 +260,18 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('侧边栏出现「订阅扣费」入口', r.text.includes('href="/subscriptions"'));
   const csrf = csrfOf(r.text);
 
-  /* 新建：年付订阅（月均应被摊平） */
+  /* 新建：年付订阅（月均应被摊平）。扣费日取一年后的今天，避免写死的日期过期后被顺延 */
+  const yearlyDate = shift(365);
   const created = await req('POST', '/subscriptions', { form: {
     _csrf: csrf, name: 'Adobe 全家桶', icon: '🎨', plan: '摄影计划', amount: '888.00', currency: 'CNY',
-    cycle: 'yearly', cycle_n: '1', anchor_month: '11', anchor_day: '20', next_charge_at: '2026-11-20',
+    cycle: 'yearly', cycle_n: '1', anchor_month: '11', anchor_day: '20', next_charge_at: yearlyDate,
     status: 'active', reminder_days: '5', auto_renew: '1', note: '年付比月付便宜',
   } });
   check('新建年付订阅', created.status === 302, `HTTP ${created.status}`);
   r = await req('GET', '/subscriptions');
   check('列表出现新订阅', r.text.includes('Adobe 全家桶'));
   check('年付按 1/12 摊平显示月均', r.text.includes('月均') && /74\.00/.test(r.text), '期望月均 ¥74.00');
-  check('展示「每年 / 年付月份」信息', /2026-11-20/.test(r.text));
+  check('展示「每年 / 年付月份」信息', r.text.includes(yearlyDate));
   const idAdobe = (r.text.match(/\/subscriptions\/(\d+)\/charge/) || [])[1];
   check('取到订阅 id', !!idAdobe, String(idAdobe));
 

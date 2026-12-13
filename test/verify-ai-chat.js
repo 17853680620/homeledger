@@ -11,6 +11,14 @@
  */
 const BASE = 'http://127.0.0.1:8099';
 
+// 管理员口令由 run-all.js 随机生成后通过环境变量传入，源码里不写口令字面量
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = process.env.HL_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PW) {
+  console.error('缺少 HL_TEST_ADMIN_PASSWORD：请用 `node test/run-all.js` 运行，或先设置该环境变量');
+  process.exit(1);
+}
+
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
@@ -51,7 +59,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* --- 登录 --- */
   r = await req('GET', '/login');
-  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: 'admin', password: 'admin888' } });
+  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
@@ -72,11 +80,13 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   r = await req('POST', '/api/ai/chat', { json: { text: '   ' }, cookie });
   check('空载荷返回 400 + code=empty', r.status === 400 && r.json && r.json.code === 'empty', `HTTP ${r.status}`);
 
-  /* --- 纯文字自动记账（规则引擎兜底）--- */
+  /* --- 纯文字识别：默认「识别后自动入库」关闭，先出草稿 --- */
   const chat = await req('POST', '/api/ai/chat', { json: { text: '昨天午饭 35 元，打车 26.5 元' }, cookie });
   check('纯文字识别 ok', chat.status === 200 && chat.json.ok === true, `HTTP ${chat.status}`);
-  check('识别出 2 笔且已入库', chat.json.items && chat.json.items.length === 2 && chat.json.created === 2,
+  check('识别出 2 笔且默认不直接入库', chat.json.items && chat.json.items.length === 2 && chat.json.created === 0,
     `items=${(chat.json.items || []).length} created=${chat.json.created}`);
+  check('默认返回待确认标记', chat.json.needs_confirm === true && chat.json.auto_saved === false,
+    `needs_confirm=${chat.json.needs_confirm} auto_saved=${chat.json.auto_saved}`);
   check('规则引擎标记 engine=rule', chat.json.engine === 'rule');
   check('未配置模型时有降级提示', (chat.json.warnings || []).some((w) => /规则解析|尚未配置/.test(w)),
     (chat.json.warnings || []).join(' | '));
@@ -85,18 +95,28 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   // 本地今天（不能用 toISOString：那是 UTC 日期，凌晨 0-8 点会比本地慢一天，断言必挂）
   const localToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   check('相对日期解析为昨天', lunch && lunch.txn_date && lunch.txn_date < localToday(), lunch && lunch.txn_date);
+  check('草稿阶段没有生成流水', (await req('GET', '/transactions?source=ai_chat', { cookie })).text.includes('还没有记录'));
+
+  /* --- 用户确认后才入账 --- */
+  const confirmed = await req('POST', '/api/ai/confirm', { cookie, json: { items: chat.json.items, source: 'ai_chat' } });
+  check('确认后 2 笔全部入账', confirmed.status === 200 && confirmed.json.created === 2, `HTTP ${confirmed.status} created=${confirmed.json && confirmed.json.created}`);
 
   /* --- 数据落库：source=ai_chat --- */
   const list = await req('GET', '/transactions?source=ai_chat', { cookie });
   check('明细页「ai_chat」筛选可访问', list.status === 200, `HTTP ${list.status}`);
   check('明细列表出现 35.00', list.text.includes('35.00'));
 
-  /* --- 文字 + 图片：附件关联 --- */
+  /* --- 文字 + 图片：附件随确认关联 --- */
   const chat2 = await req('POST', '/api/ai/chat', { json: { text: '奶茶 18 元', images: [{ dataUrl: TINY_PNG, name: 'bill.png' }] }, cookie });
   check('图文混合识别 ok', chat2.status === 200 && chat2.json.ok === true, `HTTP ${chat2.status}`);
   check('图片已存档', (chat2.json.images || []).length === 1, `images=${(chat2.json.images || []).length}`);
-  check('图片已关联到生成的流水', (chat2.json.linked || []).length >= 1, JSON.stringify(chat2.json.linked || []));
-  const createdId = (chat2.json.ids || [])[0];
+  check('未确认时图片不关联任何流水', (chat2.json.linked || []).length === 0 && chat2.json.created === 0);
+  const conf2 = await req('POST', '/api/ai/confirm', {
+    cookie,
+    json: { items: chat2.json.items, image_ids: (chat2.json.images || []).map((i) => i.id), source: 'ai_chat' },
+  });
+  check('确认后图片关联到生成的流水', conf2.json.created === 1 && (conf2.json.linked || []).length >= 1, JSON.stringify(conf2.json.linked || []));
+  const createdId = (conf2.json.ids || [])[0];
   if (createdId) {
     r = await req('GET', `/transactions/${createdId}/edit`, { cookie });
     check('详情页可见关联原图', r.status === 200 && r.text.includes('/uploads/'));
@@ -112,6 +132,24 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const many = Array.from({ length: 9 }, () => ({ dataUrl: TINY_PNG }));
   const chat4 = await req('POST', '/api/ai/chat', { json: { text: '测试', images: many }, cookie });
   check('图片最多收 6 张（9 张入参被裁剪）', (chat4.json.images || []).length === 6, `images=${(chat4.json.images || []).length}`);
+
+  /* --- 打开「识别后自动入库」后，助手才直接入账 --- */
+  const setAutoSave = async (on) => {
+    const page = await req('GET', '/settings', { cookie });
+    const val = (name) => (page.text.match(new RegExp(`name="${name}" value="([^"]*)"`)) || [])[1] || '';
+    return req('POST', '/settings/ai', { cookie, form: {
+      _csrf: csrfOf(page.text),
+      'ai.base_url': val('ai.base_url'), 'ai.model': val('ai.model'), 'ai.api_key': '',
+      ...(on ? { 'ai.auto_save': '1' } : {}),
+    } });
+  };
+  check('打开自动入库开关', (await setAutoSave(true)).status === 302);
+  const chat5 = await req('POST', '/api/ai/chat', { json: { text: '早餐 12 元' }, cookie });
+  check('开启后识别即入账', chat5.json.created === 1 && chat5.json.needs_confirm === false && chat5.json.auto_saved === true,
+    `created=${chat5.json.created} needs_confirm=${chat5.json.needs_confirm}`);
+  check('关闭自动入库开关', (await setAutoSave(false)).status === 302);
+  const chat6 = await req('POST', '/api/ai/chat', { json: { text: '晚餐 66 元' }, cookie });
+  check('关闭后回到先确认', chat6.json.created === 0 && chat6.json.needs_confirm === true, `created=${chat6.json.created}`);
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);

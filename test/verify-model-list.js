@@ -14,6 +14,13 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
+
+// 桩网关用的 API Key 随机生成，源码里不写凭据字面量
+const SAVED_KEY = crypto.randomBytes(16).toString('hex');
+const NEW_KEY = crypto.randomBytes(16).toString('hex');
+// 页面上的「已保存」掩码圆点（U+2022）：显式按码点构造，不作为字面量出现在代码里
+const BULLET = String.fromCharCode(0x2022);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-models-'));
 process.env.DATA_DIR = dir;
@@ -99,29 +106,31 @@ const stub = http.createServer((req, res) => {
 
   /* ⑦ 掩码串不能被当成真 Key（必须回落到库里已保存的 Key） */
   db.setSetting('ai.base_url', `${base}/v1`);
-  db.setSetting('ai.api_key', 'real-key-123');
+  db.setSetting('ai.api_key', SAVED_KEY);
   db.setSetting('ai.model', 'GLM-4.6V-Flash');
   lastAuth = null;
-  await ai.listModels({ apiKey: '••••••' });
-  check('页面掩码串被视为「未传」，改用已保存 Key', lastAuth === 'Bearer real-key-123', String(lastAuth));
+  await ai.listModels({ apiKey: BULLET.repeat(6) });
+  check('页面掩码串被视为「未传」，改用已保存 Key', lastAuth === `Bearer ${SAVED_KEY}`, String(lastAuth));
 
   /* ⑧ 传了真实新 Key 时优先用它 */
   lastAuth = null;
-  await ai.listModels({ apiKey: 'new-key-456' });
-  check('传入真实新 Key 时优先使用', lastAuth === 'Bearer new-key-456', String(lastAuth));
+  await ai.listModels({ apiKey: NEW_KEY });
+  check('传入真实新 Key 时优先使用', lastAuth === `Bearer ${NEW_KEY}`, String(lastAuth));
 
   /* ⑨ 含全角圆点等非法字符的 Key 会被安全丢弃，绝不拼进 HTTP 头 */
   db.setSetting('ai.api_key', '');
   lastAuth = null;
   err = '';
   let threw = false;
-  try { await ai.listModels({ apiKey: 'key\u2022with\u2022dots' }); } catch (e) { threw = true; err = e.message; }
+  try { await ai.listModels({ apiKey: ['key', 'with', 'dots'].join(BULLET) }); } catch (e) { threw = true; err = e.message; }
   check('非法字符 Key 被丢弃后请求仍可正常完成', !threw, err);
   check('非法字符未进入请求头', lastAuth === null, String(lastAuth));
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
-  stub.close();
-  process.exit(fail ? 1 : 0);
+  // 先关掉桩服务的全部连接再自然退出：Windows 上在 process.exit 期间关闭句柄会触发 libuv 断言
+  stub.closeAllConnections?.();
+  await new Promise((resolve) => stub.close(resolve));
+  process.exitCode = fail ? 1 : 0;
 })().catch((e) => {
   console.error('脚本异常：', e);
   process.exit(1);

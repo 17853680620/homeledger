@@ -11,6 +11,14 @@
  */
 const BASE = 'http://127.0.0.1:8099';
 
+// 管理员口令由 run-all.js 随机生成后通过环境变量传入，源码里不写口令字面量
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = process.env.HL_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PW) {
+  console.error('缺少 HL_TEST_ADMIN_PASSWORD：请用 `node test/run-all.js` 运行，或先设置该环境变量');
+  process.exit(1);
+}
+
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
@@ -41,7 +49,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
 
   /* --- 登录 --- */
   let r = await req('GET', '/login');
-  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: 'admin', password: 'admin888' } });
+  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
@@ -116,14 +124,18 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('合法 PNG 上传成功', r.status === 200 && r.text.includes('"ok":true'), r.text.slice(0, 80));
   r = await req('GET', '/settings', { cookie });
   check('设置页显示头像图与恢复按钮', r.text.includes('/uploads/avatars/user-1.png') && r.text.includes('id="avatarClear"'));
-  r = await req('GET', '/uploads/avatars/user-1.png', { cookie: '' });
-  check('头像文件可通过 /uploads 访问', r.status === 200, `HTTP ${r.status}`);
+  // 头像文件需要登录后才能读取（套件的 req 在 cookie 为空串时会回退到已登录会话，匿名请求单独用 fetch）
+  const anonGet = (p) => fetch(BASE + p).then((x) => ({ status: x.status }));
+  r = await anonGet('/uploads/avatars/user-1.png');
+  check('未登录读取头像返回 401', r.status === 401, `HTTP ${r.status}`);
+  r = await req('GET', '/uploads/avatars/user-1.png', { cookie });
+  check('登录后可读取头像', r.status === 200, `HTTP ${r.status}`);
   // 清除
   r = await postJson('/settings/avatar/clear', {});
   check('清除头像成功', r.status === 200 && r.text.includes('"ok":true'), r.text.slice(0, 80));
   r = await req('GET', '/settings', { cookie });
   check('清除后回退首字母色块', !r.text.includes('/uploads/avatars/') && r.text.includes('id="avatarPick"'));
-  r = await req('GET', '/uploads/avatars/user-1.png', { cookie: '' });
+  r = await req('GET', '/uploads/avatars/user-1.png', { cookie });
   check('头像文件已删除', r.status === 404, `HTTP ${r.status}`);
   // 顶栏点击头像换头像（全站通用入口）
   r = await req('GET', '/', { cookie });

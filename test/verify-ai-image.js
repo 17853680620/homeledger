@@ -91,12 +91,20 @@ const imgUrls = () => {
   check('空图片：不调用模型且给出提示', lastBody === null && r4.warnings.some((w) => /图片数据为空/.test(w)),
     JSON.stringify(r4.warnings));
 
-  /* ⑤ 应用内置测试：testConnection 纯文本仍正常 */
+  /* ⑤ 规则引擎的金额解析：支持「万 / 千 / 百」，不把年份当成金额 */
+  check('「午饭 35 元」→ 3500 分', ai.extractAmount('午饭 35 元') === 3500, String(ai.extractAmount('午饭 35 元')));
+  check('「昨天加油 300」→ 30000 分', ai.extractAmount('昨天加油 300') === 30000, String(ai.extractAmount('昨天加油 300')));
+  check('「2026 年计划存 5 万」→ 5 万元而不是 2026 元', ai.extractAmount('2026 年计划存 5 万') === 5000000, String(ai.extractAmount('2026 年计划存 5 万')));
+  check('整行只有年份时视为没有金额', ai.extractAmount('2026') === 0, String(ai.extractAmount('2026')));
+
+  /* ⑥ 应用内置测试：testConnection 纯文本仍正常 */
   lastBody = null;
   const t = await ai.testConnection();
   check('testConnection 正常返回', t.ok === true, JSON.stringify(t).slice(0, 80));
 
-  stub.close();
+  // 先关掉桩服务的全部连接再自然退出：Windows 上在 process.exit 期间关闭句柄会触发 libuv 断言
+  stub.closeAllConnections?.();
+  await new Promise((resolve) => stub.close(resolve));
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
-  process.exit(fail ? 1 : 0);
+  process.exitCode = fail ? 1 : 0;
 })().catch((e) => { console.error('脚本异常:', e); process.exit(1); });

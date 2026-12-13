@@ -12,6 +12,14 @@
 const BASE = 'http://127.0.0.1:8099';
 const { issuesUrl } = require('../src/lib/about');
 
+// 管理员口令由 run-all.js 随机生成后通过环境变量传入，源码里不写口令字面量
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = process.env.HL_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PW) {
+  console.error('缺少 HL_TEST_ADMIN_PASSWORD：请用 `node test/run-all.js` 运行，或先设置该环境变量');
+  process.exit(1);
+}
+
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
@@ -55,7 +63,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
 
   /* --- 登录 --- */
   r = await req('GET', '/login');
-  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: 'admin', password: 'admin888' } });
+  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 

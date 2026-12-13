@@ -4,13 +4,20 @@
  * 约定：套件一律打 http://127.0.0.1:8099；本脚本负责实例生命周期，互不串数据。
  */
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = 8099;
+// 管理员口令不写死在源码里：每次跑批随机生成，通过 HL_TEST_ADMIN_PASSWORD 传给服务实例与套件进程
+// （也可用环境变量自行指定，方便单独复跑某个套件）
+const ADMIN_USER = 'admin';
+const ADMIN_PASSWORD = process.env.HL_TEST_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
 const SUITES = [
+  'verify-core.js',
+  'verify-security.js',
   'verify-about.js',
   'verify-settings-admin.js',
   'verify-ai-chat.js',
@@ -37,7 +44,8 @@ function healthz(timeoutMs) {
   });
 }
 
-function run(cmd, args, opts) {
+/** 在子进程里跑一个套件，收集它的全部输出 */
+function runSuite(cmd, args, opts) {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
@@ -54,14 +62,21 @@ function run(cmd, args, opts) {
     fs.rmSync(dataDir, { recursive: true, force: true });
     const server = spawn(process.execPath, ['server.js'], {
       cwd: ROOT,
-      env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, NODE_ENV: 'test' },
+      env: {
+        ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, NODE_ENV: 'test',
+        ADMIN_USER, ADMIN_PASSWORD, ALLOW_REGISTER: 'true',
+      },
       stdio: 'ignore',
     });
     try {
       await healthz(15000);
       // DATA_DIR 必须同步传给套件进程：部分套件（如 ai-attachments）要读服务端的上传目录核对落盘文件
-      const { code, out } = await run(process.execPath, [path.join('test', suite)], { cwd: ROOT, env: { ...process.env, DATA_DIR: dataDir } });
+      const { code, out } = await runSuite(process.execPath, [path.join('test', suite)], {
+        cwd: ROOT,
+        env: { ...process.env, DATA_DIR: dataDir, HL_TEST_ADMIN_PASSWORD: ADMIN_PASSWORD, HL_TEST_ADMIN_USER: ADMIN_USER },
+      });
       const m = out.match(/(\d+)\s*通过\s*\/\s*(\d+)\s*失败/);
+      // 进程被系统强杀（无退出码）不算通过：断言全过但崩溃退出也要标红
       results.push({ suite, ok: code === 0, pass: m ? Number(m[1]) : null, fail: m ? Number(m[2]) : null, tail: out.trim().split('\n').slice(-3).join(' | ') });
     } catch (e) {
       results.push({ suite, ok: false, pass: null, fail: null, tail: 'SERVER_FAIL ' + e.message });

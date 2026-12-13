@@ -17,8 +17,17 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const BASE = 'http://127.0.0.1:8099';
+// 管理员口令、桩网关的 API Key 都随机生成，源码里不写凭据字面量
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = process.env.HL_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PW) {
+  console.error('缺少 HL_TEST_ADMIN_PASSWORD：请用 `node test/run-all.js` 运行，或先设置该环境变量');
+  process.exit(1);
+}
+const STUB_KEY = crypto.randomBytes(16).toString('hex');
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, '..', 'data-verify');
@@ -94,7 +103,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
 
   /* 登录 + 建令牌 */
   let r = await req('GET', '/login');
-  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: 'admin', password: 'admin888' } });
+  const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
   r = await req('GET', '/settings');
   await req('POST', '/settings/api-tokens', { form: { _csrf: csrfOf(r.text), name: 'attach-check' } });
@@ -107,13 +116,13 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   r = await req('GET', '/settings');
   const saveAi = await req('POST', '/settings/ai', { form: {
     _csrf: csrfOf(r.text), 'ai.enabled': '1', 'ai.vision': '1',
-    'ai.base_url': stubBase, 'ai.model': 'stub-vl-1', 'ai.api_key': 'stub-key', 'ai.timeout_ms': '30000',
+    'ai.base_url': stubBase, 'ai.model': 'stub-vl-1', 'ai.api_key': STUB_KEY, 'ai.timeout_ms': '30000',
   } });
   check('保存 AI 配置（指向桩网关）', saveAi.status === 302, `HTTP ${saveAi.status}`);
 
   /* ① 网页端「获取可用模型」 */
   r = await req('GET', '/settings');
-  const modelsRes = await req('POST', '/api/ai/models', { json: { _csrf: csrfOf(r.text), base_url: stubBase, api_key: 'stub-key' } });
+  const modelsRes = await req('POST', '/api/ai/models', { json: { _csrf: csrfOf(r.text), base_url: stubBase, api_key: STUB_KEY } });
   let mj = {};
   try { mj = JSON.parse(modelsRes.text); } catch { /* ignore */ }
   check('POST /api/ai/models 返回模型列表', mj.ok === true && mj.count === 3, `count=${mj.count}`);
@@ -130,7 +139,9 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   const img = (j.images || [])[0] || {};
   check('图片已关联到该笔记录', Number(img.txn_id) === Number(txnId), `image.txn_id=${img.txn_id} txn=${txnId}`);
   check('图片已落盘', uploadFiles().length === before + 1, `上传目录 ${before} → ${uploadFiles().length} 个文件`);
-  const disk = uploadFiles().filter((f) => f.includes(String(img.path || '').split('/').pop()));
+  // 开放 API 下发的 path 带签名（?s=…&e=…），比对磁盘文件时只看路径部分
+  const imgPath = String(img.path || '').split('?')[0];
+  const disk = uploadFiles().filter((f) => f.includes(imgPath.split('/').pop()));
   check('落盘文件与返回的 path 一致', disk.length === 1, img.path || '(无 path)');
 
   /* ③ 带令牌取图 */
@@ -146,6 +157,18 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   res = await req('GET', `/api/open/attachments/${img.id}`);
   check('无令牌取图返回 401', res.status === 401, `HTTP ${res.status}`);
   cookie = savedCookie;
+
+  /* ④-b 签名链接：不带会话也能取；签名被伪造则拒绝；不带签名的直链必须登录 */
+  const savedCookie2 = cookie; cookie = '';
+  res = await req('GET', img.path);
+  check('签名链接免登录可取图', res.status === 200 && res.buf.length === png.length, `HTTP ${res.status}`);
+  res = await req('GET', imgPath);
+  check('不带签名的直链未登录返回 401', res.status === 401, `HTTP ${res.status}`);
+  res = await req('GET', `${imgPath}?s=forged-signature&e=${Math.floor(Date.now() / 1000) + 3600}`);
+  check('伪造签名返回 401', res.status === 401, `HTTP ${res.status}`);
+  cookie = savedCookie2;
+  res = await req('GET', imgPath);
+  check('带会话的账本成员可取图', res.status === 200, `HTTP ${res.status}`);
 
   /* ⑤ 最近记录带图片 */
   res = await req('GET', '/api/open/transactions/recent?limit=5', { headers: H });
@@ -171,7 +194,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   /* ⑧ 网页端能看到关联截图 */
   res = await req('GET', `/transactions/${txnId}/edit`);
   check('交易编辑页显示关联截图', res.status === 200 && /关联账单截图/.test(res.text), `HTTP ${res.status}`);
-  check('交易编辑页内嵌图片地址', res.text.includes(String(img.path || '')), img.path || '');
+  check('交易编辑页内嵌图片地址', res.text.includes(imgPath), imgPath);
   res = await req('GET', '/transactions');
   check('交易列表显示 📎 标记', /📎/.test(res.text));
 
