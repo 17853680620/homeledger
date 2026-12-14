@@ -28,7 +28,9 @@ function check(name, ok, detail = '') {
   check('窗口过期后重新放行', hit(shortKey, 1, 1) === true);
 
   /* 中间件：超限返回 429 且不 next */
-  const mw = middleware({ key: () => `mw-${Date.now()}`, max: 1, windowMs: 60000, message: '太频繁' });
+  // 计数键必须固定：写成 `mw-${Date.now()}` 的话，两次调用只要落在不同毫秒就是两个桶，
+  // 第二次会被放行——本地同一毫秒能过、CI 上跨毫秒就挂（流水线实测踩到过）
+  const mw = middleware({ key: () => 'mw-test', max: 1, windowMs: 60000, message: '太频繁' });
   let status = 0;
   let payload = null;
   let nexted = false;
