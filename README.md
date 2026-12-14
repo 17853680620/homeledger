@@ -319,8 +319,7 @@ homeledger/
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署
 ├── deploy/                 # NAS 部署描述（docker-compose.yaml）与部署目录说明
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
-├── .github/workflows/ci.yml# GitHub Actions：跑静态自检与回归 + 只构建不推送镜像
-├── Jenkinsfile             # NAS Jenkins 流水线：测试 → 构建推 Harbor → 就地部署
+├── Jenkinsfile             # 唯一的 CI/CD：NAS Jenkins 流水线，测试 → 构建推 Harbor → 就地部署
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
 ├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js + fixtures/
 ├── data/                   # 运行时生成（被 .gitignore 忽略）：SQLite 数据库 + 上传的附件，备份就拷这个
