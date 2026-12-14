@@ -6,9 +6,10 @@
  *  - 通用 CSV（按表头智能匹配）
  * 自动识别编码、自动映射分类与账户、自动去重
  */
-const { all, get, run, tx, nowStr, todayStr, recalcBalances } = require('../db');
+const { all, get, run, tx, nowStr, recalcBalances } = require('../db');
 const { parseAmountToCents, monthOf } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
+const txn = require('./txn');
 
 /* ------------------------------- 编码与 CSV ------------------------------- */
 
@@ -110,13 +111,25 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
   };
 }
 
+/**
+ * 把账单里的日期文本规范成 YYYY-MM-DD。
+ * 解析不出、月不在 1–12、或日不在该月范围内（按 new Date(y, m, 0) 取当月天数，闰年自然正确）时返回 null：
+ * 猜成「今天」会让脏日期静默进库，调用方必须按「无法识别」处理。
+ */
 function normalizeDate(v) {
   const s = String(v || '').trim();
+  let y, mo, d;
   let m = s.match(/(20\d{2})[-\/年.](\d{1,2})[-\/月.](\d{1,2})/);
-  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
-  m = s.match(/(\d{1,2})[-\/](\d{1,2})[-\/](20\d{2})/);
-  if (m) return `${m[3]}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
-  return todayStr();
+  if (m) {
+    [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  } else {
+    m = s.match(/(\d{1,2})[-\/](\d{1,2})[-\/](20\d{2})/);
+    if (!m) return null;
+    [y, mo, d] = [Number(m[3]), Number(m[1]), Number(m[2])];
+  }
+  if (mo < 1 || mo > 12) return null;
+  if (d < 1 || d > new Date(y, mo, 0).getDate()) return null;
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 /* --------------------------------- 主解析器 -------------------------------- */
@@ -145,6 +158,7 @@ function parseBill(buffer) {
   const records = [];
   const neutralRecords = []; // 提现 / 充值 / 余额宝转出等「不计收支」记录，默认不入库
   let skipped = 0;
+  let invalid = 0;
   for (const r of body) {
     const status = iStatus >= 0 ? r[iStatus] : '';
     if (status && SKIP_STATUS.test(status)) { skipped++; continue; }
@@ -159,11 +173,13 @@ function parseBill(buffer) {
       status,
       orderNo: iOrder >= 0 ? r[iOrder] : '',
     });
-    if (norm.skip || !norm.amount_cents) { skipped++; continue; }
+    // 金额 ≤ 0（负数 / 0 / 解析不出）与日期无法识别的行一律不入库：
+    // 取绝对值可能把退款行记成支出，猜成今天会把脏日期写进流水，方向猜错比不导入更糟
+    if (norm.skip || !(norm.amount_cents > 0) || !norm.txn_date) { invalid++; continue; }
     if (norm.neutral) neutralRecords.push(norm);
     else records.push(norm);
   }
-  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, skipped };
+  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, skipped, invalid };
 }
 
 /* --------------------------------- 执行导入 -------------------------------- */
@@ -177,7 +193,7 @@ function ensureAccount(ledgerId, name, createdList) {
   const r = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, sort_order, note, created_at)
      VALUES (?,?,?,?,?,0,0,999,?,?)`,
-    ledgerId, String(name).slice(0, 30), type, icon, 'CNY', '由账单导入自动创建', nowStr()
+    ledgerId, String(name).slice(0, 30), type, icon, txn.baseCurrency(), '由账单导入自动创建', nowStr()
   );
   createdList.push(name);
   return r.lastInsertRowid;
@@ -197,8 +213,12 @@ function importRecords({
   source, fileName, autoCreateAccount = true, defaultAccountId = null,
 }) {
   const createdAccounts = [];
-  let imported = 0, skipped = 0, failed = 0;
+  let imported = 0, skipped = 0, failed = 0, accountFailed = 0;
   const list = includeNeutral ? records.concat(neutralRecords) : records.slice();
+  // 账单币种无法从 CSV 得知，一律按本位币记
+  const currency = txn.baseCurrency();
+  // 默认账户必须属于本账本：传进来的 id 可能是别的账本的账户
+  const fallbackAccountId = txn.pickAccount(ledgerId, defaultAccountId);
   // 去重指纹：日期 + 金额 + 商家 + 订单号。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔
   const fingerprint = (date, cents, merchant, orderNo) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}`;
   const dupSet = new Set();
@@ -220,9 +240,11 @@ function importRecords({
 
         let categoryId = null;
         let toAccountId = null;
-        const accountId = autoCreateAccount
+        const accountId = (autoCreateAccount
           ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
-          : resolveAccountId(ledgerId, rec.account_hint) || defaultAccountId;
+          : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
+        // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
+        if (!accountId) { accountFailed++; failed++; continue; }
 
         if (rec.neutral) {
           // 提现 / 充值：账户之间搬钱，不计入收支。对方账户优先从说明文字推断
@@ -230,6 +252,8 @@ function importRecords({
           toAccountId = autoCreateAccount
             ? ensureAccount(ledgerId, cpName, createdAccounts) || ensureAccount(ledgerId, NEUTRAL_FALLBACK_ACCOUNT, createdAccounts)
             : resolveAccountId(ledgerId, cpName) || null;
+          // 对方账户是猜的：猜不出、或与付款账户是同一个（X→X 两边抵消，钱凭空消失）都不能入库
+          if (!toAccountId || Number(toAccountId) === Number(accountId)) { accountFailed++; failed++; continue; }
         } else {
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
@@ -243,7 +267,7 @@ function importRecords({
            (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
             user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          ledgerId, rec.type, rec.amount_cents, 'CNY', 1, rec.amount_cents,
+          ledgerId, rec.type, rec.amount_cents, currency, 1, rec.amount_cents,
           accountId, toAccountId, categoryId, userId, rec.txn_date, rec.note, rec.merchant,
           'cleared', 'import', JSON.stringify({ source, order_no: rec.order_no, neutral: !!rec.neutral }),
           nowStr(), nowStr()
@@ -259,11 +283,14 @@ function importRecords({
   // 导入是直接写表，必须重算账户余额，否则余额与流水不一致
   if (imported > 0) recalcBalances(ledgerId);
 
+  const messages = [];
+  if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
+  if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
   const job = run(
     `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
-    createdAccounts.length ? `自动创建账户：${createdAccounts.join('、')}` : null, nowStr()
+    messages.length ? messages.join('；') : null, nowStr()
   );
   return { imported, skipped, failed, createdAccounts, jobId: job.lastInsertRowid };
 }

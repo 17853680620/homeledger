@@ -55,9 +55,12 @@ router.get('/', auth.requireLogin, (req, res, next) => {
     'SELECT * FROM recurring_rules WHERE ledger_id = ? AND is_active = 1 ORDER BY next_run_at LIMIT 4',
     ledgerId
   );
+  // 「待报销」只认支出：收入被误标成待报销时不能算进合计（真正报销时内核也只报销支出）
   const pendingReimburse = get(
-    'SELECT COUNT(*) AS c, COALESCE(SUM(amount_base_cents),0) AS s FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND is_reimbursable = 1 AND reimbursed_at IS NULL',
-    ledgerId
+    `SELECT COUNT(*) AS c, COALESCE(SUM(amount_base_cents),0) AS s FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND is_reimbursable = 1 AND reimbursed_at IS NULL
+       AND type IN (${txn.EXPENSE_TYPES.map(() => '?').join(',')})`,
+    ledgerId, ...txn.EXPENSE_TYPES
   );
   const aiReady = require('../lib/ai').isAiUsable();
   const subs = require('../lib/subscriptions').overview(ledgerId);

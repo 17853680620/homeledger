@@ -236,7 +236,15 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get('/healthz', (req, res) => res.json({ ok: true, app: 'homeledger', time: db.nowStr() }));
+// 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。错误对象不进日志，避免泄露内部细节
+app.get('/healthz', (req, res) => {
+  try {
+    db.get('SELECT 1 AS ok FROM settings LIMIT 1');
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
+  } catch {
+    res.status(503).json({ ok: false, error: 'database unavailable' });
+  }
+});
 
 /* ---------------------------------- 路由 ---------------------------------- */
 

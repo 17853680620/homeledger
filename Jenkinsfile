@@ -35,7 +35,7 @@ pipeline {
     REGISTRY = '127.0.0.1:5000'
     REPO     = 'homeledger/app'
     SERVICE  = 'homeledger'
-    // 测试容器用的 Node 镜像（NAS 上已有；node:sqlite 需要 ≥ 22.5）
+    // 测试容器用的 Node 镜像（NAS 上已有；node:sqlite 免开关需要 ≥ 22.13）
     NODE_IMAGE = 'node:22-slim'
   }
 
@@ -62,7 +62,7 @@ pipeline {
     }
 
     stage('测试') {
-      // 唯一的自动闸门：静态自检 + 9 个回归套件（含权限与安全）。失败即中止 → 不构建、不部署。
+      // 唯一的自动闸门：静态自检 + 10 个回归套件（含权限与安全）。失败即中止 → 不构建、不部署。
       // 两个坑：
       //   ① docker 守护进程在宿主机上 → 挂载源必须是**宿主机路径**（容器里的 $PWD 在宿主机上不存在）
       //   ② 以 Jenkins 用户身份跑（--user），否则 node_modules 落成 root 属主，cleanWs 清不掉

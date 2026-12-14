@@ -20,6 +20,7 @@
 const { all, get, run, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
 const { pad } = require('./util');
+const txn = require('./txn');
 
 /** 计费周期 → 月数（weekly 单独算） */
 const CYCLE_MONTHS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12 };
@@ -204,18 +205,26 @@ function chargesOf(ledgerId, subId, limit = 12) {
 
 /**
  * 扣一笔订阅费用，生成交易
- * @returns {number|null} 交易 id
+ * @returns {number|null} 交易 id；外币订阅抛 Error（订阅表没有汇率字段，不能按 1:1 猜着折算）
  */
 function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
   const amount = Math.abs(Number(sub.amount_cents) || 0);
   if (!amount) return null;
+  // 订阅表没有汇率字段：外币金额按 1:1 记成本位币会把 9.99 USD 记成 999 分，所以宁可拒绝入账
+  const base = txn.baseCurrency();
+  const cur = String(sub.currency || base).toUpperCase();
+  if (cur !== base) {
+    const err = new Error(`订阅「${sub.name}」是外币（${cur}），无法按本位币（${base}）自动折算入账。请用本位币登记金额，或手动记一笔带汇率的流水。`);
+    err.code = 'FX_UNSUPPORTED'; // 调用方据此区分「外币不能折算」与其他失败（如数据库写入出错）
+    throw err;
+  }
   const label = sub.plan ? `${sub.name}（${sub.plan}）` : sub.name;
   const info = run(
     `INSERT INTO transactions
      (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
       user_id, txn_date, note, merchant, status, source, subscription_id, created_at, updated_at)
      VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)`,
-    Number(sub.ledger_id), 'expense', amount, sub.currency || 'CNY', 1, amount,
+    Number(sub.ledger_id), 'expense', amount, cur, 1, amount,
     sub.account_id || null, sub.category_id || null,
     Number(userId) || Number(sub.created_by_user_id) || 1,
     date, `订阅扣费 · ${label}`, sub.name, 'cleared', 'subscription',
@@ -266,12 +275,36 @@ function runDue(today = todayStr()) {
     let cursor = sub.next_charge_at;
     let guard = 0;
     let charged = false;
-    while (cursor <= today && guard < MAX_CATCHUP) {
-      charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
-      stat.charged++;
-      charged = true;
-      cursor = advance(cursor, sub);
-      guard++;
+    try {
+      while (cursor <= today && guard < MAX_CATCHUP) {
+        charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
+        stat.charged++;
+        charged = true;
+        cursor = advance(cursor, sub);
+        guard++;
+      }
+    } catch (e) {
+      // 扣不了不能连累整个调度任务：不产生流水、不推进扣费日，只提醒一次让用户手动处理。
+      // 只有外币才说「是外币」；其他失败（多为数据库写入出错）如实记日志，不能拿外币措辞糊弄过去
+      const isFx = !!e && e.code === 'FX_UNSUPPORTED';
+      if (!isFx) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
+      const key = `${isFx ? 'sub-fx' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
+      if (!alreadyNotified(key)) {
+        const base = txn.baseCurrency();
+        const cur = String(sub.currency || base).toUpperCase();
+        for (const uid of ledgerWriterIds(sub.ledger_id)) {
+          notify(uid, {
+            kind: 'warn', ledgerId: sub.ledger_id,
+            title: `订阅待处理：${sub.name}`,
+            body: isFx
+              ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
+              : `自动扣费失败，请手动处理 |${key}`,
+            link: '/subscriptions',
+          });
+          stat.notified++;
+        }
+      }
+      continue;
     }
     if (cursor <= today) {
       // 停机过久：直接推到未来，避免补记一大堆

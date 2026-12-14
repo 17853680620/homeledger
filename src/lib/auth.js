@@ -165,7 +165,12 @@ function context(req, res, next) {
   res.locals.path = req.path;
   res.locals.csrf = csrfToken(req);
   if (req.session?.userId) {
-    const u = get('SELECT * FROM users WHERE id = ? AND status = ?', req.session.userId, 'active');
+    // 显式列：password_hash 不进 res.locals.user（模板上下文里多一份哈希就多一个泄露面）
+    const u = get(
+      `SELECT id, username, email, display_name, avatar_color, theme, is_admin, status, last_login_at, created_at, avatar_path, avatar_ver
+       FROM users WHERE id = ? AND status = ?`,
+      req.session.userId, 'active'
+    );
     if (u) {
       res.locals.user = u;
       res.locals.ledgers = all(

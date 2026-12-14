@@ -56,13 +56,21 @@
             </div>
           </div>
           <%
-            // 颜色、符号与报表口径保持一致：计入收入的类型显示 +，转账/投资显示为中性
-            var isMove = t.type === 'transfer' || t.type === 'invest_buy' || t.type === 'invest_sell';
-            var amtClass = t.is_income ? 'income' : (isMove ? 'neutral' : 'expense');
-            var amtSign = t.is_income ? '+' : (isMove ? '' : '-');
+            // 颜色与符号按资金方向走（内核 decorate 给的 t.flow）：钱进账户 +、钱出账户 −、账户间搬钱中性、
+            // 余额调整带正负号。报表口径的 is_income / is_expense 不参与这里。
+            var amtClass = t.flow === 'in' ? 'income'
+              : t.flow === 'out' ? 'expense'
+              : t.flow === 'move' ? 'neutral'
+              : (Number(t.amount_cents) < 0 ? 'expense' : 'income');
+            var amtSign = t.flow === 'in' ? '+'
+              : t.flow === 'out' ? '-'
+              : t.flow === 'move' ? ''
+              : (Number(t.amount_cents) < 0 ? '-' : '+');
+            // 余额调整的金额本身带负号，fmtAmount 会再输出一个负号：取绝对值，符号只由 amtSign 给
+            var amtValue = t.flow === 'adjust' ? Math.abs(Number(t.amount_cents)) : t.amount_cents;
           %>
           <div class="txn-amt amount <%= amtClass %>">
-            <%= amtSign %><%= helpers.fmtAmount(t.amount_cents) %>
+            <%= amtSign %><%= helpers.fmtAmount(amtValue) %>
             <% if (t.currency !== 'CNY') { %><div class="tiny muted"><%= t.currency %></div><% } %>
           </div>
           <div class="txn-act">

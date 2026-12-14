@@ -7,12 +7,12 @@
   <div class="stat">
     <div class="label">总资产</div>
     <div class="value amount"><%= helpers.money(overview.assets) %></div>
-    <div class="delta">现金、储蓄、虚拟、投资等</div>
+    <div class="delta">所有余额非负且计入净资产的账户</div>
   </div>
   <div class="stat">
     <div class="label">总负债</div>
     <div class="value amount expense"><%= helpers.money(overview.liabilities) %></div>
-    <div class="delta">信用卡、贷款、应付款</div>
+    <div class="delta">所有负余额账户（信用卡欠款、贷款、透支）</div>
   </div>
 </div>
 
@@ -43,7 +43,7 @@
                 </div>
               </a>
               <div class="right">
-                <div class="amount <%= Number(a.balance_cents) < 0 ? 'expense' : (a.isLiability ? 'expense' : '') %>"><%= helpers.money(a.balance_cents, a.currency) %></div>
+                <div class="amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, a.currency) %></div>
                 <div class="tiny muted">近30天 −<%= helpers.fmtAmount(a.flow.out) %> / +<%= helpers.fmtAmount(a.flow.inflow) %></div>
               </div>
             </div>

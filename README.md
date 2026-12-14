@@ -9,7 +9,7 @@
 - **报表图表**：收支趋势、净资产曲线、分类构成、日历热力图，服务端 SVG 渲染、完全离线
 - **部署简单**：`docker compose up -d` 一条命令跑通；也支持 `npm start` 直接运行与飞牛 fnOS 原生应用包（.fpk）；单文件 SQLite，备份 = 拷贝 `data/` 目录
 
-技术形态：Node.js 22+ / Express / EJS / `node:sqlite`（Node 内置，无需编译），纯后端服务端渲染，零原生依赖，不依赖任何前端构建工具。
+技术形态：Node.js ≥ 22.13 / Express / EJS / `node:sqlite`（Node 内置，无需编译），纯后端服务端渲染，零原生依赖，不依赖任何前端构建工具。
 
 ---
 
@@ -39,7 +39,7 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 | `SESSION_SECRET` | 可选。留空时自动生成随机密钥并存入数据库（重启不掉登录）；也可填 `openssl rand -hex 32` 的结果 |
 | `ALLOW_REGISTER` | 可选，默认 `false`（自助注册关闭） |
 | `DATA_DIR` | 可选，默认 `/data`（容器内路径），一般不用改 |
-| `HOST` | 可选，默认 `0.0.0.0`；只本机访问可改 `127.0.0.1` |
+| `HOST` | 可选，应用默认 `0.0.0.0`。仓库自带的 `docker-compose.yml` **不传**它（容器内固定按默认值监听）；只有源码运行或流水线部署（`deploy/docker-compose.yaml` 用 `env_file` 注入部署目录的 `.env`）才生效。只本机访问请把 `ports` 左侧改成 `127.0.0.1:5111:5111`（容器内只监听 `127.0.0.1` 会让端口映射失效） |
 | `COOKIE_SECURE` / `TRUST_PROXY` | 可选。走 HTTPS 反代时按第七节设置 |
 | `restart: unless-stopped` | 开机自启、异常自动拉起 |
 
@@ -64,11 +64,12 @@ ADMIN_USER=你的用户名
 ADMIN_PASSWORD=你的强密码
 ```
 
-> 镜像与源码运行都支持仓库根目录下的 `.env`（参考 `.env.example`）：程序启动时自动加载，已存在的环境变量优先于文件里的值。
+> **源码运行**（`npm start`）会自动加载仓库根目录的 `.env`（参考 `.env.example`），已存在的环境变量优先于文件里的值。
+> **镜像里没有 `.env`**（构建时被 `.dockerignore` 排除），容器只能靠环境变量注入：仓库自带的 `docker-compose.yml` 会读同目录的 `.env`，但只对 `environment:` 里列出的变量生效（`PORT=5111`、`DATA_DIR=/data`、`TZ` 写死；`HOST`、`HOMELEDGER_GITHUB_REPO` 等没列出的要改得在 compose 里补一行 `environment`）；流水线部署由 `deploy/docker-compose.yaml` 的 `env_file` 注入部署目录下的 `.env`；纯 `docker run` 用 `-e` 传。
 
 ### 其他部署方式
 
-- **直接运行（本地开发 / 已有 Node 22+ 环境）**：
+- **直接运行（本地开发 / 已有 Node ≥ 22.13 环境）**：
   ```bash
   cd homeledger
   npm install          # 仅 3 个纯 JS 依赖，80 个包，无原生编译
@@ -86,7 +87,7 @@ ADMIN_PASSWORD=你的强密码
   - 转账、借贷、投资买卖 **不计入收支统计**，只影响账户余额，统计口径更准确
 - **10 种账户类型**：现金 / 储蓄卡 / 信用卡 / 虚拟账户（支付宝、微信）/ 储值卡、预付 / 投资账户 / 应收款 / 应付款 / 贷款、负债 / 其他
   - 信用卡支持额度、账单日、还款日
-- **209 个内置分类**（支出 176 + 收入 33），两级树形，可自由增删改
+- **209 个内置分类**（支出 176 + 收入 33），两级树形；内置分类（系统级）不能修改、删除或归档，自建分类可增删改（已被记录引用的只能归档，不能硬删）
 - **标签**、**商家**、**备注**、**附件凭证**
 - **AA 分账**：一笔消费拆给多个成员，各自承担份额
 - **多币种**：原币金额 + 汇率 + 折算本位币金额
@@ -136,7 +137,7 @@ ADMIN_PASSWORD=你的强密码
 ### 数据进出
 
 - **导入**：支付宝账单 CSV（自动识别 GBK 编码）、微信支付账单 CSV、通用 CSV
-  - 自动识别来源、映射分类与账户、按「日期+金额+商家」去重
+  - 自动识别来源、映射分类与账户、按「日期+金额+商家+订单号」去重
   - 自动跳过交易关闭 / 已退款 / 失败的记录
   - **「不计收支」记录单独归类**（提现、充值、零钱通转出等）：默认不导入，可勾选一并导入并记为账户间转账，保证双边平衡
 - **导出**：CSV（带 BOM，Excel 直接打开不乱码）/ JSON 全量导出
@@ -151,8 +152,8 @@ ADMIN_PASSWORD=你的强密码
 - 审计日志（谁在什么时候改了什么）
 - 通知中心
 - **关于页**（`/about`）：产品介绍、功能亮点、版本日志、隐私声明、运行环境展示；
-  「提功能需求」一键跳转 GitHub Issues。**内置默认值目前指向上游仓库**（`src/lib/about.js` 的 `GITHUB_REPO`），
-  本部署要指到自己的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖；留空则按钮置灰
+  「提功能需求」一键跳转 GitHub Issues。**内置默认值指向本仓库**（`src/lib/about.js` 的 `GITHUB_REPO` = `https://github.com/17853680620/homeledger`），
+  要换成别的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖；**留空会回退到内置地址，按钮不会置灰**，只有地址非法（如 `javascript:`）时按钮才置灰
 - PWA：手机可「添加到主屏幕」，像 App 一样用
 - 浅色 / 深色主题自动跟随系统
 - 移动端适配：底部导航栏 + 悬浮记账按钮
@@ -222,7 +223,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/open/ping` | 连通测试，返回账本与用户 |
-| `POST /api/open/transactions` | 直接记一笔（支持中文类型、按名称解析分类/账户、缺账户自动创建） |
+| `POST /api/open/transactions` | 直接记一笔（支持中文类型、按名称解析分类/账户、缺账户自动创建）；非本位币须同时传 `rate`（实际汇率，不能为 1），否则 400 |
 | `POST /api/open/ai/bill` | 截图 / 文字识别记账；`confirm:false` 返回草稿，`confirm:true` 直接入库 |
 | `GET /api/open/transactions/recent?limit=10` | 最近记账（每笔含 `images`：已关联的账单截图） |
 | `GET /api/open/attachments/:id` | 取回某张账单截图（需令牌） |
@@ -366,7 +367,7 @@ find /vol1 -name homeledger.db 2>/dev/null
 DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码"
 ```
 
-脚本会更新密码哈希并清除该用户的全部登录会话，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。
+脚本会更新密码哈希，并清除该用户的全部登录会话与开放 API 令牌，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。
 
 **Q：导入后账户余额不对？**
 导入的记录按账单里的「收/付款方式」自动建/匹配账户。若你的账户名和账单里的不一致，请在「账户」里改名对齐后再重新导入，或导入后在账户页手动调整初始余额。

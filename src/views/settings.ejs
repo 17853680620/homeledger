@@ -104,9 +104,9 @@
         <label>API Key</label>
         <%# 注意：真实 Key 与掩码都不回填到 value，避免用户只是改了别的字段却在保存时把掩码当成 Key 提交 %>
         <input type="password" name="ai.api_key" id="ai-api-key" value=""
-               placeholder="<%= cfg.apiKey ? '已保存 API Key —— 留空即保持不变，要更换请直接粘贴新的' : '粘贴你的 API Key（本地 Ollama / 局域网模型可留空）' %>"
+               placeholder="<%= hasApiKey ? '已保存 API Key —— 留空即保持不变，要更换请直接粘贴新的' : '粘贴你的 API Key（本地 Ollama / 局域网模型可留空）' %>"
                autocomplete="new-password">
-        <% if (cfg.apiKey) { %>
+        <% if (hasApiKey) { %>
           <div class="help">已保存 Key。此输入框故意不回填，留空保存 = 继续使用原 Key；勾选下方可清除。</div>
           <label class="check mt8"><input type="checkbox" name="clear_api_key" value="1"> 清除已保存的 API Key（改用本地 / 局域网模型时可勾选）</label>
         <% } %>

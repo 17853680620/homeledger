@@ -10,7 +10,7 @@
 const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
 const { addDays, pad } = require('./util');
-const { INCOME_TYPES, EXPENSE_TYPES } = require('./txn');
+const txn = require('./txn');
 const attach = require('./attachments');
 
 /** 始终没有关联到交易的账单截图（识别失败、草稿留档等）保留多少天后清理 */
@@ -58,7 +58,7 @@ function insertRuleItems(rule, items, userId, date) {
        (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
         user_id, txn_date, note, merchant, status, source, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      rule.ledger_id, type, amount, p.currency || 'CNY', 1, amount,
+      rule.ledger_id, type, amount, p.currency || txn.baseCurrency(), 1, amount,
       p.account_id || null, p.to_account_id || null, p.category_id || null,
       userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring', nowStr(), nowStr()
     );
@@ -103,9 +103,13 @@ function advanceDate(dateStr, rule) {
     case 'weekly':
       d.setDate(d.getDate() + 7 * n);
       break;
-    case 'yearly':
-      d.setFullYear(d.getFullYear() + n);
-      break;
+    case 'yearly': {
+      // 目标年份 = 当前年 + n，月份不变，日夹到该月最后一天：
+      // 直接 setFullYear 会让 2/29 溢出到 3/1（2024-02-29 + 1 年 → 2025-03-01），规则从此每月漂移
+      const target = new Date(d.getFullYear() + n, d.getMonth(), 1);
+      const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+      return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(Math.min(d.getDate(), last))}`;
+    }
     case 'monthly':
     default: {
       // 先定位目标年月再定日：直接在原日期上 setMonth 会让 31 号溢出到下下个月（1/31 → 3/3），
@@ -181,8 +185,13 @@ function budgetPeriodRange(b, ref = new Date()) {
       const monday = f(s);
       return { start: f(s), end: f(e), label: `${monday} 当周`, key: monday };
     }
-    case 'custom':
-      return { start: b.start_date || `${month}-01`, end: b.end_date || `${month}-31`, label: '自定义周期', key: `${b.start_date}_${b.end_date}` };
+    case 'custom': {
+      // 起止日写反时交换（照 reports.js parseRange 的做法）：区间颠倒会让 BETWEEN 恒为空、预算永远不预警
+      const s = b.start_date || `${month}-01`;
+      const e = b.end_date || `${month}-31`;
+      const inverted = b.start_date && b.end_date && s > e;
+      return { start: inverted ? e : s, end: inverted ? s : e, label: '自定义周期', key: `${b.start_date}_${b.end_date}` };
+    }
     case 'monthly':
     default:
       return { start: `${month}-01`, end: `${month}-31`, label: `${month}`, key: month };
@@ -194,7 +203,7 @@ function budgetPeriodRange(b, ref = new Date()) {
  * 转账、借贷、投资买卖不计入，否则同一页上「本月支出」和预算进度会两个数字对不上
  */
 function budgetUsedInRange(b, start, end) {
-  const types = b.trigger_type === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
+  const types = b.trigger_type === 'income' ? txn.INCOME_TYPES : txn.EXPENSE_TYPES;
   const params = [b.ledger_id, start, end, ...types];
   let sql = `SELECT COALESCE(SUM(amount_base_cents),0) AS s FROM transactions
              WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ?

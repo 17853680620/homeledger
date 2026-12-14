@@ -55,7 +55,8 @@ function readForm(body, userId, ledgerId) {
     // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
     vendor_url: u.safeUrl(body.vendor_url),
     amount_cents: Math.abs(amount),
-    currency: String(body.currency || 'CNY').toUpperCase().slice(0, 8),
+    // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝
+    currency: String(body.currency || txn.baseCurrency()).toUpperCase().slice(0, 8),
     cycle, cycle_n: cycleN,
     anchor_month: anchorMonth, anchor_day: anchorDay,
     // 扣费账户与分类只接受本账本（或系统内置）的，避免挂到别的账本数据上
@@ -151,7 +152,14 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
   const ledgerId = Number(res.locals.ledger.id);
   const sub = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!sub) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  const txnId = subs.charge(sub, req.session.userId, { date: DAY_RE.test(String(req.body.date || '')) ? req.body.date : todayStr() });
+  let txnId;
+  try {
+    txnId = subs.charge(sub, req.session.userId, { date: DAY_RE.test(String(req.body.date || '')) ? req.body.date : todayStr() });
+  } catch (e) {
+    // 外币订阅无法折算入账：把原因说给用户听，不要让页面 500
+    res.flash('error', e.message);
+    return res.redirect('/subscriptions');
+  }
   if (!txnId) { res.flash('error', '金额为 0，无法记账'); return res.redirect('/subscriptions'); }
   require('../db').recalcBalances(ledgerId);
   auth.audit(req, 'subscription.charge', { entity: 'subscription', entityId: sub.id, ledgerId, detail: String(sub.amount_cents) });

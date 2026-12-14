@@ -364,8 +364,13 @@
         '<div class="stat"><div class="label">转账合计</div><div class="value amount neutral">' + money(res.stat.transfer) + '</div></div>' +
         '<div class="stat"><div class="label">时间范围</div><div class="value tiny" style="font-size:13px">' + esc(res.stat.minDate || '—') + '<br>' + esc(res.stat.maxDate || '—') + '</div></div>' +
       '</div>';
-      if (res.skipped) html += '<div class="notice mb12">已自动跳过 ' + res.skipped + ' 条（交易关闭 / 已退款 / 失败）不参与导入的记录。</div>';
+      if (res.skipped) html += '<div class="notice mb12">已自动跳过 ' + res.skipped + ' 条（状态为已关闭 / 交易关闭 / 已退款 / 全额退款 / 退款成功 / 失败 / 已撤销 / 已取消 / 待付款 / 待收货 / 银行处理中 / 已退回的记录）不参与导入。</div>';
+      if (res.invalid) html += '<div class="notice mb12">另有 ' + res.invalid + ' 条金额或日期无法识别，未参与导入。</div>';
       html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-auto-acc" checked> 自动创建缺失的支付账户</label>' +
+        '<label class="small muted">未识别出支付账户的记录记入：<select id="imp-default-acc">' +
+        '<option value="">不导入（记为失败）</option>' +
+        (res.accounts || []).map((a) => '<option value="' + Number(a.id) + '">' + esc(a.name) + '</option>').join('') +
+        '</select></label>' +
         '<span class="spacer"></span>' +
         '<button class="btn btn-primary" id="imp-commit">确认导入 ' + res.count + ' 条</button></div>';
       html += '</div>';
@@ -417,13 +422,16 @@
       $('#imp-commit').addEventListener('click', async () => {
         const btn = $('#imp-commit');
         btn.disabled = true; btn.textContent = '导入中…';
+        const defAcc = $('#imp-default-acc');
         const r = await postJson('/api/import/commit', {
           token: state.token,
           auto_create_account: $('#imp-auto-acc').checked,
           include_neutral: !!($('#imp-include-neutral') && $('#imp-include-neutral').checked),
+          // 没选默认账户就传 null：识别不出支付账户的记录按失败处理，不入库
+          default_account_id: defAcc && defAcc.value ? Number(defAcc.value) : null,
         });
         if (r.ok) {
-          toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条', 'success');
+          toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条，失败 ' + r.failed + ' 条', r.failed ? 'warn' : 'success');
           setTimeout(() => { window.location.href = '/transactions'; }, 900);
         } else {
           toast('导入失败：' + r.error, 'error');
@@ -697,8 +705,58 @@
     }
   }
 
+  /* ============================ 窄屏侧栏抽屉 ============================ */
+  function initNavDrawer() {
+    const btn = $('#navToggle');
+    if (!btn) return;
+    const sidebar = $('#sidebar');
+    const backdrop = $('#navBackdrop');
+    // 与 CSS 的断点保持一致（app.css 的 @media (max-width: 820px)）
+    const narrow = window.matchMedia('(max-width: 820px)');
+    // 收起时整块 inert：侧栏只是被移出屏幕，不处理的话键盘 Tab 会先落进一串看不见的链接
+    const sync = () => {
+      const open = document.body.classList.contains('nav-open');
+      if (sidebar) sidebar.inert = narrow.matches && !open;
+      document.body.style.overflow = open ? 'hidden' : '';
+      btn.setAttribute('aria-expanded', String(open));
+      btn.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
+    };
+    const set = (open) => {
+      document.body.classList.toggle('nav-open', open);
+      sync();
+      if (open) {
+        const first = sidebar && $('.nav-item', sidebar);
+        if (first) first.focus();
+      } else {
+        btn.focus();
+      }
+    };
+    btn.addEventListener('click', () => set(!document.body.classList.contains('nav-open')));
+    if (backdrop) backdrop.addEventListener('click', () => set(false));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('nav-open')) set(false); });
+    if (narrow.addEventListener) narrow.addEventListener('change', sync);
+    sync();
+  }
+
+  /* ============================ Android 壳：系统返回键 ============================ */
+  // homeledger-android 装了 @capacitor/app：没有 JS 监听时它只在 WebView 里后退，退无可退时什么都不做。
+  // 注册监听后由这里决定：能后退就后退，到头了退到后台（保留登录态，再点图标回到原页面）。
+  // 普通浏览器里 window.Capacitor 不存在，整段不执行。
+  function initNativeBack() {
+    const cap = window.Capacitor;
+    const app = cap && cap.Plugins && cap.Plugins.App;
+    if (!app || typeof app.addListener !== 'function') return;
+    app.addListener('backButton', (ev) => {
+      if (ev && ev.canGoBack) { window.history.back(); return; }
+      if (typeof app.minimizeApp === 'function') app.minimizeApp();
+      else if (typeof app.exitApp === 'function') app.exitApp();
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     initSidebar();
+    initNavDrawer();
+    initNativeBack();
     initUserMenu();
     initAvatarUpload();
     initTxnForm();

@@ -46,6 +46,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const cat = one(db, "SELECT c.id, c.name, p.name AS parent FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.is_system = 1 AND c.kind = 'expense' AND c.parent_id IS NOT NULL ORDER BY c.id LIMIT 1");
   const catId = Number(cat.id);
   const catPath = `${cat.parent}/${cat.name}`;
+  // 收入类记录只能选收入分类（K3），夹具里的退款 / 收入要用它
+  const incCatId = Number(one(db, "SELECT id FROM categories WHERE is_system = 1 AND kind = 'income' AND parent_id IS NOT NULL ORDER BY id LIMIT 1").id);
   const balance = () => Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', accId).b);
   const count = (sql, ...p) => Number(one(db, sql, ...p).c);
   const createTxn = (form) => admin.req('POST', '/transactions', {
@@ -108,6 +110,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('仅提醒规则不入账', count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%仅提醒账单%'") === 0);
   check('仅提醒规则不推进执行日', one(db, "SELECT next_run_at AS n FROM recurring_rules WHERE name = '仅提醒账单'").n === today);
   check('同一执行日只提醒一次', count("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:%'") === 1);
+  const notifPage = await admin.get('/notifications');
+  check('通知正文不把去重键显示给用户',
+    notifPage.status === 200 && !/\|(?:budget|debt|goal|recurring|sub-hold|sub|subtrial):/.test(notifPage.text),
+    (notifPage.text.match(/\|(?:budget|debt|goal|recurring|sub-hold|sub|subtrial):[^<]*/) || [''])[0]);
 
   /* ------------------------------ 报表「全部」 ------------------------------ */
   const oldDate = localDate(-70);
@@ -139,7 +145,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('报表本月支出与预算一致', Math.abs(sumOf((await admin.get('/reports?preset=month')).text) - expectedMonth) < 0.005);
 
   /* ------------------------------ 列表符号 ------------------------------ */
-  await createTxn({ type: 'refund', amount: '50.00', note: '退款测试' });
+  await createTxn({ type: 'refund', amount: '50.00', category_id: incCatId, note: '退款测试' });
   const list = await admin.get('/transactions?q=' + encodeURIComponent('退款测试'));
   check('退款在列表显示为收入（+）', /txn-amt amount income[^>]*>\s*\+50\.00/.test(list.text));
 
@@ -257,6 +263,15 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('恢复后余额重算回原值', balance() === balBeforeDel, `${balance()} vs ${balBeforeDel}`);
   check('恢复后分摊明细仍在', count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', splitTxn.json.id) === 2);
 
+  // 编辑时把分摊人全部删掉：表单提交的 splits 为空数组，旧分摊必须真的清掉，否则下次打开编辑页又出现
+  await admin.req('POST', `/transactions/${splitTxn.json.id}`, {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '40.00', account_id: accId, category_id: catId, txn_date: today, note: '分摊恢复' },
+  });
+  check('编辑时清空分摊人会真的删掉旧分摊',
+    count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', splitTxn.json.id) === 0
+    && !((one(db, 'SELECT group_id AS g FROM transactions WHERE id = ?', splitTxn.json.id) || {}).g),
+    `splits ${count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', splitTxn.json.id)}`);
+
   /* ------------------------------ 编辑预算保留未提交字段（回归） ------------------------------ */
   const monthStart = `${today.slice(0, 7)}-01`;
   const monthEnd = `${today.slice(0, 7)}-28`;
@@ -331,6 +346,17 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     !!cardNet && curve.length > 0 && curve[curve.length - 1] === cardNet,
     `曲线 ${curve[curve.length - 1]} / 卡片 ${cardNet}`);
 
+  // 把一个账户调成负余额（透支）：旧口径下它既不进总资产、又进净资产，三个数就对不上
+  await admin.post(`/accounts/${investAccId}/adjust`, { actual_balance: '-50.00', note: '透支口径测试' });
+  const repNet2 = await admin.get('/reports');
+  const cents = (re) => { const m = repNet2.text.match(re); return m ? Math.round(Number(m[1].replace(/,/g, '')) * 100) : NaN; };
+  const netC = cents(/当前净资产\s*<b class="amount">¥([^<]+)<\/b>/);
+  const assetC = cents(/总资产\s*<b class="amount">¥([^<]+)<\/b>/);
+  const liabC = cents(/总负债\s*<b class="amount expense">¥([^<]+)<\/b>/);
+  check('总资产 − 总负债 = 净资产（含负余额账户）',
+    Number.isFinite(netC) && Number.isFinite(assetC) && Number.isFinite(liabC) && assetC - liabC === netC,
+    `${assetC} − ${liabC} = ${assetC - liabC} / 净资产 ${netC}`);
+
   /* ------------------------------ 归档账本不再预警（回归） ------------------------------ */
   // 预算 / 借贷 / 目标预警都 JOIN 了 ledgers 过滤归档账本；JOIN 写错会被 runDaily 的 try/catch 吞掉、预警静默失效
   await admin.post('/budgets', { name: '预警回归预算', scope: 'overall', period: 'monthly', amount: '0.01', trigger_type: 'expense', alert_pct: '80' });
@@ -347,6 +373,165 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post(`/ledgers/${archLedgerId}/archive`, {});
   await admin.post('/admin/run-scheduler', {});
   check('已归档账本不再推送预算预警', count("SELECT COUNT(*) AS c FROM notifications WHERE title LIKE '%归档后不该预警%'") === 0);
+
+  /* ------------------------------ 外币门禁（K1） ------------------------------ */
+  // 新建账本后会自动切换过去：先切回原账本
+  await admin.post('/ledgers/switch', { ledger_id: ledgerId, back: '/' });
+  const fxNoRate = await createTxn({ type: 'expense', amount: '35.00', currency: 'USD', note: '外币无汇率' });
+  check('外币不传汇率被拒（不再把 35 美元静默记成 35 元）',
+    fxNoRate.status === 400 && !!fxNoRate.json && /rate/.test(fxNoRate.json.error || ''), JSON.stringify(fxNoRate.json));
+  const fxOne = await createTxn({ type: 'expense', amount: '35.00', currency: 'USD', rate: '1', note: '外币汇率 1' });
+  check('外币 rate=1 被拒（网页汇率框默认值就是 1）',
+    fxOne.status === 400 && !!fxOne.json && /rate/.test(fxOne.json.error || ''), JSON.stringify(fxOne.json));
+  const fxOk = await createTxn({ type: 'expense', amount: '35.00', currency: 'USD', rate: '7.15', note: '外币带汇率' });
+  const fxRow = fxOk.json && fxOk.json.id
+    ? one(db, 'SELECT amount_cents, rate, amount_base_cents, currency FROM transactions WHERE id = ?', fxOk.json.id)
+    : null;
+  check('外币传 7.15 按汇率折算',
+    !!fxRow && Number(fxRow.amount_cents) === 3500 && Number(fxRow.rate) === 7.15
+    && Number(fxRow.amount_base_cents) === 25025 && fxRow.currency === 'USD', JSON.stringify(fxRow));
+
+  /* ------------------------------ 日期必须是真实存在的日期（K2） ------------------------------ */
+  const badMonth = await createTxn({ type: 'expense', amount: '1.00', txn_date: '2026-13-45', note: '非法日期' });
+  const badDay = await createTxn({ type: 'expense', amount: '1.00', txn_date: '2026-02-30', note: '非法日期' });
+  check('非法日期 2026-13-45 / 2026-02-30 被拒（不再静默换成今天）',
+    badMonth.status === 400 && badDay.status === 400
+    && /日期无效/.test((badMonth.json && badMonth.json.error) || '') && /日期无效/.test((badDay.json && badDay.json.error) || ''),
+    `HTTP ${badMonth.status} / ${badDay.status}`);
+  const leap = await createTxn({ type: 'expense', amount: '1.00', txn_date: '2024-02-29', note: '闰年日期' });
+  check('2024-02-29 正常入库',
+    !!leap.json && !!leap.json.ok
+    && one(db, 'SELECT txn_date AS d FROM transactions WHERE id = ?', leap.json.id).d === '2024-02-29', JSON.stringify(leap.json));
+
+  /* ------------------------------ 分类与收支类型匹配（K3） ------------------------------ */
+  const wrongCat = await createTxn({ type: 'income', amount: '100.00', category_id: catId, note: '收入选支出分类' });
+  check('收入类型选支出分类被拒',
+    wrongCat.status === 400 && !!wrongCat.json && /收入类记录不能选支出分类/.test(wrongCat.json.error || ''), JSON.stringify(wrongCat.json));
+  const rightCat = await createTxn({ type: 'income', amount: '100.00', category_id: incCatId, note: '收入选收入分类' });
+  check('收入类型选收入分类正常入库', !!rightCat.json && !!rightCat.json.ok, JSON.stringify(rightCat.json));
+
+  /* ------------------------------ AA 分摊校验（K4） ------------------------------ */
+  const txnCountBefore = count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', ledgerId);
+  const negSplit = await admin.req('POST', '/transactions', {
+    form: {
+      _csrf: admin.csrf, _json: '1', type: 'expense', amount: '40.00', account_id: accId, category_id: catId, txn_date: today,
+      note: '负数分摊', split_name: ['甲', '乙'], split_amount: ['-20.00', '20.00'],
+    },
+  });
+  const overSplit = await admin.req('POST', '/transactions', {
+    form: {
+      _csrf: admin.csrf, _json: '1', type: 'expense', amount: '40.00', account_id: accId, category_id: catId, txn_date: today,
+      note: '超额分摊', split_name: ['甲', '乙'], split_amount: ['30.00', '20.00'],
+    },
+  });
+  check('分摊含负数 / 合计超额都被拒',
+    negSplit.status === 400 && overSplit.status === 400
+    && /AA 分摊金额必须为正数/.test((negSplit.json && negSplit.json.error) || '')
+    && /AA 分摊金额必须为正数/.test((overSplit.json && overSplit.json.error) || ''),
+    `HTTP ${negSplit.status} / ${overSplit.status}`);
+  check('被拒的分摊不产生任何流水', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', ledgerId) === txnCountBefore);
+
+  /* ------------------------------ 借贷类必须填对方名称（K5） ------------------------------ */
+  const noMerchant = await createTxn({ type: 'lend', amount: '10.00', merchant: '', note: '借出没写对方' });
+  check('lend 不填商家被拒',
+    noMerchant.status === 400 && !!noMerchant.json && /借贷类记录必须填写对方名称/.test(noMerchant.json.error || ''), JSON.stringify(noMerchant.json));
+
+  /* ------------------------------ 借贷台账：对手方归一化与 id 稳定（K6） ------------------------------ */
+  const cpA = `对手方A${Date.now()}`;
+  const autoDebtOf = (cp) => one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note = '系统自动汇总' AND counterparty = ?", ledgerId, cp);
+  await createTxn({ type: 'lend', amount: '100.00', merchant: cpA, note: 'K6借出' });
+  const rowA = autoDebtOf(cpA);
+  check('借出后生成自动台账', !!rowA && Number(rowA.balance_cents) === 10000 && rowA.status === 'open', JSON.stringify(rowA));
+  await createTxn({ type: 'expense', amount: '1.00', note: '无关支出' });
+  const rowA2 = autoDebtOf(cpA);
+  check('记一笔无关流水后自动台账 id 不变', !!rowA && !!rowA2 && Number(rowA2.id) === Number(rowA.id), `${rowA && rowA.id} → ${rowA2 && rowA2.id}`);
+  const repayA = await createTxn({ type: 'repay_receive', amount: '100.00', merchant: `${cpA} `, note: 'K6收回（商家多一个空格）' });
+  const rowA3 = autoDebtOf(cpA);
+  check('商家多一个空格也能核销：自动台账余额归零',
+    !!rowA3 && Number(rowA3.balance_cents) === 0 && rowA3.status === 'closed' && Number(rowA3.id) === Number(rowA.id),
+    JSON.stringify(rowA3));
+  check('写入的商家已去掉首尾空格',
+    !!repayA.json && one(db, 'SELECT merchant AS m FROM transactions WHERE id = ?', repayA.json.id).m === cpA);
+
+  // 手工台账与自动台账并存：核销手工那条，自动台账余额不能跟着变
+  const cpB = `对手方B${Date.now()}`;
+  await createTxn({ type: 'lend', amount: '100.00', merchant: cpB, note: 'K6借出B' });
+  const autoB0 = autoDebtOf(cpB);
+  await admin.post('/debts', { counterparty: cpB, amount: '50.00', direction: 'receivable', account_id: accId, date: today, note: '手工台账' });
+  const manualB = one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note != '系统自动汇总' AND counterparty = ? ORDER BY id DESC LIMIT 1", ledgerId, cpB);
+  check('手工台账已建立', !!manualB && Number(manualB.balance_cents) === 5000, JSON.stringify(manualB));
+  await admin.post(`/debts/${manualB.id}/settle`, { amount: '50.00', account_id: accId });
+  const autoB1 = autoDebtOf(cpB);
+  check('核销手工台账不影响同名的自动台账',
+    !!autoB0 && !!autoB1 && Number(autoB1.balance_cents) === Number(autoB0.balance_cents) && Number(autoB1.id) === Number(autoB0.id),
+    `${autoB0 && autoB0.balance_cents} → ${autoB1 && autoB1.balance_cents}`);
+
+  /* ------------------------------ 报销联动（K8） ------------------------------ */
+  const rExp = await createTxn({ type: 'expense', amount: '60.00', is_reimbursable: '1', note: 'K8待报销' });
+  const rExpId = rExp.json.id;
+  const reimbursedAt = () => one(db, 'SELECT reimbursed_at AS r FROM transactions WHERE id = ?', rExpId).r;
+  const latestReimburse = (alive) => one(
+    db, `SELECT id FROM transactions WHERE ledger_id = ? AND type = 'reimburse'${alive ? ' AND deleted_at IS NULL' : ''} ORDER BY id DESC LIMIT 1`, ledgerId
+  );
+  await admin.post('/transactions/bulk', { action: 'reimburse', ids: [rExpId], account_id: accId, back: '/transactions' });
+  const r1 = latestReimburse(true);
+  check('报销后原支出标为已报销', !!reimbursedAt(), String(reimbursedAt()));
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [r1.id], back: '/transactions' });
+  check('删掉报销入账后原支出回到待报销', !reimbursedAt(), String(reimbursedAt()));
+  const again = await admin.post('/transactions/bulk', { action: 'reimburse', ids: [rExpId], account_id: accId, back: '/transactions' });
+  check('原支出可以再次报销', again.text.includes('已标记 1 笔为已报销'), again.text.slice(0, 80));
+  const r2 = latestReimburse(true);
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [r2.id], back: '/transactions' });
+  check('再次删掉报销入账后原支出又回到待报销', !reimbursedAt(), String(reimbursedAt()));
+  const restoredR = await admin.post('/transactions/bulk', { action: 'restore', ids: [r2.id], back: '/transactions' });
+  check('恢复报销入账后原支出重新标为已报销',
+    restoredR.status === 200 && restoredR.text.includes('已恢复') && !!reimbursedAt(), `HTTP ${restoredR.status} / ${reimbursedAt()}`);
+
+  /* ------------------------------ 批量写入（K9） ------------------------------ */
+  // 只读连接之外再按 DATA_DIR 开一个内核连接（与示例约定一致），直接验证导出的 createTransactions
+  const txnLib = require('../src/lib/txn');
+  const adminUserId = Number(one(db, 'SELECT id FROM users WHERE username = ?', ADMIN_USER).id);
+  const balBatchBefore = balance();
+  const batchList = [
+    { type: 'expense', amount_cents: 1000, account_id: accId, category_id: catId, txn_date: today, note: '批量A', source: 'manual' },
+    { type: 'expense', amount_cents: 0, account_id: accId, category_id: catId, txn_date: today, note: '批量非法', source: 'manual' },
+    { type: 'income', amount_cents: 2000, account_id: accId, category_id: incCatId, txn_date: today, note: '批量C', source: 'manual' },
+  ];
+  const batch = txnLib.createTransactions(ledgerId, adminUserId, batchList);
+  check('批量写入：3 笔里 2 笔入库、1 条 error（index 指向非法那笔）',
+    batch.ids.length === 2 && batch.errors.length === 1 && batch.errors[0].index === 1
+    && /金额必须大于 0/.test(batch.errors[0].message || ''), JSON.stringify(batch.errors));
+  const balSingleBefore = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b);
+  for (const item of [batchList[0], batchList[2]]) {
+    txnLib.createTransaction(ledgerId, adminUserId, { ...item, account_id: archAccId });
+  }
+  const balSingleAfter = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b);
+  check('批量写入的余额变化与逐笔创建一致',
+    balance() - balBatchBefore === balSingleAfter - balSingleBefore && balance() === balBatchBefore - 1000 + 2000,
+    `批量 ${balance() - balBatchBefore} / 逐笔 ${balSingleAfter - balSingleBefore}`);
+
+  /* ------------------------------ 净资产曲线末端（K10） ------------------------------ */
+  await createTxn({ type: 'expense', amount: '5.00', txn_date: localDate(40), note: '未来日期流水' });
+  const trend = txnLib.netWorthTrend(ledgerId);
+  const overview = txnLib.accountOverview(ledgerId);
+  check('netWorthTrend 末端等于当前净资产（含未来日期流水）',
+    trend.length > 0 && trend[trend.length - 1].value === overview.net,
+    `曲线 ${trend[trend.length - 1] && trend[trend.length - 1].value} / 净资产 ${overview.net}`);
+
+  /* ------------------------------ 本位币不是 CNY（K1） ------------------------------ */
+  const siteSettings = () => ({
+    'site.allow_register': one(db, "SELECT value AS v FROM settings WHERE key = 'site.allow_register'").v,
+    'security.login_max_fail': one(db, "SELECT value AS v FROM settings WHERE key = 'security.login_max_fail'").v,
+  });
+  await admin.post('/settings/site', { 'site.currency': 'USD', ...siteSettings() });
+  const usdTxn = await createTxn({ type: 'expense', amount: '10.00', note: '本位币站点不传币种' });
+  const usdRow = usdTxn.json && usdTxn.json.id
+    ? one(db, 'SELECT currency, rate, amount_base_cents FROM transactions WHERE id = ?', usdTxn.json.id)
+    : null;
+  await admin.post('/settings/site', { 'site.currency': 'CNY', ...siteSettings() });
+  check('站点本位币为 USD 时网页不传币种按 USD 入账（不被外币门禁拦下）',
+    usdTxn.status === 200 && !!usdRow && usdRow.currency === 'USD' && Number(usdRow.rate) === 1 && Number(usdRow.amount_base_cents) === 1000,
+    `HTTP ${usdTxn.status} ${JSON.stringify(usdRow)}`);
 
   db.close();
   process.exit(summary('记账内核与规划功能'));

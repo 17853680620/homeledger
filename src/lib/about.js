@@ -4,10 +4,10 @@
  *
  * GITHUB_REPO：功能需求提交跳转的仓库地址。
  *   - 当前已配置；更换仓库时改这里即可（环境变量 HOMELEDGER_GITHUB_REPO 优先）。
- *   - 留空时，关于页的反馈按钮会置灰并提示「仓库暂未配置」，
- *     页面其余内容不受影响。
+ *   - 环境变量留空时回退到这里的内置地址，反馈按钮照常可用；
+ *     只有地址非法（如 javascript:）时按钮才置灰，页面其余内容不受影响。
  */
-const GITHUB_REPO = 'https://github.com/sucraft-hub/homeledger';
+const GITHUB_REPO = 'https://github.com/17853680620/homeledger';
 
 const APP = {
   name: '家账簿 HomeLedger',
@@ -53,7 +53,7 @@ const CHANGELOG = [
 
 /** 技术栈（关于页展示） */
 const TECH = [
-  { name: 'Node.js ≥ 22', desc: '零原生依赖，纯 JS 单进程' },
+  { name: 'Node.js ≥ 22.13', desc: '零原生依赖，纯 JS 单进程' },
   { name: 'SQLite', desc: 'node:sqlite 内置驱动，数据自持' },
   { name: 'EJS SSR', desc: '服务端渲染，低带宽也流畅' },
   { name: '飞牛 fnOS', desc: 'fpk 应用包，桌面内嵌运行' },
@@ -68,7 +68,7 @@ function repoUrl() {
   return repo.replace(/\/+$/, '');
 }
 
-/** GitHub Issues 入口（未配置仓库时返回 null，由页面降级展示） */
+/** GitHub Issues 入口（仓库地址为空或不符合 https://github.com/<owner>/<repo> 格式时返回 null，由页面降级展示） */
 function issuesUrl() {
   const repo = repoUrl();
   if (!repo || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repo)) return null;

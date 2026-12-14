@@ -10,7 +10,7 @@
  *   - DATA_DIR 缺省为仓库下的 data/（即应用默认数据目录）；NAS 上请指向应用
  *     数据目录（内含 homeledger.db 的那个目录）
  *   - 需要 Node 22+（使用内置 node:sqlite），可直接用应用内置的 runtime/node
- *   - 重置后立即生效，并清除该用户的全部登录会话
+ *   - 重置后立即生效，并清除该用户的全部登录会话与开放 API 令牌
  *   - 密码会出现在命令行/Shell 历史中，重置完成后建议再从网页端改一次
  */
 require('../src/lib/env').loadEnvFile();
@@ -54,9 +54,19 @@ if (!user) {
   process.exit(1);
 }
 
-db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
-db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+// 三步放进一个事务：中途失败不留「密码已改、旧令牌还能用」的半成品
+db.exec('BEGIN');
+try {
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  // 令牌等于写账权限、不随会话失效：与网页端管理员重置保持一致，密码重置后一并作废
+  db.prepare("UPDATE api_tokens SET revoked_at = datetime('now','localtime') WHERE user_id = ? AND revoked_at IS NULL").run(user.id);
+  db.exec('COMMIT');
+} catch (e) {
+  db.exec('ROLLBACK');
+  throw e;
+}
 
 console.log(`✅ 已重置用户 ${user.username}（id=${user.id}${user.is_admin ? '，管理员' : ''}）的密码`);
-console.log('   该用户的全部登录会话已清除，请用新密码重新登录。');
+console.log('   该用户的全部登录会话与开放 API 令牌已清除，请用新密码重新登录。');
 console.log('   ⚠️ 建议登录后到「设置 → 账号安全」再自行修改一次密码。');

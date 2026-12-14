@@ -1,0 +1,226 @@
+'use strict';
+/**
+ * 回归（HTTP 端到端）：账单导入
+ *
+ * 需先在 8099 起隔离实例（run-all.js 会自动做）：
+ *   PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** node server.js
+ *
+ * 覆盖：
+ *   · 正常行按账户 / 金额 / 日期入库，账户余额与流水一致，币种按本位币记
+ *   · 金额 ≤ 0（负数 / 0 / 解析不出）与日期无法识别（2026-13-45、完全解析不出）的行不入库，
+ *     preview 的 invalid 计数正确
+ *   · 没有账户列的通用 CSV：不给默认账户 → 全部 failed、不产生 account_id 为空的流水；
+ *     给了默认账户 → 落到默认账户；默认账户不属于本账本 → 视为没给
+ *   · 状态为「已退款」的行按 skipped 跳过
+ *   · 「不计收支」行（收/支列为 /）：不勾选 include_neutral 不导入；勾选但对方账户与付款账户
+ *     相同时不导入（不产生自转账）；两边是不同账户时记成转账
+ *   · 同一文件导入两次 → 第二次全部按重复跳过
+ *
+ * 运行：node test/verify-import.js
+ */
+const { requireAdminPassword, check, summary, makeClient, openDb, one, many } = require('./lib/harness');
+
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = requireAdminPassword();
+
+/** 内联构造 CSV（UTF-8），以 dataURL 形式上传，和页面上传走同一条路 */
+const dataUrl = (csv) => 'data:text/csv;base64,' + Buffer.from(csv, 'utf8').toString('base64');
+const csv = (...lines) => lines.join('\n');
+
+(async () => {
+  console.log('\n=== 账单导入（HTTP 端到端）===\n');
+  const admin = makeClient();
+  await admin.get('/login');
+  const login = await admin.login(ADMIN_USER, ADMIN_PW);
+  if (!check('管理员登录', login.status === 200 && login.text.includes('总览'), `HTTP ${login.status}`)) {
+    process.exit(summary('账单导入'));
+  }
+
+  const db = openDb();
+  const ledgerId = Number(one(db, 'SELECT id FROM ledgers ORDER BY id LIMIT 1').id);
+  const ledgerCurrency = String(one(db, 'SELECT currency FROM ledgers WHERE id = ?', ledgerId).currency).toUpperCase();
+  const accId = (name, lid = ledgerId) => Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? AND name = ?', lid, name).id);
+  const balanceOf = (id) => Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', id).b);
+  const cnt = (sql, ...p) => Number(one(db, sql, ...p).c);
+  const importCnt = () => cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND source = 'import' AND deleted_at IS NULL", ledgerId);
+
+  const preview = async (text, fileName = 'bill.csv') => {
+    const r = await admin.postJson('/api/import/preview', { dataUrl: dataUrl(text), fileName });
+    return r.json || {};
+  };
+  const commit = async (token, o = {}) => {
+    const r = await admin.postJson('/api/import/commit', {
+      token,
+      auto_create_account: o.autoCreate !== false,
+      include_neutral: !!o.includeNeutral,
+      default_account_id: o.defaultAccountId == null ? null : o.defaultAccountId,
+    });
+    return r.json || {};
+  };
+  /** 上传 + 提交：返回 preview 与 commit 两份响应，便于分别断言 */
+  const run = async (text, o = {}) => {
+    const p = await preview(text, o.fileName);
+    if (!p.ok) return { preview: p, commit: null };
+    return { preview: p, commit: await commit(p.token, o) };
+  };
+
+  /* ------------------------------ 正常行入库 ------------------------------ */
+  const csvOk = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-05-01,支出,100.00,星巴克咖啡,支付宝,支付成功',
+    '2026-05-02,收入,5000.00,某某公司,银行卡,支付成功'
+  );
+  const ok = await run(csvOk);
+  check('预览：正常行解析出 2 条', ok.preview.ok && ok.preview.count === 2, JSON.stringify({ count: ok.preview.count, error: ok.preview.error }));
+  check('预览：invalid 与 skipped 均为 0', ok.preview.invalid === 0 && ok.preview.skipped === 0, `invalid=${ok.preview.invalid} skipped=${ok.preview.skipped}`);
+  check('预览：返回可选默认账户列表（id + name）',
+    Array.isArray(ok.preview.accounts) && ok.preview.accounts.length > 0
+    && ok.preview.accounts.every((a) => Number.isInteger(a.id) && typeof a.name === 'string')
+    && ok.preview.accounts.some((a) => Number(a.id) === accId('支付宝') && a.name === '支付宝'),
+    JSON.stringify(ok.preview.accounts && ok.preview.accounts.slice(0, 3)));
+  check('提交：2 条全部导入', ok.commit && ok.commit.ok && ok.commit.imported === 2 && ok.commit.failed === 0, JSON.stringify(ok.commit));
+
+  const expenseRow = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '星巴克咖啡'", ledgerId);
+  const incomeRow = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '某某公司'", ledgerId);
+  check('支出行按日期 / 金额 / 账户入库',
+    expenseRow && expenseRow.type === 'expense' && Number(expenseRow.amount_base_cents) === 10000
+    && expenseRow.txn_date === '2026-05-01' && Number(expenseRow.account_id) === accId('支付宝'),
+    JSON.stringify(expenseRow && { t: expenseRow.type, c: expenseRow.amount_base_cents, d: expenseRow.txn_date, a: expenseRow.account_id }));
+  check('收入行按日期 / 金额 / 账户入库',
+    incomeRow && incomeRow.type === 'income' && Number(incomeRow.amount_base_cents) === 500000
+    && incomeRow.txn_date === '2026-05-02' && Number(incomeRow.account_id) === accId('银行卡'),
+    JSON.stringify(incomeRow && { t: incomeRow.type, c: incomeRow.amount_base_cents, d: incomeRow.txn_date, a: incomeRow.account_id }));
+  check('币种按本位币记（不写死 CNY）',
+    expenseRow && incomeRow && String(expenseRow.currency).toUpperCase() === ledgerCurrency
+    && String(incomeRow.currency).toUpperCase() === ledgerCurrency,
+    `${expenseRow && expenseRow.currency} / 账本币种 ${ledgerCurrency}`);
+  check('账户余额随流水变化（支付宝 -100.00、银行卡 +5000.00）',
+    balanceOf(accId('支付宝')) === -10000 && balanceOf(accId('银行卡')) === 500000,
+    `支付宝 ${balanceOf(accId('支付宝'))} / 银行卡 ${balanceOf(accId('银行卡'))}`);
+
+  /** 账户余额 = 初始余额 + 流水净额（按本套件造出的三种类型核算） */
+  const balanceMatchesLedger = () => {
+    const rows = many(db, 'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
+    const delta = new Map();
+    const add = (id, v) => { if (id) delta.set(Number(id), (delta.get(Number(id)) || 0) + v); };
+    for (const t of rows) {
+      const a = Number(t.amount_base_cents);
+      if (t.type === 'transfer') { add(t.account_id, -a); add(t.to_account_id, a); }
+      else if (t.type === 'income') add(t.account_id, a);
+      else add(t.account_id, -a);
+    }
+    return many(db, 'SELECT id, initial_cents, balance_cents FROM accounts WHERE ledger_id = ?', ledgerId)
+      .every((acc) => Number(acc.balance_cents) === Number(acc.initial_cents) + (delta.get(Number(acc.id)) || 0));
+  };
+  check('余额与流水一致（全部账户）', balanceMatchesLedger());
+
+  /* ------------------------- 金额 / 日期无法识别的行 ------------------------- */
+  const csvDirty = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-05-03,支出,-100.00,负数金额行,支付宝,支付成功',
+    '2026-05-03,支出,0.00,零金额行,支付宝,支付成功',
+    '2026-05-03,支出,abc,金额无法解析行,支付宝,支付成功',
+    '2026-13-45,支出,20.00,非法日期行,支付宝,支付成功',
+    '昨天,支出,30.00,日期无法解析行,支付宝,支付成功'
+  );
+  const before = importCnt();
+  const dirty = await run(csvDirty);
+  check('预览：5 条脏数据全部计入 invalid', dirty.preview.ok && dirty.preview.invalid === 5, `invalid=${dirty.preview.invalid}`);
+  check('预览：脏数据不进 records，也不算按状态跳过', dirty.preview.count === 0 && dirty.preview.skipped === 0, `count=${dirty.preview.count} skipped=${dirty.preview.skipped}`);
+  check('提交：脏数据一条都不导入', dirty.commit && dirty.commit.imported === 0 && dirty.commit.failed === 0, JSON.stringify(dirty.commit));
+  check('库里没有新增流水（负数 / 0 / 非法日期都没进）', importCnt() === before, `${before} → ${importCnt()}`);
+  check('库里没有非正金额的流水',
+    cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND amount_base_cents <= 0', ledgerId) === 0);
+  check('没有把无法识别的日期记成今天',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('非法日期行','日期无法解析行')", ledgerId) === 0);
+
+  /* ------------------------------ 状态跳过 ------------------------------ */
+  const csvStatus = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-05-04,支出,88.00,已退款行,支付宝,已退款',
+    '2026-05-04,支出,66.00,状态正常行,支付宝,支付成功'
+  );
+  const status = await run(csvStatus);
+  check('预览：状态为「已退款」的行计入 skipped', status.preview.ok && status.preview.skipped === 1 && status.preview.count === 1, JSON.stringify({ s: status.preview.skipped, c: status.preview.count }));
+  check('提交：只导入状态正常的那条', status.commit && status.commit.imported === 1 && status.commit.skipped === 0, JSON.stringify(status.commit));
+  check('「已退款」行没有入库',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '已退款行'", ledgerId) === 0);
+
+  /* --------------------------- 没有账户列的通用 CSV --------------------------- */
+  const csvNoAcc = csv(
+    '日期,收/支,金额,交易对方,状态',
+    '2026-06-01,支出,10.00,便利店甲,支付成功',
+    '2026-06-02,支出,20.00,便利店乙,支付成功'
+  );
+  const noAcc = await run(csvNoAcc, { autoCreate: false });
+  check('预览：没有账户列时照常解析出 2 条', noAcc.preview.ok && noAcc.preview.count === 2, `count=${noAcc.preview.count}`);
+  check('不给默认账户：全部 failed、一条都不导入', noAcc.commit && noAcc.commit.imported === 0 && noAcc.commit.failed === 2, JSON.stringify(noAcc.commit));
+  check('导入历史写明「未能匹配支付账户」',
+    noAcc.commit && String(one(db, 'SELECT message FROM import_jobs WHERE id = ?', noAcc.commit.jobId).message || '').includes('2 条未能匹配支付账户，未导入'),
+    noAcc.commit && String(one(db, 'SELECT message FROM import_jobs WHERE id = ?', noAcc.commit.jobId).message));
+  check('没有产生 account_id 为空的流水',
+    cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND account_id IS NULL', ledgerId) === 0);
+
+  const withDefault = await run(csvNoAcc, { autoCreate: false, defaultAccountId: accId('银行卡') });
+  check('给了默认账户：2 条全部落到默认账户', withDefault.commit && withDefault.commit.imported === 2 && withDefault.commit.failed === 0, JSON.stringify(withDefault.commit));
+  check('默认账户下的流水与余额正确',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店甲','便利店乙') AND account_id = ?", ledgerId, accId('银行卡')) === 2
+    && balanceOf(accId('银行卡')) === 500000 - 3000,
+    `银行卡 ${balanceOf(accId('银行卡'))}`);
+
+  // 默认账户不属于本账本：新建一个账本取它的账户 id，再切回本账本提交
+  const created = await admin.post('/ledgers', { name: '导入隔离账本', kind: 'personal' });
+  const otherLedgerId = Number(one(db, 'SELECT id FROM ledgers ORDER BY id DESC LIMIT 1').id);
+  const foreignAccId = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', otherLedgerId).id);
+  await admin.post('/ledgers/switch', { ledger_id: ledgerId, back: '/import' });
+  check('测试用第二账本已创建', created.status === 200 && otherLedgerId !== ledgerId && foreignAccId > 0, `账本 ${otherLedgerId} 账户 ${foreignAccId}`);
+  const csvForeign = csv(
+    '日期,收/支,金额,交易对方,状态',
+    '2026-06-03,支出,30.00,便利店丙,支付成功',
+    '2026-06-04,支出,40.00,便利店丁,支付成功'
+  );
+  const foreign = await run(csvForeign, { autoCreate: false, defaultAccountId: foreignAccId });
+  check('默认账户属于别的账本：按没给处理，全部 failed', foreign.commit && foreign.commit.imported === 0 && foreign.commit.failed === 2, JSON.stringify(foreign.commit));
+  check('没有流水挂到别的账本的账户上',
+    cnt('SELECT COUNT(*) AS c FROM transactions WHERE account_id = ?', foreignAccId) === 0
+    && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店丙','便利店丁')", ledgerId) === 0);
+
+  /* ------------------------------ 不计收支行 ------------------------------ */
+  const csvNeutral = csv(
+    '日期,收/支,金额,交易对方,商品说明,收/付款方式,状态',
+    '2026-07-01,/,500.00,零钱提现,提现到银行卡,支付宝,支付成功'
+  );
+  const neutralOff = await run(csvNeutral, { autoCreate: false });
+  check('预览：「不计收支」行单独计数、不进 records', neutralOff.preview.ok && neutralOff.preview.neutralCount === 1 && neutralOff.preview.count === 0, JSON.stringify({ n: neutralOff.preview.neutralCount, c: neutralOff.preview.count }));
+  check('不勾选 include_neutral：不导入', neutralOff.commit && neutralOff.commit.imported === 0, JSON.stringify(neutralOff.commit));
+  check('库里没有这条转账',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '零钱提现'", ledgerId) === 0);
+
+  const neutralOn = await run(csvNeutral, { autoCreate: false, includeNeutral: true });
+  check('勾选 include_neutral 且两边账户不同：记成转账', neutralOn.commit && neutralOn.commit.imported === 1 && neutralOn.commit.failed === 0, JSON.stringify(neutralOn.commit));
+  const transfer = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '零钱提现'", ledgerId);
+  check('转账两边账户正确（支付宝 → 银行卡）',
+    transfer && transfer.type === 'transfer' && Number(transfer.account_id) === accId('支付宝')
+    && Number(transfer.to_account_id) === accId('银行卡'),
+    JSON.stringify(transfer && { t: transfer.type, a: transfer.account_id, to: transfer.to_account_id }));
+
+  // 对方账户是猜的：猜出来和付款账户是同一个（X→X 两边抵消）时不能入库
+  const csvSelf = csv(
+    '日期,收/支,金额,交易对方,商品说明,收/付款方式,状态',
+    '2026-07-02,/,300.00,余额宝转出,支付宝余额宝转出,支付宝,支付成功'
+  );
+  const self = await run(csvSelf, { includeNeutral: true });
+  check('对方账户与付款账户相同：不导入、记为失败', self.commit && self.commit.imported === 0 && self.commit.failed === 1, JSON.stringify(self.commit));
+  check('库里没有自转账（转出账户 = 转入账户）',
+    cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND to_account_id IS NOT NULL AND to_account_id = account_id', ledgerId) === 0
+    && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '余额宝转出'", ledgerId) === 0);
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
+  /* ------------------------------ 重复导入 ------------------------------ */
+  const beforeAgain = importCnt();
+  const again = await run(csvOk);
+  check('同一文件第二次导入：全部按重复跳过', again.commit && again.commit.imported === 0 && again.commit.skipped === 2, JSON.stringify(again.commit));
+  check('重复导入没有新增流水', importCnt() === beforeAgain, `${beforeAgain} → ${importCnt()}`);
+
+  process.exit(summary('账单导入'));
+})().catch((e) => { console.error('FATAL', e); process.exit(1); });

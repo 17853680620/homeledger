@@ -182,7 +182,7 @@
             <label>币种</label>
             <select name="currency">
               <% ['CNY', 'USD', 'HKD', 'JPY', 'EUR'].forEach(function(c){ %>
-                <option value="<%= c %>" <%= val('currency', 'CNY') === c ? 'selected' : '' %>><%= c %></option>
+                <option value="<%= c %>" <%= val('currency', baseCurrency) === c ? 'selected' : '' %>><%= c %></option>
               <% }); %>
             </select>
           </div>

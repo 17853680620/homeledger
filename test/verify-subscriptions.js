@@ -44,6 +44,17 @@ const shift = (days) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+/**
+ * 收尾：先关掉进程内的数据库句柄，再删掉自建的测试库目录。
+ * 留着的话，Jenkinsfile 的「测试」与「构建」阶段共用工作区，这份测试库会被带进 docker build 上下文
+ * （.dockerignore 只排除了 data）。删不掉只提示，不让套件变红。
+ */
+function cleanupSubDataDir() {
+  try { db.db.close(); } catch (e) { console.log(`  WARN  关闭测试库句柄失败：${e.message}`); }
+  try { fs.rmSync(SUB_DATA_DIR, { recursive: true, force: true }); }
+  catch (e) { console.log(`  WARN  清理测试库目录失败：${SUB_DATA_DIR}（${e.message}）`); }
+}
+
 /* ============================ A. 进程内逻辑 ============================ */
 
 console.log('\n=== A. 订阅扣费逻辑（进程内）===\n');
@@ -165,6 +176,27 @@ check('仅提醒订阅不会重复提醒（去重键生效）',
   Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub-hold:${idManual}:${shift(-1)}%`).c) === 1,
   `${db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub-hold:${idManual}%`).c} 条`);
 
+/* --- 外币订阅：没有汇率字段就不能按 1:1 记成本位币 --- */
+const idUsd = addSub({ name: '美元订阅', amount_cents: 999, currency: 'USD', next_charge_at: shift(10), anchor_day: 15 });
+const usdRow = db.get('SELECT * FROM subscriptions WHERE id = ?', idUsd);
+let usdErr = null;
+try { subs.charge(usdRow, uid, { date: today }); } catch (e) { usdErr = e; }
+check('外币订阅手动扣费被拒绝（抛错说明原因）', !!usdErr && /外币/.test(usdErr.message), usdErr ? usdErr.message : '没有抛错');
+check('外币订阅扣费失败不产生流水', Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE subscription_id = ?', idUsd).c) === 0);
+
+const idUsdDue = addSub({ name: '到期美元订阅', amount_cents: 999, currency: 'USD', next_charge_at: shift(-1), anchor_day: 15 });
+const usdDueNext = db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idUsdDue).next_charge_at;
+const statUsd = subs.runDue(today);
+check('到期外币订阅不自动入账',
+  statUsd.charged === 0 && Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE subscription_id = ?', idUsdDue).c) === 0,
+  `charged=${statUsd.charged}`);
+check('到期外币订阅的扣费日不推进', db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idUsdDue).next_charge_at === usdDueNext);
+check('到期外币订阅恰好生成一条带 sub-fx 键的通知',
+  Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub-fx:${idUsdDue}:${usdDueNext}%`).c) === 1);
+subs.runDue(today);
+check('外币订阅提醒不重复推送（去重键生效）',
+  Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub-fx:${idUsdDue}:${usdDueNext}%`).c) === 1);
+
 /* --- 提醒 --- */
 const idSoon = addSub({ name: '即将扣费的服务', amount_cents: 3000, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
 const idFar = addSub({ name: '很久以后才扣', amount_cents: 3000, next_charge_at: shift(40), anchor_day: 12, reminder_days: 3 });
@@ -263,6 +295,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   if (!up) {
     console.log('  SKIP  8099 未启动，跳过 HTTP 段。请先：PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify node server.js');
     console.log(`\n结果：${pass} 通过 / ${fail} 失败（未含 HTTP 段）\n`);
+    cleanupSubDataDir();
     process.exit(fail ? 1 : 0);
   }
 
@@ -329,6 +362,26 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('编辑页显示历史扣费记录', charged.text.includes('历史扣费记录') && charged.text.includes('订阅扣费'));
   check('编辑页表单带出原值（套餐 / 备注）', charged.text.includes('摄影计划') && charged.text.includes('年付比月付便宜'));
 
+  /* 外币订阅：立即扣费必须被拒绝，不能按 1:1 记成本位币 */
+  r = await req('GET', '/subscriptions');
+  await req('POST', '/subscriptions', { form: {
+    _csrf: csrfOf(r.text), name: '美元云服务', icon: '☁️', amount: '9.99', currency: 'USD',
+    cycle: 'monthly', cycle_n: '1', anchor_day: '15', next_charge_at: shift(30),
+    status: 'active', reminder_days: '3', auto_renew: '1',
+  } });
+  r = await req('GET', '/subscriptions');
+  // 从卡片自带的删除表单里取 id：名字前面可能夹着新建成功的提示文案，不能直接往后找
+  const idUsdHttp = (r.text.match(/action="\/subscriptions\/(\d+)\/delete"[^>]*data-confirm="删除订阅「美元云服务」/) || [])[1];
+  check('取到外币订阅 id', !!idUsdHttp, String(idUsdHttp));
+  const usdCharge = await req('POST', `/subscriptions/${idUsdHttp}/charge`, { form: { _csrf: csrfOf(r.text) } });
+  check('外币订阅「立即扣费」返回 302', usdCharge.status === 302, `HTTP ${usdCharge.status}`);
+  const usdFlash = await req('GET', '/subscriptions');
+  check('外币订阅扣费失败给出原因提示', usdFlash.text.includes('无法按本位币'));
+  const usdEdit = await req('GET', `/subscriptions/${idUsdHttp}/edit`);
+  const usdTxns = await req('GET', '/transactions?source=subscription');
+  check('外币订阅扣费失败不产生流水',
+    !usdEdit.text.includes('订阅扣费 · 美元云服务') && !usdTxns.text.includes('美元云服务'));
+
   /* 跳过本期 */
   const nextBefore = (charged.text.match(/name="next_charge_at" value="([^"]+)"/) || [])[1];
   r = await req('GET', '/subscriptions');
@@ -381,5 +434,6 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('删除订阅不影响已生成的流水', txnStill.text.includes('Adobe 全家桶'));
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败\n`);
+  cleanupSubDataDir();
   process.exit(fail ? 1 : 0);
 })();

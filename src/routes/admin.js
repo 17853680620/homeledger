@@ -68,9 +68,13 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   }
   res.render('settings', {
     title: '设置', activeNav: 'settings',
-    cfg,
+    // 真实 API Key 不进模板上下文：页面只需要知道「有没有存过」，值由服务端按需读取
+    cfg: { ...cfg, apiKey: '' },
+    hasApiKey: !!cfg.apiKey,
     aiReady: ai.isAiReady(),
-    settings: require('../db').allSettings(),
+    // 只传设置页用到的那几项：allSettings() 里含明文 ai.api_key，不该进任何用户的模板
+    settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
+      .map((k) => [k, getSetting(k, '')])),
     isAdmin,
     newToken,
     admin: adminData,
@@ -514,6 +518,8 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
     });
 
     const cats = fd.flatCategories(ledgerId);
+    // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
+    const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
     const guessCat = (r) => {
       if (r.neutral) return '账户间转账（不计收支）';
       const kind = r.type === 'income' ? 'income' : 'expense';
@@ -558,6 +564,8 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
       header: parsed.header,
       count: parsed.records.length,
       skipped: parsed.skipped || 0,
+      invalid: parsed.invalid || 0,
+      accounts,
       neutralCount: (parsed.neutralRecords || []).length,
       neutralSample,
       sample, stat,

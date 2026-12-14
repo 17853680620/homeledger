@@ -7,6 +7,8 @@
  */
 const { all, get, getSetting, setSetting, todayStr } = require('../db');
 const { parseAmountToCents, uid } = require('./util');
+// 只为取本位币：txn.js 只依赖 ../db、./util、./attachments，不会反过来 require 本文件，无循环依赖
+const txn = require('./txn');
 
 /* -------------------------------- 配置读取 -------------------------------- */
 
@@ -237,6 +239,23 @@ function guessAccountName(text) {
   return null;
 }
 
+/** 某年某月的天数：按公历闰年规则直接算，不依赖 Date（两位年份会被 Date 映射到 1900+） */
+function daysInMonth(year, month) {
+  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
+/** 是否真实存在的日历日期：2026-02-30、2026-13-01 这类一律不算 */
+function isRealDate(year, month, day) {
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
+/** 字符串是否为真实存在的 YYYY-MM-DD 日期 */
+function isRealDateStr(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
+  return !!m && isRealDate(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
 /** 解析自然语言日期 */
 function parseDateWords(text, today = todayStr()) {
   const s = String(text || '');
@@ -248,17 +267,18 @@ function parseDateWords(text, today = todayStr()) {
   if (/前天/.test(s)) return shift(2);
   if (/昨天|昨晚|昨日/.test(s)) return shift(1);
   if (/今天|刚刚|今早|今晚|刚才/.test(s)) return today;
-  let m = s.match(/(20\d{2})[-\/年](\d{1,2})[-\/月](\d{1,2})/);
-  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
-  m = s.match(/(\d{1,2})[-\/月](\d{1,2})/);
-  if (m) {
-    const y = today.slice(0, 4);
-    return `${y}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
-  }
-  m = s.match(/(\d{1,2})月(\d{1,2})[日号]/);
-  if (m) {
-    const y = today.slice(0, 4);
-    return `${y}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+  // 只认两种写法：带四位年份的 20xx-01-02 / 20xx年1月2日，和 1月2日（后面有没有「日/号」都行）。
+  // 没有年份也没有「月」的纯「3-4」「3/4」是范围或数量（「午饭 35-40 元」「打车 3/4 人」），不当日期。
+  // 月不在 1–12 或日不在该月范围内的候选项不算日期，继续往下匹配。
+  const year = Number(today.slice(0, 4));
+  const pad = (n) => String(n).padStart(2, '0');
+  for (const m of s.matchAll(/(20\d{2})[-\/年](\d{1,2})[-\/月](\d{1,2})|(\d{1,2})月(\d{1,2})[日号]?/g)) {
+    const hasYear = m[1] !== undefined;
+    const y = hasYear ? Number(m[1]) : year;
+    const mo = Number(hasYear ? m[2] : m[4]);
+    const d = Number(hasYear ? m[3] : m[5]);
+    if (!isRealDate(y, mo, d)) continue;
+    return `${y}-${pad(mo)}-${pad(d)}`;
   }
   return today;
 }
@@ -303,7 +323,8 @@ function parseTextByRules(text, { today = todayStr() } = {}) {
     out.push({
       type: /转账|转出|转到/.test(line) ? 'transfer' : kind === 'income' ? 'income' : 'expense',
       amount_cents: amount,
-      currency: 'CNY',
+      // 规则引擎识别不出币种：按本位币记（写死 CNY 的话，本位币不是 CNY 的站点上这些草稿会被外币门禁拦下）
+      currency: txn.baseCurrency(),
       txn_date: parseDateWords(line, today),
       merchant: cleanMerchant(line),
       note: line.slice(0, 120),
@@ -509,8 +530,9 @@ function normalizeItem(raw, ledgerId) {
     draft_id: uid(10),
     type,
     amount_cents: Math.abs(amountCents || 0),
-    currency: raw.currency || 'CNY',
-    txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.txn_date || '')) ? raw.txn_date : todayStr(),
+    currency: raw.currency || txn.baseCurrency(),
+    // 只接受真实存在的日历日期（2026-02-30 这类会一路带到入库被内核拦下）；草稿会在界面上显示日期让用户确认，回退到今天不算静默
+    txn_date: isRealDateStr(raw.txn_date) ? raw.txn_date : todayStr(),
     merchant: raw.merchant ? String(raw.merchant).slice(0, 60) : null,
     note: raw.note ? String(raw.note).slice(0, 200) : null,
     category_id: categoryId,
@@ -542,16 +564,21 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
   if (canUseModel) {
     try {
       const content = [{ type: 'text', text: buildUserPrompt({ text, ctx, today }) }];
-      for (const img of images.slice(0, 6)) {
-        // 兼容两种入参：纯 dataURL 字符串（开放 API / 小龙虾）与 { dataUrl } 对象（网页端）
-        const url = typeof img === 'string' ? img : String((img && (img.dataUrl || img.url)) || '');
-        if (!url) continue;
-        content.push({ type: 'image_url', image_url: { url } });
-      }
-      if (content.length === 1 && images.length) {
-        // 图片全部为空 → 不要带着空图片去打模型（会返回 400）
-        warnings.push('图片数据为空，已跳过视觉识别（请检查上传/传参格式）。');
-        throw new Error('图片数据为空');
+      if (cfg.vision) {
+        for (const img of images.slice(0, 6)) {
+          // 兼容两种入参：纯 dataURL 字符串（开放 API / 小龙虾）与 { dataUrl } 对象（网页端）
+          const url = typeof img === 'string' ? img : String((img && (img.dataUrl || img.url)) || '');
+          if (!url) continue;
+          content.push({ type: 'image_url', image_url: { url } });
+        }
+        if (content.length === 1 && images.length) {
+          // 图片全部为空 → 不要带着空图片去打模型（会返回 400）
+          warnings.push('图片数据为空，已跳过视觉识别（请检查上传/传参格式）。');
+          throw new Error('图片数据为空');
+        }
+      } else if (images.length) {
+        // 视觉关闭时图片仍会被路由存成附件，但绝不能塞进 content 发给模型（模型会收到它读不了的 image_url）
+        warnings.push(`当前模型未开启视觉能力，已忽略 ${images.length} 张图片，仅按文字识别。`);
       }
       const out = await callModel(
         [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content }],

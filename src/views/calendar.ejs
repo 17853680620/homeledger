@@ -60,6 +60,18 @@
       <% if (!selectedRows.length) { %>
         <div class="empty" style="padding:22px 8px"><span class="big">📭</span>这天还没有记录</div>
       <% } else { %>
+        <%
+          // 明细行的颜色与符号按资金方向走（内核 decorate 给的 t.flow），与交易列表同一套映射；
+          // 上面的当日合计仍是收支口径，不受这里影响
+          var amtClassOf = function(t){
+            return t.flow === 'in' ? 'income' : t.flow === 'out' ? 'expense' : t.flow === 'move' ? 'neutral'
+              : (Number(t.amount_cents) < 0 ? 'expense' : 'income');
+          };
+          var amtSignOf = function(t){
+            return t.flow === 'in' ? '+' : t.flow === 'out' ? '-' : t.flow === 'move' ? ''
+              : (Number(t.amount_cents) < 0 ? '-' : '+');
+          };
+        %>
         <% selectedRows.forEach(function(t){ %>
           <div class="txn" style="padding:8px 2px">
             <div class="txn-ico" style="background:<%= t.category_color ? t.category_color + '18' : 'var(--card-2)' %>"><%= t.category_icon || t.type_icon %></div>
@@ -67,8 +79,8 @@
               <div class="txn-title"><span><%= t.category_name || t.type_label %></span></div>
               <div class="txn-sub"><span><%= t.account_name || '' %></span><% if (t.merchant) { %><span>· <%= t.merchant %></span><% } %></div>
             </div>
-            <div class="txn-amt amount <%= t.is_income ? 'income' : (t.is_expense ? 'expense' : 'neutral') %>">
-              <%= (t.is_income ? '+' : t.is_expense ? '-' : '') %><%= helpers.fmtAmount(t.amount_cents) %>
+            <div class="txn-amt amount <%= amtClassOf(t) %>">
+              <%= amtSignOf(t) %><%= helpers.fmtAmount(t.flow === 'adjust' ? Math.abs(Number(t.amount_cents)) : t.amount_cents) %>
             </div>
           </div>
         <% }); %>

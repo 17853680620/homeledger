@@ -361,7 +361,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-sub { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .txn-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: 15px; white-space: nowrap; }
 .txn-act { opacity: 0; transition: opacity .15s; display: flex; gap: 4px; }
-.txn:hover .txn-act { opacity: 1; }
+/* 键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开 */
+.txn:hover .txn-act, .txn:focus-within .txn-act { opacity: 1; }
+@media (hover: none) { .txn-act { opacity: 1; } }
 .txn.pending { opacity: .7; }
 
 .list-empty { padding: 40px 16px; text-align: center; color: var(--muted); }
@@ -664,9 +666,28 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
+/* 窄屏专用控件：桌面端不显示 */
+.nav-toggle, .nav-backdrop { display: none; }
+
 @media (max-width: 820px) {
   :root { --sidebar-w: 0px; }
-  .sidebar { display: none; }
+  /* 侧栏改成抽屉：原先直接隐藏，窄屏下 16 个页面与主题切换就没有任何入口。
+     层级要盖过 AI 助手浮层（70），又低于 toast(200)/灯箱(300)；
+     height 交给 top/bottom：基础规则的 100vh 在手机浏览器上比可视区高，底部的主题切换会够不着 */
+  .nav-toggle { display: inline-flex; }
+  .sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 100; height: auto;
+    width: 264px; max-width: 84vw;
+    transform: translateX(-100%); transition: transform .2s ease;
+    box-shadow: var(--shadow);
+  }
+  body.nav-open .sidebar { transform: none; }
+  .nav-backdrop {
+    display: block; position: fixed; inset: 0; z-index: 90;
+    background: rgba(0, 0, 0, .45);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
   .content { padding: 14px 14px 92px; }
   .topbar { padding: 12px 14px; }
   .topbar h1 { font-size: 17px; }

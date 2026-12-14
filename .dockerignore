@@ -3,6 +3,7 @@ npm-debug.log
 .git
 .gitignore
 data
+data-verify*
 *.md
 .env
 # 运行时用不到：测试、流水线与部署描述、运维脚本、CI 配置、小龙虾技能、fpk 打包

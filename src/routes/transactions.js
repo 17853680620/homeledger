@@ -22,7 +22,7 @@ function readForm(body) {
   return {
     type: body.type || 'expense',
     amount_cents: u.parseAmountToCents(body.amount),
-    currency: body.currency || 'CNY',
+    currency: body.currency || txn.baseCurrency(),
     rate: body.rate ? Number(body.rate) : 1,
     account_id: body.account_id || null,
     to_account_id: body.to_account_id || null,
@@ -35,7 +35,8 @@ function readForm(body) {
     tags: body.tags || '',
     splits,
     group_id: body.group_id || null,
-    source: body.source || 'manual',
+    // 网页表单没有 source 字段；只认 manual，防止手工请求把流水伪装成 import 之类、干扰导入去重
+    source: 'manual',
   };
 }
 
@@ -73,6 +74,18 @@ router.get('/', auth.requireLogin, (req, res) => {
 
 /* --------------------------------- 记一笔 --------------------------------- */
 
+/**
+ * 分类与收支类型不匹配（内核会拒）。存量错配记录在编辑页不能把看不见的旧分类继续藏在隐藏域里提交：
+ * 那样用户只改个备注都会报错，又没法从界面上修。交给模板按「未选择」渲染，用户重新选一个即可。
+ */
+function categoryMismatch(ledgerId, type, categoryId) {
+  if (!categoryId) return false;
+  const kind = txn.typeKind(TXN_TYPE_MAP[type] ? type : 'expense');
+  if (!kind) return false;
+  const c = get('SELECT kind FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(categoryId), ledgerId);
+  return !!c && c.kind !== kind;
+}
+
 router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const type = TXN_TYPE_MAP[req.query.type] ? req.query.type : 'expense';
@@ -88,7 +101,7 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     merchant: '',
     tags: '',
     is_reimbursable: 0,
-    currency: 'CNY',
+    currency: txn.baseCurrency(),
     rate: 1,
     status: 'cleared',
   };
@@ -96,8 +109,8 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     prefill.note = req.query.note || prefill.note;
   }
   res.render('txn-form', {
-    title: '记一笔', activeNav: 'new', mode: 'create', form, t: prefill,
-    splitRows: [], splits: [], back: req.query.back || '/transactions',
+    title: '记一笔', activeNav: 'new', mode: 'create', form, t: { ...prefill, categoryMismatch: categoryMismatch(ledgerId, prefill.type, prefill.category_id) },
+    splitRows: [], splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions',
   });
 });
 
@@ -116,8 +129,8 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     const form = fd.txFormData(ledgerId, req.session.userId);
     res.status(400).render('txn-form', {
       title: '记一笔', activeNav: 'new', mode: 'create', form,
-      t: { ...data, amount: (data.amount_cents / 100).toFixed(2) },
-      splitRows: data.splits, splits: [], back: req.body.back || '/transactions', error: e.message,
+      t: { ...data, amount: (data.amount_cents / 100).toFixed(2), categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
+      splitRows: data.splits, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }
 });
@@ -130,11 +143,11 @@ router.get('/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
   if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
   const form = fd.txFormData(ledgerId, req.session.userId);
   res.render('txn-form', {
-    title: '编辑记录', activeNav: 'transactions', mode: 'edit', form, t,
+    title: '编辑记录', activeNav: 'transactions', mode: 'edit', form, t: { ...t, categoryMismatch: categoryMismatch(ledgerId, t.type, t.category_id) },
     splitRows: txn.splitsOf(t.id),
     splits: txn.splitsOf(t.id),
     images: att.listByTxn(t.id),
-    back: req.query.back || '/transactions',
+    back: auth.safeNext(req.query.back || req.body.back) || '/transactions',
   });
 });
 
@@ -153,8 +166,8 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     const t = txn.getTransaction(id, ledgerId);
     res.status(400).render('txn-form', {
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,
-      t: { ...t, ...data, amount: (data.amount_cents / 100).toFixed(2) },
-      splitRows: data.splits, splits: data.splits, back: req.body.back || '/transactions', error: e.message,
+      t: { ...t, ...data, amount: (data.amount_cents / 100).toFixed(2), categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
+      splitRows: data.splits, splits: data.splits, back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }
 });
@@ -188,8 +201,13 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     }
     case 'category': {
       const cid = req.body.category_id ? Number(req.body.category_id) : null;
-      const c = cid ? get('SELECT id FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', cid, ledgerId) : null;
+      const c = cid ? get('SELECT id, kind FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', cid, ledgerId) : null;
       if (!c) { res.flash('error', '请选择要改成的分类'); break; }
+      // 收支类别必须对得上：把支出挂到收入分类下，收入构成里就会冒出「餐饮」这类支出分类
+      // 类型不受限的（转账 / 借贷 / 投资 / 余额调整）typeKind 为 null，不计入不匹配
+      const picked = all(`SELECT type FROM transactions WHERE ledger_id = ? AND id IN (${placeholders})`, ledgerId, ...ids);
+      const mismatch = picked.filter((r) => { const k = txn.typeKind(r.type); return k && k !== c.kind; }).length;
+      if (mismatch) { res.flash('error', `所选分类与其中 ${mismatch} 笔记录的类型不匹配，未修改`); break; }
       run(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND id IN (${placeholders})`, cid, require('../db').nowStr(), ledgerId, ...ids);
       res.flash('success', `已修改 ${ids.length} 笔的分类`);
       break;
@@ -211,16 +229,19 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       break;
     }
     case 'reimbursable': {
-      run(`UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND id IN (${placeholders})`, require('../db').nowStr(), ledgerId, ...ids);
-      res.flash('success', `已标记 ${ids.length} 笔为待报销`);
+      // 只标支出：收入也标成待报销的话，首页「待报销」合计会把收入算进去，而真正报销时又拒绝报销收入
+      const expenseMarks = txn.EXPENSE_TYPES.map(() => '?').join(',');
+      const n = run(
+        `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND type IN (${expenseMarks}) AND id IN (${placeholders})`,
+        require('../db').nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...ids
+      ).changes;
+      res.flash('success', `已标记 ${n} 笔为待报销`);
       break;
     }
     case 'restore': {
-      run(`UPDATE transactions SET deleted_at = NULL WHERE ledger_id = ? AND id IN (${placeholders})`, ledgerId, ...ids);
-      // 必须重算：软删时余额与借贷台账已按「已删除」重算过，只把 deleted_at 清空会让余额与流水对不上
-      require('../db').recalcBalances(ledgerId);
-      txn.syncDebts(ledgerId);
-      res.flash('success', '已恢复');
+      // 走内核：恢复的同时重算余额与借贷台账，并处理「恢复报销入账时把原支出重新标为已报销」
+      const n = txn.restoreTransactions(ids, ledgerId);
+      res.flash('success', `已恢复 ${n} 笔记录`);
       break;
     }
     default:

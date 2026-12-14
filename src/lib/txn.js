@@ -1,6 +1,6 @@
 'use strict';
 /** 记账服务层：交易查询、写入、统计聚合 */
-const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting } = require('../db');
 const { lastMonths, toBase, uid } = require('./util');
 const attach = require('./attachments');
 
@@ -30,10 +30,38 @@ function baseAmount(amount, rate) {
   return base;
 }
 
+/** 本位币（大写）。缺省币种与外币门禁都以站点设置为准，不能写死 CNY */
+function baseCurrency() {
+  return String(getSetting('site.currency', 'CNY')).toUpperCase();
+}
+
+/**
+ * 外币门禁：币种与本位币不同，就必须带真实汇率（有限、正数、且不等于 1）。
+ * 内核缺省把非法汇率按 1 折算，网页表单的汇率框默认值又是 1，不拦就会把「35 美元」静默记成「35 元」。
+ * @returns {string} 归一化（大写）后的币种
+ */
+function assertCurrencyRate(currency, rate) {
+  const cur = String(currency || '').trim().toUpperCase();
+  const base = baseCurrency();
+  if (cur === base) return cur;
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n <= 0 || n === 1) {
+    throw new Error(`外币记账请填写实际汇率 rate（${cur} → ${base}），不能为 1`);
+  }
+  return cur;
+}
+
 /** 计入「收入」统计的类型 */
 const INCOME_TYPES = ['income', 'interest', 'refund', 'reimburse'];
 /** 计入「支出」统计的类型（转账、借贷、投资不计入，避免虚增） */
 const EXPENSE_TYPES = ['expense', 'fee'];
+
+/** 交易类型 → 分类应有的 kind；转账 / 借贷 / 投资 / 余额调整不限制分类，返回 null */
+function typeKind(type) {
+  if (INCOME_TYPES.includes(type)) return 'income';
+  if (EXPENSE_TYPES.includes(type)) return 'expense';
+  return null;
+}
 
 const TXN_SELECT = `
 SELECT t.*,
@@ -201,32 +229,92 @@ function assertAccounts(type, accountId, toAccountId) {
   if (NEED_ACCOUNT.includes(type) && !accountId) throw new Error('请选择账户');
 }
 
+/** 是否是真实存在的日期（YYYY-MM-DD）：2026-13-45、2026-02-30 这类不存在的日期一律不合法 */
+function isValidDate(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const day = Number(m[3]);
+  if (mo < 1 || mo > 12) return false;
+  const last = new Date(y, mo, 0).getDate(); // 该月天数（闰年 2 月 = 29）
+  return day >= 1 && day <= last;
+}
+
 /**
- * 写入一笔交易
- * @param {object} d 表单数据
+ * 解析记账日期：为空 → 用缺省值（创建用今天、编辑沿用原值）；
+ * 非空但不合法 → 抛错。格式不对就静默换成今天的话，余额扣了、所有月份报表却都查不到这笔
  */
-function createTransaction(ledgerId, userId, d) {
+function resolveTxnDate(value, fallback) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) return fallback;
+  if (!isValidDate(s)) throw new Error('日期无效，请填写真实存在的日期（YYYY-MM-DD）');
+  return s;
+}
+
+/** 借贷类必须填对方名称：台账按「对手方」聚合，缺名字的流水永远对不上账 */
+const DEBT_TYPES = ['lend', 'borrow', 'repay_receive', 'repay_pay'];
+function normalizeMerchant(type, merchant) {
+  const m = String(merchant || '').trim();
+  if (DEBT_TYPES.includes(type) && !m) throw new Error('借贷类记录必须填写对方名称（商家），否则台账无法对应');
+  return m ? m.slice(0, 60) : null;
+}
+
+/** AA 分摊校验：每笔必须是正整数，合计不能超过这笔的金额（负数与超额都必须拦下） */
+function assertSplits(amountCents, splits) {
+  if (!Array.isArray(splits) || !splits.length) return;
+  let total = 0;
+  for (const s of splits) {
+    const share = Number(s && s.share_cents);
+    if (!Number.isInteger(share) || share <= 0) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');
+    total += share;
+  }
+  if (total > amountCents) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');
+}
+
+/** 收支类型与分类 kind 必须匹配；转账 / 借贷 / 投资 / 余额调整不限制分类 */
+function assertCategoryKind(type, categoryId) {
+  const kind = typeKind(type);
+  if (!kind || !categoryId) return;
+  const c = get('SELECT kind FROM categories WHERE id = ?', categoryId);
+  if (c && c.kind !== kind) {
+    throw new Error(kind === 'income' ? '收入类记录不能选支出分类' : '支出类记录不能选收入分类');
+  }
+}
+
+/**
+ * 校验 + 写入一笔交易（不重算余额与借贷台账）：单笔与批量写入共用这一份逻辑
+ * @param {object} d 表单数据
+ * @returns {number} 新流水 id
+ */
+function insertTransaction(ledgerId, userId, d) {
   const type = TXN_TYPE_MAP[d.type] ? d.type : 'expense';
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  const currency = assertCurrencyRate(d.currency || baseCurrency(), d.rate);
   const rate = parseRate(d.rate);
-  const currency = d.currency || 'CNY';
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
   assertAccounts(type, accountId, toAccountId);
+  const categoryId = pickCategory(ledgerId, d.category_id);
+  assertCategoryKind(type, categoryId);
+  const txnDate = resolveTxnDate(d.txn_date, todayStr());
+  const merchant = normalizeMerchant(type, d.merchant);
+  // 分摊必须在任何写入之前校验：插入后再抛错会留下半成品流水
+  assertSplits(amount, d.splits);
 
-  const txnDate = /^\d{4}-\d{2}-\d{2}$/.test(String(d.txn_date || '')) ? d.txn_date : todayStr();
   const info = run(
     `INSERT INTO transactions
      (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-      user_id, txn_date, note, merchant, status, is_reimbursable, group_id, source, ai_json, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      user_id, txn_date, note, merchant, status, is_reimbursable, related_id, group_id, source, ai_json, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, type, amount, currency, rate, baseAmount(amount, rate), accountId, toAccountId,
-    pickCategory(ledgerId, d.category_id), userId, txnDate,
+    categoryId, userId, txnDate,
     d.note ? String(d.note).slice(0, 300) : null,
-    d.merchant ? String(d.merchant).slice(0, 60) : null,
+    merchant,
     d.status === 'pending' ? 'pending' : 'cleared',
     d.is_reimbursable ? 1 : 0,
+    d.related_id == null ? null : Number(d.related_id),
     null, // 分账组号只由 saveSplits 生成，不接受客户端传值（见 saveSplits 的说明）
     d.source || 'manual',
     d.ai_json || null,
@@ -235,9 +323,39 @@ function createTransaction(ledgerId, userId, d) {
   const id = info.lastInsertRowid;
   applyTags(id, ledgerId, d.tags);
   if (d.splits && d.splits.length) saveSplits(ledgerId, id, null, d.splits);
+  return id;
+}
+
+/**
+ * 写入一笔交易并重算余额与借贷台账
+ * @param {object} d 表单数据
+ */
+function createTransaction(ledgerId, userId, d) {
+  const id = insertTransaction(ledgerId, userId, d);
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
   return id;
+}
+
+/**
+ * 批量写入：逐笔做与 createTransaction 完全相同的校验与写入，单笔失败只跳过该笔；
+ * 全部写完后只重算一次余额与台账（300 笔逐笔整账重算会阻塞十几秒）
+ * @param {Array<object>} list 每项与 createTransaction 的 d 同形
+ * @returns {{ids: number[], errors: Array<{index: number, message: string}>}}
+ */
+function createTransactions(ledgerId, userId, list) {
+  const ids = [];
+  const errors = [];
+  (list || []).forEach((d, index) => {
+    try {
+      ids.push(insertTransaction(ledgerId, userId, d));
+    } catch (e) {
+      errors.push({ index, message: e.message });
+    }
+  });
+  recalcBalances(ledgerId);
+  syncDebts(ledgerId);
+  return { ids, errors };
 }
 
 function updateTransaction(id, ledgerId, d) {
@@ -246,27 +364,38 @@ function updateTransaction(id, ledgerId, d) {
   const type = TXN_TYPE_MAP[d.type] ? d.type : old.type;
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  const currency = assertCurrencyRate(d.currency || old.currency, d.rate);
   const rate = parseRate(d.rate);
   const base = baseAmount(amount, rate);
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
   assertAccounts(type, accountId, toAccountId);
+  const categoryId = pickCategory(ledgerId, d.category_id);
+  assertCategoryKind(type, categoryId);
+  const txnDate = resolveTxnDate(d.txn_date, old.txn_date);
+  const merchant = normalizeMerchant(type, d.merchant);
+  assertSplits(amount, d.splits);
   run(
     `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
        to_account_id=?, category_id=?, txn_date=?, note=?, merchant=?, status=?, is_reimbursable=?,
        updated_at=? WHERE id=?`,
-    type, amount, d.currency || old.currency, rate, base,
+    type, amount, currency, rate, base,
     accountId, toAccountId,
-    pickCategory(ledgerId, d.category_id),
-    /^\d{4}-\d{2}-\d{2}$/.test(String(d.txn_date || '')) ? d.txn_date : old.txn_date,
+    categoryId,
+    txnDate,
     d.note ? String(d.note).slice(0, 300) : null,
-    d.merchant ? String(d.merchant).slice(0, 60) : null,
+    merchant,
     d.status === 'pending' ? 'pending' : 'cleared',
     d.is_reimbursable ? 1 : 0,
     nowStr(), id
   );
   applyTags(id, ledgerId, d.tags, true);
   if (d.splits && d.splits.length) saveSplits(ledgerId, id, old.group_id, d.splits);
+  // 表单把分摊人全删了（splits 为空数组）：旧分摊要真的清掉，否则下次打开编辑页又出现
+  else if (Array.isArray(d.splits) && old.group_id) {
+    run('DELETE FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ?', old.group_id, ledgerId, id);
+    run('UPDATE transactions SET group_id = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  }
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
   return id;
@@ -274,9 +403,13 @@ function updateTransaction(id, ledgerId, d) {
 
 /** 只打软删标记、不重算余额；返回这次是否真的删了一笔（已删过或不存在返回 false） */
 function markDeleted(id, ledgerId) {
-  const t = get('SELECT id, deleted_at FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const t = get('SELECT id, type, deleted_at FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!t || t.deleted_at) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
+  // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
+  if (t.type === 'reimburse') {
+    run('UPDATE transactions SET reimbursed_at = NULL WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL', ledgerId, id);
+  }
   return true;
 }
 
@@ -297,6 +430,36 @@ function bulkDelete(ids, ledgerId) {
       recalcBalances(ledgerId);
       syncDebts(ledgerId);
     }
+  });
+  return n;
+}
+
+/**
+ * 恢复软删的流水（只动本账本、只动确实处于已删除状态的）。
+ * 被恢复的报销入账要把它报销过的支出重新标为已报销，否则原支出永远停在待报销
+ * @param {Array<number>} ids
+ * @returns {number} 实际恢复的条数
+ */
+function restoreTransactions(ids, ledgerId) {
+  let n = 0;
+  tx(() => {
+    for (const raw of ids || []) {
+      const id = Number(raw);
+      const t = get('SELECT id, type FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+      if (!t) continue;
+      run('UPDATE transactions SET deleted_at = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
+      if (t.type === 'reimburse') {
+        run(
+          `UPDATE transactions SET reimbursed_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
+             AND reimbursed_at IS NULL AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
+          nowStr(), ledgerId, id, ...EXPENSE_TYPES
+        );
+      }
+      n++;
+    }
+    // 必须重算：软删时余额与借贷台账已按「已删除」重算过，只把 deleted_at 清空会让余额与流水对不上
+    recalcBalances(ledgerId);
+    syncDebts(ledgerId);
   });
   return n;
 }
@@ -359,6 +522,10 @@ function colorFromName(name) {
 /* ---------------------------------- 分账 ---------------------------------- */
 
 function saveSplits(ledgerId, txnId, groupId, splits) {
+  // 它被导出、可能被直接调用：这里再校验一次，避免负数或超额分摊绕过写入路径
+  const txn = get('SELECT amount_cents FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId);
+  if (!txn) throw new Error('记录不存在');
+  assertSplits(Number(txn.amount_cents), splits);
   // 只沿用「本账本 + 本交易」已有的分账组：否则下面的 DELETE 会把别的账本里同名的组删掉
   const own = groupId
     ? get('SELECT 1 AS ok FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ? LIMIT 1', groupId, ledgerId, txnId)
@@ -366,12 +533,10 @@ function saveSplits(ledgerId, txnId, groupId, splits) {
   const gid = own ? groupId : `sp_${Date.now()}_${uid(4)}`;
   run('DELETE FROM splits WHERE group_id = ?', gid);
   for (const s of splits) {
-    const share = Math.round(Number(s.share_cents) || 0);
-    if (!share) continue;
     run(
       `INSERT INTO splits (group_id, transaction_id, ledger_id, user_id, member_name, share_cents, created_at)
        VALUES (?,?,?,?,?,?,?)`,
-      gid, txnId, ledgerId, s.user_id || null, String(s.member_name || '成员').slice(0, 30), share, nowStr()
+      gid, txnId, ledgerId, s.user_id || null, String(s.member_name || '成员').slice(0, 30), Number(s.share_cents), nowStr()
     );
   }
   run('UPDATE transactions SET group_id = ? WHERE id = ?', gid, txnId);
@@ -387,6 +552,7 @@ function splitsOf(txnId) {
 /**
  * 根据借贷类交易自动维护 debts 台账：
  * 借出 → 生成应收；借入 → 生成应付。同一 (方向, 对手方) 未结清的台账自动累加。
+ * 自动台账原地更新而不是 DELETE + 重建：否则每记一笔无关流水台账 id 就变，「核销」表单随时报「台账不存在」。
  */
 function syncDebts(ledgerId) {
   const rows = all(
@@ -396,32 +562,51 @@ function syncDebts(ledgerId) {
   // 已结清台账不重建，简单策略：按 对手方+方向 聚合未结清
   const map = new Map();
   for (const t of rows) {
-    const key = `${t.type}|${t.merchant || '未指定'}`;
-    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty: t.merchant || '未指定', principal: 0, account_id: t.account_id, earliest: t.txn_date };
+    // 对手方统一 trim：还款时商家多一个空格，应收就不会减少、还款金额凭空消失
+    const counterparty = String(t.merchant || '').trim() || '未指定';
+    const key = `${t.type}|${counterparty}`;
+    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty, principal: 0, account_id: t.account_id, earliest: t.txn_date };
     cur.principal += Number(t.amount_base_cents);
     if (t.txn_date < cur.earliest) cur.earliest = t.txn_date;
     map.set(key, cur);
   }
-  // 还款金额
+  // 还款金额。related_id 非空的是「核销手工台账」产生的流水，不该再减同名的自动台账
   const repay = new Map();
   for (const t of all(
-    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('repay_receive','repay_pay')`,
+    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('repay_receive','repay_pay')
+       AND related_id IS NULL`,
     ledgerId
   )) {
-    const key = `${t.type === 'repay_receive' ? 'lend' : 'borrow'}|${t.merchant || '未指定'}`;
+    const counterparty = String(t.merchant || '').trim() || '未指定';
+    const key = `${t.type === 'repay_receive' ? 'lend' : 'borrow'}|${counterparty}`;
     repay.set(key, (repay.get(key) || 0) + Number(t.amount_base_cents));
   }
-  // 清掉自动生成的（note 标记）再重建
-  run("DELETE FROM debts WHERE ledger_id = ? AND note = '系统自动汇总'", ledgerId);
+  // 现有自动行（note 标记）按 id 升序：同 (方向, 对手方) 有多行时沿用 id 最小的
+  const existing = all("SELECT * FROM debts WHERE ledger_id = ? AND note = '系统自动汇总' ORDER BY id", ledgerId);
+  const kept = new Set();
   for (const [key, v] of map) {
     const paid = repay.get(key) || 0;
     const balance = Math.max(0, v.principal - paid);
-    run(
-      `INSERT INTO debts (ledger_id, direction, counterparty, principal_cents, balance_cents, account_id, status, note, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
-      ledgerId, v.direction, v.counterparty, v.principal, balance, v.account_id,
-      balance <= 0 ? 'closed' : 'open', '系统自动汇总', nowStr()
-    );
+    const status = balance <= 0 ? 'closed' : 'open';
+    const row = existing.find((r) => !kept.has(Number(r.id)) && r.direction === v.direction && r.counterparty === v.counterparty);
+    if (row) {
+      kept.add(Number(row.id));
+      run(
+        'UPDATE debts SET principal_cents = ?, balance_cents = ?, account_id = ?, status = ? WHERE id = ? AND ledger_id = ?',
+        v.principal, balance, v.account_id, status, row.id, ledgerId
+      );
+    } else {
+      const info = run(
+        `INSERT INTO debts (ledger_id, direction, counterparty, principal_cents, balance_cents, account_id, status, note, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        ledgerId, v.direction, v.counterparty, v.principal, balance, v.account_id, status, '系统自动汇总', nowStr()
+      );
+      kept.add(Number(info.lastInsertRowid));
+    }
+  }
+  // 本账本里不再有流水支撑的自动行
+  for (const r of existing) {
+    if (!kept.has(Number(r.id))) run('DELETE FROM debts WHERE id = ? AND ledger_id = ?', r.id, ledgerId);
   }
 }
 
@@ -529,17 +714,21 @@ function dailyBreakdown(ledgerId, start, end) {
   ).map((r) => ({ date: r.date, expense: Number(r.expense), income: Number(r.income), count: Number(r.count) }));
 }
 
-/** 账户概览 */
+/**
+ * 账户概览。三个数必须同一集合、同一口径，否则「总资产 − 总负债 ≠ 净资产」：
+ *   · 都只算未归档且勾了「计入净资产」的账户（与 netWorthTrend 的曲线口径一致）
+ *   · 按余额符号归类，不按账户类型猜：信用卡欠款是负余额 → 负债；溢缴款是正余额 → 资产
+ */
 function accountOverview(ledgerId) {
   const accounts = all('SELECT * FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id', ledgerId);
-  const LIABILITY = ['credit', 'loan', 'payable'];
-  let assets = 0, liabilities = 0;
+  let assets = 0, liabilities = 0, net = 0;
   for (const a of accounts) {
+    if (!a.include_in_net) continue;
     const b = Number(a.balance_cents);
-    if (LIABILITY.includes(a.type)) liabilities += Math.abs(Math.min(b, 0)) || Math.abs(b);
-    else if (b > 0) assets += b;
+    net += b;
+    if (b >= 0) assets += b;
+    else liabilities -= b;
   }
-  const net = accounts.filter((a) => a.include_in_net).reduce((s, a) => s + Number(a.balance_cents), 0);
   return { accounts, assets, liabilities, net };
 }
 
@@ -557,10 +746,13 @@ function netWorthTrend(ledgerId, months = 6) {
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
   const { txnEffects } = require('../db');
   const out = [];
+  const lastMonth = list[list.length - 1];
+  const currentMonth = todayStr().slice(0, 7);
   let cum = initial;
   let idx = 0;
   for (const m of list) {
-    const end = `${m}-31`;
+    // 最后一个点要等于「当前净资产」：余额里已经算进未来日期的流水，曲线末端不能把它们漏掉
+    const end = m === lastMonth && m === currentMonth ? '9999-12-31' : `${m}-31`;
     while (idx < allTxns.length && allTxns[idx].txn_date <= end) {
       for (const e of txnEffects(allTxns[idx])) if (inNet.has(e.accountId)) cum += e.delta;
       idx++;
@@ -574,7 +766,8 @@ module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
   pickAccount, pickCategory, buildWhere,
   listTransactions, groupByDate, getTransaction,
-  createTransaction, updateTransaction, softDelete, bulkDelete, markReimbursed,
+  createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, markReimbursed,
+  baseCurrency, assertCurrencyRate, typeKind,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, rangeOf, syncDebts,

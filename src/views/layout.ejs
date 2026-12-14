@@ -14,7 +14,7 @@
 <body>
 <div class="shell">
 
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="brand-logo">📒</div>
       <div><%= siteName %></div>
@@ -88,9 +88,12 @@
       </div>
     </div>
   </aside>
+  <div class="nav-backdrop" id="navBackdrop"></div>
 
   <main class="main">
     <header class="topbar">
+      <button class="btn btn-sm btn-icon nav-toggle" type="button" id="navToggle"
+              aria-label="打开菜单" aria-expanded="false" aria-controls="sidebar">☰</button>
       <div style="flex:1;min-width:0">
         <h1><%= title || '' %></h1>
         <% if (typeof sub !== 'undefined' && sub) { %><div class="sub"><%= sub %></div><% } %>

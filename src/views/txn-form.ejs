@@ -21,7 +21,9 @@
   var isExtra = moreTypes.some(function(x){ return x.key === cur; });
   var multiAccount = ['transfer','invest_buy','invest_sell'].includes(cur);
   var noCategory = ['transfer','adjust'].includes(cur);
-  var catKind = cur === 'income' ? 'income' : 'expense';
+  var catKind = ['income','interest','refund','reimburse'].includes(cur) ? 'income' : 'expense';
+  // 分类与类型不匹配时（内核会拒），按「未选择」渲染：隐藏域、提示、选中高亮三处必须一致
+  var selectedCat = t.categoryMismatch ? '' : t.category_id;
   var amountValue = t.amount !== undefined ? t.amount : (t.amount_cents !== undefined && t.amount_cents !== null ? (t.amount_cents / 100).toFixed(2) : '');
   if (typeof amountValue === 'number') amountValue = amountValue.toFixed(2);
   var action = mode === 'edit' ? ('/transactions/' + t.id) : '/transactions';
@@ -39,7 +41,7 @@
 <form method="post" action="<%= action %>" id="txn-form">
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <input type="hidden" name="type" id="f-type" value="<%= cur %>">
-  <input type="hidden" name="category_id" id="f-category" value="<%= t.category_id || '' %>">
+  <input type="hidden" name="category_id" id="f-category" value="<%= t.categoryMismatch ? '' : (t.category_id || '') %>">
   <input type="hidden" name="back" value="<%= back %>">
 
   <div class="grid grid-main">
@@ -173,7 +175,7 @@
       <div class="card" id="f-cat-wrap">
         <div class="card-head">
           <h2>分类</h2>
-          <span class="muted small" id="cat-hint"><%= t.category_path && t.category_path !== '未分类' ? t.category_path : '未选择' %></span>
+          <span class="muted small" id="cat-hint"><%= t.categoryMismatch ? '原分类与类型不匹配，请重新选择' : (t.category_path && t.category_path !== '未分类' ? t.category_path : '未选择') %></span>
         </div>
 
         <% ['expense','income'].forEach(function(kind){ %>
@@ -189,12 +191,12 @@
                   <div class="small bold muted mb8"><%= root.icon %> <%= root.name %></div>
                   <div class="cat-grid">
                     <% root.children.forEach(function(c){ %>
-                      <a class="cat-item <%= Number(t.category_id) === Number(c.id) ? 'selected' : '' %>" href="#" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
+                      <a class="cat-item <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>" href="#" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
                         <span class="ci"><%= c.icon %></span>
                         <span><%= c.name %></span>
                       </a>
                     <% }); %>
-                    <a class="cat-item <%= Number(t.category_id) === Number(root.id) ? 'selected' : '' %>" href="#" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
+                    <a class="cat-item <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>" href="#" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
                       <span class="ci">📁</span>
                       <span>不细分</span>
                     </a>
@@ -250,6 +252,9 @@
 (function(){
   // 类型相关的字段显隐（服务端已渲染，JS 仅做交互增强）
   var curType = <%- helpers.jsonForScript(cur) %>;
+  var baseCur = String(<%- helpers.jsonForScript(baseCurrency) %> || '').toUpperCase();
+  // 收入类口径与内核 INCOME_TYPES 保持一致：报销入账 / 退款 / 利息收入也归收入类
+  function kindOf(type){ return ['income','interest','refund','reimburse'].includes(type) ? 'income' : 'expense'; }
   function applyType(type){
     document.querySelectorAll('[data-for-type]').forEach(function(el){
       el.classList.toggle('hidden', !el.dataset.forType.split(',').includes(type));
@@ -259,7 +264,7 @@
     });
     var catWrap = document.getElementById('f-cat-wrap');
     if (catWrap) catWrap.classList.toggle('hidden', type === 'transfer' || type === 'adjust');
-    var kind = type === 'income' ? 'income' : 'expense';
+    var kind = kindOf(type);
     document.querySelectorAll('.cat-section').forEach(function(el){
       el.classList.toggle('hidden', el.dataset.catKind !== kind);
     });
@@ -281,11 +286,23 @@
   // 切换类型：隐藏域必须跟着变——早先只有主类型那一排会写 #f-type，
   // 点「更多类型」只切了界面显隐，提交的还是进入页面时的类型（选余额调整会被记成支出）
   function setType(type){
+    var prevKind = kindOf(curType);
     var fType = document.getElementById('f-type');
     if (fType) fType.value = type;
     document.querySelectorAll('.type-tabs [data-type]').forEach(function(b){ b.classList.toggle('active', b.dataset.type === type); });
     document.querySelectorAll('.chip[data-type]').forEach(function(b){ b.classList.toggle('primary', b.dataset.type === type); });
     applyType(type);
+    // 收支类别变了，或分类卡片被隐藏（转账 / 余额调整）：旧分类不能再留在隐藏域里提交，
+    // 否则收入构成里会出现支出分类「餐饮」，或给没有分类的类型挂上一个看不见的分类
+    var catWrap = document.getElementById('f-cat-wrap');
+    if (kindOf(type) !== prevKind || (catWrap && catWrap.classList.contains('hidden'))) {
+      var fCat = document.getElementById('f-category');
+      if (fCat) fCat.value = '';
+      document.querySelectorAll('.cat-item').forEach(function(el){ el.classList.remove('selected'); });
+      var hint = document.getElementById('cat-hint');
+      if (hint) hint.textContent = '未选择';
+    }
+    curType = type;
   }
   applyType(curType);
   document.querySelectorAll('.type-tabs [data-type]').forEach(function(btn){
@@ -305,5 +322,25 @@
       });
     });
   });
+  // 外币必须给汇率：服务端才是权威（会拒绝），这里只是提前把汇率框清空并标为必填，避免提交后才发现
+  var curSel = document.querySelector('#txn-form select[name="currency"]');
+  var rateInput = document.querySelector('#txn-form input[name="rate"]');
+  if (curSel && rateInput) {
+    curSel.addEventListener('change', function(){
+      if (String(curSel.value).toUpperCase() !== baseCur) {
+        var v = String(rateInput.value).trim();
+        if (v === '' || Number(v) === 1) rateInput.value = '';
+        rateInput.required = true;
+      } else {
+        rateInput.required = false;
+        if (String(rateInput.value).trim() === '') rateInput.value = '1';
+      }
+    });
+    // 必填框若被收在折叠的 <details> 里，浏览器会静默拒绝提交（not focusable）：先把它展开
+    rateInput.addEventListener('invalid', function(){
+      var box = rateInput.closest('details');
+      if (box) box.open = true;
+    });
+  }
 })();
 </script>

@@ -5,11 +5,28 @@
  * 需先在 8099 起隔离实例：
  *   PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify node server.js
  * 覆盖：未登录拒绝、空载荷、纯文字自动记账（规则引擎）、文字+图片附件关联、
- *       仅图片零结果的友好返回、页面挂载（FAB/面板/脚本/CSS）、明细页 AI 筛选可见
+ *       仅图片零结果的友好返回、页面挂载（FAB/面板/脚本/CSS）、明细页 AI 筛选可见、
+ *       批量入库时非法日期只跳过该笔
  *
- * 运行：node test/verify-ai-chat.js
+ * 运行：node test/verify-ai-chat.js（余额核对要读服务端数据库，DATA_DIR 需与实例一致；run-all.js 会自动传）
  */
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const BASE = 'http://127.0.0.1:8099';
+// 余额核对要读服务端数据库（只读），数据目录由 run-all.js / 手工起实例时传入
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null;
+
+/** 只读打开服务端数据库，读某个账户当前余额（分） */
+function readBalanceCents(accountId) {
+  if (!DATA_DIR) throw new Error('缺少 DATA_DIR：余额核对需要服务端数据目录');
+  const db = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'), { readOnly: true });
+  try {
+    const row = db.prepare('SELECT balance_cents FROM accounts WHERE id = ?').get(accountId);
+    return row ? Number(row.balance_cents) : null;
+  } finally {
+    db.close();
+  }
+}
 
 // 管理员口令由 run-all.js 随机生成后通过环境变量传入，源码里不写口令字面量
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -150,6 +167,26 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('关闭自动入库开关', (await setAutoSave(false)).status === 302);
   const chat6 = await req('POST', '/api/ai/chat', { json: { text: '晚餐 66 元' }, cookie });
   check('关闭后回到先确认', chat6.json.created === 0 && chat6.json.needs_confirm === true, `created=${chat6.json.created}`);
+
+  /* --- 批量入库：3 笔里 1 笔日期非法 → 只跳过该笔，余额按成功的 2 笔重算 --- */
+  const accId = Number((chat.json.items || []).find((it) => it.account_id)?.account_id) || null;
+  check('取到可用于入账的账户', !!accId, String(accId));
+  const balanceBefore = readBalanceCents(accId);
+  const batch = await req('POST', '/api/ai/confirm', { cookie, json: {
+    source: 'ai_chat',
+    items: [
+      { type: 'expense', amount_cents: 1000, account_id: accId, txn_date: localToday(), merchant: '批量A', note: '批量A' },
+      { type: 'expense', amount_cents: 2000, account_id: accId, txn_date: '2026-13-45', merchant: '批量B', note: '批量B' },
+      { type: 'expense', amount_cents: 3000, account_id: accId, txn_date: localToday(), merchant: '批量C', note: '批量C' },
+    ],
+  } });
+  check('3 笔里 2 笔入库', batch.status === 200 && batch.json.created === 2 && (batch.json.ids || []).length === 2,
+    `HTTP ${batch.status} created=${batch.json && batch.json.created}`);
+  check('非法日期的那笔失败且提示含「日期」',
+    (batch.json.errors || []).length === 1 && /日期/.test(batch.json.errors[0]), JSON.stringify(batch.json.errors));
+  const balanceAfter = readBalanceCents(accId);
+  check('账户余额只扣成功入库的 2 笔（10.00 + 30.00 = 40.00）', balanceAfter === balanceBefore - 4000,
+    `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);

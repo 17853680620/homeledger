@@ -77,6 +77,7 @@ curl -sS -X POST "$HOMELEDGER_URL/api/open/transactions" \
 - `amount`：元（小数）；`category`：分类名，如"餐饮"、"交通/打车"（父/子分类）
 - `account`：支付账户名，不存在会自动创建并在响应 `accounts_created` 里提示
 - `date`：`YYYY-MM-DD`，缺省为今天
+- `currency`：币种，缺省为本位币（一般是 CNY）。**非本位币必须同时传 `rate`（折算为本位币的实际汇率，不能为 1），否则返回 400**
 
 ### 3. 查询连通性与最近记录
 

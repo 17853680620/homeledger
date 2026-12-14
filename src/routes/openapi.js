@@ -120,7 +120,7 @@ function resolveAccount(ledgerId, name, { autoCreate = true, created = null } = 
   if (!autoCreate) return null;
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, created_at) VALUES (?,?,?,?,?,?)`,
-    ledgerId, s.slice(0, 30), 'debit', '🏦', 'CNY', nowStr()
+    ledgerId, s.slice(0, 30), 'debit', '🏦', txn.baseCurrency(), nowStr()
   );
   if (created) created.push(s.slice(0, 30));
   return Number(info.lastInsertRowid);
@@ -148,6 +148,12 @@ router.post('/transactions', (req, res) => {
     const amountCents = parseAmount(body, type);
     if (!amountCents) return res.status(400).json({ ok: false, error: '金额无效（请传 amount，单位：元）' });
 
+    // 不传币种 = 本位币。写死 CNY 的话，本位币不是 CNY 的站点不传 currency 就会被外币门禁拦下
+    const rate = Number(body.rate);
+    // 外币门禁统一交给内核（与网页 / AI 入口同一套规则：rate 必须是真实汇率，1 也不行）。
+    // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
+    const currency = txn.assertCurrencyRate(String(body.currency || txn.baseCurrency()).slice(0, 8), rate);
+
     const createdAccounts = [];
     const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
     const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
@@ -156,7 +162,8 @@ router.post('/transactions', (req, res) => {
     const txnId = txn.createTransaction(ledgerId, userId, {
       type,
       amount_cents: amountCents,
-      currency: String(body.currency || 'CNY').toUpperCase().slice(0, 8),
+      currency,
+      rate,
       account_id: resolveAccount(ledgerId, body.account || body.account_name, { created: createdAccounts }),
       to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, { created: createdAccounts }) : null,
       category_id: category ? Number(category.id) : null,
@@ -243,32 +250,30 @@ router.post('/ai/bill', async (req, res) => {
     const firstAccount = () =>
       Number(get('SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id LIMIT 1', ledgerId)?.id) || null;
     const createdAccounts = [];
-    const created = [];
-    const errors = [];
-    for (const it of result.items) {
-      try {
-        const accountId = Number(it.account_id) ||
-          resolveAccount(ledgerId, it.account_name || defaultAccName, { created: createdAccounts }) ||
-          firstAccount();
-        const id = txn.createTransaction(ledgerId, userId, {
-          type: it.type || 'expense',
-          amount_cents: Number(it.amount_cents) || 0,
-          currency: it.currency || 'CNY',
-          account_id: accountId,
-          category_id: it.category_id || null,
-          txn_date: it.txn_date || todayStr(),
-          note: it.note || '',
-          merchant: it.merchant || '',
-          tags: it.tags || '',
-          is_reimbursable: it.is_reimbursable ? 1 : 0,
-          source: 'api_open_ai',
-          ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
-        });
-        created.push(id);
-      } catch (e) {
-        errors.push(`${it.merchant || it.note || '一笔'}：${e.message}`);
-      }
-    }
+    // 账户解析逐条来（可能要自动建账户）；写入合成一次批量——逐笔 createTransaction 会让 N 笔变成 N 次整账重算
+    const list = result.items.map((it) => ({
+      type: it.type || 'expense',
+      amount_cents: Number(it.amount_cents) || 0,
+      // 不写死 CNY：识别项没带币种就是本位币，否则本位币不是 CNY 的站点会被外币门禁整批拦下
+      currency: it.currency || txn.baseCurrency(),
+      account_id: Number(it.account_id) ||
+        resolveAccount(ledgerId, it.account_name || defaultAccName, { created: createdAccounts }) ||
+        firstAccount(),
+      category_id: it.category_id || null,
+      txn_date: it.txn_date || todayStr(),
+      note: it.note || '',
+      merchant: it.merchant || '',
+      tags: it.tags || '',
+      is_reimbursable: it.is_reimbursable ? 1 : 0,
+      source: 'api_open_ai',
+      ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
+    }));
+    const batch = txn.createTransactions(ledgerId, userId, list);
+    const created = batch.ids;
+    const errors = batch.errors.map((e) => {
+      const it = result.items[e.index] || {};
+      return `${it.merchant || it.note || '一笔'}：${e.message}`;
+    });
     // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
     const linked = att.linkImagesToTxns({ ledgerId, imageIds: savedImages.map((s) => s.id), txnIds: created });
 

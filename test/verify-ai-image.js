@@ -15,6 +15,11 @@ process.env.DATA_DIR = dir;
 
 const db = require('../src/db');
 db.init();
+// 跑完即删：先关库句柄（Windows 上文件被占用时删不掉），再删目录。删不掉也不影响结果
+process.on('exit', () => {
+  try { db.db.close(); } catch { /* 已关闭 */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 留给系统清理 */ }
+});
 const ai = require('../src/lib/ai');
 
 let pass = 0, fail = 0;
@@ -91,11 +96,40 @@ const imgUrls = () => {
   check('空图片：不调用模型且给出提示', lastBody === null && r4.warnings.some((w) => /图片数据为空/.test(w)),
     JSON.stringify(r4.warnings));
 
+  /* ④-b 视觉关闭 + 文字 + 图片：图片仍会被路由存成附件，但绝不能发给模型 */
+  db.setSetting('ai.vision', 'false');
+  lastBody = null;
+  const r5 = await ai.analyzeBill({ images: [{ dataUrl: DATA_URL }], text: '午饭 35 元', ledgerId: 0 });
+  check('视觉关闭 + 文字 + 图片：仍按文字调用模型', lastBody !== null && r5.engine === 'llm', `engine=${r5.engine}`);
+  check('视觉关闭时请求体不含 image_url', imgUrls().length === 0, `count=${imgUrls().length}`);
+  check('视觉关闭时提示「已忽略」图片', r5.warnings.some((w) => /已忽略/.test(w)), JSON.stringify(r5.warnings));
+  // 纯图片（无文字）保留原有提示
+  lastBody = null;
+  const r6 = await ai.analyzeBill({ images: [{ dataUrl: DATA_URL }], text: '', ledgerId: 0 });
+  check('视觉关闭 + 纯图片：不调用模型且提示未开启视觉能力',
+    lastBody === null && r6.warnings.some((w) => /未开启视觉能力/.test(w)), JSON.stringify(r6.warnings));
+  db.setSetting('ai.vision', 'true');
+
   /* ⑤ 规则引擎的金额解析：支持「万 / 千 / 百」，不把年份当成金额 */
   check('「午饭 35 元」→ 3500 分', ai.extractAmount('午饭 35 元') === 3500, String(ai.extractAmount('午饭 35 元')));
   check('「昨天加油 300」→ 30000 分', ai.extractAmount('昨天加油 300') === 30000, String(ai.extractAmount('昨天加油 300')));
   check('「2026 年计划存 5 万」→ 5 万元而不是 2026 元', ai.extractAmount('2026 年计划存 5 万') === 5000000, String(ai.extractAmount('2026 年计划存 5 万')));
   check('整行只有年份时视为没有金额', ai.extractAmount('2026') === 0, String(ai.extractAmount('2026')));
+
+  /* ⑤-b 规则引擎的日期解析：范围/数量与非法日历日期都不算日期 */
+  const today = db.todayStr();
+  const yd = new Date(`${today}T00:00:00`);
+  yd.setDate(yd.getDate() - 1);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const yesterday = `${yd.getFullYear()}-${pad2(yd.getMonth() + 1)}-${pad2(yd.getDate())}`;
+  const dateOf = (t) => ai.parseDateWords(t, today);
+  check('「午饭 35-40 元」范围不当日期 → 今天', dateOf('午饭 35-40 元') === today, dateOf('午饭 35-40 元'));
+  check('「咖啡 2-3 杯 45 元」数量不当日期 → 今天', dateOf('咖啡 2-3 杯 45 元') === today, dateOf('咖啡 2-3 杯 45 元'));
+  check('「打车 3/4 人」数量不当日期 → 今天', dateOf('打车 3/4 人') === today, dateOf('打车 3/4 人'));
+  check('「3月4日 打车 26」→ 当年 03-04', dateOf('3月4日 打车 26') === `${today.slice(0, 4)}-03-04`, dateOf('3月4日 打车 26'));
+  check('「2026-02-30 午饭 35」非法日期 → 今天', dateOf('2026-02-30 午饭 35') === today, dateOf('2026-02-30 午饭 35'));
+  check('「2024-02-29 午饭 35」闰年合法 → 2024-02-29', dateOf('2024-02-29 午饭 35') === '2024-02-29', dateOf('2024-02-29 午饭 35'));
+  check('「昨天 午饭 35」→ 昨天', dateOf('昨天 午饭 35') === yesterday, `${dateOf('昨天 午饭 35')} / 期望 ${yesterday}`);
 
   /* ⑥ 应用内置测试：testConnection 纯文本仍正常 */
   lastBody = null;

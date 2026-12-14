@@ -169,6 +169,31 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const write = await api.postJson('/api/open/transactions', { type: 'expense', amount: 1, account: '现金', note: '令牌写入' }, auth(bobToken));
   check('令牌可写入账本', write.status === 200 && write.json && write.json.ok === true, `HTTP ${write.status} ${write.text.slice(0, 120)}`);
 
+  // 外币记账必须带汇率：内核缺省按 1 折算，不拦就会把「10 美元」静默记成「10 元」
+  const fxNoRate = await api.postJson('/api/open/transactions', { type: 'expense', amount: 10, account: '现金', currency: 'USD', note: '外币无汇率' }, auth(bobToken));
+  check('外币不传汇率被拒（不再按 1:1 静默记成本位币）',
+    fxNoRate.status === 400 && /rate/.test((fxNoRate.json && fxNoRate.json.error) || ''), `HTTP ${fxNoRate.status} ${fxNoRate.text.slice(0, 120)}`);
+  const fxRate = await api.postJson('/api/open/transactions', { type: 'expense', amount: 10, account: '现金', currency: 'USD', rate: 7.15, note: '外币带汇率' }, auth(bobToken));
+  const fxRow = fxRate.json && fxRate.json.id
+    ? one(db, 'SELECT amount_cents, rate, amount_base_cents, currency FROM transactions WHERE id = ?', fxRate.json.id)
+    : null;
+  check('外币传汇率按汇率折算',
+    !!fxRow && Number(fxRow.amount_cents) === 1000 && Number(fxRow.amount_base_cents) === 7150
+    && Number(fxRow.rate) === 7.15 && fxRow.currency === 'USD', JSON.stringify(fxRow));
+  // 本位币不是 CNY 的站点：不传币种就是本位币，不能被外币门禁拦下
+  await admin.post('/settings/site', { 'site.currency': 'USD', 'site.allow_register': '1' });
+  const usdBase = await api.postJson('/api/open/transactions', { type: 'expense', amount: 10, account: '现金', note: '本位币站点不传币种' }, auth(bobToken));
+  await admin.post('/settings/site', { 'site.currency': 'CNY', 'site.allow_register': '1' });
+  const usdRow = usdBase.json && usdBase.json.id
+    ? one(db, 'SELECT currency, rate, amount_base_cents FROM transactions WHERE id = ?', usdBase.json.id)
+    : null;
+  check('站点本位币为 USD 时不传币种按本位币入账（不被外币门禁拦下）',
+    usdBase.status === 200 && !!usdRow && usdRow.currency === 'USD' && Number(usdRow.rate) === 1 && Number(usdRow.amount_base_cents) === 1000,
+    `HTTP ${usdBase.status} ${JSON.stringify(usdRow)}`);
+  // 显式传 rate=1 与不传同属「没给汇率」：外币按 1:1 折算，等于把「10 美元」静默记成「10 元」
+  const fxRateOne = await api.postJson('/api/open/transactions', { type: 'expense', amount: 10, account: '现金', currency: 'USD', rate: 1, note: '外币汇率1' }, auth(bobToken));
+  check('外币传 rate=1 也被拒（400）', fxRateOne.status === 400, `HTTP ${fxRateOne.status} ${fxRateOne.text.slice(0, 120)}`);
+
   const memberRow = Number(one(db, 'SELECT id AS i FROM ledger_members WHERE ledger_id = ? AND user_id = ?', ledgerId, bobId).i);
   const demote = await admin.post(`/members/${memberRow}`, { role: 'viewer', nickname: '' });
   check('成员降为只读', one(db, 'SELECT role AS r FROM ledger_members WHERE id = ?', memberRow).r === 'viewer', demote.status);
@@ -262,6 +287,83 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   }
   const locked = await rl.req('POST', '/login', { form: { _csrf: rl.csrf, username: victim, password: wrong }, headers: { 'x-forwarded-for': '203.0.113.250' }, noFollow: true });
   check('伪造 X-Forwarded-For 不能绕过登录限流', locked.status === 429, `HTTP ${locked.status}`);
+
+  /* ------------------------------ 表单 back 不能注入或跳出站外 ------------------------------ */
+  // back 原样进模板的 hidden input 与「取消」按钮 href：javascript: 伪协议点一下就执行，//外站 则变成开放跳转
+  const newXss = await admin.get('/transactions/new?back=javascript:alert(1)');
+  check('记一笔页不含 javascript: 伪协议 back', newXss.status === 200 && !newXss.text.includes('javascript:alert(1)'), `HTTP ${newXss.status}`);
+  const newOpen = await admin.get('/transactions/new?back=//evil.example/x');
+  check('记一笔页不含站外 back', newOpen.status === 200 && !newOpen.text.includes('//evil.example'), `HTTP ${newOpen.status}`);
+  const newOk = await admin.get('/transactions/new?back=/transactions?type=expense');
+  check('合法的站内 back 仍出现在取消链接里', newOk.text.includes('href="/transactions?type=expense"'), newOk.text.includes('href="/transactions?type=expense"') ? '' : '取消链接里没有该地址');
+  const postXss = await admin.post('/transactions', { type: 'expense', amount: '', account_id: accId, txn_date: today, back: 'javascript:alert(1)' });
+  check('记账失败重渲染的页面同样不含 javascript: 伪协议 back', postXss.status === 400 && !postXss.text.includes('javascript:alert(1)'), `HTTP ${postXss.status}`);
+
+  /* ------------------------------ 「待报销」只认支出 ------------------------------ */
+  await admin.post('/transactions', { type: 'expense', amount: '11.11', account_id: accId, txn_date: today, note: 'W3支出待报销' });
+  const w3Expense = Number(one(db, "SELECT id AS i FROM transactions WHERE note = 'W3支出待报销' ORDER BY id DESC LIMIT 1").i);
+  await admin.post('/transactions/bulk', { action: 'reimbursable', ids: [w3Expense] });
+  const w3Income = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'income', amount: '88.88', account_id: accId, txn_date: today, note: 'W3收入待报销' },
+  });
+  await admin.post('/transactions/bulk', { action: 'reimbursable', ids: [w3Income.json.id] });
+  const w3Card = ((await admin.get('/')).text.match(/<h2>待报销<\/h2>[\s\S]{0,300}/) || [''])[0];
+  check('首页「待报销」合计不含被标记的收入', w3Card.includes('11.11') && !w3Card.includes('88.88'), w3Card.replace(/\s+/g, ' ').slice(0, 160));
+
+  /* ------------------------------ 批量改分类要做类型匹配 ------------------------------ */
+  const incomeCat = Number(one(db, "SELECT id AS i FROM categories WHERE kind = 'income' AND (ledger_id IS NULL OR ledger_id = ?) ORDER BY id LIMIT 1", ledgerId).i);
+  const expenseCat = Number(one(db, "SELECT id AS i FROM categories WHERE kind = 'expense' AND (ledger_id IS NULL OR ledger_id = ?) ORDER BY id LIMIT 1", ledgerId).i);
+  const w5 = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '7.77', account_id: accId, txn_date: today, note: 'W5类型不匹配' },
+  });
+  const catOf = (id) => Number((one(db, 'SELECT category_id AS c FROM transactions WHERE id = ?', id) || {}).c || 0);
+  await admin.post('/transactions/bulk', { action: 'category', category_id: expenseCat, ids: [w5.json.id] });
+  const w5Ok = catOf(w5.json.id) === expenseCat;
+  const w5Bad = await admin.post('/transactions/bulk', { action: 'category', category_id: incomeCat, ids: [w5.json.id] });
+  check('支出改成收入分类不生效、记录分类不变', w5Ok && catOf(w5.json.id) === expenseCat && w5Bad.text.includes('类型不匹配'),
+    `同类生效=${w5Ok}，现分类=${catOf(w5.json.id)}，提示=${w5Bad.text.includes('类型不匹配')}`);
+
+  /* ------------------------------ 列表金额按资金方向着色 ------------------------------ */
+  // 「借入」钱是进账：旧写法按报表口径把它显示成红色 −500
+  await admin.post('/transactions', { type: 'borrow', amount: '500.00', account_id: accId, txn_date: today, merchant: 'W7借入对方', note: 'W7借入夹具' });
+  const w7Row = ((await admin.get('/transactions')).text.split('<div class="txn ').find((s) => s.includes('W7借入对方')) || '');
+  check('列表里「借入」是收入样式且带 +', w7Row.includes('txn-amt amount income') && w7Row.includes('+500.00') && !w7Row.includes('-500.00'),
+    w7Row.includes('txn-amt amount income') ? 'income / +500.00' : (w7Row.slice(0, 60) || '没找到该行'));
+
+  /* ------------------------------ 仍被引用的账户 / 分类不能删 ------------------------------ */
+  await admin.post('/accounts', { name: 'W8引用账户', type: 'cash', initial_balance: '0' });
+  const w8Acc = Number(one(db, "SELECT id AS i FROM accounts WHERE ledger_id = ? AND name = 'W8引用账户' ORDER BY id DESC LIMIT 1", ledgerId).i);
+  await admin.post('/subscriptions', { name: 'W8引用订阅', amount: '1.00', cycle: 'monthly', account_id: w8Acc, next_charge_at: today });
+  const w8Subs = count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ? AND account_id = ?', ledgerId, w8Acc);
+  const delAcc = await admin.post(`/accounts/${w8Acc}/delete`, {});
+  check('仍被订阅引用的账户删不掉且账户仍在',
+    w8Subs === 1 && delAcc.text.includes('该账户仍被订阅') && count('SELECT COUNT(*) AS c FROM accounts WHERE id = ?', w8Acc) === 1,
+    `引用 ${w8Subs} 处，提示=${delAcc.text.includes('该账户仍被订阅')}，账户仍在=${count('SELECT COUNT(*) AS c FROM accounts WHERE id = ?', w8Acc) === 1}`);
+
+  await admin.post('/categories', { name: 'W8预算分类', kind: 'expense' });
+  const w8Cat = Number(one(db, "SELECT id AS i FROM categories WHERE ledger_id = ? AND name = 'W8预算分类' ORDER BY id DESC LIMIT 1", ledgerId).i);
+  await admin.post('/budgets', { name: 'W8引用预算', scope: 'category', category_id: w8Cat, period: 'monthly', amount: '10.00', trigger_type: 'expense' });
+  const w8Budgets = count('SELECT COUNT(*) AS c FROM budgets WHERE ledger_id = ? AND category_id = ?', ledgerId, w8Cat);
+  const delCat = await admin.post(`/categories/${w8Cat}/delete`, {});
+  const w8CatRow = one(db, 'SELECT is_archived AS a FROM categories WHERE id = ?', w8Cat);
+  check('仍被预算引用的分类删不掉且分类仍在',
+    w8Budgets === 1 && delCat.text.includes('该分类仍被预算引用') && !!w8CatRow && Number(w8CatRow.a) === 0,
+    `引用 ${w8Budgets} 处，提示=${delCat.text.includes('该分类仍被预算引用')}，分类仍在=${!!w8CatRow}`);
+
+  /* ------------------------------ 账户页近 30 天流水按余额变动算 ------------------------------ */
+  const cashId = Number(one(db, "SELECT id AS i FROM accounts WHERE ledger_id = ? AND name = '现金'", ledgerId).i);
+  const alipayId = Number(one(db, "SELECT id AS i FROM accounts WHERE ledger_id = ? AND name = '支付宝'", ledgerId).i);
+  const inflowOf = (html) => {
+    const at = html.indexOf(`href="/accounts/${alipayId}"`);
+    const seg = at < 0 ? '' : html.slice(at, at + 1500);
+    const m = seg.match(/近30天\s*−([\d,.]+)\s*\/\s*\+([\d,.]+)/);
+    return m ? Number(m[2].replace(/,/g, '')) : -1;
+  };
+  const inflowBefore = inflowOf((await admin.get('/accounts')).text);
+  await admin.post('/transactions', { type: 'transfer', amount: '66.00', account_id: cashId, to_account_id: alipayId, txn_date: today, note: 'W9转账夹具' });
+  const inflowAfter = inflowOf((await admin.get('/accounts')).text);
+  check('现金→支付宝转账后，支付宝近 30 天流入增加', inflowBefore >= 0 && inflowAfter - inflowBefore === 66,
+    `${inflowBefore} → ${inflowAfter}`);
 
   db.close();
   process.exit(summary('权限与安全'));

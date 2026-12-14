@@ -73,6 +73,19 @@ ok('「更多类型」切换会写隐藏域 #f-type（否则会按进入页面�
 ok('app.js 不再重复绑定类型切换（避免两套实现互相覆盖）', !appJs.includes("$$('.type-tabs [data-type]')"));
 ok('金额输入允许负号（余额调整要能调减）', appJs.includes('replace(/[^\\d.-]/g'));
 ok('批量删除有二次确认', appJs.includes('e.submitter') && appJs.includes("action === 'delete'"));
+const layoutSrc = fs.readFileSync(path.join(viewsDir, 'layout.ejs'), 'utf8');
+const appCss = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题切换没有任何入口）',
+  layoutSrc.includes('id="navToggle"') && appJs.includes('initNavDrawer') && appJs.includes('sidebar.inert')
+  && appCss.includes('body.nav-open .sidebar') && !/\.sidebar\s*\{\s*display:\s*none/.test(appCss));
+ok('触屏与键盘下交易行的编辑/删除按钮可见',
+  appCss.includes('.txn:focus-within .txn-act') && appCss.includes('@media (hover: none)'));
+
+// 9) 构建上下文：回归套件会在仓库里留下 data-verify* 目录，流水线测试与构建共用工作区，不排除就会被打进镜像
+const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')
+  .split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+const verifyIgnored = dockerignore.find((l) => /^data-verify[/*]*$/.test(l));
+ok('.dockerignore 排除 data-verify*（测试残留目录不进镜像）', !!verifyIgnored, verifyIgnored || '');
 
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

@@ -27,7 +27,8 @@ router.get('/ai', auth.requireLogin, (req, res) => {
   );
   res.render('ai', {
     title: 'AI 截图记账', activeNav: 'ai',
-    cfg, ready: ai.isAiReady(), usable: ai.isAiUsable(), recent,
+    // 真实 API Key 不进模板上下文（页面只展示地址与模型名）
+    cfg: { ...cfg, apiKey: '' }, ready: ai.isAiReady(), usable: ai.isAiUsable(), recent,
     form: fd.txFormData(ledgerId, req.session.userId),
   });
 });
@@ -86,29 +87,29 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   const imageIds = (Array.isArray(req.body.image_ids) ? req.body.image_ids : []).map(Number).filter(Boolean);
   if (!items.length) return res.status(400).json({ ok: false, error: '没有可保存的记录' });
 
-  const created = [];
-  const errors = [];
-  for (const it of items) {
-    try {
-      const id = txn.createTransaction(ledgerId, req.session.userId, {
-        type: it.type || 'expense',
-        amount_cents: Number(it.amount_cents) || 0,
-        currency: it.currency || 'CNY',
-        account_id: it.account_id || null,
-        category_id: it.category_id || null,
-        txn_date: it.txn_date || todayStr(),
-        note: it.note || '',
-        merchant: it.merchant || '',
-        tags: it.tags || '',
-        is_reimbursable: it.is_reimbursable ? 1 : 0,
-        source: req.body.source || 'ai_screenshot',
-        ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
-      });
-      created.push(id);
-    } catch (e) {
-      errors.push(`${it.merchant || it.note || '一笔'}：${e.message}`);
-    }
-  }
+  const list = items.map((it) => ({
+    type: it.type || 'expense',
+    amount_cents: Number(it.amount_cents) || 0,
+    // 不写死币种：缺省交给内核按本位币处理，否则本位币不是 CNY 的站点会被外币门禁拦下
+    currency: it.currency || undefined,
+    account_id: it.account_id || null,
+    category_id: it.category_id || null,
+    txn_date: it.txn_date || todayStr(),
+    note: it.note || '',
+    merchant: it.merchant || '',
+    tags: it.tags || '',
+    is_reimbursable: it.is_reimbursable ? 1 : 0,
+    // source 只认站内 AI 的两个来源：客户端传别的（比如 import）会干扰导入去重
+    source: ['ai_screenshot', 'ai_chat'].includes(req.body.source) ? req.body.source : 'ai_screenshot',
+    ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
+  }));
+  // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建（300 笔实测阻塞 10.3 秒）
+  const batch = txn.createTransactions(ledgerId, req.session.userId, list);
+  const created = batch.ids;
+  const errors = batch.errors.map((e) => {
+    const it = items[e.index] || {};
+    return `${it.merchant || it.note || '一笔'}：${e.message}`;
+  });
 
   // 附件关联：数量一致时一一对应，否则全部挂到第一笔
   const linked = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: created });
@@ -179,29 +180,31 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     });
 
     const autoSave = ai.getAiConfig().autoSave;
-    const created = [];
-    const errors = [];
+    let created = [];
+    let errors = [];
     if (autoSave) {
-      for (const it of items) {
-        try {
-          created.push(txn.createTransaction(ledgerId, req.session.userId, {
-            type: it.type || 'expense',
-            amount_cents: Number(it.amount_cents) || 0,
-            currency: it.currency || 'CNY',
-            account_id: it.account_id || null,
-            category_id: it.category_id || null,
-            txn_date: it.txn_date || todayStr(),
-            note: it.note || '',
-            merchant: it.merchant || '',
-            tags: it.tags || '',
-            is_reimbursable: it.is_reimbursable ? 1 : 0,
-            source: 'ai_chat',
-            ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
-          }));
-        } catch (e) {
-          errors.push(`${it.merchant || it.note || '一笔'}：${e.message}`);
-        }
-      }
+      const list = items.map((it) => ({
+        type: it.type || 'expense',
+        amount_cents: Number(it.amount_cents) || 0,
+        // 不写死币种：缺省交给内核按本位币处理，否则本位币不是 CNY 的站点会被外币门禁拦下
+        currency: it.currency || undefined,
+        account_id: it.account_id || null,
+        category_id: it.category_id || null,
+        txn_date: it.txn_date || todayStr(),
+        note: it.note || '',
+        merchant: it.merchant || '',
+        tags: it.tags || '',
+        is_reimbursable: it.is_reimbursable ? 1 : 0,
+        source: 'ai_chat',
+        ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
+      }));
+      // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建
+      const batch = txn.createTransactions(ledgerId, req.session.userId, list);
+      created = batch.ids;
+      errors = batch.errors.map((e) => {
+        const it = items[e.index] || {};
+        return `${it.merchant || it.note || '一笔'}：${e.message}`;
+      });
     }
 
     // 附件关联：数量一致时一一对应，否则挂到第一笔（未入库时不关联，等确认后再关联）

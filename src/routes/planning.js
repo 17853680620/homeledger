@@ -52,6 +52,16 @@ function remainingDays(b, range) {
   return Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
 }
 
+/**
+ * 预算预警线：夹到 1–100（500 永不预警、负数恒预警）。
+ * 没填或填的不是数字时用 fallback：新建按 80，编辑沿用原值（编辑表单把这一项清空不该把预警线重置掉）
+ */
+function clampAlertPct(v, fallback = 80) {
+  if (v === undefined || v === null || String(v).trim() === '') return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : fallback;
+}
+
 router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const name = String(req.body.name || '').trim();
@@ -70,7 +80,7 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     amount, req.body.currency || 'CNY',
     req.body.trigger_type === 'income' ? 'income' : 'expense',
     req.body.rollover ? 1 : 0,
-    Number(req.body.alert_pct) || 80,
+    clampAlertPct(req.body.alert_pct),
     req.body.start_date || null, req.body.end_date || null, nowStr()
   );
   auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: name });
@@ -96,7 +106,7 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     // 否则一次普通编辑就把收入型预算改成支出型、滚存与自定义区间静默清空
     req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
     req.body.rollover === undefined ? Number(b.rollover) : (req.body.rollover ? 1 : 0),
-    Number(req.body.alert_pct) || Number(b.alert_pct),
+    clampAlertPct(req.body.alert_pct, Number(b.alert_pct)),
     req.body.start_date === undefined ? b.start_date : (req.body.start_date || null),
     req.body.end_date === undefined ? b.end_date : (req.body.end_date || null),
     req.body.is_active ? 1 : 0, id
@@ -172,23 +182,30 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       category_id: txn.pickCategory(ledgerId, cats[i]),
       account_id: txn.pickAccount(ledgerId, accs[i]),
       note: String(notes[i] || name).slice(0, 200),
-      currency: 'CNY',
+      // 表单没有币种选择：明细默认就是本位币
+      currency: txn.baseCurrency(),
     });
   });
   if (!items.length) { res.flash('error', '请至少填写一项金额'); return res.redirect('/recurring'); }
 
   const frequency = ['daily', 'weekly', 'monthly', 'yearly'].includes(req.body.frequency) ? req.body.frequency : 'monthly';
+  // 夹住区间：interval_n 过大（如 1000000）会把下次执行日推到几万年外、规则永久停摆；
+  // day_of_month 非法（如 -5）会写出 2026-02--5 这种坏日期
+  const intervalN = Math.max(1, Math.min(365, Number(req.body.interval_n) || 1));
+  const dayOfMonth = req.body.day_of_month
+    ? Math.max(1, Math.min(31, Number(req.body.day_of_month) || 1))
+    : null;
   let next = req.body.next_run_at || todayStr();
   // 若首次执行日已过，自动推到下一个周期
   let guard = 0;
-  while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: Number(req.body.interval_n) || 1, day_of_month: req.body.day_of_month });
+  while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });
 
   run(
     `INSERT INTO recurring_rules (ledger_id, name, payload, frequency, interval_n, day_of_month, next_run_at,
       auto_post, is_active, created_at) VALUES (?,?,?,?,?,?,?,?,1,?)`,
     ledgerId, name.slice(0, 40), JSON.stringify({ items, user_id: req.session.userId }),
-    frequency, Math.max(1, Number(req.body.interval_n) || 1),
-    req.body.day_of_month ? Number(req.body.day_of_month) : Number(next.slice(8, 10)),
+    frequency, intervalN,
+    dayOfMonth === null ? Number(next.slice(8, 10)) : dayOfMonth,
     next, req.body.auto_post ? 1 : 0, nowStr()
   );
   auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: name });
@@ -252,15 +269,21 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const accountId = txn.pickAccount(ledgerId, req.body.account_id);
 
   if (req.body.create_txn) {
-    txn.createTransaction(ledgerId, req.session.userId, {
-      type: direction === 'receivable' ? 'lend' : 'borrow',
-      amount_cents: amount,
-      account_id: accountId,
-      txn_date: req.body.date || todayStr(),
-      merchant: counterparty,
-      note: req.body.note || (direction === 'receivable' ? '借出' : '借入'),
-      source: 'manual',
-    });
+    try {
+      txn.createTransaction(ledgerId, req.session.userId, {
+        type: direction === 'receivable' ? 'lend' : 'borrow',
+        amount_cents: amount,
+        account_id: accountId,
+        txn_date: req.body.date || todayStr(),
+        merchant: counterparty,
+        note: req.body.note || (direction === 'receivable' ? '借出' : '借入'),
+        source: 'manual',
+      });
+    } catch (e) {
+      // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
+      res.flash('error', e.message);
+      return res.redirect('/debts');
+    }
     res.flash('success', '已记一笔并同步到借贷台账');
     return res.redirect('/debts');
   }
@@ -287,15 +310,24 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
   const amount = Math.min(input || Number(d.balance_cents), Number(d.balance_cents));
   if (!amount) { res.flash('error', '金额无效'); return res.redirect('/debts'); }
 
-  txn.createTransaction(ledgerId, req.session.userId, {
-    type: d.direction === 'receivable' ? 'repay_receive' : 'repay_pay',
-    amount_cents: amount,
-    account_id: req.body.account_id || d.account_id,
-    txn_date: req.body.date || todayStr(),
-    merchant: d.counterparty,
-    note: (d.direction === 'receivable' ? '收回借款 · ' : '偿还借款 · ') + d.counterparty,
-    source: 'manual',
-  });
+  try {
+    txn.createTransaction(ledgerId, req.session.userId, {
+      type: d.direction === 'receivable' ? 'repay_receive' : 'repay_pay',
+      amount_cents: amount,
+      account_id: req.body.account_id || d.account_id,
+      txn_date: req.body.date || todayStr(),
+      merchant: d.counterparty,
+      note: (d.direction === 'receivable' ? '收回借款 · ' : '偿还借款 · ') + d.counterparty,
+      source: 'manual',
+      // 手工台账由下面自己核销：带上 related_id，内核的 syncDebts 才会跳过这笔还款，
+      // 否则手工台账与自动汇总台账并存时，同一笔还款会被核销两次、应收合计少减一倍
+      related_id: d.note !== '系统自动汇总' ? d.id : null,
+    });
+  } catch (e) {
+    // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
+    res.flash('error', e.message);
+    return res.redirect('/debts');
+  }
   // 优先核销手工台账
   const newBalance = Math.max(0, Number(d.balance_cents) - amount);
   if (d.note !== '系统自动汇总') {
@@ -365,14 +397,20 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
   const status = saved >= Number(g.target_cents) ? 'done' : 'active';
   run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
   if (req.body.create_txn) {
-    txn.createTransaction(ledgerId, req.session.userId, {
-      type: delta > 0 ? 'expense' : 'income',
-      amount_cents: Math.abs(delta),
-      account_id: req.body.account_id || g.account_id || null,
-      txn_date: todayStr(),
-      note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
-      source: 'manual',
-    });
+    try {
+      txn.createTransaction(ledgerId, req.session.userId, {
+        type: delta > 0 ? 'expense' : 'income',
+        amount_cents: Math.abs(delta),
+        account_id: req.body.account_id || g.account_id || null,
+        txn_date: todayStr(),
+        note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
+        source: 'manual',
+      });
+    } catch (e) {
+      // 内核会先校验再写入（缺账户等）：把原因说给用户听，不要让页面 500
+      res.flash('error', e.message);
+      return res.redirect('/goals');
+    }
   }
   if (status === 'done') {
     for (const uid of auth.ledgerWriterIds(ledgerId)) {

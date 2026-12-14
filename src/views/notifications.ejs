@@ -22,7 +22,8 @@
             <% if (!n.is_read) { %><span class="chip primary">未读</span><% } %>
           </div>
           <% if (n.body) { %>
-            <div class="small muted mt8"><%= n.body.replace(/\|budget:.*$/, '').replace(/\|debt:.*$/, '').replace(/\|goal:.*$/, '') %></div>
+            <%# 去重键（|budget:… 之类）写在 body 末尾，展示前剥掉；新增提醒类型时把前缀一并加进来 %>
+            <div class="small muted mt8"><%= n.body.replace(/\|(?:budget|debt|goal|recurring|sub-hold|sub-fx|sub-fail|sub|subtrial):.*$/, '') %></div>
           <% } %>
           <div class="tiny muted mt8"><%= helpers.fmtDateTime(n.created_at) %></div>
         </div>

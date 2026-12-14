@@ -1,13 +1,19 @@
 'use strict';
 /** 账户 / 分类 / 标签管理 */
 const express = require('express');
-const { all, get, run, nowStr, todayStr, ACCOUNT_TYPE_MAP } = require('../db');
+const { all, get, run, nowStr, todayStr, ACCOUNT_TYPE_MAP, txnEffects } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 
 const router = express.Router();
+
+/** 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去 */
+function clampDay(value) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;
+}
 
 /* ---------------------------------- 账户 ---------------------------------- */
 
@@ -17,20 +23,26 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   const ledgerId = Number(ledger.id);
   const overview = txn.accountOverview(ledgerId);
   const archived = fd.archivedAccounts(ledgerId);
-  // 最近 30 天各账户流水
-  const flows = all(
-    `SELECT account_id, COALESCE(SUM(CASE WHEN type IN ('expense','lend','repay_pay','fee') THEN amount_base_cents ELSE 0 END),0) AS out,
-            COALESCE(SUM(CASE WHEN type IN ('income','borrow','repay_receive','reimburse','refund','interest') THEN amount_base_cents ELSE 0 END),0) AS inflow
-     FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-30 day')
-     GROUP BY account_id`,
+  // 最近 30 天各账户流水：交给余额引擎按实际余额变动算，转账的收款账户才会计入流入，
+  // 也免得手写的类型清单与内核口径各说各话
+  const flowRows = all(
+    `SELECT type, amount_base_cents, account_id, to_account_id FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-30 day')`,
     ledgerId, todayStr()
   );
-  const flowMap = new Map(flows.map((f) => [Number(f.account_id), f]));
+  const flowMap = new Map();
+  for (const t of flowRows) {
+    for (const e of txnEffects(t)) {
+      const cur = flowMap.get(e.accountId) || { out: 0, inflow: 0 };
+      if (e.delta < 0) cur.out += Math.abs(e.delta);
+      else if (e.delta > 0) cur.inflow += e.delta;
+      flowMap.set(e.accountId, cur);
+    }
+  }
   const accounts = overview.accounts.map((a) => ({
     ...a,
     flow: flowMap.get(Number(a.id)) || { out: 0, inflow: 0 },
     typeLabel: ACCOUNT_TYPE_MAP[a.type]?.label || a.type,
-    isLiability: ['credit', 'loan', 'payable'].includes(a.type),
   }));
   // 按类型分组
   const groups = {};
@@ -58,8 +70,8 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     String(req.body.currency || 'CNY').toUpperCase().slice(0, 8),
     initial, initial,
     req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
-    req.body.bill_day ? Number(req.body.bill_day) : null,
-    req.body.due_day ? Number(req.body.due_day) : null,
+    req.body.bill_day ? clampDay(req.body.bill_day) : null,
+    req.body.due_day ? clampDay(req.body.due_day) : null,
     req.body.institution ? String(req.body.institution).slice(0, 40) : null,
     req.body.card_no ? String(req.body.card_no).slice(-4) : null,
     req.body.note ? String(req.body.note).slice(0, 200) : null,
@@ -91,8 +103,8 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
     String(req.body.currency || acc.currency).toUpperCase().slice(0, 8),
     initial,
     req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
-    req.body.bill_day ? Number(req.body.bill_day) : null,
-    req.body.due_day ? Number(req.body.due_day) : null,
+    req.body.bill_day ? clampDay(req.body.bill_day) : null,
+    req.body.due_day ? clampDay(req.body.due_day) : null,
     keepOrSet('institution', 40),
     cardNo,
     keepOrSet('note', 200),
@@ -123,6 +135,25 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
   const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
   if (used > 0) {
     res.flash('error', `该账户下有 ${used} 笔记录，无法删除。可改为「停用」。`);
+    return res.redirect('/accounts');
+  }
+  // 流水之外还有订阅 / 周期账单 / 预算 / 借贷台账 / 储蓄目标引用这个账户：
+  // 硬删之后它们照常产生流水，流水会挂在一个已不存在的账户上——钱进了报表，余额一分不动
+  const refCount = (sql) => Number(get(sql, ledgerId, id)?.c || 0);
+  let refs = refCount('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ? AND account_id = ?')
+    + refCount('SELECT COUNT(*) AS c FROM budgets WHERE ledger_id = ? AND account_id = ?')
+    + refCount('SELECT COUNT(*) AS c FROM debts WHERE ledger_id = ? AND account_id = ?')
+    + refCount('SELECT COUNT(*) AS c FROM goals WHERE ledger_id = ? AND account_id = ?');
+  for (const r of all('SELECT payload FROM recurring_rules WHERE ledger_id = ?', ledgerId)) {
+    let payload = null;
+    try { payload = JSON.parse(r.payload); } catch { payload = null; }
+    const items = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.items) ? payload.items : []);
+    for (const it of items) {
+      if (it && (Number(it.account_id) === id || Number(it.to_account_id) === id)) refs++;
+    }
+  }
+  if (refs > 0) {
+    res.flash('error', `该账户仍被订阅 / 周期账单 / 预算 / 借贷台账 / 储蓄目标引用（共 ${refs} 处），无法删除。请先解除引用，或改为「停用」。`);
     return res.redirect('/accounts');
   }
   run('DELETE FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
@@ -249,6 +280,12 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
   const childIds = all('SELECT id FROM categories WHERE parent_id = ?', id).map((r) => Number(r.id));
   const family = [id, ...childIds];
   const marks = family.map(() => '?').join(',');
+  // 被预算引用时不能删：分类硬删后，预算查不到这个分类的流水，已用金额恒为 0、永远不预警
+  const budgetRefs = Number(get(`SELECT COUNT(*) AS c FROM budgets WHERE ledger_id = ? AND category_id IN (${marks})`, ledgerId, ...family)?.c || 0);
+  if (budgetRefs > 0) {
+    res.flash('error', '该分类仍被预算引用，无法删除。请先修改或删除相关预算。');
+    return res.redirect('/categories');
+  }
   const used = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks})`, ...family)?.c || 0);
   if (used > 0) {
     run(`UPDATE categories SET is_archived = 1 WHERE id IN (${marks})`, ...family);

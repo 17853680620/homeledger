@@ -48,8 +48,8 @@
     <% if (issuesUrl) { %>
       <a class="btn btn-primary" href="<%= issuesUrl %>" target="_blank" rel="noopener">🐙 去 GitHub 提需求 / 报 Bug</a>
     <% } else { %>
-      <span class="btn" style="opacity:.55;cursor:not-allowed" title="管理员尚未配置仓库地址">🐙 去 GitHub 提需求 / 报 Bug</span>
-      <div class="tiny muted" style="margin-top:6px">仓库地址暂未配置：在 <b>src/lib/about.js</b> 的 <code>GITHUB_REPO</code> 中填入仓库地址即可开启。</div>
+      <span class="btn" style="opacity:.55;cursor:not-allowed" title="仓库地址无效">🐙 去 GitHub 提需求 / 报 Bug</span>
+      <div class="tiny muted" style="margin-top:6px">仓库地址无效：请检查 <b>src/lib/about.js</b> 的 <code>GITHUB_REPO</code> 或环境变量 <code>HOMELEDGER_GITHUB_REPO</code>。</div>
     <% } %>
   </div>
 </div>

@@ -11,7 +11,7 @@
     "test:static": "node test/selfcheck-static.js"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "ejs": "^3.1.10",
