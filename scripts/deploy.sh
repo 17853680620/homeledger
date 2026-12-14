@@ -46,7 +46,11 @@ log "启动帮手容器执行 NAS 侧部署（目录 ${SERVICE_DIR}）"
 # 用 `|| RC=$?` 而不是裸命令：裸的 docker run 失败时 set -e 会立刻退出，
 # 下面的清理与失败提示全被跳过。
 RC=0
-docker run --rm --network host --group-add "$DOCKER_GID" \
+# --user 0:0：帮手容器必须以 root 跑。部署目录属主是 root（数据目录 root:root，见 deploy/docker-compose.yaml 的 user: "0:0"），
+# 挂进容器后是 drwx------ root，镜像默认用户 jenkins(1000) 连读都读不了——实测 entrypoint 的 find 直接报
+# 「Failed to restore initial working directory: Permission denied」，部署在起容器那一瞬间就失败。
+# Harbor 登录信息也挂在 /root/.docker，同样只有 root 读得到。
+docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
   -v "${SERVICE_DIR}:${SERVICE_DIR}" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "${NAS_HOST_JENKINS_HOME}/.docker:/root/.docker:ro" \
