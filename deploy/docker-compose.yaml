@@ -11,10 +11,10 @@ services:
       - .env
     environment:
       - TZ=Asia/Shanghai
-      # 前面有 Lucky 反代：1 = 只信任最近一层代理追加的那段 XFF，登录限流与审计才拿到真实客户端 IP。
-      # 前提是 5111 不能被客户端直连——直连时客户端自己就能追加一段 XFF 伪造 IP（限流随之失效）。
-      # 若 Lucky 是从本机回环连过来的，改成 TRUST_PROXY=loopback 更稳：非代理来源的连接一律不信任 XFF。
-      - TRUST_PROXY=1
+      # 反代跳数交给部署目录的 .env 决定；不配（默认）= 不信任 XFF，登录限流按直连 IP 算。
+      # 想让限流与审计拿到真实客户端 IP，就在 .env 里写 TRUST_PROXY=1（只信任最近一层代理追加的那段 XFF）；
+      # 但前提是 5111 不能被客户端直连——直连方自己就能伪造 XFF 把登录限流绕过去。
+      - TRUST_PROXY=${TRUST_PROXY:-}
     ports:
       - "0.0.0.0:5111:5111"
     volumes:
