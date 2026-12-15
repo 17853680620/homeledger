@@ -72,7 +72,7 @@ ADMIN_PASSWORD=你的强密码
 - **直接运行（本地开发 / 已有 Node ≥ 22.13 环境）**：
   ```bash
   cd homeledger
-  npm install          # 仅 3 个纯 JS 依赖，80 个包，无原生编译
+  npm install          # 仅 6 个纯 JS 依赖，87 个包，无原生编译
   npm start            # 打开 http://localhost:5111
   ```
 - **飞牛 fnOS 原生应用**：无需 Docker，自行打包成 `.fpk` 后一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
@@ -244,6 +244,49 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 
 安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**写操作**（`POST /transactions`、`POST /ai/bill`）记入审计日志，三个 GET 接口不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本或账号被禁用后，令牌立即失效。令牌等于写账权限，请勿泄露。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**。
 
+### MCP：让 AI 助手直接调用记账工具
+
+除了 REST 接口，家账簿还提供一个 MCP 端点，AI 助手（如腾讯云 Octop）可以把它当成自定义连接器直接调用。
+
+- **端点**：`POST https://<家账簿地址>/api/open/mcp`（Streamable HTTP，无状态：每个请求独立处理，不依赖 session id；`GET` / `DELETE` 按无状态约定返回 405）
+- **鉴权**：`Authorization: Bearer <令牌>`，与上面的开放 API 是同一套令牌（在「设置 → 开放 API」中生成），只认令牌、不认 Cookie
+
+| 工具 | 用途 |
+| --- | --- |
+| `ping` | 连通性检查，返回当前账本名与用户名 |
+| `record_transaction` | 记一笔（支出 / 收入 / 转账；金额单位是元；非本位币必须带 `rate`） |
+| `recognize_bill` | 识别账单文字 / 截图：先 `confirm=false` 出草稿，用户确认后 `confirm=true` 入库 |
+| `list_recent_transactions` | 最近 N 笔流水（1–50，默认 10） |
+| `list_accounts` | 账户名与余额 |
+| `list_categories` | 分类路径（支出 / 收入） |
+| `create_upload_link` | 为用户发来的账单文件申请一次性上传地址（10 分钟内有效、只能用一次） |
+| `import_bill` | 导入上传好的账单文件：`confirm=false` 返回预览，用户确认后 `confirm=true` 入库 |
+
+工具只有只读与只增两类，不提供删除、修改、导出。
+
+工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。
+
+**导入微信 / 支付宝账单**（文件不内联进对话，走一次性上传链接，四步）：
+
+1. 模型调 `create_upload_link`，拿到一个裸上传地址和一条 curl 模板
+2. 模型用 `execute` 工具执行 curl（把占位符换成附件提示里的工作区路径和文件名），上传成功返回 `file_id`
+3. 模型调 `import_bill(file_id)`（默认 `confirm=false`）拿到预览：条数、金额范围、前 20 笔（金额单位是元）
+4. 用户核对确认后，模型带同一个 `file_id` 调 `import_bill(file_id, confirm=true)` 入库；同一个 `file_id` 只能入库一次
+
+`import_bill` 的可选参数：`auto_create_account`（默认 `true`，账单里的支付方式不存在时自动建账户）、`default_account`（识别不出支付账户的记录落到哪个账户，账户名须与当前账本的账户名完全一致，匹配不到按没给处理）、`include_neutral`（默认 `false`，是否同时导入「不计收支」的提现 / 充值记录）。
+
+**一次性链接的安全说明**：上传地址本身就是凭据，只认 `create_upload_link` 签发的单次令牌，不要求也不接受长期 Bearer 令牌——长期令牌只出现在 MCP 端点的请求头里，不会进模型的命令或消息。链接 10 分钟过期、只能用一次，且绑定签发它的令牌所属的用户与账本；待导入文件只放在服务进程内存里（每个用户最多 5 个、15 分钟过期），入库后立即删除，进程重启即全部失效。
+
+**启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌。
+
+**给 Octop 的填法**（添加自定义 MCP 连接器）：
+
+- transport：`streamable_http`
+- URL：`https://<家账簿地址>/api/open/mcp`
+- Headers：一行 `Authorization: Bearer hl_…`（专门为 MCP 签发的令牌）
+
+**安全提示**：令牌等于写账权限，请给 MCP 单独签发一个令牌（名字写明用途），不用时随时在「设置 → 开放 API」吊销；不要把端点或令牌转发给第三方。端点与开放 API 共用按令牌的限流（120 次 / 分钟）。
+
 ---
 
 ## 五、飞牛 fnOS 应用包（.fpk）
@@ -295,8 +338,8 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ```
 homeledger/
 ├── server.js               # 入口：初始化、中间件、路由挂载、优雅关闭
-├── package.json            # 3 个生产依赖（ejs / express / express-session）+ scripts
-├── package-lock.json       # 锁版本（80 个包，npm ci 按它装）
+├── package.json            # 6 个生产依赖（ejs / express / express-session / zod / @modelcontextprotocol/server / @modelcontextprotocol/node）+ scripts
+├── package-lock.json       # 锁版本（87 个包，npm ci 按它装）
 ├── .env.example            # 环境变量模板
 ├── src/
 │   ├── db.js               # 建表、种子数据、预编译语句、余额重算引擎
@@ -314,7 +357,7 @@ homeledger/
 │   │   ├── formdata.js     # 表单下拉数据
 │   │   ├── ratelimit.js    # 进程内限流（开放 API 按令牌 / AI 接口按用户）
 │   │   └── util.js         # 金额/日期/转义/输入校验工具
-│   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / about / openapi
+│   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / about / openapi / mcp
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署
@@ -334,7 +377,7 @@ homeledger/
 改完代码提交前跑一遍（每个套件自动起独立实例、独立数据目录，互不污染）：
 
 ```bash
-npm test                       # 全量 10 套件，约 1 分钟，全绿即通过
+npm test                       # 全量 12 套件，约 1 分钟，全绿即通过
 node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用
 ```
 

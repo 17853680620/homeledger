@@ -77,6 +77,10 @@ router.use(rateLimit.middleware({
   message: '请求过于频繁，请稍后重试',
 }));
 
+// MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
+// 三个共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
+router.use('/mcp', require('./mcp')({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }));
+
 /* --------------------------------- 连通性 -------------------------------- */
 
 router.get('/ping', (req, res) => {
@@ -140,51 +144,58 @@ function parseAmount(body, type) {
 
 /* -------------------------------- 记一笔 --------------------------------- */
 
-router.post('/transactions', (req, res) => {
+/**
+ * 记一笔（REST 与 MCP 共用）：按名称解析分类 / 账户（账户不存在自动创建），外币门禁交给内核。
+ * 成功返回 { id, category_resolved, accounts_created }；失败抛错，消息就是给调用方的说明
+ */
+function createOpenTransaction(req, body) {
   const { ledgerId, userId } = req.openAuth;
-  const body = req.body || {};
+  const type = TYPE_ALIASES[String(body.type || 'expense').trim()] || 'expense';
+  const amountCents = parseAmount(body, type);
+  if (!amountCents) throw new Error('金额无效（请传 amount，单位：元）');
+
+  // 不传币种 = 本位币。写死 CNY 的话，本位币不是 CNY 的站点不传 currency 就会被外币门禁拦下
+  const rate = Number(body.rate);
+  // 外币门禁统一交给内核（与网页 / AI 入口同一套规则：rate 必须是真实汇率，1 也不行）。
+  // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
+  const currency = txn.assertCurrencyRate(String(body.currency || txn.baseCurrency()).slice(0, 8), rate);
+
+  const createdAccounts = [];
+  const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
+  const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
+  const category = resolveCategory(ledgerId, body.category, kind);
+
+  const txnId = txn.createTransaction(ledgerId, userId, {
+    type,
+    amount_cents: amountCents,
+    currency,
+    rate,
+    account_id: resolveAccount(ledgerId, body.account || body.account_name, { created: createdAccounts }),
+    to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, { created: createdAccounts }) : null,
+    category_id: category ? Number(category.id) : null,
+    txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
+    note: body.note || '',
+    merchant: body.merchant || '',
+    tags: body.tags || '',
+    is_reimbursable: body.is_reimbursable ? 1 : 0,
+    source: 'api_open',
+    ai_json: body.raw ? JSON.stringify(body.raw).slice(0, 4000) : null,
+  });
+
+  auth.audit(req, 'api.txn.create', {
+    ledgerId, entity: 'transaction', entityId: txnId,
+    detail: `开放API·${req.openAuth.tokenName} 记 ${type} ¥${(amountCents / 100).toFixed(2)}`,
+  });
+  return {
+    id: txnId,
+    category_resolved: category ? category.path : null,
+    accounts_created: createdAccounts,
+  };
+}
+
+router.post('/transactions', (req, res) => {
   try {
-    const type = TYPE_ALIASES[String(body.type || 'expense').trim()] || 'expense';
-    const amountCents = parseAmount(body, type);
-    if (!amountCents) return res.status(400).json({ ok: false, error: '金额无效（请传 amount，单位：元）' });
-
-    // 不传币种 = 本位币。写死 CNY 的话，本位币不是 CNY 的站点不传 currency 就会被外币门禁拦下
-    const rate = Number(body.rate);
-    // 外币门禁统一交给内核（与网页 / AI 入口同一套规则：rate 必须是真实汇率，1 也不行）。
-    // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
-    const currency = txn.assertCurrencyRate(String(body.currency || txn.baseCurrency()).slice(0, 8), rate);
-
-    const createdAccounts = [];
-    const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
-    const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
-    const category = resolveCategory(ledgerId, body.category, kind);
-
-    const txnId = txn.createTransaction(ledgerId, userId, {
-      type,
-      amount_cents: amountCents,
-      currency,
-      rate,
-      account_id: resolveAccount(ledgerId, body.account || body.account_name, { created: createdAccounts }),
-      to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, { created: createdAccounts }) : null,
-      category_id: category ? Number(category.id) : null,
-      txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
-      note: body.note || '',
-      merchant: body.merchant || '',
-      tags: body.tags || '',
-      is_reimbursable: body.is_reimbursable ? 1 : 0,
-      source: 'api_open',
-      ai_json: body.raw ? JSON.stringify(body.raw).slice(0, 4000) : null,
-    });
-
-    auth.audit(req, 'api.txn.create', {
-      ledgerId, entity: 'transaction', entityId: txnId,
-      detail: `开放API·${req.openAuth.tokenName} 记 ${type} ¥${(amountCents / 100).toFixed(2)}`,
-    });
-    res.json({
-      ok: true, id: txnId,
-      category_resolved: category ? category.path : null,
-      accounts_created: createdAccounts,
-    });
+    res.json({ ok: true, ...createOpenTransaction(req, req.body || {}) });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }
@@ -195,104 +206,109 @@ router.post('/transactions', (req, res) => {
 const MAX_IMAGES = 6;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-router.post('/ai/bill', async (req, res) => {
+/**
+ * 截图 / 文本识别记账（REST 与 MCP 共用）：confirm=false 只出草稿，confirm=true 直接入库。
+ * 返回与 REST 响应体同形的对象；失败抛错，消息就是给调用方的说明
+ */
+async function runOpenAiBill(req, body) {
   const { ledgerId, userId } = req.openAuth;
-  const body = req.body || {};
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : [];
+  const text = String(body.text || '').slice(0, 4000);
+  if (!rawImages.length && !text) throw new Error('请提供 images（dataURL 数组）或 text 账单文字');
+  // 统一规范成 { dataUrl }：既接受纯 dataURL 字符串（推荐），也接受 { dataUrl } 对象
+  const images = [];
+  for (const img of rawImages) {
+    const url = String((img && (img.dataUrl || img.url)) || img || '');
+    const m = url.match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) throw new Error('images 元素必须是 dataURL（data:image/...;base64,xxx）');
+    if (Buffer.byteLength(m[2], 'base64') > MAX_IMAGE_BYTES) {
+      throw new Error('单张图片请小于 8MB');
+    }
+    images.push({ dataUrl: url });
+  }
+
+  const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
+  // 图片留档：入库时必然保存并关联；草稿模式默认不留档（试探性调用不堆垃圾），传 save_images=true 可强制留档
+  const wantSave = confirm || body.save_images === true || body.save_images === 'true' || body.save_images === 1;
+  const savedImages = [];
+  const saveWarnings = [];
+  if (wantSave) {
+    for (const img of images) {
+      try {
+        savedImages.push(att.saveDataUrlImage({ dataUrl: img.dataUrl, ledgerId, userId }));
+      } catch (e) {
+        saveWarnings.push(`有图片保存失败（${e.message}），识别继续。`);
+      }
+    }
+  }
+
+  const result = await ai.analyzeBill({ images, text, ledgerId });
+  const warnings = [...(result.warnings || []), ...saveWarnings];
+
+  if (!confirm) {
+    // 草稿模式显式要求留档的图片：标记为保留，不参与「未关联截图」的定期清理
+    for (const s of savedImages) run("UPDATE attachments SET ai_status = 'kept' WHERE id = ?", s.id);
+    return {
+      ok: true, engine: result.engine, model: result.model || null,
+      warnings, drafts: result.items, confirmed: false,
+      images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel), size: s.size, txn_id: null })),
+      hint: '检查 drafts 无误后，用 confirm=true 重新调用即可直接入库（图片会随记录一起保存并关联）',
+    };
+  }
+
+  // 直接入库。账户解析链：条目自带 → body.default_account（可自动创建）→ 账本第一个账户
+  const defaultAccName = body.default_account || body.default_account_name;
+  const firstAccount = () =>
+    Number(get('SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id LIMIT 1', ledgerId)?.id) || null;
+  const createdAccounts = [];
+  // 账户解析逐条来（可能要自动建账户）；写入合成一次批量——逐笔 createTransaction 会让 N 笔变成 N 次整账重算
+  const list = result.items.map((it) => ({
+    type: it.type || 'expense',
+    amount_cents: Number(it.amount_cents) || 0,
+    // 不写死 CNY：识别项没带币种就是本位币，否则本位币不是 CNY 的站点会被外币门禁整批拦下
+    currency: it.currency || txn.baseCurrency(),
+    account_id: Number(it.account_id) ||
+      resolveAccount(ledgerId, it.account_name || defaultAccName, { created: createdAccounts }) ||
+      firstAccount(),
+    category_id: it.category_id || null,
+    txn_date: it.txn_date || todayStr(),
+    note: it.note || '',
+    merchant: it.merchant || '',
+    tags: it.tags || '',
+    is_reimbursable: it.is_reimbursable ? 1 : 0,
+    source: 'api_open_ai',
+    ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
+  }));
+  const batch = txn.createTransactions(ledgerId, userId, list);
+  const created = batch.ids;
+  const errors = batch.errors.map((e) => {
+    const it = result.items[e.index] || {};
+    return `${it.merchant || it.note || '一笔'}：${e.message}`;
+  });
+  // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
+  const linked = att.linkImagesToTxns({ ledgerId, imageIds: savedImages.map((s) => s.id), txnIds: created });
+
+  auth.audit(req, 'api.ai.bill', {
+    ledgerId, detail: `开放API·${req.openAuth.tokenName} ${result.engine} 识别并入库 ${created.length} 笔，图片 ${savedImages.length} 张`,
+  });
+  return {
+    ok: created.length > 0,
+    engine: result.engine, model: result.model || null,
+    warnings,
+    accounts_created: createdAccounts,
+    confirmed: true, created: created.length, ids: created, errors,
+    images: savedImages.map((s) => ({
+      id: s.id,
+      path: att.signedUrl(s.rel),
+      size: s.size,
+      txn_id: (linked.find((l) => l.image_id === s.id) || {}).txn_id ?? null,
+    })),
+  };
+}
+
+router.post('/ai/bill', async (req, res) => {
   try {
-    const rawImages = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : [];
-    const text = String(body.text || '').slice(0, 4000);
-    if (!rawImages.length && !text) {
-      return res.status(400).json({ ok: false, error: '请提供 images（dataURL 数组）或 text 账单文字' });
-    }
-    // 统一规范成 { dataUrl }：既接受纯 dataURL 字符串（推荐），也接受 { dataUrl } 对象
-    const images = [];
-    for (const img of rawImages) {
-      const url = String((img && (img.dataUrl || img.url)) || img || '');
-      const m = url.match(/^data:([^;]+);base64,(.+)$/);
-      if (!m) return res.status(400).json({ ok: false, error: 'images 元素必须是 dataURL（data:image/...;base64,xxx）' });
-      if (Buffer.byteLength(m[2], 'base64') > MAX_IMAGE_BYTES) {
-        return res.status(400).json({ ok: false, error: '单张图片请小于 8MB' });
-      }
-      images.push({ dataUrl: url });
-    }
-
-    const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
-    // 图片留档：入库时必然保存并关联；草稿模式默认不留档（试探性调用不堆垃圾），传 save_images=true 可强制留档
-    const wantSave = confirm || body.save_images === true || body.save_images === 'true' || body.save_images === 1;
-    const savedImages = [];
-    const saveWarnings = [];
-    if (wantSave) {
-      for (const img of images) {
-        try {
-          savedImages.push(att.saveDataUrlImage({ dataUrl: img.dataUrl, ledgerId, userId }));
-        } catch (e) {
-          saveWarnings.push(`有图片保存失败（${e.message}），识别继续。`);
-        }
-      }
-    }
-
-    const result = await ai.analyzeBill({ images, text, ledgerId });
-    const warnings = [...(result.warnings || []), ...saveWarnings];
-
-    if (!confirm) {
-      // 草稿模式显式要求留档的图片：标记为保留，不参与「未关联截图」的定期清理
-      for (const s of savedImages) run("UPDATE attachments SET ai_status = 'kept' WHERE id = ?", s.id);
-      return res.json({
-        ok: true, engine: result.engine, model: result.model || null,
-        warnings, drafts: result.items, confirmed: false,
-        images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel), size: s.size, txn_id: null })),
-        hint: '检查 drafts 无误后，用 confirm=true 重新调用即可直接入库（图片会随记录一起保存并关联）',
-      });
-    }
-
-    // 直接入库。账户解析链：条目自带 → body.default_account（可自动创建）→ 账本第一个账户
-    const defaultAccName = body.default_account || body.default_account_name;
-    const firstAccount = () =>
-      Number(get('SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id LIMIT 1', ledgerId)?.id) || null;
-    const createdAccounts = [];
-    // 账户解析逐条来（可能要自动建账户）；写入合成一次批量——逐笔 createTransaction 会让 N 笔变成 N 次整账重算
-    const list = result.items.map((it) => ({
-      type: it.type || 'expense',
-      amount_cents: Number(it.amount_cents) || 0,
-      // 不写死 CNY：识别项没带币种就是本位币，否则本位币不是 CNY 的站点会被外币门禁整批拦下
-      currency: it.currency || txn.baseCurrency(),
-      account_id: Number(it.account_id) ||
-        resolveAccount(ledgerId, it.account_name || defaultAccName, { created: createdAccounts }) ||
-        firstAccount(),
-      category_id: it.category_id || null,
-      txn_date: it.txn_date || todayStr(),
-      note: it.note || '',
-      merchant: it.merchant || '',
-      tags: it.tags || '',
-      is_reimbursable: it.is_reimbursable ? 1 : 0,
-      source: 'api_open_ai',
-      ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
-    }));
-    const batch = txn.createTransactions(ledgerId, userId, list);
-    const created = batch.ids;
-    const errors = batch.errors.map((e) => {
-      const it = result.items[e.index] || {};
-      return `${it.merchant || it.note || '一笔'}：${e.message}`;
-    });
-    // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
-    const linked = att.linkImagesToTxns({ ledgerId, imageIds: savedImages.map((s) => s.id), txnIds: created });
-
-    auth.audit(req, 'api.ai.bill', {
-      ledgerId, detail: `开放API·${req.openAuth.tokenName} ${result.engine} 识别并入库 ${created.length} 笔，图片 ${savedImages.length} 张`,
-    });
-    res.json({
-      ok: created.length > 0,
-      engine: result.engine, model: result.model || null,
-      warnings,
-      accounts_created: createdAccounts,
-      confirmed: true, created: created.length, ids: created, errors,
-      images: savedImages.map((s) => ({
-        id: s.id,
-        path: att.signedUrl(s.rel),
-        size: s.size,
-        txn_id: (linked.find((l) => l.image_id === s.id) || {}).txn_id ?? null,
-      })),
-    });
+    res.json(await runOpenAiBill(req, req.body || {}));
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }
@@ -301,9 +317,8 @@ router.post('/ai/bill', async (req, res) => {
 /* ---------------------------- 记录 / 截图回查 ----------------------------- */
 
 /** 最近记账（含关联的账单截图），便于外部工具在聊天里回执「记好了 + 原图」 */
-router.get('/transactions/recent', (req, res) => {
-  const { ledgerId } = req.openAuth;
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+function recentOpenTransactions(ledgerId, limit) {
+  const n = Math.min(50, Math.max(1, Number(limit) || 10));
   const rows = all(
     `SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source, t.created_at,
             c.name AS category_name, a.name AS account_name
@@ -312,17 +327,18 @@ router.get('/transactions/recent', (req, res) => {
      LEFT JOIN accounts a ON a.id = t.account_id
      WHERE t.ledger_id = ? AND t.deleted_at IS NULL
      ORDER BY t.txn_date DESC, t.id DESC LIMIT ?`,
-    ledgerId, limit
+    ledgerId, n
   );
   const imgMap = att.listByTxnIds(rows.map((r) => r.id));
-  res.json({
-    ok: true,
-    count: rows.length,
-    transactions: rows.map((r) => ({
-      ...r,
-      images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path), size: i.size })),
-    })),
-  });
+  return rows.map((r) => ({
+    ...r,
+    images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path), size: i.size })),
+  }));
+}
+
+router.get('/transactions/recent', (req, res) => {
+  const transactions = recentOpenTransactions(req.openAuth.ledgerId, req.query.limit);
+  res.json({ ok: true, count: transactions.length, transactions });
 });
 
 /** 取回某张账单截图（需令牌）。网页端的 /uploads/<路径> 需要登录或带签名 */

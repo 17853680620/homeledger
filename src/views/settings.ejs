@@ -2,6 +2,7 @@
   <a href="#account" class="active">账号安全</a>
   <a href="#ai">AI 记账</a>
   <a href="#api">开放 API</a>
+  <a href="#mcp">MCP 接入</a>
   <% if (isAdmin) { %><a href="#site">站点设置</a><a href="#admin">系统管理</a><% } %>
   <a href="#env">运行信息</a>
 </div>
@@ -137,48 +138,7 @@
     <span class="chip"><%= apiTokens.length %> 个令牌</span>
   </div>
 
-  <% if (newToken) { %>
-    <div class="notice" id="new-token-box" style="border:2px solid var(--ok,#52c41a)">
-      <b>✅ 令牌「<%= newToken.name %>」已创建</b> —— 明文仅本次展示，请立即复制保存：
-      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
-        <code class="mono" id="new-token-value" data-token="<%= newToken.token %>"
-              style="flex:1;min-width:260px;padding:8px 12px;background:var(--bg-soft,#f5f5f5);border-radius:6px;word-break:break-all">••••••••••••••••••••••••</code>
-        <button class="btn btn-sm" type="button" id="token-toggle">显示</button>
-        <button class="btn btn-sm btn-primary" type="button" id="token-copy">复制令牌</button>
-      </div>
-      <div class="tiny muted mt8">刷新或离开本页后将无法再次查看（库中只存摘要），届时只能吊销后重新生成。</div>
-    </div>
-    <script>
-    (function () {
-      var code = document.getElementById('new-token-value');
-      if (!code) return;
-      var real = code.getAttribute('data-token');
-      var shown = false;
-      document.getElementById('token-toggle').addEventListener('click', function () {
-        shown = !shown;
-        code.textContent = shown ? real : '••••••••••••••••••••••••';
-        this.textContent = shown ? '隐藏' : '显示';
-      });
-      document.getElementById('token-copy').addEventListener('click', function () {
-        var btn = this;
-        function done() { btn.textContent = '已复制 ✓'; setTimeout(function () { btn.textContent = '复制令牌'; }, 2000); }
-        function fallback() {
-          var ta = document.createElement('textarea');
-          ta.value = real;
-          ta.style.cssText = 'position:fixed;opacity:0';
-          document.body.appendChild(ta);
-          ta.select();
-          try { document.execCommand('copy'); done(); }
-          catch (e) { window.prompt('复制失败，请手动复制：', real); }
-          document.body.removeChild(ta);
-        }
-        if (navigator.clipboard && window.isSecureContext) {
-          navigator.clipboard.writeText(real).then(done).catch(fallback);
-        } else { fallback(); }
-      });
-    })();
-    </script>
-  <% } %>
+  <% if (newToken && newToken.via !== 'mcp') { %><%- include('partials/new-token') %><% } %>
 
   <div class="notice info mb12">
     供<b>小龙虾（OpenClaw / PicoClaw）</b>、手机快捷指令等外部工具调用。鉴权方式：请求头带
@@ -232,6 +192,140 @@
     &nbsp;&nbsp;-H "Content-Type: application/json" \<br>
     &nbsp;&nbsp;-d '{"type":"expense","amount":88,"category":"餐饮","account":"微信零钱","merchant":"肯德基","note":"晚餐"}'
   </div>
+</div>
+
+<div class="card" id="mcp" data-tab="mcp">
+  <div class="card-head">
+    <h2>🔌 MCP 接入（AI 助手）</h2>
+    <span class="chip <%= mcp.enabled ? 'income' : '' %>"><%= mcp.enabled ? '已启用' : '未启用' %></span>
+  </div>
+
+  <% if (newToken && newToken.via === 'mcp') { %><%- include('partials/new-token') %><% } %>
+
+  <div class="notice info mb12">
+    把记账工具通过 MCP 端点开放给 AI 助手（如腾讯云 Octop），助手就能在你的账本里记账、查流水。
+  </div>
+  <div class="notice warn mb12">
+    <b>⚠️ 谁能给助手发消息，就能用它记账、看到最近流水和余额。</b>只接入你信任的助手；令牌单独签发，不用时及时吊销。
+  </div>
+
+  <form method="post" action="/settings/mcp">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label class="check mb12"><input type="checkbox" name="mcp.enabled" value="1" <%= mcp.enabled ? 'checked' : '' %><%= isAdmin ? '' : ' disabled' %>> 启用 MCP 端点</label>
+    <% if (!isAdmin) { %><div class="tiny muted mb12">总开关与工具清单是站点级设置，只有管理员可以修改。</div><% } %>
+    <div class="field">
+      <label>助手可用的工具（站点级，所有令牌共用）</label>
+      <div class="row wrap" style="gap:8px 18px">
+        <% mcpToolCatalog.forEach(function (t) { %>
+          <label class="check" style="flex:1 1 260px"><input type="checkbox" name="mcp.tools" value="<%= t.name %>" <%= mcp.tools.includes(t.name) ? 'checked' : '' %><%= isAdmin ? '' : ' disabled' %>> <%= t.label %></label>
+        <% }); %>
+      </div>
+      <div class="help">取消勾选的工具不会出现在 tools/list 里，助手也就调不到。默认全选；一个都不勾等于全部禁用。</div>
+    </div>
+    <button class="btn btn-primary" type="submit"<%= isAdmin ? '' : ' disabled' %>>保存</button>
+  </form>
+
+  <div class="divider"></div>
+
+  <div class="field">
+    <label>端点地址</label>
+    <div class="row wrap" style="gap:8px">
+      <code class="mono" id="mcp-endpoint" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-soft,#f5f5f5);border-radius:6px;word-break:break-all">/api/open/mcp</code>
+      <button class="btn btn-sm" type="button" id="mcp-endpoint-copy">复制</button>
+    </div>
+    <div class="help">鉴权方式与「开放 API」是同一套令牌：在 Headers 里填 <span class="mono">Authorization: Bearer hl_…</span>。端点关闭时返回 404。</div>
+  </div>
+
+  <div class="field">
+    <label>为助手签发令牌</label>
+    <form method="post" action="/settings/api-tokens" class="row wrap" style="gap:12px">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <input type="hidden" name="via" value="mcp">
+      <div style="flex:1;min-width:180px"><input type="text" name="name" value="MCP · Octop" maxlength="30" required></div>
+      <button class="btn btn-primary" type="submit">为助手签发令牌</button>
+    </form>
+    <div class="help">明文只在创建后展示一次；名称以「MCP ·」开头的令牌列在下方。</div>
+  </div>
+
+  <% if (mcpTokens.length) { %>
+    <div class="scroll-x">
+      <table class="table responsive">
+        <thead><tr><th>名称</th><th>尾号</th><th>最近使用</th><th>创建时间</th><th></th></tr></thead>
+        <tbody>
+          <% for (const t of mcpTokens) { %>
+            <tr>
+              <td><%= t.name %></td>
+              <td class="mono">…<%= t.token_tail %></td>
+              <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
+              <td><%= helpers.fmtDateTime(t.created_at) %></td>
+              <td>
+                <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline">
+                  <input type="hidden" name="_csrf" value="<%= csrf %>">
+                  <input type="hidden" name="via" value="mcp">
+                  <button class="btn btn-sm btn-danger" type="submit">吊销</button>
+                </form>
+              </td>
+            </tr>
+          <% } %>
+        </tbody>
+      </table>
+    </div>
+  <% } else { %>
+    <div class="muted tiny">还没有「MCP ·」开头的令牌。</div>
+  <% } %>
+
+  <div class="divider"></div>
+
+  <div class="field" style="margin-bottom:0">
+    <label>接入示例（Octop → 添加自定义连接器）</label>
+    <div class="tiny muted mono" style="line-height:1.9;word-break:break-all">
+      Transport：streamable_http<br>
+      URL：<span id="mcp-example-url">/api/open/mcp</span><br>
+      Headers：Authorization: Bearer hl_…
+    </div>
+    <button class="btn btn-sm mt8" type="button" id="mcp-config-copy">复制配置</button>
+    <div class="help">复制的是一段 JSON：url 已按当前页面地址填好，headers 里的令牌是占位符，粘贴后换成上面签发的令牌。</div>
+  </div>
+
+  <script>
+  (function () {
+    // 端点地址按当前页面地址拼，不写死域名
+    var endpoint = location.origin + '/api/open/mcp';
+    var box = document.getElementById('mcp-endpoint');
+    if (box) box.textContent = endpoint;
+    var exampleUrl = document.getElementById('mcp-example-url');
+    if (exampleUrl) exampleUrl.textContent = endpoint;
+
+    function copy(text, btn) {
+      var label = btn.textContent;
+      function done() { btn.textContent = '已复制 ✓'; setTimeout(function () { btn.textContent = label; }, 2000); }
+      function fallback() {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); }
+        catch (e) { window.prompt('复制失败，请手动复制：', text); }
+        document.body.removeChild(ta);
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(fallback);
+      } else { fallback(); }
+    }
+
+    var copyBtn = document.getElementById('mcp-endpoint-copy');
+    if (copyBtn) copyBtn.addEventListener('click', function () { copy(endpoint, this); });
+    var configBtn = document.getElementById('mcp-config-copy');
+    if (configBtn) configBtn.addEventListener('click', function () {
+      copy(JSON.stringify({
+        transport: 'streamable_http',
+        url: endpoint,
+        headers: { Authorization: 'Bearer <在此粘贴令牌>' },
+      }, null, 2), this);
+    });
+  })();
+  </script>
 </div>
 
 <% if (isAdmin) { %>

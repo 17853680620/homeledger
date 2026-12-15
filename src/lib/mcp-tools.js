@@ -1,0 +1,40 @@
+'use strict';
+/**
+ * MCP 端点的工具目录与允许清单解析（纯数据，不碰数据库，静态自检可直接 require）。
+ * mcp.js（按清单注册工具）与 admin.js（设置页勾选项 / 保存）都从这里取名单，避免两处各写一份。
+ *
+ * 允许清单存在站点设置 mcp.tools 里：
+ *   · 空串 / 未设置 = 全部允许（默认）
+ *   · 逗号分隔的工具名 = 只允许这些；不在 MCP_TOOLS 里的名字一律忽略
+ *   · NO_TOOLS = 明确的「全部禁用」，与「未设置 = 全选」区分开
+ */
+
+/** 工具目录：name 必须与 mcp.js 里 registerTool 的名字一一对应，label 是给用户看的一句说明 */
+const MCP_TOOLS = [
+  { name: 'ping', label: '连通性检查（返回当前账本名、用户名和今天日期）' },
+  { name: 'record_transaction', label: '记一笔（支出 / 收入 / 转账）' },
+  { name: 'recognize_bill', label: '识别账单文字或截图（先出草稿，确认后入库）' },
+  { name: 'list_recent_transactions', label: '查看最近流水（最近 N 笔）' },
+  { name: 'list_accounts', label: '查看全部账户与余额' },
+  { name: 'list_categories', label: '查看全部分类' },
+  { name: 'create_upload_link', label: '为账单文件申请一次性上传地址' },
+  { name: 'import_bill', label: '导入账单文件（先预览，确认后入库）' },
+];
+
+const ALL_TOOL_NAMES = MCP_TOOLS.map((t) => t.name);
+
+/** 「全部禁用」标记：一个工具都没勾时存它（不是合法工具名，解析后得到空清单） */
+const NO_TOOLS = 'none';
+
+/**
+ * 解析允许清单，返回允许的工具名数组。
+ * 空串 / 未设置 → 全部工具；NO_TOOLS → 空数组；其余按逗号切开，只保留 MCP_TOOLS 里存在的名字。
+ */
+function parseAllowedTools(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return [...ALL_TOOL_NAMES];
+  if (s === NO_TOOLS) return [];
+  return [...new Set(s.split(',').map((v) => v.trim()).filter((name) => ALL_TOOL_NAMES.includes(name)))];
+}
+
+module.exports = { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools };

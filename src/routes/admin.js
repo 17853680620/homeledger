@@ -12,12 +12,17 @@ const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const importer = require('../lib/importers');
+const { buildImportPreview } = require('../lib/import-preview');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
 const { aiLimit } = require('../lib/ratelimit');
+const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools } = require('../lib/mcp-tools');
 
 const router = express.Router();
+
+/** 「MCP 接入」卡片只列名称以这个前缀开头的令牌（默认名称「MCP · Octop」） */
+const MCP_TOKEN_PREFIX = 'MCP ·';
 
 /* ------------------------------ 导入预览缓存 ------------------------------ */
 const previewCache = new Map(); // token -> { records, source, fileName, encoding, createdAt }
@@ -43,6 +48,11 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   const newToken = req.session.newToken || null;
   delete req.session.newToken;
   const isAdmin = !!res.locals.user.is_admin;
+  const apiTokens = all(
+    `SELECT id, name, token_tail, last_used_at, created_at FROM api_tokens
+     WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`,
+    res.locals.user.id
+  );
   // 管理员：附带「系统管理」区块数据（用户 / 统计 / 审计日志）
   let adminData = null;
   if (isAdmin) {
@@ -78,11 +88,14 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     isAdmin,
     newToken,
     admin: adminData,
-    apiTokens: all(
-      `SELECT id, name, token_tail, last_used_at, created_at FROM api_tokens
-       WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`,
-      res.locals.user.id
-    ),
+    apiTokens,
+    // MCP 接入：总开关、当前允许清单（未设置时为全部工具名）、工具目录、名称以「MCP ·」开头的令牌
+    mcp: {
+      enabled: getSetting('mcp.enabled', 'false') === 'true',
+      tools: parseAllowedTools(getSetting('mcp.tools', '')),
+    },
+    mcpToolCatalog: MCP_TOOLS,
+    mcpTokens: apiTokens.filter((t) => String(t.name || '').startsWith(MCP_TOKEN_PREFIX)),
     envInfo: {
       node: process.version,
       platform: process.platform,
@@ -107,10 +120,13 @@ function hashToken(plain) {
 }
 
 router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
+  // 来自「MCP 接入」页的签发（via=mcp）：明文提示框渲染在那张卡片里，创建后也回到那一页
+  const viaMcp = String(req.body.via || '') === 'mcp';
+  const back = viaMcp ? '/settings#mcp' : '/settings#api';
   // 令牌等价于该账本的写权限：只读成员不能签发
   if (!res.locals.ledger || !auth.canWrite(res.locals.ledger.role)) {
     res.flash('error', '你在当前账本没有写入权限，无法创建开放 API 令牌');
-    return res.redirect('/settings#api');
+    return res.redirect(back);
   }
   const name = String(req.body.name || '').trim().slice(0, 30) || 'API 令牌';
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
@@ -122,9 +138,9 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
     name, hashToken(plain), plain.slice(-4), nowStr()
   );
   auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建令牌「${name}」` });
-  // 明文只在下一次渲染中通过专用卡片展示一次（库里只存摘要）
-  req.session.newToken = { name, token: plain };
-  res.redirect('/settings#api');
+  // 明文只在下一次渲染中通过专用卡片展示一次（库里只存摘要）；via 决定提示框渲染在哪张卡片
+  req.session.newToken = { name, token: plain, via: viaMcp ? 'mcp' : '' };
+  res.redirect(back);
 });
 
 router.post('/settings/api-tokens/:id/revoke', auth.requireLogin, (req, res) => {
@@ -135,7 +151,26 @@ router.post('/settings/api-tokens/:id/revoke', auth.requireLogin, (req, res) => 
     auth.audit(req, 'api.token.revoke', { entity: 'api_token', entityId: id, detail: `吊销令牌「${row.name}」` });
     req.session.flash = { type: 'success', message: `令牌「${row.name}」已吊销` };
   }
-  res.redirect('/settings#api');
+  // 从「MCP 接入」卡片点的吊销回到那一页，否则回「开放 API」
+  res.redirect(String(req.body.via || '') === 'mcp' ? '/settings#mcp' : '/settings#api');
+});
+
+/* ------------------------------ MCP 接入设置 ------------------------------ */
+
+/**
+ * MCP 端点总开关与工具清单（站点级，所有令牌共用）：只有管理员能改。
+ * mcp.tools 只保留 MCP_TOOLS 里存在的名字；一个都没勾（或提交的全是未知名字）时存 NO_TOOLS，
+ * 表示「全部禁用」——不能存空串，空串是「未设置 = 全选」。
+ */
+router.post('/settings/mcp', auth.requireLogin, auth.requireAdmin, (req, res) => {
+  const raw = req.body['mcp.tools'];
+  const picked = (raw == null ? [] : Array.isArray(raw) ? raw : [raw])
+    .map((v) => String(v).trim())
+    .filter((name) => ALL_TOOL_NAMES.includes(name));
+  setSetting('mcp.tools', picked.length ? [...new Set(picked)].join(',') : NO_TOOLS);
+  setSetting('mcp.enabled', req.body['mcp.enabled'] === '1' ? 'true' : 'false');
+  res.flash('success', 'MCP 设置已保存');
+  res.redirect('/settings#mcp');
 });
 
 router.post('/settings/profile', auth.requireLogin, (req, res) => {
@@ -517,44 +552,9 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
       createdAt: Date.now(), ledgerId, userId: req.session.userId,
     });
 
-    const cats = fd.flatCategories(ledgerId);
     // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
     const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-    const guessCat = (r) => {
-      if (r.neutral) return '账户间转账（不计收支）';
-      const kind = r.type === 'income' ? 'income' : 'expense';
-      const direct = r.category_hint ? ai.resolveCategoryId(ledgerId, r.category_hint, kind) : null;
-      if (direct) return cats.find((c) => Number(c.id) === Number(direct))?.path || r.category_hint;
-      const kw = ai.classifyByKeywords(r.text);
-      if (kw) {
-        const cid = ai.resolveCategoryId(ledgerId, kw.category, kw.kind === 'income' ? 'income' : kind);
-        if (cid) return cats.find((c) => Number(c.id) === Number(cid))?.path || kw.category;
-        return kw.category;
-      }
-      return kind === 'income' ? '其他收入/其他收入' : '其他支出/其他';
-    };
-    const sample = parsed.records.slice(0, 200).map((r) => ({
-      ...r,
-      type_label: require('../db').TXN_TYPE_MAP[r.type]?.label || r.type,
-      guess_category: guessCat(r),
-      guess_account: r.account_hint || '—',
-    }));
-
-    const stat = { income: 0, expense: 0, transfer: 0, minDate: null, maxDate: null };
-    for (const r of parsed.records) {
-      if (r.type === 'income') stat.income += r.amount_cents;
-      else if (r.type === 'transfer') stat.transfer += r.amount_cents;
-      else stat.expense += r.amount_cents;
-      if (!stat.minDate || r.txn_date < stat.minDate) stat.minDate = r.txn_date;
-      if (!stat.maxDate || r.txn_date > stat.maxDate) stat.maxDate = r.txn_date;
-    }
-
-    const neutralSample = (parsed.neutralRecords || []).slice(0, 20).map((r) => ({
-      ...r,
-      type_label: require('../db').TXN_TYPE_MAP[r.type]?.label || r.type,
-      guess_category: guessCat(r),
-      guess_account: r.account_hint || '—',
-    }));
+    const { sample, neutralSample, stat } = buildImportPreview(ledgerId, parsed);
 
     res.json({
       ok: true, token,

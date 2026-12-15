@@ -21,6 +21,7 @@ const SUITES = [
   'verify-about.js',
   'verify-settings-admin.js',
   'verify-import.js',
+  'verify-mcp.js',
   'verify-ai-chat.js',
   'verify-ai-image.js',
   'verify-ai-attachments.js',

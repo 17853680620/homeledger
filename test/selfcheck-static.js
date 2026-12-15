@@ -87,6 +87,19 @@ const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')
 const verifyIgnored = dockerignore.find((l) => /^data-verify[/*]*$/.test(l));
 ok('.dockerignore 排除 data-verify*（测试残留目录不进镜像）', !!verifyIgnored, verifyIgnored || '');
 
+// 10) MCP 工具目录：mcp.js 里 registerTool 的名字与 MCP_TOOLS 一一对应（防止以后加了工具忘了加勾选项）
+const { MCP_TOOLS, ALL_TOOL_NAMES } = require(path.join(ROOT, 'src', 'lib', 'mcp-tools.js'));
+const mcpSrc = fs.readFileSync(path.join(ROOT, 'src', 'routes', 'mcp.js'), 'utf8');
+const registeredTools = [...mcpSrc.matchAll(/server\.registerTool\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]);
+ok('mcp.js 注册的工具与 MCP_TOOLS 一一对应',
+  registeredTools.length > 0
+    && registeredTools.length === ALL_TOOL_NAMES.length
+    && new Set(registeredTools).size === registeredTools.length
+    && registeredTools.every((n) => ALL_TOOL_NAMES.includes(n))
+    && ALL_TOOL_NAMES.every((n) => registeredTools.includes(n))
+    && MCP_TOOLS.every((t) => t.name && t.label),
+  `注册 ${registeredTools.length} 个 / 目录 ${ALL_TOOL_NAMES.length} 个`);
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
