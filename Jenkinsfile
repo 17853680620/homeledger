@@ -30,8 +30,8 @@ pipeline {
   }
 
   environment {
-    // 用 127.0.0.1:5000 而不是 localhost:5000：两者的 docker 凭据是分开存的，
-    // 这样 homeledger 用自己的 Harbor robot，不会动到 mm-studio 那条流水线在用的凭据
+    // 推送前用凭据库里的 harbor-homeledger 显式登录，并放进临时凭据目录：
+    // 不依赖也不改动 Jenkins 默认的 ~/.docker/config.json（那份是所有流水线共用的，别的登录会把它冲掉）
     REGISTRY = '127.0.0.1:5000'
     REPO     = 'homeledger/app'
     SERVICE  = 'homeledger'
@@ -105,8 +105,22 @@ pipeline {
             echo "[build] 第 ${attempt} 次失败，等 $((attempt * 30))s 重试（镜像源抖动）"
             sleep $((attempt * 30))
           done
-          docker push "${IMAGE}:${TAG}"
         '''
+        // 推送前显式登录 Harbor（凭据库里的 harbor-homeledger：家账簿自己的机器人），并放进临时凭据目录。
+        // Jenkins 默认的 ~/.docker/config.json 是所有流水线共用的，别的流水线或手工登录会把它冲掉
+        // （2026-12-15 发生过：条目被换成 mm-studio 的机器人，homeledger 推送被拒）
+        withCredentials([usernamePassword(credentialsId: 'harbor-homeledger',
+                                          usernameVariable: 'HARBOR_USER',
+                                          passwordVariable: 'HARBOR_PASS')]) {
+          sh '''
+            set -eu
+            DOCKER_CONFIG="$(mktemp -d)"
+            export DOCKER_CONFIG
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$HARBOR_PASS" | docker login "${REGISTRY}" -u "$HARBOR_USER" --password-stdin
+            docker push "${IMAGE}:${TAG}"
+          '''
+        }
       }
     }
 
