@@ -188,6 +188,25 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('账户余额只扣成功入库的 2 笔（10.00 + 30.00 = 40.00）', balanceAfter === balanceBefore - 4000,
     `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
 
+  /* --- 草稿的收支类型与分类 kind 必须一致（模型给支出、文字是退款 / 报销时按收入归类）--- */
+  const { normalizeItem } = require('../src/lib/ai');
+  const ro = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'), { readOnly: true });
+  try {
+    const ledgerId = Number(ro.prepare('SELECT ledger_id FROM ledger_members ORDER BY id LIMIT 1').get().ledger_id);
+    const kindOf = (id) => (id ? ro.prepare('SELECT kind FROM categories WHERE id = ?').get(id)?.kind : null);
+    const refund = normalizeItem({ type: 'expense', amount: 20, merchant: '滴滴出行', note: '退款', category_name: '退款' }, ledgerId);
+    check('模型给支出、文字是「退款」→ 草稿按收入归类，分类也是收入类',
+      refund.type === 'income' && refund.type_adjusted === true && kindOf(refund.category_id) === 'income',
+      JSON.stringify({ type: refund.type, cat: refund.category_id, kind: kindOf(refund.category_id) }));
+    const expense = normalizeItem({ type: 'expense', amount: 35, merchant: '星巴克', note: '咖啡', category_name: '餐饮' }, ledgerId);
+    check('普通支出不受影响', expense.type === 'expense' && expense.type_adjusted === false && kindOf(expense.category_id) === 'expense',
+      JSON.stringify({ type: expense.type, cat: expense.category_id, kind: kindOf(expense.category_id) }));
+    const transfer = normalizeItem({ type: 'transfer', amount: 100, merchant: '转账', note: '还款' }, ledgerId);
+    check('转账不受影响（不套关键词分类）', transfer.type === 'transfer' && transfer.category_id === null && transfer.type_adjusted === false);
+  } finally {
+    ro.close();
+  }
+
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

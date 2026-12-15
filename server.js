@@ -114,9 +114,13 @@ app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
 // 截图接口单独放宽：文档承诺的「最多 6 张 × 8MB」转成 base64 后约 64MB，30MB 的通用上限根本发不上去
-app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill'], express.json({ limit: '64mb' }));
-// MCP 的工具参数都是文本，4MB 足够；必须排在下面的全局 express.json 之前才生效
-app.use('/api/open/mcp', express.json({ limit: '4mb' }));
+// （MCP 的 recognize_bill 同样收 dataURL 图片，上限与这里一致）
+app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill', '/api/open/mcp'], express.json({ limit: '64mb' }));
+// MCP 请求体超限时回 JSON-RPC 错误（默认落到全局错误处理，渲染成 HTML 500，调用方看不出原因）
+app.use('/api/open/mcp', (err, req, res, next) => {
+  if (!err || err.type !== 'entity.too.large') return next(err);
+  res.status(413).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: '请求体超过 64MB 上限' } });
+});
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
 app.use(express.json({ limit: '30mb' }));
 
@@ -130,6 +134,17 @@ app.use((req, res, next) => {
 });
 
 app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
+
+// 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。错误对象不进日志，避免泄露内部细节。
+// 必须排在下面读库的全局中间件（会话、站点设置）之前：库坏了它们会先抛错，这里就回不到 503 而变成 500
+app.get('/healthz', (req, res) => {
+  try {
+    db.get('SELECT 1 AS ok FROM settings LIMIT 1');
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
+  } catch {
+    res.status(503).json({ ok: false, error: 'database unavailable' });
+  }
+});
 
 app.use(
   session({
@@ -236,16 +251,6 @@ app.use((req, res, next) => {
     return res.redirect('/setup');
   }
   next();
-});
-
-// 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。错误对象不进日志，避免泄露内部细节
-app.get('/healthz', (req, res) => {
-  try {
-    db.get('SELECT 1 AS ok FROM settings LIMIT 1');
-    res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
-  } catch {
-    res.status(503).json({ ok: false, error: 'database unavailable' });
-  }
 });
 
 /* ---------------------------------- 路由 ---------------------------------- */

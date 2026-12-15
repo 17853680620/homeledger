@@ -514,16 +514,24 @@ function resolveAccountId(ledgerId, nameHint) {
 
 /** 规范化单条草稿 */
 function normalizeItem(raw, ledgerId) {
-  const type = ['expense', 'income', 'transfer'].includes(raw.type) ? raw.type : 'expense';
-  const kind = type === 'income' ? 'income' : 'expense';
+  let type = ['expense', 'income', 'transfer'].includes(raw.type) ? raw.type : 'expense';
+  let kind = type === 'income' ? 'income' : 'expense';
   const amountCents = Number.isFinite(Number(raw.amount_cents))
     ? Number(raw.amount_cents)
     : parseAmountToCents(raw.amount);
   const catName = raw.category_name || raw.category || null;
   let categoryId = resolveCategoryId(ledgerId, catName, kind);
+  let typeAdjusted = false;
   if (!categoryId && type !== 'transfer') {
     const kw = classifyByKeywords(`${raw.merchant || ''} ${raw.note || ''} ${catName || ''}`);
-    if (kw) categoryId = resolveCategoryId(ledgerId, kw.category, kw.kind === 'income' ? 'income' : kind);
+    if (kw && kw.kind === 'income' && kind === 'expense') {
+      // 模型给的是支出、文字却是退款 / 报销这类收入：按关键词表归为收入（与规则引擎同一口径）。
+      // 不改就会挂上一个收入分类，入库时被内核拦下（支出不能选收入分类）
+      type = 'income';
+      kind = 'income';
+      typeAdjusted = true;
+    }
+    if (kw) categoryId = resolveCategoryId(ledgerId, kw.category, kind);
     if (!categoryId) categoryId = resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
   }
   return {
@@ -540,6 +548,8 @@ function normalizeItem(raw, ledgerId) {
     account_id: resolveAccountId(ledgerId, raw.acct || raw.account || raw.account_name),
     account_name: raw.acct || raw.account || raw.account_name || null,
     confidence: Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.8,
+    // 收支类型被关键词表改过（见上）：调用方据此提示用户核对
+    type_adjusted: typeAdjusted,
     raw,
   };
 }
@@ -587,10 +597,14 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       const parsed = extractJson(out);
       const items = Array.isArray(parsed) ? parsed : parsed?.items;
       if (Array.isArray(items) && items.length) {
+        const drafts = items.map((it) => normalizeItem(it, ledgerId));
+        if (drafts.some((d) => d.type_adjusted)) {
+          warnings.push('有记录含「退款 / 报销」等收入关键词，但被模型识别为支出，已按收入归类，请核对类型。');
+        }
         return {
           engine: 'llm',
           model: cfg.model,
-          items: items.map((it) => normalizeItem(it, ledgerId)),
+          items: drafts,
           warnings,
         };
       }

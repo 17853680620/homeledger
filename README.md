@@ -339,6 +339,8 @@ homeledger/
 │   │   ├── attachments.js  # 账单截图存档、签名链接、/uploads 读取守卫
 │   │   ├── subscriptions.js# 订阅扣费：周期生成、摊平月均、到期提醒
 │   │   ├── importers.js    # 支付宝/微信/通用 CSV 解析与入库
+│   │   ├── import-preview.js # 账单导入预览拼装（网页端预览用）
+│   │   ├── mcp-tools.js    # MCP 工具目录与勾选解析
 │   │   ├── charts.js       # 服务端 SVG 图表引擎
 │   │   ├── scheduler.js    # 周期账单、订阅扣费、预算预警、到期提醒
 │   │   ├── about.js        # 关于页数据（仓库地址、版本日志）
@@ -397,6 +399,12 @@ find /vol1 -name homeledger.db 2>/dev/null
 
 # 2. 重置密码（DATA_DIR 指向 homeledger.db 所在目录；node 可用应用内置 runtime/node）
 DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码"
+
+# Docker 部署（NAS 上没有 Node 时）：镜像里不带 scripts/，先在容器里建目录、拷进去再执行
+scp scripts/reset-password.js <NAS>:/tmp/        # 或用别的方式把脚本放到 NAS
+ssh <NAS> 'docker exec homeledger mkdir -p /app/scripts \
+  && docker cp /tmp/reset-password.js homeledger:/app/scripts/reset-password.js \
+  && docker exec -e DATA_DIR=/data homeledger node /app/scripts/reset-password.js admin "新密码"'
 ```
 
 脚本会更新密码哈希，并清除该用户的全部登录会话与开放 API 令牌，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。

@@ -216,6 +216,19 @@ const csv = (...lines) => lines.join('\n');
     && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '余额宝转出'", ledgerId) === 0);
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
+  /* ------------------------------ 分类不跨收支类型 ------------------------------ */
+  // 支出行文字里带「退款」：关键词表命中的是收入分类，但账单自带方向是支出 → 分类必须留在支出里
+  const csvKind = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-08-01,支出,20.00,滴滴退款,支付宝,支付成功'
+  );
+  const kindRun = await run(csvKind);
+  const kindRow = one(db, "SELECT t.type, c.kind AS cat_kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.ledger_id = ? AND t.merchant = '滴滴退款'", ledgerId);
+  check('支出行带「退款」字样：导入成功且分类仍是支出类',
+    kindRun.commit && kindRun.commit.imported === 1 && kindRow && kindRow.type === 'expense' && kindRow.cat_kind === 'expense',
+    JSON.stringify(kindRun.commit) + ' ' + JSON.stringify(kindRow));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
   /* ------------------------------ 重复导入 ------------------------------ */
   const beforeAgain = importCnt();
   const again = await run(csvOk);

@@ -18,6 +18,7 @@
  *   · 设置页含「MCP 接入」标签与 id="mcp" 卡片
  *   · 成员在网页上被降为只读后，令牌被一并吊销，record_transaction 返回 401
  *   · GET / DELETE 按无状态约定不是 200
+ *   · 批量请求与 subscriptions/listen 一律 400 拒绝（前者能绕限流，后者会占住长连接）
  */
 const crypto = require('node:crypto');
 const {
@@ -185,6 +186,39 @@ async function callTool(token, name, args) {
     check(`${method} /api/open/mcp 不是 200`, res.status !== 200, `HTTP ${res.status}`);
   }
 
+  /* --------------------------- 批量与长连接一律拒绝 --------------------------- */
+  // 批量：一个数组里两条 record_transaction，限流只算一次请求 → 直接拒，库里一笔都不能多
+  const batchNote = 'MCP 批量绕过';
+  const batchBefore = count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', batchNote);
+  const batchRes = await fetch(new URL('/api/open/mcp', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+    body: JSON.stringify([
+      { jsonrpc: '2.0', id: 9001, method: 'tools/call', params: { name: 'record_transaction', arguments: { type: 'expense', amount: 1, account: '现金', note: batchNote } } },
+      { jsonrpc: '2.0', id: 9002, method: 'tools/call', params: { name: 'record_transaction', arguments: { type: 'expense', amount: 2, account: '现金', note: batchNote } } },
+    ]),
+  });
+  const batchBody = await batchRes.json().catch(() => null);
+  check('批量请求被拒（400 + JSON-RPC 错误）且一笔都没入库',
+    batchRes.status === 400 && batchBody?.error?.code === -32600
+      && count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', batchNote) === batchBefore,
+    `HTTP ${batchRes.status} ${JSON.stringify(batchBody)}`);
+
+  // 订阅流：会开出一条不关闭的 SSE 长连接；请求方法在 body 或 Mcp-Method 头里都要拦
+  const listen = await rpc(token, 'subscriptions/listen', { toolsListChanged: true });
+  check('subscriptions/listen 被拒', listen.status === 400 && listen.body?.error?.code === -32600, `HTTP ${listen.status} ${JSON.stringify(listen.body)}`);
+  const listenHdr = await fetch(new URL('/api/open/mcp', BASE), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json', accept: 'application/json, text/event-stream',
+      authorization: `Bearer ${token}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9003, method: 'subscriptions/listen', params: { _meta: { toolsListChanged: true } } }),
+  });
+  const listenHdrBody = await listenHdr.json().catch(() => null);
+  check('subscriptions/listen（方法在请求头里）同样被拒', listenHdr.status === 400 && listenHdrBody?.error?.code === -32600,
+    `HTTP ${listenHdr.status} ${JSON.stringify(listenHdrBody)}`);
+
   /* --------------------------- 工具清单与总开关（站点级） --------------------------- */
   const saveMcp = (form) => admin.post('/settings/mcp', form, { noFollow: true });
   const toolNames = async () => (await rpc(token, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
@@ -205,8 +239,10 @@ async function callTool(token, name, args) {
     `HTTP ${dropped.status} ${JSON.stringify(dropped.body?.error || dropped.text).slice(0, 160)}`);
 
   await saveMcp({ 'mcp.enabled': '1', 'mcp.tools': [] });
-  const none = await toolNames();
-  check('一个都不勾 → tools/list 为空数组', none.length === 0, none.join(', ') || '（空）');
+  const noneRes = await rpc(token, 'tools/list', {});
+  check('一个都不勾 → tools/list 返回空数组（不是错误）',
+    !noneRes.body?.error && Array.isArray(noneRes.body?.result?.tools) && noneRes.body.result.tools.length === 0,
+    JSON.stringify(noneRes.body).slice(0, 160));
 
   await saveMcp({ 'mcp.enabled': '1', 'mcp.tools': ['ping', 'evil'] });
   const evilListed = await toolNames();

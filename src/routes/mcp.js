@@ -24,6 +24,8 @@ const yuan = (cents) => Number(cents || 0) / 100;
 /** 工具结果：数据以 JSON 文本返回给模型 */
 const toolResult = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const toolError = (data) => ({ ...toolResult(data), isError: true });
+/** 请求在进 SDK 之前就被拒时回的 JSON-RPC 错误（HTTP 400） */
+const rpcReject = (res, message) => res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message } });
 
 module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }) => {
   const router = express.Router();
@@ -35,7 +37,8 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
    */
   function createLedgerServer(req) {
     const { ledgerId, username } = req.openAuth;
-    const mcp = new McpServer({ name: 'homeledger', version: APP_VERSION });
+    // 预先声明 tools 能力：一个工具都没勾时 tools/list 也要回空列表，而不是「方法不存在」
+    const mcp = new McpServer({ name: 'homeledger', version: APP_VERSION }, { capabilities: { tools: {} } });
     const allowed = new Set(parseAllowedTools(getSetting('mcp.tools', '')));
     // server 只是注册入口：保持下面各工具 registerTool 的写法不变，真正的 McpServer 是 mcp
     const server = {
@@ -164,11 +167,17 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
   }
 
   // 无状态：每个请求新建一套 handler 与 server，GET / DELETE 由 SDK 的无状态约定回 405。
-  // express.json 已解析过请求体（上限 4MB，见 server.js），直接把 req.body 交给 SDK，不再读流
+  // express.json 已解析过请求体（上限 64MB，见 server.js），直接把 req.body 交给 SDK，不再读流
   router.all('/', async (req, res) => {
     // 总开关关闭：端点像不存在一样（仍挂在令牌鉴权之后，没令牌先 401）。先拦下再创建 server，不注册任何工具
     if (!isMcpEnabled()) {
       return res.status(404).json({ ok: false, error: 'MCP 端点未启用' });
+    }
+    // 批量请求（一个数组里多条 JSON-RPC）在限流里只算一次请求，却能一次写入多笔；本端点一律逐条处理
+    if (Array.isArray(req.body)) return rpcReject(res, '不支持批量请求，请逐条发送');
+    // 订阅流会开一条不关闭的 SSE 长连接；无状态端点没有东西可推送，只会占住连接
+    if ((req.body?.method || req.get('mcp-method')) === 'subscriptions/listen') {
+      return rpcReject(res, '本端点无状态，不提供 subscriptions/listen 长连接');
     }
     try {
       const handler = createMcpHandler(() => createLedgerServer(req), {

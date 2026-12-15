@@ -62,7 +62,7 @@ pipeline {
     }
 
     stage('测试') {
-      // 唯一的自动闸门：静态自检 + 10 个回归套件（含权限与安全）。失败即中止 → 不构建、不部署。
+      // 唯一的自动闸门：静态自检 + 12 个回归套件（含权限与安全）。失败即中止 → 不构建、不部署。
       // 两个坑：
       //   ① docker 守护进程在宿主机上 → 挂载源必须是**宿主机路径**（容器里的 $PWD 在宿主机上不存在）
       //   ② 以 Jenkins 用户身份跑（--user），否则 node_modules 落成 root 属主，cleanWs 清不掉
@@ -137,15 +137,21 @@ pipeline {
     stage('部署') {
       when { expression { !params.DRY_RUN } }
       steps {
-        sh '''
-          set -eu
-          export IMAGE TAG SERVICE
-          export SERVICE_DIR_OVERRIDE="${WORKSPACE}/deploy"
-          export DEPLOY_ROOT=/volume1/docker
-          export HEALTH_URL='http://127.0.0.1:5111/healthz'
-          echo "=== 部署到 NAS（${DEPLOY_ROOT}/${SERVICE}）==="
-          bash scripts/deploy.sh
-        '''
+        // 拉镜像同样显式登录 Harbor（与推送用同一个机器人）：帮手容器不再读 Jenkins 共用的 ~/.docker/config.json，
+        // 别的流水线一登录就会把那份文件里的条目冲掉（2026-12-15 推送因此失败过一次）
+        withCredentials([usernamePassword(credentialsId: 'harbor-homeledger',
+                                          usernameVariable: 'HARBOR_USER',
+                                          passwordVariable: 'HARBOR_PASS')]) {
+          sh '''
+            set -eu
+            export IMAGE TAG SERVICE
+            export SERVICE_DIR_OVERRIDE="${WORKSPACE}/deploy"
+            export DEPLOY_ROOT=/volume1/docker
+            export HEALTH_URL='http://127.0.0.1:5111/healthz'
+            echo "=== 部署到 NAS（${DEPLOY_ROOT}/${SERVICE}）==="
+            bash scripts/deploy.sh
+          '''
+        }
       }
     }
   }

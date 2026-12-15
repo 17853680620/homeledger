@@ -258,7 +258,8 @@ function importRecords({
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
           if (rec.category_hint) categoryId = resolveCategoryId(ledgerId, rec.category_hint, kind);
-          if (!categoryId && kw) categoryId = resolveCategoryId(ledgerId, kw.category, kw.kind === 'income' ? 'income' : kind);
+          // 分类不跨 kind：账单自带收支方向，支出行挂到收入分类下会让报表与分类对不上（导入是直接写库的，绕过了内核的 kind 校验）
+          if (!categoryId && kw) categoryId = resolveCategoryId(ledgerId, kw.category, kind);
           if (!categoryId) categoryId = resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
         }
 

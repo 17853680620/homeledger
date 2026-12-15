@@ -7,7 +7,12 @@
 #
 # 用法（Jenkinsfile 里注入）：
 #   IMAGE=localhost:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
-#   DEPLOY_ROOT=/volume1/docker HEALTH_URL=http://127.0.0.1:5111/healthz bash scripts/deploy.sh
+#   DEPLOY_ROOT=/volume1/docker HEALTH_URL=http://127.0.0.1:5111/healthz \
+#   HARBOR_USER=... HARBOR_PASS=... bash scripts/deploy.sh
+#
+# Harbor 凭据：必须显式注入 HARBOR_USER / HARBOR_PASS（Jenkins 凭据库 harbor-homeledger）。
+# 帮手容器不再挂 Jenkins 共用的 ~/.docker/config.json —— 那份文件是所有流水线共用的，
+# 别的流水线一登录就会把这里的条目冲掉（2026-12-15 家账簿推送因此失败过一次）。
 set -euo pipefail
 
 log() { printf '[deploy] %s\n' "$*"; }
@@ -16,6 +21,10 @@ err() { printf '[deploy][ERROR] %s\n' "$*" >&2; }
 : "${IMAGE:?必须注入 IMAGE}"
 : "${TAG:?必须注入 TAG}"
 : "${SERVICE:?必须注入 SERVICE}"
+: "${HARBOR_USER:?必须注入 HARBOR_USER（Jenkins 凭据库 harbor-homeledger）}"
+: "${HARBOR_PASS:?必须注入 HARBOR_PASS（Jenkins 凭据库 harbor-homeledger）}"
+# 镜像仓库地址默认取 IMAGE 的第一段（127.0.0.1:5000/homeledger/app → 127.0.0.1:5000）
+REGISTRY="${REGISTRY:-${IMAGE%%/*}}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="${SERVICE_DIR_OVERRIDE:-${SCRIPT_DIR}/../deploy}"
@@ -49,16 +58,19 @@ RC=0
 # --user 0:0：帮手容器必须以 root 跑。部署目录属主是 root（数据目录 root:root，见 deploy/docker-compose.yaml 的 user: "0:0"），
 # 挂进容器后是 drwx------ root，镜像默认用户 jenkins(1000) 连读都读不了——实测 entrypoint 的 find 直接报
 # 「Failed to restore initial working directory: Permission denied」，部署在起容器那一瞬间就失败。
-# Harbor 登录信息也挂在 /root/.docker，同样只有 root 读得到。
 docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
+  -e HARBOR_USER -e HARBOR_PASS -e REGISTRY \
   -v "${SERVICE_DIR}:${SERVICE_DIR}" \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v "${NAS_HOST_JENKINS_HOME}/.docker:/root/.docker:ro" \
   -v "${STAGE_ON_HOST}:/staging:ro" \
   -v /usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins:ro \
   -w "${SERVICE_DIR}" \
   jenkins-jenkins:latest sh -c "
     set -eu
+    # 显式登录 Harbor 到临时凭据目录（口令走 stdin，不进命令行）；后面的 pull / compose 都用它
+    DOCKER_CONFIG=\"\$(mktemp -d)\"
+    export DOCKER_CONFIG
+    printf '%s' \"\$HARBOR_PASS\" | docker login \"\$REGISTRY\" -u \"\$HARBOR_USER\" --password-stdin
     # 备份旧 compose（回滚基准）
     [ -f ./docker-compose.yaml ] && cp ./docker-compose.yaml ./.docker-compose.yaml.bak || true
     cp /staging/docker-compose.yaml ./docker-compose.yaml

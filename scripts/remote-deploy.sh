@@ -22,6 +22,8 @@ STATE_FILE="${SERVICE_DIR}/.deploy-state"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
 ROLLBACK_ON_FAIL="${ROLLBACK_ON_FAIL:-true}"
+# 回滚后复查健康的次数（× HEALTH_INTERVAL）：默认 20 × 3s = 60s
+ROLLBACK_HEALTH_TRIES="${ROLLBACK_HEALTH_TRIES:-20}"
 
 # 部署互斥锁必须落在部署目录里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，
 # 那个容器没挂 /tmp → 锁落进容器私有 /tmp = 每次全新容器 = 并发部署各拿各的锁 = 互斥失效
@@ -123,6 +125,21 @@ rollback() {
     log "首次部署且没有 compose 备份 → 无从回滚，人工介入"
   fi
   docker compose ps 2>&1 | sed 's/^/    /' || true
+  # 回滚后确认服务真的回来了：只报告，不改退出码（部署本身已经失败）
+  local i
+  for i in $(seq 1 "$ROLLBACK_HEALTH_TRIES"); do
+    LAST="$(check_health || true)"
+    if [ "$LAST" = "healthy" ] || [ "$LAST" = "running" ]; then
+      if [ -n "${HEALTH_URL:-}" ] && ! http_probe "$HEALTH_URL"; then
+        log "回滚后容器=${LAST} 但 HTTP 探针未过，继续等"
+      else
+        log "回滚后健康检查通过 ✓"
+        return 0
+      fi
+    fi
+    sleep "$HEALTH_INTERVAL"
+  done
+  err "回滚后服务仍未恢复（最后状态=${LAST}）→ 人工介入"
 }
 
 # ---------- 重建容器 ----------

@@ -80,6 +80,18 @@ ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题
   && appCss.includes('body.nav-open .sidebar') && !/\.sidebar\s*\{\s*display:\s*none/.test(appCss));
 ok('触屏与键盘下交易行的编辑/删除按钮可见',
   appCss.includes('.txn:focus-within .txn-act') && appCss.includes('@media (hover: none)'));
+ok('AI 草稿确认带上识别出的币种（不带会把外币账单静默记成本位币）', appJs.includes('currency: it.currency'));
+
+// 8b) 探活：/healthz 必须排在读库的全局中间件之前，否则库坏了只会拿到 500，503 分支永远走不到
+const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+const healthzAt = serverSrc.indexOf("app.get('/healthz'");
+ok('/healthz 注册在会话中间件之前', healthzAt > 0 && healthzAt < serverSrc.indexOf('session({'),
+  `healthz@${healthzAt} session@${serverSrc.indexOf('session({')}`);
+
+// 8c) 部署拉镜像必须显式登录 Harbor：不能再挂 Jenkins 共用的 ~/.docker/config.json（别的流水线登录会冲掉它）
+const deploySrc = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy.sh'), 'utf8');
+ok('deploy.sh 显式登录 Harbor 且不挂共享凭据',
+  deploySrc.includes('docker login') && deploySrc.includes('-e HARBOR_USER -e HARBOR_PASS') && !deploySrc.includes('/root/.docker'));
 
 // 9) 构建上下文：回归套件会在仓库里留下 data-verify* 目录，流水线测试与构建共用工作区，不排除就会被打进镜像
 const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')
