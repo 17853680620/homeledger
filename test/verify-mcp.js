@@ -6,15 +6,13 @@
  *   PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true node server.js
  *
  * 覆盖：
- *   · 默认未启用：带有效令牌 POST /api/open/mcp → 404；上传端点用乱编令牌也是 404（未启用优先）
+ *   · 默认未启用：带有效令牌 POST /api/open/mcp → 404
  *   · 套件开头由管理员启用端点（全部工具），此后原有断言照常成立
  *   · 鉴权：无令牌 / 无效令牌 401（复用开放 API 的 Bearer 令牌，不认 Cookie）
- *   · initialize 返回 serverInfo；tools/list 恰好 8 个工具且 inputSchema 非空
+ *   · initialize 返回 serverInfo；tools/list 恰好 6 个工具且 inputSchema 非空
  *   · record_transaction：记一笔支出入库、账户余额正确；非法日期、外币不传 rate → 工具错误且库里没有流水
  *   · recognize_bill（不配模型，走规则引擎）：confirm=false 只出草稿，confirm=true 入库
  *   · list_recent_transactions / list_accounts / list_categories
- *   · create_upload_link + 裸上传 + import_bill：预览不入库、confirm=true 入库且余额变化，
- *     file_id 与上传令牌都只能用一次，乱编的一律失败
  *   · 工具清单（站点级）：只勾部分工具 → tools/list 恰好这些，被去掉的工具调不到也不执行；
  *     一个都不勾 → 空数组；非法工具名被忽略；关闭开关 → 404，再打开恢复；非管理员改设置 403
  *   · 设置页含「MCP 接入」标签与 id="mcp" 卡片
@@ -29,7 +27,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'recognize_bill', 'list_recent_transactions', 'list_accounts', 'list_categories', 'create_upload_link', 'import_bill'];
+const TOOLS = ['ping', 'record_transaction', 'recognize_bill', 'list_recent_transactions', 'list_accounts', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -91,14 +89,6 @@ async function callTool(token, name, args) {
   const offRpc = await rpc(token, 'tools/list', {});
   check('默认未启用：带有效令牌 POST /api/open/mcp → 404',
     offRpc.status === 404 && offRpc.body?.error === 'MCP 端点未启用', `HTTP ${offRpc.status} ${JSON.stringify(offRpc.body)}`);
-  const offUpload = await fetch(new URL(`/api/open/import/upload/${crypto.randomBytes(24).toString('base64url')}`, BASE), {
-    method: 'POST',
-    headers: { 'content-type': 'text/csv', 'x-filename': 'off.csv' },
-    body: '日期,金额\n2026-08-01,1.00',
-  });
-  const offUploadBody = await offUpload.json().catch(() => null);
-  check('默认未启用：上传端点用乱编令牌 → 404（未启用优先）',
-    offUpload.status === 404 && offUploadBody?.error === 'MCP 端点未启用', `HTTP ${offUpload.status} ${JSON.stringify(offUploadBody)}`);
 
   /* --------------------------- 启用：开关 + 全部工具 --------------------------- */
   const enabled = await admin.post('/settings/mcp', { 'mcp.enabled': '1', 'mcp.tools': TOOLS }, { noFollow: true });
@@ -117,7 +107,7 @@ async function callTool(token, name, args) {
 
   const list = await rpc(token, 'tools/list', {});
   const tools = list.body?.result?.tools || [];
-  check('tools/list 恰好是这 8 个工具', tools.length === TOOLS.length && TOOLS.every((n) => tools.some((t) => t.name === n)), tools.map((t) => t.name).join(', '));
+  check('tools/list 恰好是这 6 个工具', tools.length === TOOLS.length && TOOLS.every((n) => tools.some((t) => t.name === n)), tools.map((t) => t.name).join(', '));
   check('每个工具的 inputSchema 非空', tools.length > 0 && tools.every((t) => t.inputSchema && Object.keys(t.inputSchema).length > 0));
 
   const ping = await callTool(token, 'ping', {});
@@ -186,103 +176,6 @@ async function callTool(token, name, args) {
     !categories.isError && categories.data?.expense?.length > 0 && categories.data?.income?.length > 0,
     `支出 ${categories.data?.expense?.length} / 收入 ${categories.data?.income?.length}`);
 
-  /* --------------------------- 导入账单文件（一次性上传） --------------------------- */
-  // 商家名带随机后缀：同一实例上重复跑本套件也不会被去重指纹吞掉。
-  // 支付方式用独立账户名：不碰本套件（现金）与 verify-import（支付宝 / 银行卡）按绝对余额断言的账户
-  const tag = crypto.randomBytes(4).toString('hex');
-  const billCsv = [
-    '日期,收/支,金额,交易对方,收/付款方式,状态',
-    `2026-08-01,支出,12.34,MCP导入商家甲${tag},MCP零钱,支付成功`,
-    `2026-08-02,收入,200.00,MCP导入商家乙${tag},MCP工资卡,支付成功`,
-    '2026-08-03,支出,9.99,MCP导入已退款行,MCP零钱,已退款',
-    '2026-08-04,支出,-5.00,MCP导入负数行,MCP零钱,支付成功',
-    '2026-08-05,/,300.00,MCP导入提现行,MCP零钱,支付成功',
-  ].join('\n');
-  const importCnt = () => count("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND source = 'import' AND deleted_at IS NULL", ledgerId);
-  const accBalance = (name) => {
-    const row = one(db, 'SELECT balance_cents AS b FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, name);
-    return row ? Number(row.b) : 0;
-  };
-  const uploadCsv = (url) => fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'text/csv', 'x-filename': 'mcp-bill.csv' },
-    body: Buffer.from(billCsv, 'utf8'),
-  });
-  // 上传地址自带一次性令牌：测试输出里把它抹掉
-  const redact = (url) => String(url).replace(/[^/]+$/, '<一次性令牌>');
-
-  const link = await callTool(token, 'create_upload_link', { filename: 'mcp-bill.csv' });
-  const uploadUrl = String(link.data?.upload_url || '');
-  check('create_upload_link 返回 upload_url 与 curl 模板',
-    !link.isError && uploadUrl.startsWith(`${BASE}/api/open/import/upload/`) && link.data.expires_in_seconds === 600
-      && String(link.data.curl || '').includes('--data-binary @') && String(link.data.curl || '').includes(uploadUrl),
-    link.isError ? link.text.slice(0, 160) : redact(uploadUrl));
-  check('上传地址里没有 Bearer 令牌', !link.isError && !/bearer|authorization|hl_/i.test(uploadUrl), redact(uploadUrl));
-
-  const up = await uploadCsv(uploadUrl);
-  const upBody = await up.json().catch(() => null);
-  const fileId = String(upBody?.file_id || '');
-  check('用上传地址 POST 内联 CSV → 200 + file_id',
-    up.status === 200 && upBody?.ok === true && fileId.length > 0 && upBody.filename === 'mcp-bill.csv'
-      && upBody.size === Buffer.byteLength(billCsv, 'utf8'),
-    `HTTP ${up.status} ok=${upBody?.ok} filename=${upBody?.filename} size=${upBody?.size}`);
-
-  const reused = await uploadCsv(uploadUrl);
-  const reusedText = await reused.text();
-  check('同一个上传令牌再用一次 → 404', reused.status === 404 && reusedText.includes('上传链接无效或已过期'), `HTTP ${reused.status}`);
-
-  const bogusUrl = new URL(`/api/open/import/upload/${crypto.randomBytes(24).toString('base64url')}`, BASE).toString();
-  const bogusUp = await uploadCsv(bogusUrl);
-  const bogusUpText = await bogusUp.text();
-  check('乱编的上传令牌 → 404', bogusUp.status === 404 && bogusUpText.includes('上传链接无效或已过期'), `HTTP ${bogusUp.status}`);
-
-  const beforeImport = importCnt();
-  const walletBefore = accBalance('MCP零钱');
-  const cardBefore = accBalance('MCP工资卡');
-
-  const prev = await callTool(token, 'import_bill', { file_id: fileId });
-  check('import_bill 预览：count / skipped / invalid / neutral_count 与预期一致',
-    !prev.isError && prev.data?.count === 2 && prev.data.skipped === 1 && prev.data.invalid === 1 && prev.data.neutral_count === 1,
-    JSON.stringify({ count: prev.data?.count, skipped: prev.data?.skipped, invalid: prev.data?.invalid, neutral: prev.data?.neutral_count }));
-  check('预览 sample 金额单位是元',
-    Array.isArray(prev.data?.sample) && prev.data.sample.length === 2
-      && prev.data.sample.every((s) => typeof s.amount === 'number' && /^\d{4}-\d{2}-\d{2}$/.test(s.date) && typeof s.type === 'string'
-        && typeof s.category === 'string' && ['merchant', 'note', 'account'].every((k) => k in s))
-      && prev.data.sample[0].amount === 12.34 && prev.data.sample[0].type === 'expense' && prev.data.sample[0].date === '2026-08-01'
-      && prev.data.sample[1].amount === 200 && prev.data.sample[1].type === 'income' && prev.data.sample[1].date === '2026-08-02',
-    JSON.stringify(prev.data?.sample?.map((s) => [s.date, s.type, s.amount])));
-  check('预览 totals 单位是元、日期范围正确',
-    prev.data?.totals?.expense === 12.34 && prev.data?.totals?.income === 200 && prev.data?.totals?.transfer === 0
-      && prev.data?.date_range?.start === '2026-08-01' && prev.data?.date_range?.end === '2026-08-02',
-    JSON.stringify({ totals: prev.data?.totals, range: prev.data?.date_range }));
-  check('预览阶段没有入库', importCnt() === beforeImport, `${beforeImport} → ${importCnt()}`);
-
-  const done = await callTool(token, 'import_bill', { file_id: fileId, confirm: true });
-  check('confirm=true 入库：返回 imported / skipped / failed',
-    !done.isError && done.data?.imported === 2 && done.data.skipped === 0 && done.data.failed === 0
-      && Array.isArray(done.data.created_accounts) && Number(done.data.job_id) > 0,
-    JSON.stringify({ imported: done.data?.imported, skipped: done.data?.skipped, failed: done.data?.failed, job_id: done.data?.job_id }));
-
-  const expRow = one(db, "SELECT type, amount_cents, txn_date FROM transactions WHERE ledger_id = ? AND source = 'import' AND merchant = ?", ledgerId, `MCP导入商家甲${tag}`);
-  const incRow = one(db, "SELECT type, amount_cents, txn_date FROM transactions WHERE ledger_id = ? AND source = 'import' AND merchant = ?", ledgerId, `MCP导入商家乙${tag}`);
-  check('库里出现对应的导入流水',
-    !!expRow && expRow.type === 'expense' && Number(expRow.amount_cents) === 1234 && expRow.txn_date === '2026-08-01'
-      && !!incRow && incRow.type === 'income' && Number(incRow.amount_cents) === 20000 && incRow.txn_date === '2026-08-02'
-      && importCnt() === beforeImport + 2,
-    JSON.stringify([expRow && [expRow.type, expRow.amount_cents, expRow.txn_date], incRow && [incRow.type, incRow.amount_cents, incRow.txn_date]]));
-  check('账户余额随导入变化（MCP零钱 -12.34、MCP工资卡 +200.00）',
-    accBalance('MCP零钱') === walletBefore - 1234 && accBalance('MCP工资卡') === cardBefore + 20000,
-    `MCP零钱 ${walletBefore} → ${accBalance('MCP零钱')} / MCP工资卡 ${cardBefore} → ${accBalance('MCP工资卡')}`);
-
-  const twice = await callTool(token, 'import_bill', { file_id: fileId, confirm: true });
-  check('同一个 file_id 再确认一次 → 工具错误', twice.isError && importCnt() === beforeImport + 2, twice.text.slice(0, 120));
-
-  const bogusFile = await callTool(token, 'import_bill', { file_id: crypto.randomBytes(24).toString('base64url') });
-  check('乱编的 file_id → 工具错误', bogusFile.isError && /没有找到/.test(bogusFile.text), bogusFile.text.slice(0, 120));
-
-  const badBearer = await rpc('hl_not-a-real-token', 'tools/call', { name: 'create_upload_link', arguments: {} });
-  check('无效 Bearer 令牌调 create_upload_link → 401', badBearer.status === 401, `HTTP ${badBearer.status}`);
-
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {
     const res = await fetch(new URL('/api/open/mcp', BASE), {
@@ -328,7 +221,7 @@ async function callTool(token, name, args) {
 
   await saveMcp({ 'mcp.enabled': '1', 'mcp.tools': TOOLS });
   const restored = await toolNames();
-  check('重新打开 → 恢复 8 个工具',
+  check('重新打开 → 恢复 6 个工具',
     restored.length === TOOLS.length && TOOLS.every((n) => restored.includes(n)), restored.join(', ') || '（空）');
 
   const settingsPage = await admin.get('/settings');

@@ -17,8 +17,6 @@ const MCP_TOOLS = [
   { name: 'list_recent_transactions', label: '查看最近流水（最近 N 笔）' },
   { name: 'list_accounts', label: '查看全部账户与余额' },
   { name: 'list_categories', label: '查看全部分类' },
-  { name: 'create_upload_link', label: '为账单文件申请一次性上传地址' },
-  { name: 'import_bill', label: '导入账单文件（先预览，确认后入库）' },
 ];
 
 const ALL_TOOL_NAMES = MCP_TOOLS.map((t) => t.name);

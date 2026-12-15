@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 账单导入预览拼装：把 parseBill 的解析结果变成示例行与汇总。
- * 网页端预览（admin.js）与 MCP 工具 import_bill 共用这一份，两边口径一致。
+ * 网页端预览（admin.js）用这一份。
  */
 const { TXN_TYPE_MAP } = require('../db');
 const ai = require('./ai');

@@ -114,7 +114,9 @@ app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
 // 截图接口单独放宽：文档承诺的「最多 6 张 × 8MB」转成 base64 后约 64MB，30MB 的通用上限根本发不上去
-app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill', '/api/open/mcp'], express.json({ limit: '64mb' }));
+app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill'], express.json({ limit: '64mb' }));
+// MCP 的工具参数都是文本，4MB 足够；必须排在下面的全局 express.json 之前才生效
+app.use('/api/open/mcp', express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
 app.use(express.json({ limit: '30mb' }));
 
@@ -211,15 +213,6 @@ app.use((req, res, next) => {
     });
   };
   next();
-});
-
-/** 账单文件一次性上传：凭 create_upload_link 签发的单次令牌（路径参数），不走会话与 CSRF，也不认 Bearer 令牌 */
-app.use('/api/open/import/upload', express.raw({ type: '*/*', limit: '20mb' }), require('./src/routes/import-upload'));
-// 只接管请求体解析阶段的错误（默认会落到全局错误处理，渲染成 HTML 500，调用方看不出原因）；路由自身的异常照常上抛
-app.use('/api/open/import/upload', (err, req, res, next) => {
-  if (res.headersSent || !err || !err.type) return next(err);
-  const tooLarge = err.type === 'entity.too.large';
-  res.status(tooLarge ? 413 : 400).json({ ok: false, error: tooLarge ? '账单文件请小于 20MB' : '上传请求无法解析' });
 });
 
 /** 开放 API（小龙虾等外部工具）：Bearer 令牌鉴权，不走会话与 CSRF，需在 csrfProtect 之前挂载 */

@@ -11,11 +11,7 @@ const { McpServer, createMcpHandler } = require('@modelcontextprotocol/server');
 const { toNodeHandler } = require('@modelcontextprotocol/node');
 const z = require('zod/v4');
 const { get, getSetting, todayStr } = require('../db');
-const auth = require('../lib/auth');
 const fd = require('../lib/formdata');
-const importer = require('../lib/importers');
-const { buildImportPreview } = require('../lib/import-preview');
-const uploadStore = require('../lib/import-upload');
 const { parseAllowedTools } = require('../lib/mcp-tools');
 
 const APP_VERSION = require('../../package.json').version;
@@ -38,7 +34,7 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
    * 只注册站点设置 mcp.tools 允许的工具（清单为空 = 全部允许）；不在清单里的工具不注册，tools/list 里就不出现。
    */
   function createLedgerServer(req) {
-    const { userId, ledgerId, username } = req.openAuth;
+    const { ledgerId, username } = req.openAuth;
     const mcp = new McpServer({ name: 'homeledger', version: APP_VERSION });
     const allowed = new Set(parseAllowedTools(getSetting('mcp.tools', '')));
     // server 只是注册入口：保持下面各工具 registerTool 的写法不变，真正的 McpServer 是 mcp
@@ -64,6 +60,9 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
         'currency 缺省为本位币；非本位币必须带 rate（1 外币 = rate 本位币的真实汇率，不能为 1），否则报错。',
         '金额、日期、账户、分类等不确定时先问用户，不要猜。',
         '成功返回流水 id、解析到的分类、自动创建的账户。',
+        '用户发来账单文件（微信 / 支付宝导出的 CSV 等）时：你自己读取并解析这份文件，先把笔数、金额范围和前几笔念给用户核对；',
+        '用户确认后逐笔调用本工具录入，每笔都带上 date / amount / category / account。',
+        '不要把整份文件内容当参数传进来；同一份账单不要重复录入，不确定是否已录过先用 list_recent_transactions 查。',
       ].join(''),
       inputSchema: z.object({
         type: z.enum(['expense', 'income', 'transfer', '支出', '收入', '转账'], { error: 'type 只支持 expense / income / transfer（或 支出 / 收入 / 转账）' }),
@@ -161,108 +160,11 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
       });
     });
 
-    server.registerTool('create_upload_link', {
-      description: [
-        '为「用户发来的账单文件」（微信 / 支付宝导出的 CSV）申请一次性上传地址。',
-        '拿到 upload_url 后，用 execute 工具执行返回的 curl 命令：把占位符换成附件提示里的工作区路径和文件名，上传成功会返回 file_id。',
-        '地址只能用一次、10 分钟内有效；过期或用过都要重新申请。',
-        '这个地址本身就是凭据：不要把长期令牌（Bearer）写进任何命令或消息。',
-      ].join(''),
-      inputSchema: z.object({}),
-    }, async () => {
-      const token = uploadStore.createUploadToken({ userId, ledgerId, tokenId: req.openAuth.tokenId });
-      const proto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim() || req.protocol;
-      const host = req.get('x-forwarded-host') || req.get('host');
-      const uploadUrl = `${proto}://${host}/api/open/import/upload/${token}`;
-      return toolResult({
-        upload_url: uploadUrl,
-        expires_in_seconds: Math.round(uploadStore.TOKEN_TTL_MS / 1000),
-        curl: `curl --data-binary @<文件的工作区路径> -H "Content-Type: text/csv" -H "X-Filename: <文件名>" "${uploadUrl}"`,
-      });
-    });
-
-    server.registerTool('import_bill', {
-      description: [
-        '导入用户发来的账单文件（微信 / 支付宝导出的 CSV）。完整流程：先调 create_upload_link 拿上传地址 → 用 execute 执行 curl 上传拿到 file_id → 调本工具（confirm=false）拿预览并念给用户核对 → 用户确认后带同一个 file_id 调 confirm=true 入库。',
-        '金额单位是元（不是分）。',
-        '用户没确认不要入库；预览里有拿不准的地方就问用户，不要猜。',
-        '短的口述账单文字仍然用 recognize_bill，不要用这个工具。',
-      ].join(''),
-      inputSchema: z.object({
-        file_id: z.string().describe('上传成功后返回的 file_id'),
-        confirm: z.boolean().default(false).describe('false（默认）只返回预览；用户确认后传 true 才入库'),
-        auto_create_account: z.boolean().default(true).describe('账单里的支付方式在账本里不存在时是否自动建账户'),
-        default_account: z.string().optional().describe('识别不出支付账户的记录落到哪个账户（账户名，须与当前账本的账户名完全一致）'),
-        include_neutral: z.boolean().default(false).describe('是否同时导入「不计收支」记录（提现 / 充值等）'),
-      }),
-    }, async (args) => {
-      const file = uploadStore.getFile(args.file_id, userId, ledgerId);
-      if (!file) {
-        return toolError({ ok: false, error: '没有找到这个账单文件：可能已过期、已导入过，或不属于当前账本。请重新调用 create_upload_link 上传。' });
-      }
-      // 解析结果缓存在文件条目上：预览与确认用的是同一份，确认时不再重解
-      if (!file.parsed) file.parsed = importer.parseBill(file.buf);
-      const parsed = file.parsed;
-      if (parsed.error) return toolError({ ok: false, error: parsed.error });
-
-      if (!args.confirm) {
-        const { sample, stat } = buildImportPreview(ledgerId, parsed);
-        return toolResult({
-          file_id: args.file_id,
-          filename: file.filename,
-          source: parsed.source,
-          encoding: parsed.encoding,
-          count: parsed.records.length,
-          skipped: parsed.skipped || 0,
-          invalid: parsed.invalid || 0,
-          neutral_count: (parsed.neutralRecords || []).length,
-          date_range: stat.minDate ? { start: stat.minDate, end: stat.maxDate } : null,
-          totals: { income: yuan(stat.income), expense: yuan(stat.expense), transfer: yuan(stat.transfer) },
-          sample: sample.slice(0, 20).map((r) => ({
-            date: r.txn_date,
-            type: r.type,
-            amount: yuan(r.amount_cents),
-            merchant: r.merchant,
-            note: r.note,
-            category: r.guess_category,
-            account: r.account_hint,
-          })),
-          hint: '把条数、金额范围和前几笔念给用户核对；用户确认后，带同一个 file_id 再调用一次并传 confirm=true 入库。',
-        });
-      }
-
-      // default_account 按账户名精确匹配当前账本账户，匹配不到就按没给处理
-      const defaultName = String(args.default_account || '').trim();
-      const defaultAccountId = defaultName
-        ? Number(fd.accounts(ledgerId).find((a) => a.name === defaultName)?.id) || null
-        : null;
-      const r = importer.importRecords({
-        ledgerId, userId,
-        records: parsed.records,
-        neutralRecords: parsed.neutralRecords || [],
-        includeNeutral: args.include_neutral === true,
-        source: parsed.source,
-        fileName: file.filename,
-        autoCreateAccount: args.auto_create_account !== false,
-        defaultAccountId,
-      });
-      uploadStore.deleteFile(args.file_id);
-      auth.audit(req, 'import.commit', {
-        ledgerId, detail: `开放API·${req.openAuth.tokenName} ${file.filename} 导入 ${r.imported} 笔`,
-      });
-      const result = {
-        imported: r.imported, skipped: r.skipped, failed: r.failed,
-        created_accounts: r.createdAccounts, job_id: r.jobId,
-      };
-      // 一笔都没入库且有失败原因：按失败返回，别让模型把 imported: 0 当成导入好了
-      return r.imported === 0 && r.failed > 0 ? toolError(result) : toolResult(result);
-    });
-
     return mcp;
   }
 
   // 无状态：每个请求新建一套 handler 与 server，GET / DELETE 由 SDK 的无状态约定回 405。
-  // express.json 已解析过请求体，直接把 req.body 交给 SDK（不再读流，也不受 SDK 自己的 4MB 上限约束）
+  // express.json 已解析过请求体（上限 4MB，见 server.js），直接把 req.body 交给 SDK，不再读流
   router.all('/', async (req, res) => {
     // 总开关关闭：端点像不存在一样（仍挂在令牌鉴权之后，没令牌先 401）。先拦下再创建 server，不注册任何工具
     if (!isMcpEnabled()) {

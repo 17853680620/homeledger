@@ -259,23 +259,12 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | `list_recent_transactions` | 最近 N 笔流水（1–50，默认 10） |
 | `list_accounts` | 账户名与余额 |
 | `list_categories` | 分类路径（支出 / 收入） |
-| `create_upload_link` | 为用户发来的账单文件申请一次性上传地址（10 分钟内有效、只能用一次） |
-| `import_bill` | 导入上传好的账单文件：`confirm=false` 返回预览，用户确认后 `confirm=true` 入库 |
 
 工具只有只读与只增两类，不提供删除、修改、导出。
 
 工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。
 
-**导入微信 / 支付宝账单**（文件不内联进对话，走一次性上传链接，四步）：
-
-1. 模型调 `create_upload_link`，拿到一个裸上传地址和一条 curl 模板
-2. 模型用 `execute` 工具执行 curl（把占位符换成附件提示里的工作区路径和文件名），上传成功返回 `file_id`
-3. 模型调 `import_bill(file_id)`（默认 `confirm=false`）拿到预览：条数、金额范围、前 20 笔（金额单位是元）
-4. 用户核对确认后，模型带同一个 `file_id` 调 `import_bill(file_id, confirm=true)` 入库；同一个 `file_id` 只能入库一次
-
-`import_bill` 的可选参数：`auto_create_account`（默认 `true`，账单里的支付方式不存在时自动建账户）、`default_account`（识别不出支付账户的记录落到哪个账户，账户名须与当前账本的账户名完全一致，匹配不到按没给处理）、`include_neutral`（默认 `false`，是否同时导入「不计收支」的提现 / 充值记录）。
-
-**一次性链接的安全说明**：上传地址本身就是凭据，只认 `create_upload_link` 签发的单次令牌，不要求也不接受长期 Bearer 令牌——长期令牌只出现在 MCP 端点的请求头里，不会进模型的命令或消息。链接 10 分钟过期、只能用一次，且绑定签发它的令牌所属的用户与账本；待导入文件只放在服务进程内存里（每个用户最多 5 个、15 分钟过期），入库后立即删除，进程重启即全部失效。
+**导入微信 / 支付宝账单**：账单文件由助手自行解析后逐笔调用 `record_transaction` 录入（助手要能读取附件；逐笔录入较慢，大账单建议分批并先核对）。
 
 **启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌。
 
