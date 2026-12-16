@@ -19,6 +19,7 @@
  * 运行：node test/verify-import.js
  */
 const { requireAdminPassword, check, summary, makeClient, openDb, one, many } = require('./lib/harness');
+const zlib = require('node:zlib');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
@@ -26,6 +27,57 @@ const ADMIN_PW = requireAdminPassword();
 /** 内联构造 CSV（UTF-8），以 dataURL 形式上传，和页面上传走同一条路 */
 const dataUrl = (csv) => 'data:text/csv;base64,' + Buffer.from(csv, 'utf8').toString('base64');
 const csv = (...lines) => lines.join('\n');
+
+/**
+ * 构造一个最小 xlsx（共享字符串表 + 单工作表），用来验证微信那种「文件名 .csv、内容其实是 Excel」的账单。
+ * 单元格：字符串走共享字符串表，数字直接写 <v>，{ inline: true } 走 inlineStr。
+ */
+function buildXlsx(rows) {
+  const strings = [];
+  const index = new Map();
+  const sIdx = (s) => { if (!index.has(s)) { index.set(s, strings.length); strings.push(s); } return index.get(s); };
+  const colLetter = (n) => { let s = ''; n += 1; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; };
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rowXml = rows.map((cells, ri) => {
+    const cs = cells.map((cell, ci) => {
+      const ref = `${colLetter(ci)}${ri + 1}`;
+      if (cell === null || cell === undefined || cell === '') return `<c r="${ref}"/>`;
+      if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`;
+      if (typeof cell === 'object' && cell.inline) return `<c r="${ref}" t="inlineStr"><is><t>${esc(cell.text)}</t></is></c>`;
+      return `<c r="${ref}" t="s"><v>${sIdx(String(cell))}</v></c>`;
+    }).join('');
+    return `<row r="${ri + 1}">${cs}</row>`;
+  }).join('');
+  const shared = `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${
+    strings.map((s) => `<si><t>${esc(s)}</t></si>`).join('')}</sst>`;
+  const sheet = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml}</sheetData></worksheet>`;
+
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, data] of [['xl/sharedStrings.xml', Buffer.from(shared, 'utf8')], ['xl/worksheets/sheet1.xml', Buffer.from(sheet, 'utf8')]]) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const comp = zlib.deflateRawSync(data);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(0, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    parts.push(lh, nameBuf, comp);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(0, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt32LE(offset, 42);
+    central.push(Buffer.concat([ch, nameBuf]));
+    offset += lh.length + nameBuf.length + comp.length;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(2, 8); eocd.writeUInt16LE(2, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, cd, eocd]);
+}
+const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + buf.toString('base64');
 
 (async () => {
   console.log('\n=== 账单导入（HTTP 端到端）===\n');
@@ -60,6 +112,13 @@ const csv = (...lines) => lines.join('\n');
   /** 上传 + 提交：返回 preview 与 commit 两份响应，便于分别断言 */
   const run = async (text, o = {}) => {
     const p = await preview(text, o.fileName);
+    if (!p.ok) return { preview: p, commit: null };
+    return { preview: p, commit: await commit(p.token, o) };
+  };
+  /** 二进制（xlsx）版本：同样走页面那条上传链路 */
+  const runBuf = async (buf, o = {}) => {
+    const r = await admin.postJson('/api/import/preview', { dataUrl: xlsxDataUrl(buf), fileName: o.fileName || 'bill.xlsx' });
+    const p = r.json || {};
     if (!p.ok) return { preview: p, commit: null };
     return { preview: p, commit: await commit(p.token, o) };
   };
@@ -231,6 +290,33 @@ const csv = (...lines) => lines.join('\n');
   const kindGuess = kindRun.preview.sample?.[0]?.guess_category || '';
   const kindPath = one(db, "SELECT CASE WHEN p.id IS NULL THEN c.name ELSE p.name || '/' || c.name END AS path FROM transactions t JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id WHERE t.ledger_id = ? AND t.merchant = '滴滴退款'", ledgerId)?.path;
   check('预览给出的建议分类与实际入库一致', !!kindGuess && kindGuess === kindPath, `预览 ${kindGuess} / 入库 ${kindPath}`);
+
+  /* ------------------------------ Excel（xlsx）账单 ------------------------------ */
+  // 微信「下载账单」给的是 Excel（文件名却常写成 .csv）；表头前还有几行说明
+  const serial = Date.UTC(2026, 10, 14, 8, 0, 0) / 86400000 + 25569; // 2026-11-14 08:00 的 Excel 序列值
+  const xlsxBuf = buildXlsx([
+    ['微信支付账单明细'],
+    ['起始时间：[2026-11-01 00:00:00] 终止时间：[2026-11-30 23:59:59]'],
+    [],
+    ['交易时间', '交易类型', '交易对方', '商品', '收/支', '金额(元)', '支付方式', '当前状态', '交易单号', '商户单号', '备注'],
+    ['2026-11-20 12:30:08', '商户消费', '老乡鸡', '午餐', '支出', '35.50', '零钱', '支付成功', 'X1', 'MX1', ''],
+    [serial, '商户消费', '星巴克', '咖啡', '支出', 38, '零钱', '支付成功', 'X2', 'MX2', ''],
+    ['2026-11-18 09:12:00', '商户消费', '滴滴出行', '快车', '支出', '23.80', '建设银行储蓄卡(1234)&红包', '支付成功', 'X3', 'MX3', ''],
+    ['2026-11-15 18:00:00', '退款', '某商家', '退款-商品', '收入', '99.00', '零钱', '已退款', 'X4', 'MX4', ''],
+  ]);
+  const xl = await runBuf(xlsxBuf, { fileName: '微信支付账单流水文件.csv' });
+  check('xlsx：能识别表头并给出预览', xl.preview.ok && xl.preview.count === 3, JSON.stringify({ count: xl.preview.count, error: xl.preview.error }));
+  check('xlsx：已退款行按状态跳过', xl.preview.ok && xl.preview.skipped === 1, `skipped=${xl.preview.skipped}`);
+  check('xlsx：提交后 3 条入库', xl.commit && xl.commit.ok && xl.commit.imported === 3, JSON.stringify(xl.commit));
+  const serialRow = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '星巴克'", ledgerId);
+  check('xlsx：日期序列值还原成正确日期',
+    serialRow && serialRow.txn_date === '2026-11-14' && Number(serialRow.amount_base_cents) === 3800,
+    JSON.stringify(serialRow && { d: serialRow.txn_date, c: serialRow.amount_base_cents }));
+  const ampRow = one(db, "SELECT t.txn_date, a.name AS acc FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.ledger_id = ? AND t.merchant = '滴滴出行'", ledgerId);
+  // 用「建设银行储蓄卡(1234)&红包」：这个串不会模糊命中账本里已有的账户，会真的新建一个
+  check('xlsx：账户名只取主支付工具（去掉 & 优惠部分）',
+    ampRow && ampRow.acc === '建设银行储蓄卡(1234)', JSON.stringify(ampRow));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   /* ------------------------------ 重复导入 ------------------------------ */
   const beforeAgain = importCnt();

@@ -2,7 +2,7 @@
 /**
  * 账单导入 / 导出
  *  - 支付宝账单 CSV（GBK 编码，含表头说明行）
- *  - 微信支付账单 CSV（UTF-8）
+ *  - 微信支付账单 CSV（UTF-8）与 Excel（.xlsx，微信「下载账单」实际给的就是它）
  *  - 通用 CSV（按表头智能匹配）
  * 自动识别编码、自动映射分类与账户、自动去重
  */
@@ -10,6 +10,7 @@ const { all, run, tx, nowStr, recalcBalances } = require('../db');
 const { parseAmountToCents } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
 const txn = require('./txn');
+const xlsx = require('./xlsx');
 
 /* ------------------------------- 编码与 CSV ------------------------------- */
 
@@ -146,17 +147,45 @@ function normalizeDate(v) {
 /* --------------------------------- 主解析器 -------------------------------- */
 
 function parseBill(buffer) {
-  const { text, encoding } = decodeBuffer(buffer);
-  const rows = parseCsv(text);
+  let rows;
+  let text;
+  let encoding;
+  let fromXlsx = false;
+  if (xlsx.isXlsx(buffer)) {
+    // 微信「下载账单」给的是 Excel（文件名却常写成 .csv），按 xlsx 读第一张工作表
+    try {
+      rows = xlsx.readFirstSheet(buffer);
+      fromXlsx = true;
+      encoding = 'xlsx';
+      text = rows.slice(0, 60).map((r) => r.join(',')).join('\n');
+    } catch (e) {
+      return { source: 'unknown', encoding: 'xlsx', header: [], records: [], totalLines: 0, error: `Excel 账单解析失败：${e.message}` };
+    }
+  } else {
+    const decoded = decodeBuffer(buffer);
+    encoding = decoded.encoding;
+    text = decoded.text;
+    rows = parseCsv(text);
+  }
   const headerIdx = rows.findIndex(isHeaderRow);
   if (headerIdx < 0) {
-    return { source: 'unknown', encoding, header: [], records: [], totalLines: rows.length, error: '未找到有效表头，请确认为支付宝/微信导出的 CSV 账单' };
+    return { source: 'unknown', encoding, header: [], records: [], totalLines: rows.length, error: '未找到有效表头，请确认为支付宝/微信导出的 CSV 或 Excel（.xlsx）账单' };
   }
   const header = rows[headerIdx];
   const source = detectSource(header, text);
   const body = rows.slice(headerIdx + 1).filter((r) => r.length > 2 && r.join('').replace(/[-,\s]/g, '').length > 0);
 
   const iDate = headerIndex(header, ['交易时间', '交易日期', '日期', '时间', 'date']);
+  if (fromXlsx && iDate >= 0) {
+    // Excel 常把日期存成序列值（46340.85）；只对日期列还原，其他列的数字不能乱动
+    for (const r of body) {
+      const v = String(r[iDate] ?? '').trim();
+      if (/^\d+(\.\d+)?$/.test(v)) {
+        const n = Number(v);
+        if (n > 20000 && n < 70000) r[iDate] = xlsx.serialToText(n);
+      }
+    }
+  }
   const iDir = headerIndex(header, ['收/支', '收支', '类型', '方向']);
   const iAmount = headerIndex(header, ['金额(元)', '金额', 'amount']);
   const iMerchant = headerIndex(header, ['交易对方', '对方', 'merchant', '商家']);
