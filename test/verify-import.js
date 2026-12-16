@@ -292,7 +292,7 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   check('预览给出的建议分类与实际入库一致', !!kindGuess && kindGuess === kindPath, `预览 ${kindGuess} / 入库 ${kindPath}`);
 
   /* ------------------------------ Excel（xlsx）账单 ------------------------------ */
-  // 微信「下载账单」给的是 Excel（文件名却常写成 .csv）；表头前还有几行说明
+  // 微信「下载账单」给的就是 Excel；表头前还有几行说明
   const serial = Date.UTC(2026, 10, 14, 8, 0, 0) / 86400000 + 25569; // 2026-11-14 08:00 的 Excel 序列值
   const xlsxBuf = buildXlsx([
     ['微信支付账单明细'],

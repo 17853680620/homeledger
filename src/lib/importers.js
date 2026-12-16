@@ -152,7 +152,7 @@ function parseBill(buffer) {
   let encoding;
   let fromXlsx = false;
   if (xlsx.isXlsx(buffer)) {
-    // 微信「下载账单」给的是 Excel（文件名却常写成 .csv），按 xlsx 读第一张工作表
+    // 微信「下载账单」给的就是 Excel，按 xlsx 读第一张工作表
     try {
       rows = xlsx.readFirstSheet(buffer);
       fromXlsx = true;
