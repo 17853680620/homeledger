@@ -117,7 +117,8 @@
   document.getElementById('rec-add').addEventListener('click', function(){
     var first = wrap.querySelector('.rec-item');
     var clone = first.cloneNode(true);
-    clone.querySelectorAll('input').forEach(function(i){ i.value = ''; });
+    // 追加的行保持可选：服务端本来就跳过没填金额的行，留着 required 会逼用户填个假金额（反而多建一条明细）
+    clone.querySelectorAll('input').forEach(function(i){ i.value = ''; i.removeAttribute('required'); });
     wrap.appendChild(clone);
   });
 })();
