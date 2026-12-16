@@ -302,7 +302,9 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
 
   let r = await req('GET', '/login');
   const login = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
+  // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', login.status === 302, `HTTP ${login.status}`);
+  if (login.status !== 302) process.exit(1);
 
   /* 未登录不可见 */
   const savedCookie = cookie; cookie = '';
@@ -347,8 +349,13 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
 
   /* 金额/名称为空应被拒 */
   r = await req('GET', '/subscriptions');
+  // 成功和失败都是 302，只看状态码等于没断言：要比对列表里的订阅条数有没有变多
+  const countSubs = (html) => (html.match(/\/subscriptions\/\d+\/charge/g) || []).length;
+  const beforeBad = countSubs(r.text);
   const bad = await req('POST', '/subscriptions', { form: { _csrf: csrfOf(r.text), name: '', amount: '10' } });
   check('缺名称时拒绝创建', bad.status === 302, `HTTP ${bad.status}`);
+  r = await req('GET', '/subscriptions');
+  check('缺名称的请求没有新建出订阅', countSubs(r.text) === beforeBad, `${beforeBad} → ${countSubs(r.text)}`);
 
   /* 立即扣费 */
   r = await req('GET', '/subscriptions');
@@ -422,8 +429,13 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
 
   /* 校验失败分支 */
   r = await req('GET', '/subscriptions');
+  const beforeNotFound = await req('GET', '/transactions?source=subscription');
+  const txnCount = (html) => (html.match(/data-del-txn="/g) || []).length;
+  const beforeTxn = txnCount(beforeNotFound.text);
   const notFound = await req('POST', '/subscriptions/999999/charge', { form: { _csrf: csrfOf(r.text) } });
   check('对不存在的订阅扣费返回 302（带错误提示）', notFound.status === 302, `HTTP ${notFound.status}`);
+  const afterNotFound = await req('GET', '/transactions?source=subscription');
+  check('对不存在的订阅扣费没有产生流水', txnCount(afterNotFound.text) === beforeTxn, `${beforeTxn} → ${txnCount(afterNotFound.text)}`);
 
   /* 删除 */
   r = await req('GET', '/subscriptions');

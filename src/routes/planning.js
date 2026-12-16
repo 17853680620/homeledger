@@ -68,8 +68,9 @@ function clampAlertPct(v, fallback = 80) {
 router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const name = String(req.body.name || '').trim();
-  const amount = u.parseAmountToCents(req.body.amount);
-  if (!name || !amount) { res.flash('error', '请填写预算名称与金额'); return res.redirect('/budgets'); }
+  // 负数与超大值不能落库：原来只判 !amount，-100 会被当成合法额度写进去
+  const amount = u.positiveCents(req.body.amount);
+  if (!name || !amount) { res.flash('error', '请填写预算名称与金额（金额须大于 0）'); return res.redirect('/budgets'); }
   const scope = ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : 'overall';
   run(
     `INSERT INTO budgets (ledger_id, name, scope, category_id, account_id, period, amount_cents, currency,
@@ -96,6 +97,9 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
   const id = Number(req.params.id);
   const b = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!b) { res.flash('error', '预算不存在'); return res.redirect('/budgets'); }
+  // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
+  const amount = req.body.amount ? u.positiveCents(req.body.amount) : Number(b.amount_cents);
+  if (!amount) { res.flash('error', '预算金额须大于 0'); return res.redirect('/budgets'); }
   run(
     `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
       rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=?`,
@@ -104,7 +108,7 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     txn.pickCategory(ledgerId, req.body.category_id),
     txn.pickAccount(ledgerId, req.body.account_id),
     ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period,
-    req.body.amount ? u.parseAmountToCents(req.body.amount) : Number(b.amount_cents),
+    amount,
     // 编辑表单不提交 trigger_type / rollover / 起止日期：缺失时保留原值，
     // 否则一次普通编辑就把收入型预算改成支出型、滚存与自定义区间静默清空
     req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
@@ -177,7 +181,8 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const notes = [].concat(req.body.item_note || []);
   const items = [];
   types.forEach((t, i) => {
-    const amt = u.parseAmountToCents(amounts[i]);
+    // 明细金额必须为正：负数会原样存进 payload，到期自动记账时被内核取绝对值，方向就反了
+    const amt = u.positiveCents(amounts[i]);
     if (!amt) return;
     items.push({
       type: t === 'income' ? 'income' : 'expense', amount_cents: amt,
@@ -269,9 +274,9 @@ router.get('/debts', auth.requireLogin, (req, res) => {
 router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const counterparty = String(req.body.counterparty || '').trim();
-  const amount = u.parseAmountToCents(req.body.amount);
+  const amount = u.positiveCents(req.body.amount);
   const direction = req.body.direction === 'receivable' ? 'receivable' : 'payable';
-  if (!counterparty || !amount) { res.flash('error', '请填写对方名称与金额'); return res.redirect('/debts'); }
+  if (!counterparty || !amount) { res.flash('error', '请填写对方名称与金额（金额须大于 0）'); return res.redirect('/debts'); }
   const accountId = txn.pickAccount(ledgerId, req.body.account_id);
 
   if (req.body.create_txn) {
@@ -381,11 +386,13 @@ router.get('/goals', auth.requireLogin, (req, res) => {
 router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const name = String(req.body.name || '').trim();
-  const target = u.parseAmountToCents(req.body.target_amount);
-  if (!name || !target) { res.flash('error', '请填写目标名称与目标金额'); return res.redirect('/goals'); }
+  const target = u.positiveCents(req.body.target_amount);
+  if (!name || !target) { res.flash('error', '请填写目标名称与目标金额（金额须大于 0）'); return res.redirect('/goals'); }
+  // 已存金额允许留空（=0），但不能是负数或超大值
+  const saved = Math.max(0, u.safeCents(req.body.saved_amount) ?? 0);
   run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    ledgerId, name.slice(0, 30), req.body.icon || '🎯', target, u.parseAmountToCents(req.body.saved_amount),
+    ledgerId, name.slice(0, 30), req.body.icon || '🎯', target, saved,
     txn.pickAccount(ledgerId, req.body.account_id), req.body.target_date || null, 'active',
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
@@ -397,7 +404,8 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
   const ledgerId = Number(res.locals.ledger.id);
   const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!g) { res.flash('error', '目标不存在'); return res.redirect('/goals'); }
-  const delta = u.parseAmountToCents(req.body.amount);
+  // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义
+  const delta = u.safeCents(req.body.amount);
   if (!delta) { res.flash('error', '请填写金额（取出请填负数）'); return res.redirect('/goals'); }
   const saved = Math.max(0, Number(g.saved_cents) + delta);
   const status = saved >= Number(g.target_cents) ? 'done' : 'active';

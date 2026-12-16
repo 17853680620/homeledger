@@ -48,7 +48,11 @@ router.post('/login', (req, res) => {
   }
   auth.clearFailures(req, username);
   req.session.regenerate((err) => {
-    if (err) return res.status(500).render('error', { title: '登录失败', message: err.message });
+    // 会话存储 / SQL 的原始错误只进服务端日志：对外统一给通用提示，不泄露内部细节
+    if (err) {
+      console.error('[error] 登录时会话重建失败:', err.message);
+      return res.status(500).render('error', { title: '登录失败', message: '服务器内部错误，请稍后重试' });
+    }
     req.session.userId = Number(user.id);
     req.session.csrf = util.uid(40);
     run('UPDATE users SET last_login_at = ? WHERE id = ?', nowStr(), user.id);

@@ -71,12 +71,12 @@
 
         <div class="row wrap" style="gap:12px">
           <div class="field" style="flex:1;min-width:150px">
-            <label>日期</label>
-            <input type="date" name="txn_date" value="<%= (t.txn_date || '').slice(0,10) %>" required>
+            <label for="f-txn_date">日期</label>
+            <input type="date" name="txn_date" value="<%= (t.txn_date || '').slice(0,10) %>" required id="f-txn_date">
           </div>
           <div class="field" style="flex:1;min-width:150px">
-            <label>成员</label>
-            <select name="member_id" disabled style="opacity:.6">
+            <label for="f-member_id">成员</label>
+            <select name="member_id" disabled style="opacity:.6" id="f-member_id">
               <option><%= t.member_name || user.display_name %>（当前记录人）</option>
             </select>
           </div>
@@ -84,7 +84,7 @@
 
         <div class="row wrap" style="gap:12px">
           <div class="field" style="flex:1;min-width:160px">
-            <label id="acc-label">支付账户</label>
+            <label for="f-account" id="acc-label">支付账户</label>
             <select name="account_id" id="f-account">
               <option value="">请选择账户…</option>
               <% accOptions.forEach(function(a){ %>
@@ -93,8 +93,8 @@
             </select>
           </div>
           <div class="field" data-for-type="transfer,invest_buy,invest_sell" style="flex:1;min-width:160px">
-            <label>转入 / 投资账户</label>
-            <select name="to_account_id">
+            <label for="f-to_account_id">转入 / 投资账户</label>
+            <select name="to_account_id" id="f-to_account_id">
               <option value="">请选择账户…</option>
               <% accOptions.forEach(function(a){ %>
                 <option value="<%= a.id %>" <%= Number(t.to_account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %><%= a.is_archived ? '（已归档）' : '' %></option>
@@ -104,23 +104,23 @@
         </div>
 
         <div class="field">
-          <label>商家 / 对方 <span class="muted tiny">（借贷时的对方姓名很关键）</span></label>
-          <input type="text" name="merchant" value="<%= t.merchant || '' %>" placeholder="例如：肯德基 / 张三 / 房东">
+          <label for="f-merchant">商家 / 对方 <span class="muted tiny">（借贷时的对方姓名很关键）</span></label>
+          <input type="text" name="merchant" value="<%= t.merchant || '' %>" placeholder="例如：肯德基 / 张三 / 房东" id="f-merchant">
         </div>
 
         <div class="field">
-          <label>备注</label>
-          <textarea name="note" rows="2" placeholder="补充说明，例如：和同事聚餐"><%= t.note || '' %></textarea>
+          <label for="f-note">备注</label>
+          <textarea name="note" rows="2" placeholder="补充说明，例如：和同事聚餐" id="f-note"><%= t.note || '' %></textarea>
         </div>
 
         <div class="row wrap" style="gap:12px">
           <div class="field" style="flex:1;min-width:150px">
-            <label>标签</label>
-            <input type="text" name="tags" value="<%= t.tag_names || '' %>" placeholder="多个用空格分隔">
+            <label for="f-tags">标签</label>
+            <input type="text" name="tags" value="<%= t.tag_names || '' %>" placeholder="多个用空格分隔" id="f-tags">
           </div>
           <div class="field" style="flex:1;min-width:150px">
-            <label>状态</label>
-            <select name="status">
+            <label for="f-status">状态</label>
+            <select name="status" id="f-status">
               <option value="cleared" <%= t.status !== 'pending' ? 'selected' : '' %>>已确认</option>
               <option value="pending" <%= t.status === 'pending' ? 'selected' : '' %>>待确认</option>
             </select>
@@ -135,16 +135,16 @@
           <summary class="small muted" style="cursor:pointer;margin-bottom:10px">多币种 / 汇率（可选）</summary>
           <div class="row wrap" style="gap:12px">
             <div class="field" style="flex:1;min-width:120px">
-              <label>币种</label>
-              <select name="currency">
+              <label for="f-currency">币种</label>
+              <select name="currency" id="f-currency">
                 <% ['CNY','USD','EUR','HKD','JPY','GBP','KRW','SGD','AUD','CAD','TWD'].forEach(function(c){ %>
                   <option value="<%= c %>" <%= t.currency === c ? 'selected' : '' %>><%= c %></option>
                 <% }); %>
               </select>
             </div>
             <div class="field" style="flex:1;min-width:120px">
-              <label>汇率（折算为 <%= baseCurrency %>）</label>
-              <input type="text" name="rate" value="<%= t.rate || 1 %>">
+              <label for="f-rate">汇率（折算为 <%= baseCurrency %>）</label>
+              <input type="text" name="rate" value="<%= t.rate || 1 %>" id="f-rate">
             </div>
           </div>
         </details>

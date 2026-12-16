@@ -10,7 +10,9 @@ const C = {
   axis: '#98a2b3',
   text: '#667085',
   textStrong: '#1f2937',
-  income: '#52c41a',
+  // 收支语义色必须与 app.css 的 --income / --expense / --primary 同值：
+  // 原来图表用 #52c41a、列表金额用 #16a34a，同一页上的「收入」是两种绿
+  income: '#16a34a',
   expense: '#f5222d',
   primary: '#4f7cff',
 };
@@ -271,8 +273,8 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
 function progressBar(used, total, { color = C.primary, height = 8, warn = false } = {}) {
   const p = total > 0 ? Math.min((used / total) * 100, 100) : 0;
   const over = used > total;
-  const c = over || warn ? '#f5222d' : p > 80 ? '#fa8c16' : color;
+  const c = over || warn ? C.expense : p > 80 ? '#fa8c16' : color;
   return `<div class="progress" style="height:${height}px"><i style="width:${p.toFixed(1)}%;background:${esc(c)}"></i></div>`;
 }
 
-module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, calendarHeatmap, progressBar, niceMax };
+module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, calendarHeatmap, progressBar, niceMax, COLORS: C };

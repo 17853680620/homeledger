@@ -94,7 +94,7 @@
       <% if (!top5.length) { %>
         <div class="empty" style="padding:16px">本月暂无支出</div>
       <% } else { %>
-        <%- charts.rankBars(top5.map(function(d){ return { name: d.date.slice(5), value: d.expense / 100, color: '#f5222d' }; })) %>
+        <%- charts.rankBars(top5.map(function(d){ return { name: d.date.slice(5), value: d.expense / 100, color: charts.COLORS.expense }; })) %>
       <% } %>
     </div>
   </div>

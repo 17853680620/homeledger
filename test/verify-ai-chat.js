@@ -78,7 +78,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   /* --- 登录 --- */
   r = await req('GET', '/login');
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
+  // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
+  if (loginRes.status !== 302) process.exit(1);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
   /* --- 页面挂载 --- */

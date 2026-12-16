@@ -60,8 +60,8 @@
       <form method="post" action="/recurring" id="rec-form">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="field">
-          <label>名称</label>
-          <input type="text" name="name" placeholder="例如：房租" required>
+          <label for="f-name">名称</label>
+          <input type="text" name="name" placeholder="例如：房租" required id="f-name">
         </div>
 
         <div class="field">
@@ -72,7 +72,7 @@
                 <option value="expense">支出</option>
                 <option value="income">收入</option>
               </select>
-              <input type="text" name="item_amount" inputmode="decimal" required placeholder="金额" style="flex:0 0 88px">
+              <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" required placeholder="金额" style="flex:0 0 88px">
               <select name="item_category_id" style="flex:1;min-width:110px">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">支·<%= c.path %></option><% } }); %>
@@ -89,8 +89,8 @@
 
         <div class="row wrap" style="gap:10px">
           <div class="field" style="flex:1;min-width:100px">
-            <label>频率</label>
-            <select name="frequency">
+            <label for="f-frequency">频率</label>
+            <select name="frequency" id="f-frequency">
               <option value="monthly">每月</option>
               <option value="weekly">每周</option>
               <option value="yearly">每年</option>
@@ -98,8 +98,8 @@
             </select>
           </div>
           <div class="field" style="flex:1;min-width:100px">
-            <label>下次执行日</label>
-            <input type="date" name="next_run_at" value="<%= today %>">
+            <label for="f-next_run_at">下次执行日</label>
+            <input type="date" name="next_run_at" value="<%= today %>" id="f-next_run_at">
           </div>
         </div>
         <div class="row">

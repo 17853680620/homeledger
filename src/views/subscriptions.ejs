@@ -159,28 +159,28 @@
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:0 0 66px">
-            <label>图标</label>
-            <input type="text" name="icon" value="<%= val('icon', '🧾') %>" maxlength="4">
+            <label for="f-icon">图标</label>
+            <input type="text" name="icon" value="<%= val('icon', '🧾') %>" maxlength="4" id="f-icon">
           </div>
           <div class="field" style="flex:1">
-            <label>订阅名称</label>
-            <input type="text" name="name" value="<%= val('name', '') %>" placeholder="例如：Netflix" required>
+            <label for="f-name">订阅名称</label>
+            <input type="text" name="name" value="<%= val('name', '') %>" placeholder="例如：Netflix" required id="f-name">
           </div>
         </div>
 
         <div class="field">
-          <label>套餐 / 说明（选填）</label>
-          <input type="text" name="plan" value="<%= val('plan', '') %>" placeholder="例如：高级会员 · 4 人共享">
+          <label for="f-plan">套餐 / 说明（选填）</label>
+          <input type="text" name="plan" value="<%= val('plan', '') %>" placeholder="例如：高级会员 · 4 人共享" id="f-plan">
         </div>
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
-            <label>每期金额</label>
-            <input type="text" name="amount" inputmode="decimal" value="<%= s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '' %>" placeholder="45.00" required>
+            <label for="f-amount">每期金额</label>
+            <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '' %>" placeholder="45.00" required id="f-amount">
           </div>
           <div class="field" style="flex:0 0 92px">
-            <label>币种</label>
-            <select name="currency">
+            <label for="f-currency">币种</label>
+            <select name="currency" id="f-currency">
               <% ['CNY', 'USD', 'HKD', 'JPY', 'EUR'].forEach(function(c){ %>
                 <option value="<%= c %>" <%= val('currency', baseCurrency) === c ? 'selected' : '' %>><%= c %></option>
               <% }); %>
@@ -190,7 +190,7 @@
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
-            <label>计费周期</label>
+            <label for="sub-cycle">计费周期</label>
             <select name="cycle" id="sub-cycle">
               <% [['monthly','每月'],['quarterly','每季'],['half_yearly','每半年'],['yearly','每年'],['weekly','每周']].forEach(function(c){ %>
                 <option value="<%= c[0] %>" <%= val('cycle', 'monthly') === c[0] ? 'selected' : '' %>><%= c[1] %></option>
@@ -198,27 +198,27 @@
             </select>
           </div>
           <div class="field" style="flex:0 0 84px">
-            <label>每几期</label>
-            <input type="number" name="cycle_n" min="1" max="12" value="<%= val('cycle_n', 1) %>">
+            <label for="f-cycle_n">每几期</label>
+            <input type="number" name="cycle_n" min="1" max="12" value="<%= val('cycle_n', 1) %>" id="f-cycle_n">
           </div>
           <div class="field" style="flex:0 0 84px">
-            <label>扣费日</label>
-            <input type="number" name="anchor_day" min="1" max="31" value="<%= val('anchor_day', Number(today.slice(8, 10))) %>">
+            <label for="f-anchor_day">扣费日</label>
+            <input type="number" name="anchor_day" min="1" max="31" value="<%= val('anchor_day', Number(today.slice(8, 10))) %>" id="f-anchor_day">
           </div>
           <div class="field" style="flex:0 0 92px">
-            <label>年付月份</label>
-            <input type="number" name="anchor_month" min="1" max="12" value="<%= val('anchor_month', '') %>" placeholder="选填">
+            <label for="f-anchor_month">年付月份</label>
+            <input type="number" name="anchor_month" min="1" max="12" value="<%= val('anchor_month', '') %>" placeholder="选填" id="f-anchor_month">
           </div>
         </div>
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
-            <label>下次扣费日</label>
-            <input type="date" name="next_charge_at" value="<%= val('next_charge_at', today) %>">
+            <label for="f-next_charge_at">下次扣费日</label>
+            <input type="date" name="next_charge_at" value="<%= val('next_charge_at', today) %>" id="f-next_charge_at">
           </div>
           <div class="field" style="flex:0 0 110px">
-            <label>状态</label>
-            <select name="status">
+            <label for="f-status">状态</label>
+            <select name="status" id="f-status">
               <% [['active','生效中'],['trial','试用中'],['paused','已暂停']].forEach(function(c){ %>
                 <option value="<%= c[0] %>" <%= val('status', 'active') === c[0] ? 'selected' : '' %>><%= c[1] %></option>
               <% }); %>
@@ -228,19 +228,19 @@
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
-            <label>试用结束日（选填）</label>
-            <input type="date" name="trial_ends_on" value="<%= val('trial_ends_on', '') %>">
+            <label for="f-trial_ends_on">试用结束日（选填）</label>
+            <input type="date" name="trial_ends_on" value="<%= val('trial_ends_on', '') %>" id="f-trial_ends_on">
           </div>
           <div class="field" style="flex:0 0 110px">
-            <label>提前提醒</label>
-            <input type="number" name="reminder_days" min="0" max="60" value="<%= val('reminder_days', 3) %>">
+            <label for="f-reminder_days">提前提醒</label>
+            <input type="number" name="reminder_days" min="0" max="60" value="<%= val('reminder_days', 3) %>" id="f-reminder_days">
           </div>
         </div>
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
-            <label>扣费账户</label>
-            <select name="account_id">
+            <label for="f-account_id">扣费账户</label>
+            <select name="account_id" id="f-account_id">
               <option value="">未指定</option>
               <% form.accounts.forEach(function(a){ %>
                 <option value="<%= a.id %>" <%= Number(val('account_id', 0)) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option>
@@ -248,8 +248,8 @@
             </select>
           </div>
           <div class="field" style="flex:1">
-            <label>分类</label>
-            <select name="category_id">
+            <label for="f-category_id">分类</label>
+            <select name="category_id" id="f-category_id">
               <option value="">未分类</option>
               <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %>
                 <option value="<%= c.id %>" <%= Number(val('category_id', 0)) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option>
@@ -259,13 +259,13 @@
         </div>
 
         <div class="field">
-          <label>管理页地址（选填）</label>
-          <input type="text" name="vendor_url" value="<%= val('vendor_url', '') %>" placeholder="https://... 方便一键去取消订阅">
+          <label for="f-vendor_url">管理页地址（选填）</label>
+          <input type="text" name="vendor_url" value="<%= val('vendor_url', '') %>" placeholder="https://... 方便一键去取消订阅" id="f-vendor_url">
         </div>
 
         <div class="field">
-          <label>备注（选填）</label>
-          <input type="text" name="note" value="<%= val('note', '') %>" placeholder="例如：与家人共享，AA 后每人 22.5">
+          <label for="f-note">备注（选填）</label>
+          <input type="text" name="note" value="<%= val('note', '') %>" placeholder="例如：与家人共享，AA 后每人 22.5" id="f-note">
         </div>
 
         <div class="row">

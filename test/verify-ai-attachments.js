@@ -104,7 +104,9 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   /* 登录 + 建令牌 */
   let r = await req('GET', '/login');
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
+  // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
+  if (loginRes.status !== 302) process.exit(1);
   r = await req('GET', '/settings');
   await req('POST', '/settings/api-tokens', { form: { _csrf: csrfOf(r.text), name: 'attach-check' } });
   r = await req('GET', '/settings');
@@ -196,7 +198,10 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   check('交易编辑页显示关联截图', res.status === 200 && /关联账单截图/.test(res.text), `HTTP ${res.status}`);
   check('交易编辑页内嵌图片地址', res.text.includes(imgPath), imgPath);
   res = await req('GET', '/transactions');
-  check('交易列表显示 📎 标记', /📎/.test(res.text));
+  // 只断言整页任意位置有 📎 等于没断言（前面的步骤已经造了多笔带图流水）：
+  // 必须确认这个角标就在目标记录那一行里
+  const rowHtml = res.text.split('<div class="txn ').find((seg) => seg.includes(`data-del-txn="${txnId}"`)) || '';
+  check('交易列表在该笔记录行内显示 📎 标记', /📎/.test(rowHtml), `txn=${txnId} 行内命中=${/📎/.test(rowHtml)}`);
 
   /* ⑨ 网页端截图记账链路（/api/ai/scan → /api/ai/confirm）同样要保存并关联 */
   r = await req('GET', '/settings');

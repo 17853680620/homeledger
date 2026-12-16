@@ -17,28 +17,28 @@
   <form method="get" action="/search">
     <div class="inline-form">
     <div class="field" style="flex:2;min-width:180px">
-      <label>关键词</label>
-      <input type="search" name="q" value="<%= f.keyword %>" placeholder="备注 / 商家 / 分类 / 金额" autofocus>
+      <label for="f-q">关键词</label>
+      <input type="search" name="q" value="<%= f.keyword %>" placeholder="备注 / 商家 / 分类 / 金额" autofocus id="f-q">
     </div>
-    <div class="field"><label>类型</label><select name="type">
+    <div class="field"><label for="f-type">类型</label><select name="type" id="f-type">
       <option value="">全部</option>
       <% TXN_TYPES.forEach(function(t){ %><option value="<%= t.key %>" <%= f.type === t.key ? 'selected' : '' %>><%= t.label %></option><% }); %>
     </select></div>
-    <div class="field"><label>分类</label><select name="category_id">
+    <div class="field"><label for="f-category_id">分类</label><select name="category_id" id="f-category_id">
       <option value="">全部</option>
       <% form.expenseCats.concat(form.incomeCats).forEach(function(c){ if (c.parent_id) { %>
         <option value="<%= c.id %>" <%= Number(f.categoryId) === Number(c.id) ? 'selected' : '' %>><%= c.kind === 'income' ? '收' : '支' %> · <%= c.path %></option>
       <% } }); %>
     </select></div>
-    <div class="field"><label>账户</label><select name="account_id">
+    <div class="field"><label for="f-account_id">账户</label><select name="account_id" id="f-account_id">
       <option value="">全部</option>
       <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= Number(f.accountId) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
     </select></div>
-    <div class="field"><label>成员</label><select name="member_id">
+    <div class="field"><label for="f-member_id">成员</label><select name="member_id" id="f-member_id">
       <option value="">全部</option>
       <% form.members.forEach(function(m){ %><option value="<%= m.user_id %>" <%= Number(f.memberId) === Number(m.user_id) ? 'selected' : '' %>><%= m.display_name %></option><% }); %>
     </select></div>
-    <div class="field"><label>来自</label><select name="source">
+    <div class="field"><label for="f-source">来自</label><select name="source" id="f-source">
       <option value="">全部来源</option>
       <option value="manual" <%= f.source === 'manual' ? 'selected' : '' %>>手动记账</option>
       <option value="ai_screenshot" <%= f.source === 'ai_screenshot' ? 'selected' : '' %>>AI 截图</option>
@@ -48,11 +48,11 @@
     </select></div>
     </div>
     <div class="inline-form mt12">
-    <div class="field"><label>起始日期</label><input type="date" name="from" value="<%= f.from %>"></div>
-    <div class="field"><label>结束日期</label><input type="date" name="to" value="<%= f.to %>"></div>
-    <div class="field"><label>金额 ≥</label><input type="text" name="min" inputmode="decimal" value="<%= f.minCents ? helpers.fmtAmount(f.minCents) : '' %>" style="width:110px"></div>
-    <div class="field"><label>金额 ≤</label><input type="text" name="max" inputmode="decimal" value="<%= f.maxCents ? helpers.fmtAmount(f.maxCents) : '' %>" style="width:110px"></div>
-    <div class="field"><label>排序</label><select name="sort">
+    <div class="field"><label for="f-from">起始日期</label><input type="date" name="from" value="<%= f.from %>" id="f-from"></div>
+    <div class="field"><label for="f-to">结束日期</label><input type="date" name="to" value="<%= f.to %>" id="f-to"></div>
+    <div class="field"><label for="f-min">金额 ≥</label><input type="text" name="min" inputmode="decimal" value="<%= f.minCents ? helpers.fmtAmount(f.minCents) : '' %>" style="width:110px" id="f-min"></div>
+    <div class="field"><label for="f-max">金额 ≤</label><input type="text" name="max" inputmode="decimal" value="<%= f.maxCents ? helpers.fmtAmount(f.maxCents) : '' %>" style="width:110px" id="f-max"></div>
+    <div class="field"><label for="f-sort">排序</label><select name="sort" id="f-sort">
       <option value="date_desc" <%= f.sort === 'date_desc' ? 'selected' : '' %>>最新在前</option>
       <option value="date_asc" <%= f.sort === 'date_asc' ? 'selected' : '' %>>最早在前</option>
       <option value="amount_desc" <%= f.sort === 'amount_desc' ? 'selected' : '' %>>金额从大到小</option>

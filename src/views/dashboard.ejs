@@ -52,7 +52,7 @@
           labels: trend.map(function(t){ return helpers.monthShort(t.month); }),
           series: [
             { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
-            { name: '收入', color: '#52c41a', data: trend.map(function(t){ return t.income / 100; }) }
+            { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
           ]
         }) %>
       </div>
@@ -208,7 +208,7 @@
             <span><%= g.icon %> <%= g.name %></span>
             <span class="muted"><%= p.toFixed(0) %>%</span>
           </div>
-          <div class="mt8"><%- charts.progressBar(g.saved_cents, g.target_cents, { color: '#52c41a' }) %></div>
+          <div class="mt8"><%- charts.progressBar(g.saved_cents, g.target_cents, { color: charts.COLORS.income }) %></div>
         </div>
       <% }); %>
     </div>

@@ -120,7 +120,7 @@
       labels: trend.map(function(t){ return helpers.monthShort(t.month); }),
       series: [
         { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
-        { name: '收入', color: '#52c41a', data: trend.map(function(t){ return t.income / 100; }) }
+        { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
       ]
     }) %>
   </div>

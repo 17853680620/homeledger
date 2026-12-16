@@ -28,7 +28,17 @@ const MCP_TOKEN_PREFIX = 'MCP ·';
 const previewCache = new Map(); // token -> { records, source, fileName, encoding, createdAt }
 /** 预览缓存条数上限：超过就淘汰最旧的一条，避免占着内存不释放 */
 const PREVIEW_CACHE_MAX = 50;
+/**
+ * 单用户同时保留的预览条数。一份预览来自最大 20MB 的 CSV 解析结果，
+ * 只靠全局 50 条上限的话，单个用户连续上传就能把常驻内存顶到 GB 级。
+ */
+const PREVIEW_PER_USER = 3;
 function cachePreview(token, value) {
+  const mine = [...previewCache.entries()].filter(([, v]) => v.userId === value.userId);
+  if (mine.length >= PREVIEW_PER_USER) {
+    const oldest = mine.sort((a, b) => a[1].createdAt - b[1].createdAt)[0];
+    previewCache.delete(oldest[0]);
+  }
   if (previewCache.size >= PREVIEW_CACHE_MAX) {
     const oldest = previewCache.keys().next().value;
     previewCache.delete(oldest);
@@ -267,8 +277,12 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
   res.redirect('/settings');
 });
 
-/** 主题切换（同时写 session 与用户表） */
-router.get('/theme/:mode', auth.requireLogin, (req, res) => {
+/**
+ * 主题切换（同时写 session 与用户表）。
+ * 用 POST 而不是 GET：写状态的动作必须走 CSRF 校验，否则别的站点一个
+ * `<img src=".../theme/dark">` 就能把受害者的主题改掉。
+ */
+router.post('/theme/:mode', auth.requireLogin, (req, res) => {
   const mode = req.params.mode === 'dark' ? 'dark' : 'light';
   run('UPDATE users SET theme = ? WHERE id = ?', mode, req.session.userId);
   // 只回到站内页面（Referer 可被伪造，不能直接拿来跳转）
@@ -724,7 +738,9 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) 
     res.flash('success', message);
     res.redirect('/export');
   } catch (e) {
-    return fail('恢复失败：' + e.message);
+    // 文件系统 / 解析的原始错误只进服务端日志：对外给通用提示
+    console.error('[error] 备份还原上传失败:', e.message);
+    return fail('恢复失败：服务器处理备份文件时出错，请稍后重试');
   }
 });
 

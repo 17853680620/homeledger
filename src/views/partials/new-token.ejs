@@ -1,5 +1,5 @@
 <%# 新令牌明文提示框（含显示 / 复制脚本）。同一时刻只在「开放 API」或「MCP 接入」其中一张卡片里 include，固定 id 不会重复 %>
-<div class="notice" id="new-token-box" style="border:2px solid var(--ok,#52c41a)">
+<div class="notice" id="new-token-box" style="border:2px solid var(--income)">
   <b>✅ 令牌「<%= newToken.name %>」已创建</b> —— 明文仅本次展示，请立即复制保存：
   <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
     <code class="mono" id="new-token-value" data-token="<%= newToken.token %>"

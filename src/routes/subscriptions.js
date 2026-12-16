@@ -33,7 +33,8 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 表单 → 订阅字段 */
 function readForm(body, userId, ledgerId) {
   const name = String(body.name || '').trim();
-  const amount = u.parseAmountToCents(body.amount);
+  // 负数与超大值不能落库：原来 Math.abs 会把 -9.99 悄悄记成 9.99，1e22 直接存成 REAL
+  const amount = u.positiveCents(body.amount) ?? 0;
   const cycle = subs.cycleOf(body.cycle);
   const cycleN = Math.max(1, Math.min(12, Number(body.cycle_n) || 1));
   const anchorDay = Math.max(1, Math.min(31, Number(body.anchor_day) || Number(todayStr().slice(8, 10))));
@@ -54,7 +55,7 @@ function readForm(body, userId, ledgerId) {
     plan: body.plan ? String(body.plan).slice(0, 40) : null,
     // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
     vendor_url: u.safeUrl(body.vendor_url),
-    amount_cents: Math.abs(amount),
+    amount_cents: amount,
     // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝
     currency: String(body.currency || txn.baseCurrency()).toUpperCase().slice(0, 8),
     cycle, cycle_n: cycleN,

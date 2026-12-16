@@ -64,7 +64,9 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   /* --- 登录 --- */
   r = await req('GET', '/login');
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
+  // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
+  if (loginRes.status !== 302) process.exit(1);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
   /* --- 页面挂载 --- */
@@ -72,7 +74,9 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('侧栏出现「关于」入口', r.text.includes('href="/about"'));
   r = await req('GET', '/about', { cookie });
   check('关于页可访问', r.status === 200, `HTTP ${r.status}`);
-  check('显示当前版本号 v1.0.0', r.text.includes('v1.0.0'));
+  // 版本号跟着数据源走（CHANGELOG 首条即「当前版本」）：写死 v1.0.0 的话，发新版本会假红
+  const currentVersion = require('../src/lib/about').CHANGELOG[0].version;
+  check(`显示当前版本号 v${currentVersion}`, r.text.includes(`v${currentVersion}`));
   check('产品介绍渲染', r.text.includes('家账簿 HomeLedger') && r.text.includes('自托管'));
   check('功能亮点卡片渲染（6 个）', (r.text.match(/about-feature"/g) || []).length === 6, String((r.text.match(/about-feature"/g) || []).length));
   check('版本日志渲染（含 1.0.0 首发）', r.text.includes('版本日志') && r.text.includes('v1.0.0') && r.text.includes('首个公开发布版本'));

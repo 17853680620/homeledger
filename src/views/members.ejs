@@ -55,16 +55,16 @@
         <form method="post" action="/members/invite">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
           <div class="field">
-            <label>加入后的角色</label>
-            <select name="role">
+            <label for="f-role-2">加入后的角色</label>
+            <select name="role" id="f-role-2">
               <option value="member">成员（可记账）</option>
               <option value="viewer">只读（只能看）</option>
               <option value="admin">管理员（可管理成员与设置）</option>
             </select>
           </div>
           <div class="field">
-            <label>有效期</label>
-            <select name="days">
+            <label for="f-days">有效期</label>
+            <select name="days" id="f-days">
               <option value="1">1 天</option>
               <option value="7" selected>7 天</option>
               <option value="30">30 天</option>

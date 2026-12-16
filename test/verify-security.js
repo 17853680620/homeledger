@@ -266,8 +266,11 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   });
   const od = await admin.req('POST', `/transactions/${tx.json.id}/delete`, { form: { _csrf: admin.csrf, back: 'https://evil.example/x' }, noFollow: true });
   check('表单 back 不能跳到外站', od.status === 302 && od.location === '/transactions', od.location);
-  const od2 = await admin.req('GET', '/theme/dark', { headers: { referer: 'https://evil.example/x' }, noFollow: true });
+  // 主题切换是写状态的动作：必须走 POST + CSRF，GET 已下线
+  const od2 = await admin.req('POST', '/theme/dark', { form: { _csrf: admin.csrf }, headers: { referer: 'https://evil.example/x' }, noFollow: true });
   check('主题切换不跟随站外 Referer', od2.status === 302 && od2.location === '/', od2.location);
+  const themeGet = await admin.req('GET', '/theme/dark', { noFollow: true });
+  check('主题切换不再接受 GET（防跨站图片触发）', themeGet.status === 404, `HTTP ${themeGet.status}`);
   await anon.get('/login');
   const od3 = await anon.req('POST', '/login', { form: { _csrf: anon.csrf, username: ADMIN_USER, password: ADMIN_PW, next: '//evil.example' }, noFollow: true });
   check('登录后 next=//外站 回到首页', od3.status === 302 && od3.location === '/', od3.location);

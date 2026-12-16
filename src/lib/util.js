@@ -54,6 +54,23 @@ function parseAmountToCents(input) {
   return Math.round(v * 100);
 }
 
+/**
+ * 预算 / 借贷 / 目标 / 账户 / 订阅这些表是直接 INSERT 的，不经过记账内核的金额校验：
+ * 负数与超大值（1e22 会被 SQLite 存成 REAL）会原样落库，报表口径跟着失真。
+ * @param {*} input 与 parseAmountToCents 相同的写法（元）
+ * @returns {number|null} 写法非法时与 parseAmountToCents 一样按 0 处理；数值超出安全整数范围返回 null
+ */
+function safeCents(input) {
+  const n = parseAmountToCents(input);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** 同 safeCents，但要求大于 0（预算额度、目标金额、信用卡额度、订阅金额不能为负） */
+function positiveCents(input) {
+  const n = safeCents(input);
+  return n !== null && n > 0 ? n : null;
+}
+
 const pad = (n) => String(n).padStart(2, '0');
 
 function fmtDate(d) {
@@ -307,7 +324,7 @@ function avatarUrl(u) {
 }
 
 module.exports = {
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, safeCents, positiveCents,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,

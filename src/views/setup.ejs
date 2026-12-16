@@ -8,25 +8,25 @@
 <form method="post" action="/setup">
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <div class="field">
-    <label>站点名称</label>
-    <input type="text" name="site_name" value="<%= form.site_name || '家账簿' %>" maxlength="20">
+    <label for="f-site_name">站点名称</label>
+    <input type="text" name="site_name" value="<%= form.site_name || '家账簿' %>" maxlength="20" id="f-site_name">
   </div>
   <div class="field">
-    <label>管理员用户名</label>
-    <input type="text" name="username" value="<%= form.username || '' %>" required autofocus>
+    <label for="f-username">管理员用户名</label>
+    <input type="text" name="username" value="<%= form.username || '' %>" required autofocus id="f-username">
   </div>
   <div class="field">
-    <label>昵称</label>
-    <input type="text" name="display_name" value="<%= form.display_name || '' %>" placeholder="例如：老王">
+    <label for="f-display_name">昵称</label>
+    <input type="text" name="display_name" value="<%= form.display_name || '' %>" placeholder="例如：老王" id="f-display_name">
   </div>
   <div class="field">
-    <label>管理员密码</label>
-    <input type="password" name="password" autocomplete="new-password" required>
+    <label for="f-password">管理员密码</label>
+    <input type="password" name="password" autocomplete="new-password" required id="f-password">
     <div class="help">至少 8 位，建议同时包含字母与数字</div>
   </div>
   <div class="field">
-    <label>确认密码</label>
-    <input type="password" name="password2" autocomplete="new-password" required>
+    <label for="f-password2">确认密码</label>
+    <input type="password" name="password2" autocomplete="new-password" required id="f-password2">
   </div>
   <button class="btn btn-primary btn-block btn-lg" type="submit">创建并进入</button>
 </form>

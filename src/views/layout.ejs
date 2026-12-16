@@ -9,6 +9,7 @@
 <title><%= title ? title + ' · ' + siteName : siteName %></title>
 <link rel="stylesheet" href="/static/css/app.css?v=<%= assetV.css %>">
 <link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📒</text></svg>">
 </head>
 <body>
@@ -24,8 +25,8 @@
     <form class="ledger-switch" method="post" action="/ledgers/switch">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="back" value="<%= path %>">
-      <label>当前账本</label>
-      <select name="ledger_id" onchange="this.form.submit()">
+      <label for="f-ledger_id">当前账本</label>
+      <select name="ledger_id" onchange="this.form.submit()" id="f-ledger_id">
         <% ledgers.forEach(function(l){ %>
           <option value="<%= l.id %>" <%= ledger && ledger.id === l.id ? 'selected' : '' %>><%= l.icon %> <%= l.name %><%= l.kind === 'family' ? '（家庭）' : '' %></option>
         <% }); %>
@@ -82,7 +83,10 @@
 
     <div class="sidebar-foot">
       <div class="row" style="gap:6px">
-        <a class="btn btn-sm btn-ghost" href="/theme/<%= (user && user.theme) === 'dark' ? 'light' : 'dark' %>" title="切换主题"><%= (user && user.theme) === 'dark' ? '☀️' : '🌙' %></a>
+        <form method="post" action="/theme/<%= (user && user.theme) === 'dark' ? 'light' : 'dark' %>" style="display:inline">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="btn btn-sm btn-ghost" type="submit" title="切换主题"><%= (user && user.theme) === 'dark' ? '☀️' : '🌙' %></button>
+        </form>
         <span class="spacer"></span>
         <span class="tiny muted"><%= user ? '@' + user.username : '' %></span>
       </div>

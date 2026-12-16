@@ -40,19 +40,19 @@
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:1;min-width:140px">
-        <label>分类名称</label>
-        <input type="text" name="name" placeholder="例如：代驾" required>
+        <label for="f-name">分类名称</label>
+        <input type="text" name="name" placeholder="例如：代驾" required id="f-name">
       </div>
       <div class="field" style="flex:1;min-width:120px">
-        <label>收支类型</label>
-        <select name="kind">
+        <label for="f-kind">收支类型</label>
+        <select name="kind" id="f-kind">
           <option value="expense">支出</option>
           <option value="income">收入</option>
         </select>
       </div>
       <div class="field" style="flex:2;min-width:150px">
-        <label>归属一级分类</label>
-        <select name="parent_id">
+        <label for="f-parent_id">归属一级分类</label>
+        <select name="parent_id" id="f-parent_id">
           <option value="">作为一级分类</option>
           <optgroup label="支出">
             <% expenseTree.forEach(function(r){ %><option value="<%= r.id %>"><%= r.icon %> <%= r.name %></option><% }); %>
@@ -62,8 +62,8 @@
           </optgroup>
         </select>
       </div>
-      <div class="field" style="flex:0 0 80px"><label>图标</label><input type="text" name="icon" value="🏷️"></div>
-      <div class="field" style="flex:0 0 80px"><label>颜色</label><input type="color" name="color" value="#4f7cff"></div>
+      <div class="field" style="flex:0 0 80px"><label for="f-icon">图标</label><input type="text" name="icon" value="🏷️" id="f-icon"></div>
+      <div class="field" style="flex:0 0 80px"><label for="f-color">颜色</label><input type="color" name="color" value="#4f7cff" id="f-color"></div>
       <div class="field"><button class="btn btn-primary" type="submit">添加</button></div>
     </div>
   </form>

@@ -50,7 +50,9 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   /* --- 登录 --- */
   let r = await req('GET', '/login');
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
+  // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
+  if (loginRes.status !== 302) process.exit(1);
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
   /* --- /admin 老链接重定向 --- */
@@ -108,6 +110,9 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   csrf2 = csrfOf(r.text);
   r = await req('POST', '/settings/profile', { cookie, form: { _csrf: csrf2, display_name: '管理员', username: 'admin', email: '' } });
   check('用户名改回 admin', r.status === 302, `HTTP ${r.status}`);
+  // 只看 302 不够：用户名没改回去的话，后面按 admin 走的用例会莫名其妙失败
+  r = await req('GET', '/settings', { cookie });
+  check('用户名确实回到 admin', r.text.includes('name="username" value="admin"'), '');
 
   /* --- 头像上传 / 清除 --- */
   // 1x1 红色 PNG（合法魔数）
@@ -145,7 +150,12 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   // 静态资源缓存戳：同一文件改后 mtime 变化，版本参数必须跟着变
   r = await req('GET', '/settings', { cookie });
   const vRef = (r.text.match(/app\.js\?v=([^"]+)/) || [])[1] || '';
-  check('JS 引用带缓存戳（版本-mtime）', /-\w+$/.test(vRef), `v=${vRef}`);
+  // 只验「以 -词 结尾」证明不了戳跟的是文件 mtime：直接按 server.js 的算法重算一次比对
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pkgVersion = require('../package.json').version;
+  const expectStamp = Math.floor(fs.statSync(path.join(__dirname, '..', 'public', 'js', 'app.js')).mtimeMs / 1000).toString(36);
+  check('JS 引用带缓存戳（版本-mtime）', vRef === `${pkgVersion}-${expectStamp}`, `v=${vRef} 期望=${pkgVersion}-${expectStamp}`);
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);

@@ -37,7 +37,7 @@
         <div class="row mt12" style="gap:8px;flex-wrap:wrap">
           <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px" data-confirm="确认存入？勾选「生成流水」时会同时记一笔流水。">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <input type="text" name="amount" inputmode="decimal" required placeholder="存入金额" style="width:110px">
+            <input type="text" name="amount" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" required placeholder="存入金额" style="width:110px">
             <label class="check tiny"><input type="checkbox" name="create_txn" value="1" checked> 生成流水</label>
             <button class="btn btn-sm btn-primary" type="submit">存入</button>
           </form>
@@ -56,20 +56,20 @@
       <form method="post" action="/goals">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="row" style="gap:8px">
-          <div class="field" style="flex:0 0 70px"><label>图标</label><input type="text" name="icon" value="🎯"></div>
-          <div class="field" style="flex:1"><label>目标名称</label><input type="text" name="name" placeholder="例如：换手机" required></div>
+          <div class="field" style="flex:0 0 70px"><label for="f-icon">图标</label><input type="text" name="icon" value="🎯" id="f-icon"></div>
+          <div class="field" style="flex:1"><label for="f-name">目标名称</label><input type="text" name="name" placeholder="例如：换手机" required id="f-name"></div>
         </div>
-        <div class="field"><label>目标金额</label><input type="text" name="target_amount" inputmode="decimal" placeholder="8000" required></div>
-        <div class="field"><label>已存金额</label><input type="text" name="saved_amount" inputmode="decimal" placeholder="0"></div>
+        <div class="field"><label for="f-target_amount">目标金额</label><input type="text" name="target_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" placeholder="8000" required id="f-target_amount"></div>
+        <div class="field"><label for="f-saved_amount">已存金额</label><input type="text" name="saved_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" placeholder="0" id="f-saved_amount"></div>
         <div class="field">
-          <label>存入账户（可选）</label>
-          <select name="account_id">
+          <label for="f-account_id">存入账户（可选）</label>
+          <select name="account_id" id="f-account_id">
             <option value="">不指定</option>
             <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
         </div>
-        <div class="field"><label>目标日期（可选）</label><input type="date" name="target_date"></div>
-        <div class="field"><label>备注</label><input type="text" name="note"></div>
+        <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date"></div>
+        <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note"></div>
         <button class="btn btn-primary btn-block" type="submit">创建目标</button>
       </form>
     </div>

@@ -61,7 +61,10 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
   const name = String(req.body.name || '').trim();
   if (!name) { res.flash('error', '请填写账户名称'); return res.redirect('/accounts'); }
   const type = ACCOUNT_TYPE_MAP[req.body.type] ? req.body.type : 'cash';
-  const initial = u.parseAmountToCents(req.body.initial_balance);
+  // 初始余额允许为负（信用卡欠款），但必须是有限的安全整数；额度必须为正
+  const initial = u.safeCents(req.body.initial_balance) ?? 0;
+  const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
+  if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
       bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
@@ -69,7 +72,7 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     ledgerId, name.slice(0, 30), type, u.safeIcon(req.body.icon, ACCOUNT_TYPE_MAP[type].icon),
     String(req.body.currency || 'CNY').toUpperCase().slice(0, 8),
     initial, initial,
-    req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
+    creditLimit,
     req.body.bill_day ? clampDay(req.body.bill_day) : null,
     req.body.due_day ? clampDay(req.body.due_day) : null,
     req.body.institution ? String(req.body.institution).slice(0, 40) : null,
@@ -88,7 +91,10 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
   const id = Number(req.params.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  const initial = req.body.initial_balance !== undefined ? u.parseAmountToCents(req.body.initial_balance) : Number(acc.initial_cents);
+  const initial = req.body.initial_balance !== undefined ? u.safeCents(req.body.initial_balance) : Number(acc.initial_cents);
+  if (initial === null) { res.flash('error', '初始余额无效'); return res.redirect('/accounts'); }
+  const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
+  if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
   // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
   const keepOrSet = (field, max) => (req.body[field] !== undefined ? (req.body[field] ? String(req.body[field]).slice(0, max) : null) : acc[field]);
   const cardNo = req.body.card_no !== undefined
@@ -102,7 +108,7 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
     u.safeIcon(req.body.icon, acc.icon),
     String(req.body.currency || acc.currency).toUpperCase().slice(0, 8),
     initial,
-    req.body.credit_limit ? u.parseAmountToCents(req.body.credit_limit) : null,
+    creditLimit,
     req.body.bill_day ? clampDay(req.body.bill_day) : null,
     req.body.due_day ? clampDay(req.body.due_day) : null,
     keepOrSet('institution', 40),
@@ -168,18 +174,25 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
   const id = Number(req.params.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  const actual = u.parseAmountToCents(req.body.actual_balance);
+  const actual = u.safeCents(req.body.actual_balance);
+  if (actual === null) { res.flash('error', '实际余额无效'); return res.redirect('/accounts'); }
   // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
   const delta = actual - Number(acc.balance_cents);
   if (delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }
-  txn.createTransaction(ledgerId, req.session.userId, {
-    type: 'adjust',
-    amount_cents: delta,
-    account_id: id,
-    txn_date: req.body.adjust_date || todayStr(),
-    note: `余额调整：${u.fmtAmount(acc.balance_cents)} → ${u.fmtAmount(actual)}${req.body.note ? ' · ' + req.body.note : ''}`,
-    source: 'manual',
-  });
+  try {
+    txn.createTransaction(ledgerId, req.session.userId, {
+      type: 'adjust',
+      amount_cents: delta,
+      account_id: id,
+      txn_date: req.body.adjust_date || todayStr(),
+      note: `余额调整：${u.fmtAmount(acc.balance_cents)} → ${u.fmtAmount(actual)}${req.body.note ? ' · ' + req.body.note : ''}`,
+      source: 'manual',
+    });
+  } catch (e) {
+    // 内核会先校验再写入（金额越界、日期无效）：把原因说给用户听，不要让页面 500
+    res.flash('error', e.message);
+    return res.redirect('/accounts');
+  }
   auth.audit(req, 'account.adjust', { entity: 'account', entityId: id, ledgerId, detail: String(delta) });
   res.flash('success', `已调整 ${u.signedMoney(delta)}，账面余额已对齐`);
   res.redirect('/accounts');

@@ -9,12 +9,12 @@
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <input type="hidden" name="next" value="<%= next %>">
   <div class="field">
-    <label>用户名</label>
-    <input type="text" name="username" value="<%= username || '' %>" autocomplete="username" autofocus required>
+    <label for="f-username">用户名</label>
+    <input type="text" name="username" value="<%= username || '' %>" autocomplete="username" autofocus required id="f-username">
   </div>
   <div class="field">
-    <label>密码</label>
-    <input type="password" name="password" autocomplete="current-password" required>
+    <label for="f-password">密码</label>
+    <input type="password" name="password" autocomplete="current-password" required id="f-password">
   </div>
   <button class="btn btn-primary btn-block btn-lg" type="submit">登录</button>
 </form>

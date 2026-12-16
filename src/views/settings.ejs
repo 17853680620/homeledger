@@ -27,11 +27,11 @@
           <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
         </div>
         <div style="flex:1">
-          <div class="field"><label>昵称</label><input type="text" name="display_name" value="<%= user.display_name %>" required></div>
-          <div class="field"><label>用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required pattern="[A-Za-z0-9_\-.]{2,24}" title="2-24 位字母、数字或 _ - .">
+          <div class="field"><label for="f-display_name">昵称</label><input type="text" name="display_name" value="<%= user.display_name %>" required id="f-display_name"></div>
+          <div class="field"><label for="f-username">用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required pattern="[A-Za-z0-9_\-.]{2,24}" title="2-24 位字母、数字或 _ - ." id="f-username">
             <div class="help">2-24 位，字母 / 数字 / _ - . ；修改后需用新用户名重新登录</div></div>
-          <div class="field"><label>邮箱（可选）</label><input type="email" name="email" value="<%= user.email || '' %>"></div>
-          <div class="field"><label>头像颜色（无自传头像时显示）</label><input type="color" name="avatar_color" value="<%= user.avatar_color %>"></div>
+          <div class="field"><label for="f-email">邮箱（可选）</label><input type="email" name="email" value="<%= user.email || '' %>" id="f-email"></div>
+          <div class="field"><label for="f-avatar_color">头像颜色（无自传头像时显示）</label><input type="color" name="avatar_color" value="<%= user.avatar_color %>" id="f-avatar_color"></div>
         </div>
       </div>
       <button class="btn btn-primary" type="submit">保存资料</button>
@@ -42,7 +42,10 @@
         <b>外观主题</b>
         <div class="tiny muted">当前：<%= user.theme === 'dark' ? '深色' : '浅色' %></div>
       </div>
-      <a class="btn btn-sm" href="/theme/<%= user.theme === 'dark' ? 'light' : 'dark' %>">切换到<%= user.theme === 'dark' ? '浅色' : '深色' %></a>
+      <form method="post" action="/theme/<%= user.theme === 'dark' ? 'light' : 'dark' %>" style="display:inline">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <button class="btn btn-sm" type="submit">切换到<%= user.theme === 'dark' ? '浅色' : '深色' %></button>
+      </form>
     </div>
   </div>
 
@@ -50,10 +53,10 @@
     <div class="card-head"><h2>修改密码</h2></div>
     <form method="post" action="/settings/password">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
-      <div class="field"><label>当前密码</label><input type="password" name="old_password" autocomplete="current-password" required></div>
-      <div class="field"><label>新密码</label><input type="password" name="new_password" autocomplete="new-password" required>
+      <div class="field"><label for="f-old_password">当前密码</label><input type="password" name="old_password" autocomplete="current-password" required id="f-old_password"></div>
+      <div class="field"><label for="f-new_password">新密码</label><input type="password" name="new_password" autocomplete="new-password" required id="f-new_password">
         <div class="help">至少 6 位，建议字母 + 数字混合</div></div>
-      <div class="field"><label>确认新密码</label><input type="password" name="new_password2" autocomplete="new-password" required></div>
+      <div class="field"><label for="f-new_password2">确认新密码</label><input type="password" name="new_password2" autocomplete="new-password" required id="f-new_password2"></div>
       <button class="btn btn-primary" type="submit">修改密码</button>
     </form>
     <div class="divider"></div>
@@ -84,12 +87,12 @@
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <div class="row wrap" style="gap:12px">
         <div class="field" style="flex:2;min-width:250px">
-          <label>接口地址（Base URL）</label>
+          <label for="ai-base-url">接口地址（Base URL）</label>
           <input type="text" name="ai.base_url" id="ai-base-url" value="<%= cfg.baseUrl %>" placeholder="https://open.bigmodel.cn/api/paas/v4">
           <div class="help">末尾不要带 /chat/completions，系统会自动补全</div>
         </div>
         <div class="field" style="flex:1;min-width:220px">
-          <label>模型名称</label>
+          <label for="ai-model">模型名称</label>
           <input type="text" name="ai.model" id="ai-model" value="<%= cfg.model %>" placeholder="glm-4v-flash" autocomplete="off">
           <div class="row wrap mt8" style="gap:6px;align-items:center">
             <button class="btn btn-sm" type="button" id="ai-models-btn">获取可用模型</button>
@@ -118,8 +121,8 @@
         <label class="check"><input type="checkbox" name="ai.auto_save" value="1" <%= String(settings['ai.auto_save']) === 'true' ? 'checked' : '' %>> 识别后自动入库（不推荐）</label>
       </div>
       <div class="field" style="max-width:220px">
-        <label>超时时间（毫秒）</label>
-        <input type="number" name="ai.timeout_ms" value="<%= cfg.timeoutMs %>">
+        <label for="f-ai.timeout_ms">超时时间（毫秒）</label>
+        <input type="number" name="ai.timeout_ms" value="<%= cfg.timeoutMs %>" id="f-ai.timeout_ms">
         <div class="help">本地小模型推理较慢，可设为 180000</div>
       </div>
       <div class="row">
@@ -335,20 +338,20 @@
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:1;min-width:160px">
-        <label>站点名称</label>
-        <input type="text" name="site.name" value="<%= settings['site.name'] %>" maxlength="20">
+        <label for="f-site.name">站点名称</label>
+        <input type="text" name="site.name" value="<%= settings['site.name'] %>" maxlength="20" id="f-site.name">
       </div>
       <div class="field" style="flex:1;min-width:120px">
-        <label>本位币</label>
-        <select name="site.currency">
+        <label for="f-site.currency">本位币</label>
+        <select name="site.currency" id="f-site.currency">
           <% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %>
             <option value="<%= c %>" <%= settings['site.currency'] === c ? 'selected' : '' %>><%= c %></option>
           <% }); %>
         </select>
       </div>
       <div class="field" style="flex:1;min-width:140px">
-        <label>登录失败上限（次）</label>
-        <input type="number" name="security.login_max_fail" min="3" max="50" value="<%= settings['security.login_max_fail'] %>">
+        <label for="f-security.login_max_fail">登录失败上限（次）</label>
+        <input type="number" name="security.login_max_fail" min="3" max="50" value="<%= settings['security.login_max_fail'] %>" id="f-security.login_max_fail">
       </div>
     </div>
     <label class="check mb12"><input type="checkbox" name="site.allow_register" value="1" <%= settings['site.allow_register'] === 'true' ? 'checked' : '' %>> 开放自助注册（家庭使用建议关闭，改由邀请链接加入）</label>
