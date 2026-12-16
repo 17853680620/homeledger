@@ -157,6 +157,51 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   const expectStamp = Math.floor(fs.statSync(path.join(__dirname, '..', 'public', 'js', 'app.js')).mtimeMs / 1000).toString(36);
   check('JS 引用带缓存戳（版本-mtime）', vRef === `${pkgVersion}-${expectStamp}`, `v=${vRef} 期望=${pkgVersion}-${expectStamp}`);
 
+  /* --- 开放 API 令牌：吊销后立即失效（README 承诺「可随时吊销、即时生效」） --- */
+  const { openDb, one } = require('./lib/harness');
+  const db = openDb();
+  r = await req('GET', '/settings', { cookie });
+  let csrf3 = csrfOf(r.text);
+  const created = await req('POST', '/settings/api-tokens', { cookie, form: { _csrf: csrf3, name: '回归吊销用' } });
+  check('创建令牌返回 302', created.status === 302, `HTTP ${created.status}`);
+  r = await req('GET', '/settings', { cookie });
+  const plain = (r.text.match(/data-token="(hl_[^"]+)"/) || [])[1] || '';
+  check('创建后展示令牌明文（仅此一次）', !!plain, plain ? '已取到' : '未找到');
+  const row = one(db, 'SELECT id, revoked_at FROM api_tokens WHERE name = ? ORDER BY id DESC LIMIT 1', '回归吊销用');
+  check('令牌已落库且未吊销', !!row && !row.revoked_at, JSON.stringify(row));
+  if (row && plain) {
+    const ping = await req('GET', '/api/open/ping', { cookie: '', headers: { authorization: `Bearer ${plain}` } });
+    check('吊销前令牌可用', ping.status === 200, `HTTP ${ping.status}`);
+    csrf3 = csrfOf(r.text);
+    const rev = await req('POST', `/settings/api-tokens/${row.id}/revoke`, { cookie, form: { _csrf: csrf3 } });
+    check('吊销返回 302', rev.status === 302, `HTTP ${rev.status}`);
+    const after = one(db, 'SELECT revoked_at FROM api_tokens WHERE id = ?', row.id);
+    check('吊销时间已写入', !!after.revoked_at, String(after.revoked_at));
+    const ping2 = await req('GET', '/api/open/ping', { cookie: '', headers: { authorization: `Bearer ${plain}` } });
+    check('吊销后令牌立即失效', ping2.status === 401, `HTTP ${ping2.status}`);
+  }
+
+  /* --- 备份还原：非法文件被拒；合法库落出待恢复文件与安全备份（不会真覆盖线上库） --- */
+  r = await req('GET', '/export', { cookie });
+  csrf3 = csrfOf(r.text);
+  const bad = await req('POST', '/backup/restore', {
+    cookie, headers: { accept: 'application/json' },
+    json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + Buffer.from('这不是数据库'.repeat(30)).toString('base64') },
+  });
+  check('非 SQLite 文件被拒', bad.status === 400 && bad.text.includes('不是有效的 SQLite'), bad.text.slice(0, 80));
+  const dataDir = process.env.DATA_DIR;
+  if (dataDir) {
+    const dbBuf = fs.readFileSync(path.join(dataDir, 'homeledger.db'));
+    const ok = await req('POST', '/backup/restore', {
+      cookie, headers: { accept: 'application/json' },
+      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + dbBuf.toString('base64') },
+    });
+    check('合法备份被接收', ok.status === 200 && ok.text.includes('"ok":true'), ok.text.slice(0, 120));
+    check('已落出待恢复文件', fs.existsSync(path.join(dataDir, 'restore-pending.db')) && fs.existsSync(path.join(dataDir, 'RESTORE-PENDING.txt')));
+    const safetyFiles = fs.readdirSync(dataDir).filter((f) => f.startsWith('pre-restore-'));
+    check('当前库已做安全备份', safetyFiles.length >= 1, safetyFiles.join(','));
+  }
+
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });
