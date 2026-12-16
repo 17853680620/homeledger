@@ -296,7 +296,8 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
     console.log('  SKIP  8099 未启动，跳过 HTTP 段。请先：PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify node server.js');
     console.log(`\n结果：${pass} 通过 / ${fail} 失败（未含 HTTP 段）\n`);
     cleanupSubDataDir();
-    process.exit(fail ? 1 : 0);
+    // 退出码 2：HTTP 段整段没跑不能算通过（跑批只认退出码，0 会被标成 GREEN）
+    process.exit(fail ? 1 : 2);
   }
 
   let r = await req('GET', '/login');

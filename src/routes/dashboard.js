@@ -1,7 +1,7 @@
 'use strict';
 /** 首页仪表盘 / 记账日历 / 搜索 / 通知中心 */
 const express = require('express');
-const { all, get, run, nowStr, todayStr, TXN_TYPE_MAP } = require('../db');
+const { all, get, run, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');

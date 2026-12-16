@@ -1,6 +1,6 @@
 'use strict';
 /** 表单/页面公共数据加载 */
-const { all, get } = require('../db');
+const { all } = require('../db');
 
 function categoryTree(ledgerId, kind = 'expense') {
   const rows = all(

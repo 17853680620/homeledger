@@ -31,7 +31,7 @@ const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const dbFile = path.join(dataDir, 'homeledger.db');
 if (!fs.existsSync(dbFile)) {
   console.error(`❌ 找不到数据库文件: ${dbFile}`);
-  console.error('   请确认 DATA_DIR 指向应用的数据目录（可用 find /vol1 -name homeledger.db 定位）');
+  console.error('   请确认 DATA_DIR 指向应用的数据目录（可用 find /volume1 /vol1 -name homeledger.db 定位）');
   process.exit(1);
 }
 

@@ -101,7 +101,8 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     merchant: '',
     tags: '',
     is_reimbursable: 0,
-    currency: txn.baseCurrency(),
+    // AI 识别出外币时带着币种过来预选；不带（或乱传）就是本位币。否则「20 USD」会在这一步被静默记成 20 元本位币
+    currency: /^[A-Za-z]{3,5}$/.test(String(req.query.currency || '').trim()) ? String(req.query.currency).trim().toUpperCase() : txn.baseCurrency(),
     rate: 1,
     status: 'cleared',
   };

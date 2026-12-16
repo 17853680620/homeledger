@@ -38,7 +38,8 @@ curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
   "images": [{ "id": 7, "path": "/uploads/202609/1730f3a2.png?s=…&e=…", "size": 42813, "txn_id": 128 }] }
 ```
 
-- 想让 `confirm: false` 的草稿调用也留档，加 `"save_images": true`（默认不留档，避免试探性调用堆积无用图片）。
+- 想让 `confirm: false` 的草稿调用也留档，加 `"save_images": true`（默认不留档，避免试探性调用堆积无用图片；留档但一直没有关联到交易的图片 90 天后会被清理）。
+- 一次识别最多入库 **50 笔**；账单更长就分几次调用。
 - 在聊天里回执时可以附原图：把响应里的 `path` **原样**拼到家账簿地址后面即可。它是带签名的临时链接（30 天内有效、不需要登录），不要自己删掉 `?s=…&e=…` 参数，否则会返回 401。
 - 链接过期或需要长期保存时，用带令牌的接口取回：
   `GET $HOMELEDGER_URL/api/open/attachments/7` + `Authorization: Bearer $HOMELEDGER_TOKEN`。

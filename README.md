@@ -239,10 +239,10 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - 响应里的 `path` 是**带签名的临时链接**（30 天内有效、不需要登录），可以直接拼到家账簿地址后面在聊天里回执原图；过期后改用带令牌的 `GET /api/open/attachments/:id`
 - 网页端的 `/uploads/...` 需要登录且是附件所属账本的成员，没有「知道链接就能看」这回事
 
-- 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`
+- 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`（留档但一直没有关联到交易的图片 90 天后清理）
 - 网页端「AI 截图记账 → 识别历史」和「设置旁的『账单截图』」页面可查看全部存档，交易列表有 📎 标记、编辑页可直接看图
 
-安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**写操作**（`POST /transactions`、`POST /ai/bill`）记入审计日志，三个 GET 接口不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本或账号被禁用后，令牌立即失效。令牌等于写账权限，请勿泄露。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**。
+安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**写操作**（`POST /transactions`、`POST /ai/bill`）记入审计日志，三个 GET 接口不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本、账号被禁用或修改密码后，令牌立即失效。令牌等于写账权限，请勿泄露。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**；单次识别（`POST /ai/bill`，含 MCP 的 `recognize_bill`）最多入库 **50 笔**，超限报错、请分批调用。
 
 ### MCP：让 AI 助手直接调用记账工具
 
@@ -311,6 +311,7 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ## 七、安全说明
 
 - 密码用 **scrypt** 加盐哈希存储，不存明文
+- 修改密码后，该账号已签发的开放 API / MCP 令牌会一并作废（令牌等于写账权限）；需要的话到「设置 → 开放 API」「设置 → MCP 接入」重新签发
 - **没有默认口令，也没有默认会话密钥**；自助注册默认关闭
 - 会话持久化在 SQLite，重启不掉线
 - 全站 **CSRF 令牌**保护所有写操作
@@ -395,7 +396,7 @@ NAS 上的 Jenkins 流水线（`Jenkinsfile`）：push → 容器里跑静态自
 
 ```bash
 # 1. 找到数据目录（NAS 上可执行下面这句定位）
-find /vol1 -name homeledger.db 2>/dev/null
+find /volume1 /vol1 -name homeledger.db 2>/dev/null
 
 # 2. 重置密码（DATA_DIR 指向 homeledger.db 所在目录；node 可用应用内置 runtime/node）
 DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码"

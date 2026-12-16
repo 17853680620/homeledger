@@ -84,7 +84,7 @@
       <% }); %>
     </div>
     <div class="notice info small" style="margin-top:12px">
-      🔒 数据与隐私：所有账目、附件仅存储在本机数据目录（<code><%= envInfo.dataDir %></code>），不上传任何第三方服务器；AI 功能仅在管理员主动配置模型后按需调用。
+      🔒 数据与隐私：所有账目、附件仅存储在本机数据目录（<% if (envInfo.dataDir) { %><code><%= envInfo.dataDir %></code><% } else { %>仅管理员可见<% } %>），不上传任何第三方服务器；AI 功能仅在管理员主动配置模型后按需调用。
     </div>
   </div>
 
@@ -98,7 +98,7 @@
           <tr><td class="muted">运行平台</td><td><%= envInfo.platform %></td></tr>
           <tr><td class="muted">时区</td><td><%= envInfo.tz %></td></tr>
           <tr><td class="muted">本次运行时长</td><td><%= Math.floor(envInfo.uptime / 3600) %> 小时 <%= Math.floor(envInfo.uptime % 3600 / 60) %> 分钟</td></tr>
-          <tr><td class="muted">数据目录</td><td style="word-break:break-all"><code><%= envInfo.dataDir %></code></td></tr>
+          <% if (envInfo.dataDir) { %><tr><td class="muted">数据目录</td><td style="word-break:break-all"><code><%= envInfo.dataDir %></code></td></tr><% } %>
         </tbody>
       </table>
     </details>

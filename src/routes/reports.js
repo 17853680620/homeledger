@@ -4,7 +4,6 @@ const express = require('express');
 const { all, get, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
-const fd = require('../lib/formdata');
 const u = require('../lib/util');
 
 const router = express.Router();

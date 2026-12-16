@@ -21,11 +21,13 @@ function buildImportPreview(ledgerId, parsed) {
     if (direct) return cats.find((c) => Number(c.id) === Number(direct))?.path || r.category_hint;
     const kw = ai.classifyByKeywords(r.text);
     if (kw) {
-      const cid = ai.resolveCategoryId(ledgerId, kw.category, kw.kind === 'income' ? 'income' : kind);
+      // 口径必须与 importers.js 的入库一致（分类不跨 kind）：预览显示收入分类、入库却落到支出兜底，就是所见非所得
+      const cid = ai.resolveCategoryId(ledgerId, kw.category, kind);
       if (cid) return cats.find((c) => Number(c.id) === Number(cid))?.path || kw.category;
-      return kw.category;
     }
-    return kind === 'income' ? '其他收入/其他收入' : '其他支出/其他';
+    // 兜底也用与入库相同的解析（resolveCategoryId('其他支出') 命中的是父分类，写死「其他支出/其他」会对不上）
+    const fb = ai.resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
+    return (fb && cats.find((c) => Number(c.id) === Number(fb))?.path) || (kind === 'income' ? '其他收入' : '其他支出');
   };
   // 页面与工具看到的每一行都带类型中文名、建议分类与建议账户
   const withGuess = (r) => ({

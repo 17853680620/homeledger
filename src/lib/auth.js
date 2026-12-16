@@ -2,7 +2,7 @@
 /** 认证、会话、CSRF、权限、审计 */
 const crypto = require('node:crypto');
 const session = require('express-session');
-const { all, get, run, tx, nowStr } = require('../db');
+const { all, get, run, nowStr } = require('../db');
 
 /* -------------------------------- 密码哈希 --------------------------------- */
 
@@ -256,8 +256,14 @@ function requireTargetLedgerManage(req, res, next) {
 
 /* ---------------------------------- CSRF --------------------------------- */
 
+// 匿名访客只在渲染登录 / 注册 / 初始化表单的页面上生成 CSRF 令牌。
+// 每个请求都往会话里写令牌，等于让 express-session 把每个匿名请求都落库（saveUninitialized: false 被架空），
+// 不带 Cookie 刷新任意页面就能把 sessions 表撑大
+const ANON_CSRF_PATHS = /^\/(?:login|register|setup)\/?$/i;
+
 function csrfToken(req) {
   if (!req.session) return '';
+  if (!req.session.userId && !ANON_CSRF_PATHS.test(req.path)) return req.session.csrf || '';
   if (!req.session.csrf) req.session.csrf = crypto.randomBytes(20).toString('hex');
   return req.session.csrf;
 }

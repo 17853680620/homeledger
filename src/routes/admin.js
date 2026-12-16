@@ -167,8 +167,12 @@ router.post('/settings/mcp', auth.requireLogin, auth.requireAdmin, (req, res) =>
   const picked = (raw == null ? [] : Array.isArray(raw) ? raw : [raw])
     .map((v) => String(v).trim())
     .filter((name) => ALL_TOOL_NAMES.includes(name));
-  setSetting('mcp.tools', picked.length ? [...new Set(picked)].join(',') : NO_TOOLS);
-  setSetting('mcp.enabled', req.body['mcp.enabled'] === '1' ? 'true' : 'false');
+  const tools = picked.length ? [...new Set(picked)].join(',') : NO_TOOLS;
+  const enabled = req.body['mcp.enabled'] === '1';
+  setSetting('mcp.tools', tools);
+  setSetting('mcp.enabled', enabled ? 'true' : 'false');
+  // MCP 端点是外部可写的入口，谁能用哪些工具要留痕
+  auth.audit(req, 'settings.mcp', { detail: `端点${enabled ? '启用' : '关闭'}，工具：${tools === NO_TOOLS ? '无' : tools}` });
   res.flash('success', 'MCP 设置已保存');
   res.redirect('/settings#mcp');
 });
@@ -201,7 +205,6 @@ router.post('/settings/profile', auth.requireLogin, (req, res) => {
 /* ------------------------------ 自传头像 ------------------------------ */
 
 const AVATAR_DIR = () => path.join(DATA_DIR, 'uploads', 'avatars');
-const AVATAR_TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 
 /** 从 dataUrl 解析图片，嗅探真实格式（防止改扩展名伪装），非法返回 null */
 function parseAvatarDataUrl(dataUrl) {
@@ -256,8 +259,11 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
   run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), req.session.userId);
   // 改完密码后，其他设备上的登录态全部失效（当前会话保留）
   run('DELETE FROM sessions WHERE user_id = ? AND sid != ?', req.session.userId, req.sessionID);
-  auth.audit(req, 'user.password_change', { entity: 'user', entityId: req.session.userId });
-  res.flash('success', '密码已修改');
+  // 开放 API 令牌不随会话失效，而它等于写账权限：密码泄露后「改密码」是最自然的止损动作，令牌要一并作废
+  // （与密码重置脚本、管理员重置保持一致）
+  const revoked = auth.revokeUserTokens(req.session.userId);
+  auth.audit(req, 'user.password_change', { entity: 'user', entityId: req.session.userId, detail: `同时吊销开放 API 令牌 ${revoked} 个` });
+  res.flash('success', revoked ? `密码已修改，该账号的 ${revoked} 个开放 API 令牌已全部作废（需要的话请重新签发）` : '密码已修改');
   res.redirect('/settings');
 });
 
@@ -305,8 +311,12 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
 router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
   if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
   if (req.body['site.currency']) setSetting('site.currency', String(req.body['site.currency']).slice(0, 8));
-  setSetting('site.allow_register', req.body['site.allow_register'] ? 'true' : 'false');
-  setSetting('security.login_max_fail', String(Math.min(50, Math.max(3, Number(req.body['security.login_max_fail']) || 10))));
+  const allowRegister = !!req.body['site.allow_register'];
+  const maxFail = Math.min(50, Math.max(3, Number(req.body['security.login_max_fail']) || 10));
+  setSetting('site.allow_register', allowRegister ? 'true' : 'false');
+  setSetting('security.login_max_fail', String(maxFail));
+  // 自助注册与登录限流是安全相关的站点开关，改了要留痕
+  auth.audit(req, 'settings.site', { detail: `自助注册${allowRegister ? '开' : '关'}，登录限流 ${maxFail} 次` });
   res.flash('success', '站点设置已保存');
   res.redirect('/settings#site');
 });
@@ -654,6 +664,7 @@ router.get('/export/json', auth.requireLogin, (req, res) => {
     debts: all('SELECT * FROM debts WHERE ledger_id = ?', ledgerId),
   };
   const name = `账本数据_${ledger.name}_${todayStr()}.json`;
+  auth.audit(req, 'export.json', { ledgerId, detail: `导出账本「${ledger.name}」的 JSON（流水 ${dump.transactions.length} 笔）` });
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
   res.send(JSON.stringify(dump, null, 2));

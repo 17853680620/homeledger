@@ -228,6 +228,9 @@ const csv = (...lines) => lines.join('\n');
     kindRun.commit && kindRun.commit.imported === 1 && kindRow && kindRow.type === 'expense' && kindRow.cat_kind === 'expense',
     JSON.stringify(kindRun.commit) + ' ' + JSON.stringify(kindRow));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+  const kindGuess = kindRun.preview.sample?.[0]?.guess_category || '';
+  const kindPath = one(db, "SELECT CASE WHEN p.id IS NULL THEN c.name ELSE p.name || '/' || c.name END AS path FROM transactions t JOIN categories c ON c.id = t.category_id LEFT JOIN categories p ON p.id = c.parent_id WHERE t.ledger_id = ? AND t.merchant = '滴滴退款'", ledgerId)?.path;
+  check('预览给出的建议分类与实际入库一致', !!kindGuess && kindGuess === kindPath, `预览 ${kindGuess} / 入库 ${kindPath}`);
 
   /* ------------------------------ 重复导入 ------------------------------ */
   const beforeAgain = importCnt();

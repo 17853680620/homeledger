@@ -18,6 +18,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const {
   requireAdminPassword, check, summary, makeClient, openDb, one, many, uploadFiles, localDate, DATA_DIR,
@@ -313,8 +314,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   /* ------------------------------ 删用户连带清理其独享账本（回归） ------------------------------ */
   const victim = makeClient();
   const vName = `victim${Date.now()}`;
+  const vPw = crypto.randomBytes(12).toString('base64url'); // 口令随机生成，源码里不写口令字面量
   await victim.get('/register');
-  const reg = await victim.post('/register', { username: vName, password: 'Victim-Pass-1234', password2: 'Victim-Pass-1234', display_name: '待删用户' });
+  const reg = await victim.post('/register', { username: vName, password: vPw, password2: vPw, display_name: '待删用户' });
   const vUser = one(db, 'SELECT id FROM users WHERE username = ?', vName);
   const vLedger = vUser ? one(db, 'SELECT id FROM ledgers WHERE owner_id = ?', vUser.id) : null;
   check('注册第二个用户并自动建账本', reg.status === 200 && !!vLedger, `HTTP ${reg.status}`);

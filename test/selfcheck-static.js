@@ -80,7 +80,8 @@ ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题
   && appCss.includes('body.nav-open .sidebar') && !/\.sidebar\s*\{\s*display:\s*none/.test(appCss));
 ok('触屏与键盘下交易行的编辑/删除按钮可见',
   appCss.includes('.txn:focus-within .txn-act') && appCss.includes('@media (hover: none)'));
-ok('AI 草稿确认带上识别出的币种（不带会把外币账单静默记成本位币）', appJs.includes('currency: it.currency'));
+ok('AI 草稿确认带上识别出的币种（不带会把外币账单静默记成本位币）',
+  appJs.includes('currency: (data.items[Number(card.dataset.i)] || {}).currency'));
 
 // 8b) 探活：/healthz 必须排在读库的全局中间件之前，否则库坏了只会拿到 500，503 分支永远走不到
 const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');

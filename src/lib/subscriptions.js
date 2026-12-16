@@ -17,7 +17,7 @@
  *
  * 所有金额单位为「分」。
  */
-const { all, get, run, nowStr, todayStr } = require('../db');
+const { all, run, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
 const { pad } = require('./util');
 const txn = require('./txn');

@@ -15,6 +15,8 @@ const attach = require('./attachments');
 
 /** 始终没有关联到交易的账单截图（识别失败、草稿留档等）保留多少天后清理 */
 const ORPHAN_ATTACHMENT_DAYS = 30;
+/** 开放 API 草稿模式显式要求留档（ai_status='kept'）的图片多留一阵，但一直没关联到交易也要清，否则会无限占盘 */
+const KEPT_ATTACHMENT_DAYS = 90;
 
 /* ------------------------------ 周期账单自动记账 ----------------------------- */
 
@@ -165,11 +167,6 @@ function runDueRecurring(today = todayStr()) {
 }
 
 /* -------------------------------- 预算预警 -------------------------------- */
-
-/** 计算某预算在指定月的已用金额（分） */
-function budgetUsed(b, month) {
-  return budgetUsedInRange(b, `${month}-01`, `${month}-31`);
-}
 
 function budgetPeriodRange(b, ref = new Date()) {
   const month = `${ref.getFullYear()}-${pad(ref.getMonth() + 1)}`;
@@ -327,9 +324,10 @@ function cleanup() {
     run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
     run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr());
     // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
-    // 开放 API 草稿模式显式要求留档的（ai_status='kept'）不动
+    // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
     const cutoff = `${addDays(todayStr(), -ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
-    for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND created_at < ? AND ai_status != 'kept'", cutoff)) {
+    const keptCutoff = `${addDays(todayStr(), -KEPT_ATTACHMENT_DAYS)} 00:00:00`;
+    for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
       try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
     }
   } catch { /* ignore */ }
@@ -368,4 +366,4 @@ function initScheduler() {
   return timer;
 }
 
-module.exports = { initScheduler, runDaily, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, budgetPeriodRange, budgetUsedInRange, budgetUsed, advanceDate, ruleItems, postRuleNow };
+module.exports = { initScheduler, runDaily, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, budgetPeriodRange, budgetUsedInRange, advanceDate, ruleItems, postRuleNow };

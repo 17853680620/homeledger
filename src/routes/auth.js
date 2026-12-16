@@ -1,7 +1,7 @@
 'use strict';
 /** 登录 / 注册 / 初始化 / 账本切换 / 邀请加入 */
 const express = require('express');
-const { all, get, run, nowStr, getSetting } = require('../db');
+const { get, run, nowStr, getSetting } = require('../db');
 const auth = require('../lib/auth');
 const util = require('../lib/util');
 

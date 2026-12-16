@@ -52,7 +52,8 @@ router.get('/about', auth.requireLogin, (req, res) => {
     envInfo: {
       node: process.version,
       platform: process.platform,
-      dataDir: DATA_DIR,
+      // 服务器绝对路径只给管理员看（自助注册开着时任何登录用户都能打开这一页）
+      dataDir: res.locals.isAdmin ? DATA_DIR : null,
       uptime: Math.round(process.uptime()),
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },

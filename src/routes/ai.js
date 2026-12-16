@@ -10,6 +10,8 @@ const att = require('../lib/attachments');
 const { aiLimit } = require('../lib/ratelimit');
 
 const router = express.Router();
+// 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 BIG_BODY_PATHS）
+const bigJson = express.json({ limit: '64mb' });
 
 /* --------------------------------- 页面 ---------------------------------- */
 
@@ -35,7 +37,7 @@ router.get('/ai', auth.requireLogin, (req, res) => {
 
 /* ------------------------------- 截图识别 -------------------------------- */
 
-router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
+router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];
@@ -148,7 +150,7 @@ router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
  * 与 /api/ai/scan 的区别：面向全局浮动助手的轻量调用；开关关闭时（默认）返回草稿，
  * 用户点「确认记入」后由前端调用 /api/ai/confirm 入库，避免一句话被误记成账
  */
-router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
+router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];

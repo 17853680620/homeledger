@@ -19,6 +19,8 @@
  *   · 成员在网页上被降为只读后，令牌被一并吊销，record_transaction 返回 401
  *   · GET / DELETE 按无状态约定不是 200
  *   · 批量请求与 subscriptions/listen 一律 400 拒绝（前者能绕限流，后者会占住长连接）
+ *   · 大请求体只在鉴权之后解析：无令牌 31MB → 401，带令牌超过 64MB → 413
+ *   · recognize_bill 单次最多 50 笔；currency 必须是合法币种代码；改 MCP 设置写审计
  */
 const crypto = require('node:crypto');
 const {
@@ -98,6 +100,7 @@ async function callTool(token, name, args) {
       && one(db, "SELECT value AS v FROM settings WHERE key = 'mcp.enabled'")?.v === 'true'
       && one(db, "SELECT value AS v FROM settings WHERE key = 'mcp.tools'")?.v === TOOLS.join(','),
     `HTTP ${enabled.status} ${enabled.location}`);
+  check('改 MCP 设置写审计', count('SELECT COUNT(*) AS c FROM audit_logs WHERE action = ? AND user_id = ?', 'settings.mcp', adminId) >= 1);
 
   /* ------------------------------ 握手与工具列表 ------------------------------ */
   const init = await rpc(token, 'initialize', {
@@ -183,7 +186,7 @@ async function callTool(token, name, args) {
       method, headers: { accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
     });
     await res.text();
-    check(`${method} /api/open/mcp 不是 200`, res.status !== 200, `HTTP ${res.status}`);
+    check(`${method} /api/open/mcp 按无状态约定回 405`, res.status === 405, `HTTP ${res.status}`);
   }
 
   /* --------------------------- 批量与长连接一律拒绝 --------------------------- */
@@ -218,6 +221,51 @@ async function callTool(token, name, args) {
   const listenHdrBody = await listenHdr.json().catch(() => null);
   check('subscriptions/listen（方法在请求头里）同样被拒', listenHdr.status === 400 && listenHdrBody?.error?.code === -32600,
     `HTTP ${listenHdr.status} ${JSON.stringify(listenHdrBody)}`);
+
+  // 请求体不是 JSON-RPC 对象（JSON 标量）：回 400 + 解析错误，而不是落到全局错误处理变成 500
+  const scalar = await fetch(new URL('/api/open/mcp', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+    body: '"just-a-string"',
+  });
+  const scalarBody = await scalar.json().catch(() => null);
+  check('请求体是 JSON 标量 → 400 + JSON-RPC 解析错误', scalar.status === 400 && scalarBody?.error?.code === -32700,
+    `HTTP ${scalar.status} ${JSON.stringify(scalarBody)}`);
+
+  /* --------------------------- 大请求体只在鉴权之后解析 --------------------------- */
+  // 不带令牌发 31MB（超过全局 30MB 上限）：应当被 401 拒绝，而不是先完整读入解析再说 413（限流在鉴权之后，拦不住这种请求）
+  let noAuthBig = 'fetch 失败';
+  try {
+    const r = await fetch(new URL('/api/open/mcp', BASE), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: Buffer.alloc(31 * 1024 * 1024, 0x20),
+    });
+    noAuthBig = r.status;
+    await r.text();
+  } catch (e) { noAuthBig = `fetch 失败：${e.message}`; }
+  check('不带令牌的大请求体在解析前就被拒（401）', noAuthBig === 401, String(noAuthBig));
+  // 带令牌超过 64MB：413 + JSON-RPC 错误
+  const tooBig = await fetch(new URL('/api/open/mcp', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+    body: Buffer.alloc(65 * 1024 * 1024, 0x20),
+  });
+  const tooBigBody = await tooBig.json().catch(() => null);
+  check('带令牌的请求体超过 64MB → 413 + JSON-RPC 错误', tooBig.status === 413 && tooBigBody?.error?.code === -32600,
+    `HTTP ${tooBig.status} ${JSON.stringify(tooBigBody)}`);
+
+  /* --------------------------- 单次识别条数上限与币种白名单 --------------------------- */
+  // 限流按请求计数：一次识别写上百笔的话，120 次 / 分钟这道闸等于没有
+  const capText = Array.from({ length: 51 }, (_, i) => `Cap${i} 午饭 ${i + 1}.5 元`).join('\n');
+  const capRes = await callTool(token, 'recognize_bill', { text: capText, confirm: true });
+  check('一次识别超过 50 笔被拒且不入库',
+    capRes.isError && /一次最多识别 50 笔/.test(capRes.text) && count("SELECT COUNT(*) AS c FROM transactions WHERE note LIKE 'Cap% 午饭%'") === 0,
+    capRes.text.slice(0, 120));
+  const badCur = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '现金', currency: "US';--", note: 'MCP 非法币种' });
+  check('币种不是合法代码时返回工具错误且不入库',
+    badCur.isError && /币种代码/.test(badCur.text) && count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', 'MCP 非法币种') === 0,
+    badCur.text.slice(0, 120));
 
   /* --------------------------- 工具清单与总开关（站点级） --------------------------- */
   const saveMcp = (form) => admin.post('/settings/mcp', form, { noFollow: true });

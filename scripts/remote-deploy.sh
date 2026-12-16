@@ -22,7 +22,7 @@ STATE_FILE="${SERVICE_DIR}/.deploy-state"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
 ROLLBACK_ON_FAIL="${ROLLBACK_ON_FAIL:-true}"
-# 回滚后复查健康的次数（× HEALTH_INTERVAL）：默认 20 × 3s = 60s
+# 回滚后复查健康的次数：默认 20 次，每次最多约 8s（查容器状态 + HTTP 探针 -m 5 + 间隔 3s）
 ROLLBACK_HEALTH_TRIES="${ROLLBACK_HEALTH_TRIES:-20}"
 
 # 部署互斥锁必须落在部署目录里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，
@@ -76,15 +76,55 @@ log "当前版本=${PREV_TAG:-<首次部署>}"
 COMPOSE_BAK="${COMPOSE_BAK:-${SERVICE_DIR}/.docker-compose.yaml.bak}"
 [ -f "$COMPOSE_BAK" ] && log "compose 回滚基准=${COMPOSE_BAK}" || log "无 compose 回滚基准"
 
+# ---------- 健康检查 ----------
+# 定义排在最前面：同版本跳过、回滚后的复查都要用（compose up 失败时会立刻回滚，那时函数必须已定义）
+check_health() {
+  # 容器状态优先看 healthcheck（镜像自带）；没有 healthcheck 的容器退化为看 running
+  local cids cid st
+  cids="$(docker compose ps -q 2>/dev/null || true)"
+  [ -n "$cids" ] || { echo "no-container"; return 1; }
+  for cid in $cids; do
+    st="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || echo unknown)"
+    case "$st" in
+      healthy|running) ;;
+      *) echo "$st"; return 1 ;;
+    esac
+  done
+  echo "healthy"
+  return 0
+}
+
+http_probe() {
+  case "$1" in
+    http://*|https://*) curl -fsS -m 5 -o /dev/null "$1" ;;
+    *) log "HEALTH_URL 非 http(s)，忽略"; return 1 ;;
+  esac
+}
+
+# 容器健康且 HTTP 探针通过（没配 HEALTH_URL 就只看容器）
+service_ok() {
+  local st
+  st="$(check_health || true)"
+  { [ "$st" = "healthy" ] || [ "$st" = "running" ]; } || return 1
+  [ -z "${HEALTH_URL:-}" ] || http_probe "$HEALTH_URL"
+}
+
+# 失败时把容器日志带进构建日志：否则启动报错、迁移失败、端口占用这些根因只能登机器看
+dump_logs() { docker compose logs --tail=60 --no-color 2>&1 | sed 's/^/    /' || true; }
+
 # ---------- 同一个 sha 已部署过 → 跳过（别白重启一次服务）----------
 # 一次 push 会触发两个构建（webhook + SCM 轮询），镜像内容完全一样 → 第二次不再重启容器。
 # TAG 形如 `<构建号>-<sha7>` → 只比 sha 部分。
+# 跳过之前先确认服务真的还在：线上挂着时重跑同一提交是最常见的救火操作，不能「成功」了却什么都没做
 NEW_SHA="${TAG##*-}"
 PREV_SHA="${PREV_TAG##*-}"
 if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
-  log "同一版本已部署（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
-  docker compose ps | sed 's/^/    /'
-  exit 0
+  if service_ok; then
+    log "同一版本已部署且服务健康（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
+    docker compose ps | sed 's/^/    /'
+    exit 0
+  fi
+  log "同一版本已部署（sha=${NEW_SHA}，现 tag=${PREV_TAG}）但服务不健康 → 照常重新部署"
 fi
 
 # ---------- 拉镜像 ----------
@@ -127,54 +167,40 @@ rollback() {
   docker compose ps 2>&1 | sed 's/^/    /' || true
   # 回滚后确认服务真的回来了：只报告，不改退出码（部署本身已经失败）
   local i
+  LAST="unknown"
   for i in $(seq 1 "$ROLLBACK_HEALTH_TRIES"); do
-    LAST="$(check_health || true)"
-    if [ "$LAST" = "healthy" ] || [ "$LAST" = "running" ]; then
-      if [ -n "${HEALTH_URL:-}" ] && ! http_probe "$HEALTH_URL"; then
-        log "回滚后容器=${LAST} 但 HTTP 探针未过，继续等"
-      else
-        log "回滚后健康检查通过 ✓"
-        return 0
-      fi
+    if service_ok; then
+      log "回滚后健康检查通过 ✓"
+      return 0
     fi
+    LAST="$(check_health || true)"
     sleep "$HEALTH_INTERVAL"
   done
   err "回滚后服务仍未恢复（最后状态=${LAST}）→ 人工介入"
+  dump_logs
 }
+
+# ---------- 回滚基准镜像预检 ----------
+# 回滚靠的是旧镜像还拿得到：本地已被清理时先从仓库拉回来；仓库里也没了只能告警（这次部署一旦失败将无法自动回滚）
+if [ -n "$PREV_TAG" ] && ! docker image inspect "${IMAGE}:${PREV_TAG}" >/dev/null 2>&1; then
+  if docker pull -q "${IMAGE}:${PREV_TAG}" >/dev/null 2>&1; then
+    log "回滚基准镜像 ${PREV_TAG} 本地已被清理，已从仓库拉回"
+  else
+    log "⚠️ 回滚基准镜像 ${IMAGE}:${PREV_TAG} 本地与仓库都拿不到：本次部署若失败无法自动回滚，请盯紧结果"
+  fi
+fi
 
 # ---------- 重建容器 ----------
 export IMAGE TAG
 log "重建容器"
 if ! docker compose up -d --remove-orphans; then
   err "docker compose up 失败 → 走回滚（否则旧容器已停、新容器没起来 → 服务下线）"
+  dump_logs
   rollback
   exit 1
 fi
 
 # ---------- 健康检查 ----------
-check_health() {
-  # 容器状态优先看 healthcheck（镜像自带）；没有 healthcheck 的容器退化为看 running
-  local cids cid st
-  cids="$(docker compose ps -q 2>/dev/null || true)"
-  [ -n "$cids" ] || { echo "no-container"; return 1; }
-  for cid in $cids; do
-    st="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || echo unknown)"
-    case "$st" in
-      healthy|running) ;;
-      *) echo "$st"; return 1 ;;
-    esac
-  done
-  echo "healthy"
-  return 0
-}
-
-http_probe() {
-  case "$1" in
-    http://*|https://*) curl -fsS -m 5 -o /dev/null "$1" ;;
-    *) log "HEALTH_URL 非 http(s)，忽略"; return 1 ;;
-  esac
-}
-
 log "健康检查（最长 ${HEALTH_TIMEOUT}s）"
 DEADLINE=$(( $(date +%s) + HEALTH_TIMEOUT ))
 LAST="unknown"
@@ -194,5 +220,6 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
 done
 
 err "健康检查未通过（最后状态=${LAST}）"
+dump_logs
 rollback
 exit 1

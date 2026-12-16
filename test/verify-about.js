@@ -84,7 +84,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   /* --- 反馈区：仓库已配置 → 渲染 GitHub Issues 外链 --- */
   check('已配置仓库时渲染 GitHub Issues 外链', r.text.includes('href="https://github.com/17853680620/homeledger/issues"'));
   check('外链新窗口打开且安全属性', /target="_blank"[^>]*rel="noopener"/.test(r.text));
-  check('未配置降级提示不再出现', !r.text.includes('仓库地址暂未配置'));
+  check('未配置降级提示不再出现', !r.text.includes('仓库地址无效'));
 
   /* --- 样式发布 --- */
   r = await req('GET', '/static/css/app.css');

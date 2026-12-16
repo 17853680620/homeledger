@@ -23,8 +23,9 @@ err() { printf '[deploy][ERROR] %s\n' "$*" >&2; }
 : "${SERVICE:?必须注入 SERVICE}"
 : "${HARBOR_USER:?必须注入 HARBOR_USER（Jenkins 凭据库 harbor-homeledger）}"
 : "${HARBOR_PASS:?必须注入 HARBOR_PASS（Jenkins 凭据库 harbor-homeledger）}"
-# 镜像仓库地址默认取 IMAGE 的第一段（127.0.0.1:5000/homeledger/app → 127.0.0.1:5000）
+# 镜像仓库地址默认取 IMAGE 的第一段（127.0.0.1:5000/homeledger/app → 127.0.0.1:5000）；必须导出，下面的 docker run -e 才拿得到
 REGISTRY="${REGISTRY:-${IMAGE%%/*}}"
+export REGISTRY
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="${SERVICE_DIR_OVERRIDE:-${SCRIPT_DIR}/../deploy}"

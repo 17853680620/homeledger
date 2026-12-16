@@ -146,7 +146,8 @@ function buildWhere(ledgerId, f = {}) {
 function listTransactions(ledgerId, f = {}) {
   const { sql, params } = buildWhere(ledgerId, f);
   const pageSize = Math.min(Math.max(Number(f.pageSize) || 30, 1), 200);
-  const page = Math.max(Number(f.page) || 1, 1);
+  // 取整并夹上限：page=1e308 / 1.5 会让 OFFSET 变成非整数，SQLite 直接 datatype mismatch（500）
+  const page = Math.min(Math.max(Math.trunc(Number(f.page)) || 1, 1), 1e6);
   const total = Number(get(`SELECT COUNT(*) AS c FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id WHERE ${sql}`, ...params)?.c || 0);
 
   const sortMap = {
@@ -612,10 +613,6 @@ function syncDebts(ledgerId) {
 
 /* --------------------------------- 统计聚合 -------------------------------- */
 
-function rangeOf(month) {
-  return { start: `${month}-01`, end: `${month}-31`, month };
-}
-
 /** 区间收支合计 */
 function summary(ledgerId, start, end) {
   const row = get(
@@ -770,5 +767,5 @@ module.exports = {
   baseCurrency, assertCurrencyRate, typeKind,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
-  dailyBreakdown, accountOverview, netWorthTrend, rangeOf, syncDebts,
+  dailyBreakdown, accountOverview, netWorthTrend, syncDebts,
 };

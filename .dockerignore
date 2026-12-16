@@ -14,3 +14,10 @@ scripts
 .github
 openclaw-skill
 packaging
+# 本地工作区残留（.gitignore 里已有；本地 docker build 时别把它们打进镜像）
+.mimosa
+.ruff_cache
+dist
+.tmp
+*.log
+*.fpk

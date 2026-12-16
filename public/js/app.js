@@ -279,7 +279,7 @@
           type: $('.d-type', card).value,
           amount_cents: Math.round(parseFloat($('.d-amount', card).value || '0') * 100),
           // 带上识别出的币种：不带就等于按本位币入账，外币账单会被静默记成本位币金额
-          currency: it.currency,
+          currency: (data.items[Number(card.dataset.i)] || {}).currency,
           txn_date: $('.d-date', card).value,
           category_id: $('.d-category', card).value || null,
           account_id: $('.d-account', card).value || null,
@@ -322,6 +322,8 @@
           '&date=' + encodeURIComponent(single.txn_date) +
           (single.category_id ? '&category_id=' + single.category_id : '') +
           (single.account_id ? '&account_id=' + single.account_id : '') +
+          // 外币草稿带上币种，记一笔页才能预选对币种（否则会按本位币入账）
+          (single.currency ? '&currency=' + encodeURIComponent(single.currency) : '') +
           '&note=' + encodeURIComponent(single.note || single.merchant || '') + '&from_ai=1';
         if (res.items.length === 1) { window.location.href = url; return; }
         // 多笔：走草稿确认

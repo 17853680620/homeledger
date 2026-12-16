@@ -77,9 +77,21 @@ router.use(rateLimit.middleware({
   message: '请求过于频繁，请稍后重试',
 }));
 
+// 账单截图请求体最大约 64MB：只在令牌鉴权与限流之后才解析（原因见 server.js 的 BIG_BODY_PATHS）
+const bigJson = express.json({ limit: '64mb' });
+
 // MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
 // 三个共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
-router.use('/mcp', require('./mcp')({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }));
+router.use('/mcp', bigJson, require('./mcp')({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }));
+// MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
+router.use('/mcp', (err, req, res, next) => {
+  if (err?.type !== 'entity.parse.failed' && err?.type !== 'entity.too.large') return next(err);
+  const tooLarge = err.type === 'entity.too.large';
+  res.status(tooLarge ? 413 : 400).json({
+    jsonrpc: '2.0', id: null,
+    error: { code: tooLarge ? -32600 : -32700, message: tooLarge ? '请求体超过 64MB 上限' : '请求体不是合法的 JSON-RPC 对象' },
+  });
+});
 
 /* --------------------------------- 连通性 -------------------------------- */
 
@@ -156,9 +168,11 @@ function createOpenTransaction(req, body) {
 
   // 不传币种 = 本位币。写死 CNY 的话，本位币不是 CNY 的站点不传 currency 就会被外币门禁拦下
   const rate = Number(body.rate);
+  const curRaw = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
+  if (!/^[A-Z]{3,5}$/.test(curRaw)) throw new Error('currency 须是 3–5 位字母的币种代码（如 CNY、USD）');
   // 外币门禁统一交给内核（与网页 / AI 入口同一套规则：rate 必须是真实汇率，1 也不行）。
   // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
-  const currency = txn.assertCurrencyRate(String(body.currency || txn.baseCurrency()).slice(0, 8), rate);
+  const currency = txn.assertCurrencyRate(curRaw, rate);
 
   const createdAccounts = [];
   const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
@@ -205,6 +219,8 @@ router.post('/transactions', (req, res) => {
 
 const MAX_IMAGES = 6;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** 单次识别最多入库的笔数（限流按请求计数，不设上限一次就能写上百笔） */
+const MAX_AI_ITEMS = 50;
 
 /**
  * 截图 / 文本识别记账（REST 与 MCP 共用）：confirm=false 只出草稿，confirm=true 直接入库。
@@ -244,6 +260,10 @@ async function runOpenAiBill(req, body) {
 
   const result = await ai.analyzeBill({ images, text, ledgerId });
   const warnings = [...(result.warnings || []), ...saveWarnings];
+  // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批
+  if (result.items.length > MAX_AI_ITEMS) {
+    throw new Error(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${result.items.length} 笔），请拆成多次调用`);
+  }
 
   if (!confirm) {
     // 草稿模式显式要求留档的图片：标记为保留，不参与「未关联截图」的定期清理
@@ -306,7 +326,7 @@ async function runOpenAiBill(req, body) {
   };
 }
 
-router.post('/ai/bill', async (req, res) => {
+router.post('/ai/bill', bigJson, async (req, res) => {
   try {
     res.json(await runOpenAiBill(req, req.body || {}));
   } catch (e) {
@@ -318,7 +338,7 @@ router.post('/ai/bill', async (req, res) => {
 
 /** 最近记账（含关联的账单截图），便于外部工具在聊天里回执「记好了 + 原图」 */
 function recentOpenTransactions(ledgerId, limit) {
-  const n = Math.min(50, Math.max(1, Number(limit) || 10));
+  const n = Math.min(50, Math.max(1, Math.trunc(Number(limit)) || 10));
   const rows = all(
     `SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source, t.created_at,
             c.name AS category_name, a.name AS account_name

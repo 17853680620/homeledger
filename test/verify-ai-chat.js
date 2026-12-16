@@ -72,7 +72,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* --- 未登录拒绝 --- */
   let r = await req('POST', '/api/ai/chat', { json: { text: '午饭 10 元' } });
-  check('未登录 POST 被拒', r.status !== 200, `HTTP ${r.status}`);
+  // 未登录的 JSON POST 在 CSRF 那一层就被拒（403），不会进到识别逻辑
+  check('未登录 POST 被拒', [401, 302, 403].includes(r.status), `HTTP ${r.status}`);
 
   /* --- 登录 --- */
   r = await req('GET', '/login');
@@ -187,6 +188,48 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const balanceAfter = readBalanceCents(accId);
   check('账户余额只扣成功入库的 2 笔（10.00 + 30.00 = 40.00）', balanceAfter === balanceBefore - 4000,
     `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
+
+  /* --- 规则引擎：收支方向、金额与日期口语（不配模型时走的就是它，方向错了余额和报表一起错）--- */
+  const parseText = async (text) => (await req('POST', '/api/ai/text', { json: { text }, cookie })).json || {};
+  const firstOf = async (text) => ((await parseText(text)).items || [])[0] || {};
+  const today0 = localToday();
+  const daysAgo = (n) => {
+    const d = new Date(`${today0}T00:00:00`);
+    d.setDate(d.getDate() - n);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  // [语句, 期望类型, 期望金额（分）, 期望币种]
+  for (const [text, type, cents, currency] of [
+    ['买基金 1000 元', 'expense', 100000],            // 花钱语境里的「基金」不再判成基金收益
+    ['还房贷利息 800 元', 'expense', 80000],         // 利息支出
+    ['Netflix 订阅 20 USD', 'expense', 2000, 'USD'], // ETF 不再误命中 Netflix；外币带上币种
+    ['退货邮费 12 元', 'expense', 1200],
+    ['工资卡年费 10 元', 'expense', 1000],
+    ['收房租 3500 元', 'income', 350000],
+    ['收红包 100 元', 'income', 10000],
+    ['12月工资 2000', 'income', 200000],             // 像年份的金额不再被丢掉，日期里的数字不当金额
+    ['买纸巾 12块5', 'expense', 1250],
+    ['停车费 5毛', 'expense', 50],
+  ]) {
+    const it = await firstOf(text);
+    check(`规则引擎「${text}」→ ${type} ${cents / 100}`, it.type === type && Number(it.amount_cents) === cents && it.currency === (currency || 'CNY'),
+      `${it.type} ${it.amount_cents} ${it.currency}`);
+  }
+  const salaryText = await parseText('工资 12,000 元');
+  check('千分位逗号不把一笔切成两笔', salaryText.items?.length === 1 && Number(salaryText.items[0].amount_cents) === 1200000,
+    `${salaryText.items?.length} 笔`);
+  const fxText = await parseText('Netflix 订阅 20 USD');
+  check('识别到外币时有提醒', (fxText.warnings || []).some((w) => w.includes('外币')), JSON.stringify(fxText.warnings));
+  const cashText = await parseText('微信提现到银行卡 500 元');
+  check('提现 / 还款 / 借贷类语句有提醒', (cashText.warnings || []).some((w) => w.includes('账户之间')), JSON.stringify(cashText.warnings));
+  const lastFri = await firstOf('上周五晚饭 66 元');
+  const sinceMonday = (new Date(`${today0}T00:00:00`).getDay() + 6) % 7;
+  check('「上周五」解析为上周五的日期', lastFri.txn_date === daysAgo(sinceMonday + 3) && new Date(`${lastFri.txn_date}T00:00:00`).getDay() === 5, lastFri.txn_date);
+  const ago3 = await firstOf('3天前打车 30 元');
+  check('「3 天前」解析为三天前', ago3.txn_date === daysAgo(3), ago3.txn_date);
+  // 单笔快速记账会跳到「记一笔」并带上币种：那一页必须认这个参数（否则 20 USD 被静默记成 20 元本位币）
+  const newForm = await req('GET', '/transactions/new?type=expense&amount=20.00&currency=USD', { cookie });
+  check('记一笔页按 currency 参数预选币种', newForm.status === 200 && /<option value="USD" selected/.test(newForm.text), `HTTP ${newForm.status}`);
 
   /* --- 草稿的收支类型与分类 kind 必须一致（模型给支出、文字是退款 / 报销时按收入归类）--- */
   const { normalizeItem } = require('../src/lib/ai');

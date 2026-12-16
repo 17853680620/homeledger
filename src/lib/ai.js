@@ -5,7 +5,7 @@
  *  2) 规则解析：未配置 Key 时兜底，纯本地、零依赖，仍能识别常见账单文本
  * 输出统一为「账单草稿」结构，交给用户确认后再落库。
  */
-const { all, get, getSetting, setSetting, todayStr } = require('../db');
+const { all, getSetting, setSetting, todayStr } = require('../db');
 const { parseAmountToCents, uid } = require('./util');
 // 只为取本位币：txn.js 只依赖 ../db、./util、./attachments，不会反过来 require 本文件，无循环依赖
 const txn = require('./txn');
@@ -81,14 +81,17 @@ function isAiUsable() {
 /** 关键词 → 分类（按顺序匹配，越靠前优先级越高） */
 const KEYWORD_RULES = [
   // 收入
-  [/工资|薪资|薪水|月薪|发薪|代发工资|payroll/i, '工资', 'income'],
-  [/年终奖|绩效奖|季度奖|奖金|目标奖/i, '奖金', 'income'],
+  // 「工资卡年费」「奖金税」是支出：工资 / 奖金后面直接跟这些词时不算收入
+  [/工资(?![卡条单账])|薪资|薪水|月薪|发薪|代发工资|payroll/i, '工资', 'income'],
+  [/年终奖|绩效奖|季度奖|奖金(?![税表])|目标奖/i, '奖金', 'income'],
   [/报销|报账|差旅报销|发票回款/i, '报销回款', 'income'],
   [/退款|退货|退回|返现|价保/i, '退款', 'income'],
-  [/红包(收|入)|收到红包|抢红包|微信红包(收)/i, '红包', 'income'],
+  // 收到的红包才是收入；光写「红包」多半是发出去的，交给后面的支出规则
+  [/红包(收|入)|收到?红包|抢红包|领红包|微信红包(收)/i, '红包', 'income'],
   [/利息|结息|余额宝收益|零钱通收益/i, '利息收入', 'income'],
-  [/基金|股票|理财|债券|黄金.*收益|证券|沪深|ETF/i, '基金收益', 'income'],
-  [/房租收|租金收|收租/i, '房租收入', 'income'],
+  // \b：不带词边界时 ETF 会命中 Netflix
+  [/\bETF\b|基金|股票|理财|债券|黄金.*收益|证券|沪深/i, '基金收益', 'income'],
+  [/房租收|租金收|收租|收房租|收租金/i, '房租收入', 'income'],
   [/分红|股息/i, '分红', 'income'],
   [/兼职|外快|稿费|劳务/i, '兼职外快', 'income'],
   [/公积金/i, '公积金提取', 'income'],
@@ -142,7 +145,8 @@ const KEYWORD_RULES = [
   [/裤子|牛仔|长裤|短裤|瑜伽裤/i, '裤装', 'expense'],
   [/鞋|耐克|阿迪|nike|adidas|安踏|李宁|运动鞋/i, '鞋靴', 'expense'],
   [/内衣|袜子|文胸/i, '内衣袜', 'expense'],
-  [/包|箱包|背包|手提包|钱包/i, '箱包', 'expense'],
+  // 裸「包」前后有别的字时多半不是箱包：红包 / 打包 / 包邮 / 包月 / 包车 ……
+  [/(?<!红|打|邮|拆|带|腰|面|餐)包(?!月|年|场|车)/i, '箱包', 'expense'],
   [/饰品|项链|戒指|手表|首饰/i, '配饰', 'expense'],
   [/理发|剪发|美发|烫发|染发/i, '理发美发', 'expense'],
   // 娱乐
@@ -169,7 +173,7 @@ const KEYWORD_RULES = [
   [/在线课程|网课|知识付费|得到|知乎盐选/i, '在线课程', 'expense'],
   [/考试|报名费|资格证/i, '考试报名', 'expense'],
   // 人情
-  [/红包(发|出)|发红包|群收款|转账给/i, '红包', 'expense'],
+  [/红包(发|出)|发红包|微信红包|群收款|转账给/i, '红包', 'expense'],
   [/礼金|份子钱|随礼|婚礼|满月酒/i, '礼金', 'expense'],
   [/请客|聚餐|宴请/i, '请客', 'expense'],
   [/捐赠|公益|慈善|捐款/i, '慈善捐赠', 'expense'],
@@ -210,6 +214,7 @@ const KEYWORD_RULES = [
   [/税费|个税|增值税|开票.*税/i, '税费', 'expense'],
   [/罚|违章|违约金/i, '罚款违约金', 'expense'],
   [/年费|卡费/i, '信用卡年费', 'expense'],
+  [/亏损/i, '投资亏损', 'expense'],
 ];
 
 const ACCOUNT_KEYWORDS = [
@@ -222,11 +227,33 @@ const ACCOUNT_KEYWORDS = [
   [/信用卡|贷记/i, '信用卡'],
 ];
 
+/**
+ * 靠单个词就能命中的收入规则（基金 / 利息 / 公积金 / 退款 …），同样的词在花钱的句子里也很常见：
+ * 「买基金 1000 元」「还房贷利息 800 元」「退货邮费 12 元」。句子里有花钱语境时跳过它们，交给后面的支出规则。
+ * 工资 / 奖金这类基本只会是收入的，不在此列（它们的个别支出写法在规则里用排除写法处理）
+ */
+const AMBIGUOUS_INCOME = new Set(['报销回款', '退款', '利息收入', '基金收益', '分红', '兼职外快', '公积金提取', '保险理赔']);
+const SPENDING_CONTEXT = /买|购|支付(?!宝)|缴|还款|还贷|还房|还信|还花|还借|还钱|定投|申购|买入|手续费|服务费|邮费|运费|年费|开户|亏损|打印|封面|保费|医保|社保|赔付|会员费|会费|交公积金|(?<=[贷卡呗期])利息|(?<!存)款利息|利息支出/;
+
+/** 文本里的外币标记 → 币种代码（规则引擎只取面值、不换算，带上币种是为了让入库时的外币门禁拦住它，而不是静默记成本位币） */
+const FOREIGN_CURRENCY = [
+  [/\bUSD\b|美元|美金/i, 'USD'], [/\bEUR\b|欧元/i, 'EUR'], [/\bJPY\b|日元/i, 'JPY'],
+  [/\bHKD\b|港币|港元/i, 'HKD'], [/\bGBP\b|英镑/i, 'GBP'], [/\bKRW\b|韩元/i, 'KRW'],
+  [/\bSGD\b|新币|新加坡元/i, 'SGD'], [/\bAUD\b|澳元/i, 'AUD'], [/\bCAD\b|加元/i, 'CAD'], [/\bTWD\b|新台币/i, 'TWD'],
+];
+function foreignCurrencyOf(text) {
+  for (const [re, code] of FOREIGN_CURRENCY) if (re.test(text)) return code;
+  return null;
+}
+
 /** 关键词取分类名 */
 function classifyByKeywords(text) {
   const s = String(text || '');
+  const spending = SPENDING_CONTEXT.test(s);
   for (const [re, cat, kind] of KEYWORD_RULES) {
-    if (re.test(s)) return { category: cat, kind };
+    if (!re.test(s)) continue;
+    if (spending && AMBIGUOUS_INCOME.has(cat)) continue;
+    return { category: cat, kind };
   }
   return null;
 }
@@ -264,9 +291,18 @@ function parseDateWords(text, today = todayStr()) {
     d.setDate(d.getDate() - n);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
+  if (/大前天/.test(s)) return shift(3);
   if (/前天/.test(s)) return shift(2);
   if (/昨天|昨晚|昨日/.test(s)) return shift(1);
   if (/今天|刚刚|今早|今晚|刚才/.test(s)) return today;
+  // 「3 天前」「上周五」：上周 X 指上个自然周（周一为第一天）的周 X
+  const ago = s.match(/(\d{1,3})\s*天前/);
+  if (ago) return shift(Math.min(Number(ago[1]), 366));
+  const lastWeek = s.match(/上(?:个)?(?:周|星期)([一二三四五六日天])/);
+  if (lastWeek) {
+    const sinceMonday = (new Date(`${today}T00:00:00`).getDay() + 6) % 7;
+    return shift(sinceMonday + 7 - Math.min('一二三四五六日天'.indexOf(lastWeek[1]), 6));
+  }
   // 只认两种写法：带四位年份的 20xx-01-02 / 20xx年1月2日，和 1月2日（后面有没有「日/号」都行）。
   // 没有年份也没有「月」的纯「3-4」「3/4」是范围或数量（「午饭 35-40 元」「打车 3/4 人」），不当日期。
   // 月不在 1–12 或日不在该月范围内的候选项不算日期，继续往下匹配。
@@ -295,22 +331,29 @@ const isYearLike = (n) => /^\d{4}$/.test(n) && Number(n) >= 1900 && Number(n) <=
 
 function extractAmount(text) {
   const s = String(text || '');
+  // 口语金额：「12块5」「12块5毛」= 12.5 元，「5毛」= 0.5 元
+  const kou = s.match(/(\d+)块(\d)(?:毛)?(?!\d)/) || s.match(/(\d+(?:\.\d+)?)毛/);
+  if (kou) return kou[2] !== undefined ? parseAmountToCents(`${kou[1]}.${kou[2]}`) : Math.round(Number(kou[1]) * 10);
   const m =
     s.match(/(?:¥|￥|RMB|CNY)\s*([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?/i) ||
     s.match(/([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?\s*(?:元|块钱|块|圆)/) ||
     s.match(/(?:金额|总计|合计|实付|支付|付款|收入|支出)[:：\s]*([\d,]+(?:\.\d{1,2})?)\s*(万|千|百)?/);
   if (m) return toCents(m[1], m[2]);
-  const found = [];
-  for (const hit of s.matchAll(/(\d+(?:\.\d{1,2})?)\s*(万|千|百)?/g)) {
-    if (!hit[2] && isYearLike(hit[1])) continue;
-    found.push(toCents(hit[1], hit[2]));
-  }
-  return found.length ? Math.max(...found) : 0;
+  // 紧跟「年 / 月 / 日 / 号」的数字是日期的一部分，不是金额（「12月工资 2000」不是 12 元）
+  const nums = [...s.matchAll(/(\d+(?:\.\d{1,2})?)\s*(万|千|百)?/g)]
+    .map((h) => ({ cents: toCents(h[1], h[2]), year: !h[2] && isYearLike(h[1]), after: s.slice(h.index + h[0].length) }))
+    .filter((n) => !/^\s*(?:年|月|日|号)/.test(n.after));
+  // 像年份的四位数：句子里还有别的数字时按年份丢掉（「2026 春节 红包 500」不是记 2026 元）；
+  // 整句只有它一个数、但还有别的字（「房租 2000」「工资 2000」）就是金额；整句只有它自己（光一个「2026」）不算金额
+  const real = nums.filter((n) => !n.year || (nums.length === 1 && s.replace(/[\d.,\s]/g, '') !== ''));
+  return real.length ? Math.max(...real.map((n) => n.cents)) : 0;
 }
 
 /** 规则引擎：纯文本 → 账单草稿数组 */
 function parseTextByRules(text, { today = todayStr() } = {}) {
   const lines = String(text || '')
+    // 千分位逗号不是分隔符：「工资 12,000 元」不能被切成「工资 12」和「000 元」
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
     .split(/\n|;|；|，|,|。/)
     .map((l) => l.trim())
     .filter(Boolean);
@@ -323,8 +366,8 @@ function parseTextByRules(text, { today = todayStr() } = {}) {
     out.push({
       type: /转账|转出|转到/.test(line) ? 'transfer' : kind === 'income' ? 'income' : 'expense',
       amount_cents: amount,
-      // 规则引擎识别不出币种：按本位币记（写死 CNY 的话，本位币不是 CNY 的站点上这些草稿会被外币门禁拦下）
-      currency: txn.baseCurrency(),
+      // 写了外币就带上币种（入库要汇率）；没写才是本位币（写死 CNY 的话，本位币不是 CNY 的站点上这些草稿会被外币门禁拦下）
+      currency: foreignCurrencyOf(line) || txn.baseCurrency(),
       txn_date: parseDateWords(line, today),
       merchant: cleanMerchant(line),
       note: line.slice(0, 120),
@@ -621,7 +664,16 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
   // 2) 规则兜底
   if (text) {
     const items = parseTextByRules(text, { today }).map((it) => normalizeItem(it, ledgerId));
-    if (items.length) return { engine: 'rule', model: null, items, warnings };
+    if (items.length) {
+      // 规则引擎不换算汇率、也不知道对方账户：这两类句子只能按面值 / 单边记，出声提醒，别让它静默入账
+      if (items.some((it) => it.currency !== txn.baseCurrency())) {
+        warnings.push('识别到外币金额：规则引擎只取面值、不换算，这几笔要填了汇率才能入库（可到「记一笔」补录）。');
+      }
+      if (/提现|还款|还贷|还信用卡|借给|借钱|借入|借出|还我|还他|还她/.test(text)) {
+        warnings.push('「提现 / 还款 / 借贷」是账户之间的搬钱：规则引擎只识别得出一方账户，请核对类型与账户。');
+      }
+      return { engine: 'rule', model: null, items, warnings };
+    }
   }
   return { engine: 'rule', model: null, items: [], warnings };
 }

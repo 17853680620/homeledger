@@ -121,13 +121,6 @@ function lastMonths(n, ref = new Date()) {
   for (let i = n - 1; i >= 0; i--) out.push(addMonths(base, -i));
   return out;
 }
-/** 某月的日期数组 */
-function monthDays(monthStr) {
-  const total = daysInMonth(monthStr);
-  const out = [];
-  for (let i = 1; i <= total; i++) out.push(`${monthStr}-${pad(i)}`);
-  return out;
-}
 /** 该月第一天是周几（0=周日） */
 function firstWeekday(monthStr) {
   const d = new Date(`${monthStr}-01T00:00:00`);
@@ -146,12 +139,6 @@ function esc(s) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function truncate(s, n = 24) {
-  if (!s) return '';
-  const str = String(s);
-  return str.length > n ? str.slice(0, n - 1) + '…' : str;
 }
 
 /** 由字符串稳定生成一个颜色，用于成员/标签默认色 */
@@ -265,6 +252,9 @@ const AUDIT_ACTIONS = {
   'member.remove': '移除成员',
   'import.commit': '导入账单',
   'export.csv': '导出 CSV',
+  'export.json': '导出 JSON',
+  'settings.site': '修改站点设置',
+  'settings.mcp': '修改 MCP 设置',
   'backup.download': '下载数据库备份',
   'backup.restore_upload': '上传恢复备份',
   'budget.create': '新增预算',
@@ -315,13 +305,12 @@ function avatarUrl(u) {
   return '/uploads/avatars/' + encodeURIComponent(u.avatar_path) + '?v=' + (Number(u.avatar_ver) || 0);
 }
 
-
 module.exports = {
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
-  monthLabel, monthShort, lastMonths, monthDays, firstWeekday,
-  pct, clamp, esc, truncate, colorFor, initials, uid, toBase, barPct,
+  monthLabel, monthShort, lastMonths, firstWeekday,
+  pct, clamp, esc, colorFor, initials, uid, toBase, barPct,
   safeColor, safeIcon, safeUrl, jsonForScript,
   auditAction, auditTarget, auditDetail, avatarUrl,
   PALETTE,

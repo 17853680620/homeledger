@@ -3,7 +3,7 @@
  * 服务端 SVG 图表引擎
  * 全部图表在服务端渲染成内联 SVG：无需前端图表库、无外网依赖、NAS 离线可用
  */
-const { esc, fmtAmount, monthShort, relDate } = require('./util');
+const { esc, fmtAmount, relDate } = require('./util');
 
 const C = {
   grid: '#eceff4',

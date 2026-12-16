@@ -15,7 +15,7 @@
  */
 const crypto = require('node:crypto');
 const {
-  requireAdminPassword, check, summary, makeClient, openDb, one, localDate,
+  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, localDate,
 } = require('./lib/harness');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -128,7 +128,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('拥有者点自己的邀请链接不会被降级', one(db, 'SELECT role AS r FROM ledger_members WHERE ledger_id = ? AND user_id = ?', ledgerId, adminId).r === 'owner');
 
   const mp = await bob.get('/members');
-  check('普通成员看不到邀请码', !mp.text.includes(code2.slice(0, 12)), '邀请记录应只对管理员可见');
+  check('普通成员看不到邀请码', mp.status === 200 && !mp.text.includes(code2.slice(0, 12)), `HTTP ${mp.status}；邀请记录应只对管理员可见`);
   const ap = await admin.get('/members');
   check('管理员能看到邀请记录', ap.text.includes(code2.slice(0, 12)));
 
@@ -146,8 +146,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post('/tags', { name: 'XSS标签', color: payload });
   await admin.post('/subscriptions', { name: 'XSS订阅', amount: '1', cycle: 'monthly', vendor_url: 'javascript:alert(4)' });
   for (const [label, path] of [['首页', '/'], ['报表页', '/reports?preset=month'], ['AI 记账页', '/ai'], ['标签页', '/tags'], ['订阅页', '/subscriptions']]) {
-    const html = (await admin.get(path)).text;
-    check(`${label}不含注入的脚本`, !/<script>alert\(\d\)<\/script>/.test(html) && !html.includes('javascript:alert'));
+    // 页面必须先 200：页面 500 时错误页里当然没有注入的脚本，只看「不含」会真空通过
+    const page = await admin.get(path);
+    check(`${label}不含注入的脚本`, page.status === 200 && !/<script>alert\(\d\)<\/script>/.test(page.text) && !page.text.includes('javascript:alert'),
+      `HTTP ${page.status}`);
   }
   const charts = require('../src/lib/charts');
   check('图表颜色输出已转义（纵深防御）',
@@ -365,6 +367,57 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('现金→支付宝转账后，支付宝近 30 天流入增加', inflowBefore >= 0 && inflowAfter - inflowBefore === 66,
     `${inflowBefore} → ${inflowAfter}`);
 
+  /* ------------------------------ 畸形请求体与分页溢出 ------------------------------ */
+  // 畸形 JSON 是客户端错误：回 400（以前落到全局错误处理变成 500，还把请求体原文写进日志）
+  const badJson = await fetch(new URL('/api/ai/scan', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json', cookie: admin.cookie, 'x-csrf-token': admin.csrf },
+    body: '{',
+  });
+  await badJson.text();
+  check('畸形 JSON 请求体回 400 而不是 500', badJson.status === 400, `HTTP ${badJson.status}`);
+  // 分页参数溢出：page=1e308 会让 OFFSET 变成非整数（SQLite datatype mismatch → 500）
+  const bigPage = await admin.get('/transactions?page=1e308');
+  check('分页参数溢出不会 500', bigPage.status === 200, `HTTP ${bigPage.status}`);
+
+  /* ------------------------------ 改密码 / 审计 / 匿名会话 / 路径泄露 ------------------------------ */
+  // 改密码后开放 API 令牌必须一并作废：令牌等于写账权限，密码泄露后「改密码」是最自然的止损动作
+  const carolToken = tokenOf((await carol.post('/settings/api-tokens', { name: 'carol-pw-test' })).text);
+  const beforePw = carolToken ? (await api.get('/api/open/ping', auth(carolToken))).status : 0;
+  const carolNewPw = crypto.randomBytes(12).toString('base64url');
+  const pwChange = await carol.post('/settings/password', { old_password: carolPw, new_password: carolNewPw, new_password2: carolNewPw });
+  const afterPw = carolToken ? (await api.get('/api/open/ping', auth(carolToken))).status : 0;
+  check('改密码后开放 API 令牌立即失效', beforePw === 200 && pwChange.status === 200 && afterPw === 401 && pwChange.text.includes('开放 API 令牌'),
+    `改前 ${beforePw} / 改后 ${afterPw} / HTTP ${pwChange.status}`);
+
+  // 导出全量 JSON、改安全相关的站点设置都要留痕（以前只有导出 CSV 记了审计）
+  const auditCount = (action) => count('SELECT COUNT(*) AS c FROM audit_logs WHERE action = ? AND user_id = ?', action, adminId);
+  const expJson = await admin.get('/export/json');
+  let dumped = null;
+  try { dumped = JSON.parse(expJson.text); } catch { /* 非 JSON */ }
+  check('导出 JSON 写审计', expJson.status === 200 && !!dumped && Array.isArray(dumped.transactions) && auditCount('export.json') >= 1, `HTTP ${expJson.status}`);
+  // 本套件前面改过站点币种（USD → CNY）：那两次保存都应留下审计
+  check('改站点设置写审计', auditCount('settings.site') >= 2, `审计 ${auditCount('settings.site')} 条`);
+
+  // 非管理员看不到服务器绝对路径（自助注册开着时任何登录用户都能打开关于页）
+  const dirName = String(process.env.DATA_DIR || '').split(/[\\/]/).pop();
+  const aboutC = await carol.get('/about');
+  const settingsC = await carol.get('/settings');
+  check('非管理员在关于页 / 设置页看不到数据目录的绝对路径',
+    !!dirName && aboutC.status === 200 && settingsC.status === 200 && !aboutC.text.includes(dirName) && !settingsC.text.includes(dirName),
+    `HTTP ${aboutC.status}/${settingsC.status}`);
+  check('管理员仍能看到数据目录', (await admin.get('/about')).text.includes(dirName));
+
+  // 匿名请求不应往 sessions 表写行：只有渲染登录 / 注册 / 初始化表单的页面才生成 CSRF 令牌（那个必须落库）
+  const anon2 = makeClient();
+  const sessCount = () => count('SELECT COUNT(*) AS c FROM sessions');
+  const sessBefore = sessCount();
+  for (let i = 0; i < 5; i++) await anon2.get('/about', { noFollow: true });
+  check('匿名访问受保护页面不写 sessions 行', sessCount() === sessBefore, `${sessBefore} → ${sessCount()}`);
+  const loginPage = await anon2.get('/login');
+  check('登录页照常下发会话与 CSRF 令牌',
+    loginPage.status === 200 && !!anon2.cookie && /name="_csrf"\s+value="[0-9a-f]{40}"/.test(loginPage.text),
+    `HTTP ${loginPage.status} / Cookie ${!!anon2.cookie}`);
   db.close();
   process.exit(summary('权限与安全'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

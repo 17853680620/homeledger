@@ -113,16 +113,13 @@ app.set('trust proxy', parseTrustProxy(TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
-// 截图接口单独放宽：文档承诺的「最多 6 张 × 8MB」转成 base64 后约 64MB，30MB 的通用上限根本发不上去
-// （MCP 的 recognize_bill 同样收 dataURL 图片，上限与这里一致）
-app.use(['/api/ai/scan', '/api/ai/chat', '/api/open/ai/bill', '/api/open/mcp'], express.json({ limit: '64mb' }));
-// MCP 请求体超限时回 JSON-RPC 错误（默认落到全局错误处理，渲染成 HTML 500，调用方看不出原因）
-app.use('/api/open/mcp', (err, req, res, next) => {
-  if (!err || err.type !== 'entity.too.large') return next(err);
-  res.status(413).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: '请求体超过 64MB 上限' } });
-});
+// 截图接口要收 base64 图片（最多 6 张 × 8MB ≈ 64MB），但这么大的请求体只对已通过鉴权的请求解析：
+// 挂在全局的话，不带令牌 / 未登录的请求也会被完整读入并解析之后才被拒，而限流在鉴权之后，拦不住
+// （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。这几个路径在各自路由里鉴权之后按 64MB 上限自己解析
+const BIG_BODY_PATHS = /^\/api\/(?:ai\/(?:scan|chat)|open\/(?:ai\/bill|mcp))\/?$/i;
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
-app.use(express.json({ limit: '30mb' }));
+const jsonParser = express.json({ limit: '30mb' });
+app.use((req, res, next) => (BIG_BODY_PATHS.test(req.path) ? next() : jsonParser(req, res, next)));
 
 // 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
 // 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持
@@ -273,6 +270,14 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, _next) => {
+  // 请求体解析失败 / 超限是客户端错误：回 400 / 413；解析失败不把原始请求体打进日志（未鉴权的请求也能刷日志）
+  if (err && err.type === 'entity.parse.failed') {
+    console.warn('[warn] 请求体无法解析:', req.method, req.originalUrl, err.message);
+    return res.status(400).json({ ok: false, error: '请求体不是合法的 JSON' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, error: '请求体过大' });
+  }
   // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息
   console.error('[error]', err);
   const message = '服务器内部错误，请稍后重试';
