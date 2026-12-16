@@ -22,7 +22,7 @@
                 <% if (Number(c.ledger_id) === ledger.id) { %>
                   <form method="post" action="/categories/<%= c.id %>/delete" style="display:inline" data-confirm="删除分类「<%= c.name %>」？">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
-                    <button class="btn btn-sm btn-ghost" style="padding:0 2px;font-size:10px">✕</button>
+                    <button class="btn btn-sm btn-ghost btn-xs">✕</button>
                   </form>
                 <% } %>
               </span>

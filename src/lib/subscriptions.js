@@ -17,7 +17,7 @@
  *
  * 所有金额单位为「分」。
  */
-const { all, run, nowStr, todayStr } = require('../db');
+const { all, run, tx, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
 const { pad } = require('./util');
 const txn = require('./txn');
@@ -219,25 +219,29 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
     throw err;
   }
   const label = sub.plan ? `${sub.name}（${sub.plan}）` : sub.name;
-  const info = run(
-    `INSERT INTO transactions
-     (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-      user_id, txn_date, note, merchant, status, source, subscription_id, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)`,
-    Number(sub.ledger_id), 'expense', amount, cur, 1, amount,
-    sub.account_id || null, sub.category_id || null,
-    Number(userId) || Number(sub.created_by_user_id) || 1,
-    date, `订阅扣费 · ${label}`, sub.name, 'cleared', 'subscription',
-    Number(sub.id), nowStr(), nowStr()
-  );
-  run(
-    'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1 WHERE id = ?',
-    date, advance(date, sub), Number(sub.id)
-  );
+  // 流水与下次扣费日必须同生共死：中间崩掉的话下次调度会按旧日期再扣一次
+  const txnId = tx(() => {
+    const info = run(
+      `INSERT INTO transactions
+       (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
+        user_id, txn_date, note, merchant, status, source, subscription_id, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)`,
+      Number(sub.ledger_id), 'expense', amount, cur, 1, amount,
+      sub.account_id || null, sub.category_id || null,
+      Number(userId) || Number(sub.created_by_user_id) || 1,
+      date, `订阅扣费 · ${label}`, sub.name, 'cleared', 'subscription',
+      Number(sub.id), nowStr(), nowStr()
+    );
+    run(
+      'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1 WHERE id = ?',
+      date, advance(date, sub), Number(sub.id)
+    );
+    return Number(info.lastInsertRowid);
+  });
   if (!silent) {
     try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch { /* 余额重算失败不影响记账 */ }
   }
-  return Number(info.lastInsertRowid);
+  return txnId;
 }
 
 /**

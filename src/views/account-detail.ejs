@@ -53,6 +53,15 @@
   <%- include('partials/txn-list', { groups: groups, bulk: false }) %>
 </div>
 
+<% if (result.pages > 1) { %>
+  <%# 超过 40 笔时没有翻页入口就只能看到最早那一页 %>
+  <div class="pager">
+    <% if (result.page > 1) { %><a href="/accounts/<%= acc.id %>?from=<%= f.from %>&to=<%= f.to %>&page=<%= result.page - 1 %>">上一页</a><% } %>
+    <span class="cur"><%= result.page %> / <%= result.pages %></span>
+    <% if (result.page < result.pages) { %><a href="/accounts/<%= acc.id %>?from=<%= f.from %>&to=<%= f.to %>&page=<%= result.page + 1 %>">下一页</a><% } %>
+  </div>
+<% } %>
+
 <% if (acc.note) { %>
   <div class="notice mt16"><%= acc.note %></div>
 <% } %>

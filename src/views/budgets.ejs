@@ -15,7 +15,7 @@
     <div class="delta">共 <%= budgets.length %> 条规则</div>
   </div>
   <div class="stat">
-    <div class="label">总预算额度</div>
+    <div class="label">每月总预算额度</div>
     <div class="value amount"><%= helpers.fmtAmount(totalBudget) %></div>
     <div class="delta">达到预警线或超支时自动提醒</div>
   </div>
@@ -63,11 +63,11 @@
           <a href="#" class="budget-edit" data-id="<%= b.id %>">修改</a>
           <form method="post" action="/budgets/<%= b.id %>/toggle" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px"><%= b.is_active ? '停用' : '启用' %></button>
+            <button class="btn btn-sm btn-ghost btn-xs"><%= b.is_active ? '停用' : '启用' %></button>
           </form>
           <form method="post" action="/budgets/<%= b.id %>/delete" style="display:inline" data-confirm="删除预算「<%= b.name %>」？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px;color:var(--expense)">删除</button>
+            <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
           </form>
         </div>
 

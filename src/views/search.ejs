@@ -1,5 +1,21 @@
+<%
+  // 分页/重置链接要带上全部筛选条件：只带关键词和类型的话翻到第 2 页条件就全丢了
+  var QS_KEY = { keyword: 'q', type: 'type', categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', source: 'source', from: 'from', to: 'to', minCents: 'min', maxCents: 'max', sort: 'sort', page: 'page' };
+  var qs = function(extra){
+    var o = Object.assign({}, f, extra || {});
+    var parts = [];
+    Object.keys(QS_KEY).forEach(function(k){
+      var v = o[k];
+      if (v === '' || v === null || v === undefined) return;
+      if (k === 'minCents' || k === 'maxCents') v = (Number(v) / 100).toFixed(2);
+      parts.push(encodeURIComponent(QS_KEY[k]) + '=' + encodeURIComponent(v));
+    });
+    return parts.length ? '?' + parts.join('&') : '';
+  };
+%>
 <div class="card tight mb16">
-  <form method="get" action="/search" class="inline-form">
+  <form method="get" action="/search">
+    <div class="inline-form">
     <div class="field" style="flex:2;min-width:180px">
       <label>关键词</label>
       <input type="search" name="q" value="<%= f.keyword %>" placeholder="备注 / 商家 / 分类 / 金额" autofocus>
@@ -30,10 +46,8 @@
       <option value="import" <%= f.source === 'import' ? 'selected' : '' %>>账单导入</option>
       <option value="recurring" <%= f.source === 'recurring' ? 'selected' : '' %>>周期账单</option>
     </select></div>
-  </form>
-  <form method="get" action="/search" class="inline-form mt12">
-    <input type="hidden" name="q" value="<%= f.keyword %>">
-    <input type="hidden" name="type" value="<%= f.type %>">
+    </div>
+    <div class="inline-form mt12">
     <div class="field"><label>起始日期</label><input type="date" name="from" value="<%= f.from %>"></div>
     <div class="field"><label>结束日期</label><input type="date" name="to" value="<%= f.to %>"></div>
     <div class="field"><label>金额 ≥</label><input type="text" name="min" inputmode="decimal" value="<%= f.minCents ? helpers.fmtAmount(f.minCents) : '' %>" style="width:110px"></div>
@@ -46,6 +60,7 @@
     </select></div>
     <div class="field"><button class="btn btn-primary" type="submit">搜索</button></div>
     <div class="field"><a class="btn btn-ghost" href="/search">重置</a></div>
+    </div>
   </form>
 </div>
 
@@ -58,9 +73,9 @@
   </div>
   <% if (result.pages > 1) { %>
     <div class="pager">
-      <% if (result.page > 1) { %><a href="/search?q=<%= encodeURIComponent(f.keyword) %>&type=<%= f.type %>&page=<%= result.page - 1 %>">上一页</a><% } %>
+      <% if (result.page > 1) { %><a href="/search<%= qs({ page: result.page - 1 }) %>">上一页</a><% } %>
       <span class="cur"><%= result.page %> / <%= result.pages %></span>
-      <% if (result.page < result.pages) { %><a href="/search?q=<%= encodeURIComponent(f.keyword) %>&type=<%= f.type %>&page=<%= result.page + 1 %>">下一页</a><% } %>
+      <% if (result.page < result.pages) { %><a href="/search<%= qs({ page: result.page + 1 }) %>">下一页</a><% } %>
     </div>
   <% } %>
 <% } else { %>

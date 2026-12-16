@@ -258,7 +258,9 @@ router.post('/categories/:id', auth.requireLogin, auth.requireLedgerWrite, (req,
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   const c = get('SELECT * FROM categories WHERE id = ?', id);
-  if (!c || (c.ledger_id !== null && Number(c.ledger_id) !== ledgerId)) {
+  // 系统内置分类的 ledger_id 是 NULL、归所有账本共用：只要不是「本账本自建」就一律拒绝，
+  // 否则任何账本的写成员都能改名/改色全站内置分类（删除路由用 Number(null) !== ledgerId 恰好拦住了）
+  if (!c || c.ledger_id === null || Number(c.ledger_id) !== ledgerId) {
     res.flash('error', '系统内置分类不可修改（可新建自己的分类）');
     return res.redirect('/categories');
   }

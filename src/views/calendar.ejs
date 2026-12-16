@@ -3,7 +3,8 @@
   var nextM = helpers.addMonths(month, 1);
 %>
 
-<div class="row between mb12">
+<%# 窄屏放不下「月份切换 + 本月收支」两排：外层必须能换行，否则整页被顶出横向滚动条 %>
+<div class="row between wrap mb12">
   <div class="row" style="gap:10px">
     <a class="btn btn-sm" href="/calendar?month=<%= prevM %>">← 上月</a>
     <h2><%= monthLabel %></h2>
@@ -52,7 +53,7 @@
         <span class="muted small"><%= helpers.weekdayOf(selected) %></span>
       </div>
       <% var daySum = selectedRows.reduce(function(acc, t){ if (t.is_expense) acc.expense += t.amount_base_cents; if (t.is_income) acc.income += t.amount_base_cents; return acc; }, { expense: 0, income: 0 }); %>
-      <div class="row between mb12">
+      <div class="row between wrap mb12">
         <span class="small">支出 <b class="amount expense"><%= helpers.fmtAmount(daySum.expense) %></b></span>
         <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(daySum.income) %></b></span>
         <a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a>

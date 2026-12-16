@@ -53,11 +53,11 @@
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>">余额调整</a>
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px">停用</button>
+                <button class="btn btn-sm btn-ghost btn-xs">停用</button>
               </form>
               <form method="post" action="/accounts/<%= a.id %>/delete" style="display:inline" data-confirm="确定删除账户「<%= a.name %>」？">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px;color:var(--expense)">删除</button>
+                <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
               </form>
             </div>
 
@@ -114,7 +114,7 @@
         <span class="chip"><%= a.icon %> <%= a.name %>
           <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm btn-ghost" style="padding:0 2px;font-size:11px">恢复</button>
+            <button class="btn btn-sm btn-ghost btn-xs">恢复</button>
           </form>
         </span>
       <% }); %>

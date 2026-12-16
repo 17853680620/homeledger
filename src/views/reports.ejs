@@ -3,28 +3,50 @@
   var avgExpense = Number(expenseCount.c) > 0 ? Math.round(sum.expense / Number(expenseCount.c)) : 0;
   var weekdayLabels = ['周日','周一','周二','周三','周四','周五','周六'];
   var maxWd = Math.max.apply(null, weekday.concat([1]));
+  // 视角/区间切换要带上全部参数：自定义区间下只带 preset&month 会被 parseRange 退回本月，
+  // 区间一换「支出视角」也跟着变回默认
+  var rangeQs = function(extra){
+    var o = Object.assign({
+      preset: range.preset,
+      month: range.month || '',
+      // 自定义区间必须带上起止日：parseRange 缺 from/to 会静默退回本月
+      from: range.preset === 'custom' ? range.start : '',
+      to: range.preset === 'custom' ? range.end : '',
+      kind: kind,
+      top: top || ''
+    }, extra || {});
+    var parts = [];
+    Object.keys(o).forEach(function(k){
+      if (o[k] === '' || o[k] === null || o[k] === undefined) return;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(o[k]));
+    });
+    return '?' + parts.join('&');
+  };
+  var isCustom = range.preset === 'custom';
 %>
 
 <div class="card tight mb16">
   <div class="row wrap" style="gap:6px">
     <% [['month','本月'],['quarter','本季度'],['year','本年'],['all','全部']].forEach(function(p){ %>
-      <a class="chip <%= range.preset === p[0] ? 'primary' : '' %>" href="/reports?preset=<%= p[0] %><%= range.month ? '&month=' + range.month : '' %>"><%= p[1] %></a>
+      <a class="chip <%= range.preset === p[0] ? 'primary' : '' %>" href="/reports<%= rangeQs({ preset: p[0], month: p[0] === 'month' ? (range.month || '') : '', from: '', to: '', top: '' }) %>"><%= p[1] %></a>
     <% }); %>
-    <form method="get" action="/reports" class="row" style="gap:6px">
+    <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="month">
+      <input type="hidden" name="kind" value="<%= kind %>">
       <input type="month" name="month" value="<%= range.month || today.slice(0,7) %>" style="width:auto">
       <button class="btn btn-sm" type="submit">查看该月</button>
     </form>
-    <form method="get" action="/reports" class="row" style="gap:6px">
+    <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="custom">
+      <input type="hidden" name="kind" value="<%= kind %>">
       <input type="date" name="from" value="<%= range.start %>" style="width:auto">
       <span>~</span>
       <input type="date" name="to" value="<%= range.end %>" style="width:auto">
       <button class="btn btn-sm" type="submit">自定义</button>
     </form>
     <span class="spacer"></span>
-    <a class="chip <%= kind === 'expense' ? 'primary' : '' %>" href="/reports?preset=<%= range.preset %>&month=<%= range.month || '' %>&kind=expense">支出视角</a>
-    <a class="chip <%= kind === 'income' ? 'primary' : '' %>" href="/reports?preset=<%= range.preset %>&month=<%= range.month || '' %>&kind=income">收入视角</a>
+    <a class="chip <%= kind === 'expense' ? 'primary' : '' %>" href="/reports<%= rangeQs({ kind: 'expense' }) %>">支出视角</a>
+    <a class="chip <%= kind === 'income' ? 'primary' : '' %>" href="/reports<%= rangeQs({ kind: 'income' }) %>">收入视角</a>
   </div>
 </div>
 
@@ -128,7 +150,7 @@
     <div class="card-head">
       <h2>分类排行榜</h2>
       <span class="muted small"><%= top ? '下钻：' + top : '一级分类' %></span>
-      <% if (top) { %><a class="btn btn-sm btn-ghost" href="/reports?preset=<%= range.preset %>&month=<%= range.month || '' %>&kind=<%= kind %>">返回一级</a><% } %>
+      <% if (top) { %><a class="btn btn-sm btn-ghost" href="/reports<%= rangeQs({ top: '' }) %>">返回一级</a><% } %>
     </div>
     <% if (!subcats.length) { %>
       <div class="empty"><span class="big">🏆</span>没有数据</div>
@@ -139,7 +161,7 @@
       <div class="tiny muted mt8">点分类名可下钻查看该分类下的二级明细</div>
       <div class="row wrap mt8" style="gap:6px">
         <% cats.slice(0, 8).forEach(function(c){ %>
-          <a class="chip" href="/reports?preset=<%= range.preset %>&month=<%= range.month || '' %>&kind=<%= kind %>&top=<%= encodeURIComponent(c.name) %>"><%= c.icon %> <%= c.name %></a>
+          <a class="chip" href="/reports<%= rangeQs({ top: c.name }) %>"><%= c.icon %> <%= c.name %></a>
         <% }); %>
       </div>
     <% } %>

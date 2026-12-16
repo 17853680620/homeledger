@@ -95,6 +95,8 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
     // 不写死币种：缺省交给内核按本位币处理，否则本位币不是 CNY 的站点会被外币门禁拦下
     currency: it.currency || undefined,
     account_id: it.account_id || null,
+    // 转账草稿要带转入账户：缺了内核会直接拒绝整笔
+    to_account_id: it.to_account_id || null,
     category_id: it.category_id || null,
     txn_date: it.txn_date || todayStr(),
     note: it.note || '',

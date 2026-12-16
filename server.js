@@ -270,6 +270,8 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, _next) => {
+  // 响应已经开始（如 sendFile 中断）时再写状态码会抛 ERR_HTTP_HEADERS_SENT，交回 Express 默认处理
+  if (res.headersSent) return _next(err);
   // 请求体解析失败 / 超限是客户端错误：回 400 / 413；解析失败不把原始请求体打进日志（未鉴权的请求也能刷日志）
   if (err && err.type === 'entity.parse.failed') {
     console.warn('[warn] 请求体无法解析:', req.method, req.originalUrl, err.message);

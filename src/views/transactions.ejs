@@ -17,9 +17,9 @@
   <div class="row wrap mb12" style="gap:6px">
     <a class="chip <%= !f.month && !f.from && !f.to ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from:'', to:'', page:1 }) %>">全部</a>
     <a class="chip <%= f.month === curMonth ? 'primary' : '' %>" href="/transactions<%= qs({ month: curMonth, from:'', to:'', page:1 }) %>">本月</a>
-    <a class="chip" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -6), to: today, page:1 }) %>">近 7 天</a>
-    <a class="chip" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -29), to: today, page:1 }) %>">近 30 天</a>
-    <a class="chip" href="/transactions<%= qs({ month:'', from: today.slice(0,4) + '-01-01', to: today.slice(0,4) + '-12-31', page:1 }) %>"><%= today.slice(0,4) %> 年</a>
+    <a class="chip <%= f.from === helpers.addDays(today, -6) && f.to === today ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -6), to: today, page:1 }) %>">近 7 天</a>
+    <a class="chip <%= f.from === helpers.addDays(today, -29) && f.to === today ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -29), to: today, page:1 }) %>">近 30 天</a>
+    <a class="chip <%= f.from === today.slice(0,4) + '-01-01' && f.to === today.slice(0,4) + '-12-31' ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: today.slice(0,4) + '-01-01', to: today.slice(0,4) + '-12-31', page:1 }) %>"><%= today.slice(0,4) %> 年</a>
     <span style="width:1px;background:var(--border);margin:0 4px"></span>
     <a class="chip <%= f.type === '' && f.kind === '' ? 'primary' : '' %>" href="/transactions<%= qs({ type:'', kind:'', page:1 }) %>">不限类型</a>
     <a class="chip <%= f.kind === 'expense' ? 'primary' : '' %>" href="/transactions<%= qs({ kind:'expense', type:'', page:1 }) %>">只看支出</a>
@@ -32,6 +32,14 @@
   </div>
 
   <form method="get" action="/transactions" class="inline-form">
+    <%# 上方快捷 chip 的条件（月/区间/只看支出/待报销/来源）必须随表单一起提交：
+        否则点完「本月」再用搜索框或排序，条件会被静默清空 %>
+    <input type="hidden" name="month" value="<%= f.month %>">
+    <input type="hidden" name="from" value="<%= f.from %>">
+    <input type="hidden" name="to" value="<%= f.to %>">
+    <input type="hidden" name="kind" value="<%= f.kind %>">
+    <input type="hidden" name="source" value="<%= f.source %>">
+    <input type="hidden" name="reimbursable" value="<%= f.reimbursable %>">
     <div class="field" style="flex:1;min-width:150px">
       <input type="search" name="q" value="<%= f.keyword %>" placeholder="搜索备注 / 商家 / 分类 / 金额">
     </div>
@@ -115,7 +123,7 @@
     </div>
   <% } %>
 
-  <div class="card hidden" id="bulk-bar" style="position:sticky;bottom:8px;z-index:40">
+  <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">
       <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
       <button class="btn btn-sm btn-danger" name="action" value="delete" type="submit">删除</button>

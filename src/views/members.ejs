@@ -95,7 +95,11 @@
             <% if (i.used_by) { %><span class="chip income">已使用</span><% } else { %><span class="chip">未使用</span><% } %>
           </div>
           <% if (!i.used_by && (!i.expires_at || i.expires_at >= today)) { %>
-            <div class="tiny mt8"><span class="mono">/join/<%= i.code %></span></div>
+            <%# 邀请链接要发给别人：只给相对路径的话手机上得手动补域名，这里给可点的链接 + 一键复制完整地址 %>
+            <div class="tiny mt8 row" style="gap:6px;align-items:center">
+              <a class="mono" href="/join/<%= i.code %>">/join/<%= i.code %></a>
+              <button class="btn btn-sm btn-ghost btn-xs" type="button" data-copy="/join/<%= i.code %>">复制链接</button>
+            </div>
           <% } %>
         </div>
       <% }); %>

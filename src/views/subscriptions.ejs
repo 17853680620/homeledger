@@ -90,33 +90,33 @@
           <% if (it.note) { %><div class="tiny muted mt8">📝 <%= it.note %></div><% } %>
 
           <div class="row tiny mt12" style="gap:12px;flex-wrap:wrap">
-            <form method="post" action="/subscriptions/<%= it.id %>/charge" style="display:inline">
+            <form method="post" action="/subscriptions/<%= it.id %>/charge" style="display:inline" data-confirm="立即给「<%= it.name %>」扣费一期并记一笔流水？">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
               <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即扣费一期</button>
             </form>
             <% if (it.status !== 'canceled') { %>
             <form method="post" action="/subscriptions/<%= it.id %>/skip" style="display:inline">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
-              <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px">跳过本期</button>
+              <button class="btn btn-sm btn-ghost btn-xs">跳过本期</button>
             </form>
             <% } %>
             <form method="post" action="/subscriptions/<%= it.id %>/toggle" style="display:inline">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
-              <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px"><%= (it.status === 'paused' || it.status === 'canceled') ? '恢复' : '暂停' %></button>
+              <button class="btn btn-sm btn-ghost btn-xs"><%= (it.status === 'paused' || it.status === 'canceled') ? '恢复' : '暂停' %></button>
             </form>
             <% if (it.status !== 'canceled') { %>
             <form method="post" action="/subscriptions/<%= it.id %>/cancel" style="display:inline" data-confirm="把「<%= it.name %>」标记为已取消？历史扣费记录会保留。">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
-              <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px">标记已取消</button>
+              <button class="btn btn-sm btn-ghost btn-xs">标记已取消</button>
             </form>
             <% } %>
-            <a class="btn btn-sm btn-ghost" style="padding:0;font-size:11px" href="/subscriptions/<%= it.id %>/edit">编辑</a>
+            <a class="btn btn-sm btn-ghost btn-xs" href="/subscriptions/<%= it.id %>/edit">编辑</a>
             <% if (it.vendor_url) { %>
-              <a class="btn btn-sm btn-ghost" style="padding:0;font-size:11px" href="<%= it.vendor_url %>" target="_blank" rel="noopener noreferrer">管理页 ↗</a>
+              <a class="btn btn-sm btn-ghost btn-xs" href="<%= it.vendor_url %>" target="_blank" rel="noopener noreferrer">管理页 ↗</a>
             <% } %>
             <form method="post" action="/subscriptions/<%= it.id %>/delete" style="display:inline" data-confirm="删除订阅「<%= it.name %>」？已生成的流水不受影响。">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
-              <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px;color:var(--expense)">删除</button>
+              <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
             </form>
           </div>
         </div>

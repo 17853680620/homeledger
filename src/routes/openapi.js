@@ -290,6 +290,10 @@ async function runOpenAiBill(req, body) {
     account_id: Number(it.account_id) ||
       resolveAccount(ledgerId, it.account_name || defaultAccName, { created: createdAccounts }) ||
       firstAccount(),
+    // 转账要有转入账户：识别项没点名就按名字解析（不自动创建，猜错账户等于把钱搬错地方）
+    to_account_id: it.type === 'transfer'
+      ? Number(it.to_account_id) || resolveAccount(ledgerId, it.to_account_name, { autoCreate: false })
+      : null,
     category_id: it.category_id || null,
     txn_date: it.txn_date || todayStr(),
     note: it.note || '',

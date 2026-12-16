@@ -36,7 +36,10 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
   });
   const month = todayStr().slice(0, 7);
   const overall = txn.summary(ledgerId, `${month}-01`, `${month}-31`);
-  const totalBudget = budgets.filter((b) => b.is_active && b.scope === 'overall').reduce((s, b) => s + Number(b.amount_cents), 0);
+  // 只加「每月」的总预算：把年/周/自定义周期的额度混加在一起，再和「本月总支出」并排显示没有意义
+  const totalBudget = budgets
+    .filter((b) => b.is_active && b.scope === 'overall' && b.period === 'monthly')
+    .reduce((s, b) => s + Number(b.amount_cents), 0);
   res.render('budgets', {
     title: '预算管理', activeNav: 'budgets', budgets, form: fd.txFormData(ledgerId, req.session.userId),
     overall, totalBudget, month,
@@ -195,7 +198,10 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const dayOfMonth = req.body.day_of_month
     ? Math.max(1, Math.min(31, Number(req.body.day_of_month) || 1))
     : null;
-  let next = req.body.next_run_at || todayStr();
+  // 只接受真实日期：'abc' 这类值会原样入库，之后 advanceDate 算出 NaN-NaN-NaN，规则永久静默失效
+  let next = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.next_run_at || '').trim())
+    ? String(req.body.next_run_at).trim()
+    : todayStr();
   // 若首次执行日已过，自动推到下一个周期
   let guard = 0;
   while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });

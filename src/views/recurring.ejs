@@ -37,17 +37,17 @@
         </div>
 
         <div class="row tiny mt12" style="gap:10px">
-          <form method="post" action="/recurring/<%= r.id %>/run" style="display:inline">
+          <form method="post" action="/recurring/<%= r.id %>/run" style="display:inline" data-confirm="立即按「<%= r.name %>」记一笔？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即记一笔</button>
           </form>
           <form method="post" action="/recurring/<%= r.id %>/toggle" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px"><%= r.is_active ? '暂停' : '启用' %></button>
+            <button class="btn btn-sm btn-ghost btn-xs"><%= r.is_active ? '暂停' : '启用' %></button>
           </form>
           <form method="post" action="/recurring/<%= r.id %>/delete" style="display:inline" data-confirm="删除周期账单「<%= r.name %>」？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm btn-ghost" style="padding:0;font-size:11px;color:var(--expense)">删除</button>
+            <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
           </form>
         </div>
       </div>
@@ -72,7 +72,7 @@
                 <option value="expense">支出</option>
                 <option value="income">收入</option>
               </select>
-              <input type="text" name="item_amount" inputmode="decimal" placeholder="金额" style="flex:0 0 88px">
+              <input type="text" name="item_amount" inputmode="decimal" required placeholder="金额" style="flex:0 0 88px">
               <select name="item_category_id" style="flex:1;min-width:110px">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">支·<%= c.path %></option><% } }); %>

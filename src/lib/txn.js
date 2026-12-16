@@ -293,7 +293,9 @@ function insertTransaction(ledgerId, userId, d) {
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || baseCurrency(), d.rate);
-  const rate = parseRate(d.rate);
+  // 本位币不折算：表单里残留的汇率（先选 USD 填了 7.15 又改回 CNY）会把金额放大 7.15 倍且不报错，
+  // 所以本位币一律按 1 落库，外币才用传入的汇率
+  const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
   assertAccounts(type, accountId, toAccountId);
@@ -366,7 +368,8 @@ function updateTransaction(id, ledgerId, d) {
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || old.currency, d.rate);
-  const rate = parseRate(d.rate);
+  // 同 insertTransaction：本位币不折算，残留汇率一律按 1
+  const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);
   const base = baseAmount(amount, rate);
   const accountId = pickAccount(ledgerId, d.account_id);
   const toAccountId = pickAccount(ledgerId, d.to_account_id);
@@ -659,7 +662,7 @@ function subcategoryBreakdown(ledgerId, start, end, kind = 'expense', topName = 
        WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
          AND t.type IN (${types.map(() => '?').join(',')})`;
   const params = [ledgerId, start, end, ...types];
-  if (topName) { sql += ' AND COALESCE(pc.name, c.name) = ?'; params.push(topName); }
+  if (topName) { sql += " AND COALESCE(pc.name, c.name, '未分类') = ?"; params.push(topName); }
   sql += ' GROUP BY c.id ORDER BY total DESC';
   return all(sql, ...params).map((r) => ({ ...r, total: Number(r.total), cnt: Number(r.cnt) }));
 }

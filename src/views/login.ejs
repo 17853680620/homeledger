@@ -19,6 +19,8 @@
   <button class="btn btn-primary btn-block btn-lg" type="submit">登录</button>
 </form>
 
+<% if (allowRegister) { %>
 <div class="auth-foot">
   还没有账号？<a href="/register">注册一个</a>
 </div>
+<% } %>

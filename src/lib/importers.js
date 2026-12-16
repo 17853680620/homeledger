@@ -219,23 +219,24 @@ function importRecords({
   const currency = txn.baseCurrency();
   // 默认账户必须属于本账本：传进来的 id 可能是别的账本的账户
   const fallbackAccountId = txn.pickAccount(ledgerId, defaultAccountId);
-  // 去重指纹：日期 + 金额 + 商家 + 订单号。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔
-  const fingerprint = (date, cents, merchant, orderNo) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}`;
+  // 去重指纹：日期 + 金额 + 商家 + 订单号 + 收支方向。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔；
+  // 不带方向的话，没有订单号的通用 CSV 里同一天的同额支出和同额收入也会互相顶掉
+  const fingerprint = (date, cents, merchant, orderNo, type) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}|${type || ''}`;
   const dupSet = new Set();
   // 预载已有记录指纹，避免重复导入
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
     ledgerId, 'import'
   )) {
     let orderNo = null;
     try { orderNo = t.ai_json ? JSON.parse(t.ai_json).order_no : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, orderNo));
+    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, orderNo, t.type));
   }
 
   tx(() => {
     for (const rec of list) {
       try {
-        const fp = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no);
+        const fp = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no, rec.type);
         if (dupSet.has(fp)) { skipped++; continue; }
 
         let categoryId = null;

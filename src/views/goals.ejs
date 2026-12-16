@@ -35,9 +35,9 @@
         </div>
 
         <div class="row mt12" style="gap:8px;flex-wrap:wrap">
-          <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px">
+          <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px" data-confirm="确认存入？勾选「生成流水」时会同时记一笔流水。">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <input type="text" name="amount" inputmode="decimal" placeholder="存入金额" style="width:110px">
+            <input type="text" name="amount" inputmode="decimal" required placeholder="存入金额" style="width:110px">
             <label class="check tiny"><input type="checkbox" name="create_txn" value="1" checked> 生成流水</label>
             <button class="btn btn-sm btn-primary" type="submit">存入</button>
           </form>

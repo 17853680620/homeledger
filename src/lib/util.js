@@ -33,21 +33,22 @@ function signedMoney(cents, code = 'CNY') {
   return (n > 0 ? '+' : n < 0 ? '-' : '') + currencySymbol(code) + fmtAmount(Math.abs(n));
 }
 
-/** 万元/亿 缩写，用于大额卡片 */
+/** 万元/亿 缩写，用于大额卡片；不到 1 万时退回带千分位的写法，和页面上其他金额保持同一格式 */
 function compactMoney(cents, code = 'CNY') {
   const n = Math.abs(Number(cents || 0)) / 100;
   const s = currencySymbol(code);
   const sign = Number(cents) < 0 ? '-' : '';
   if (n >= 100000000) return `${sign}${s}${(n / 100000000).toFixed(2)}亿`;
   if (n >= 10000) return `${sign}${s}${(n / 10000).toFixed(2)}万`;
-  return `${sign}${s}${n.toFixed(2)}`;
+  return money(cents, code);
 }
 
-/** "12.5" / "¥12.50" / "1,234" → 分 */
+/** "12.5" / "¥12.50" / "1,234" / "12.50元" → 分；写法非法时返回 0，交给上层报错 */
 function parseAmountToCents(input) {
   if (input === null || input === undefined) return 0;
-  const cleaned = String(input).replace(/[^\d.\-]/g, '');
-  if (!cleaned || cleaned === '-' || cleaned === '.') return 0;
+  // 只剥掉已知的排版符号：不能把「1e5」里的 e 一起删掉（那会变成 15 元且不报错）
+  const cleaned = String(input).replace(/[\s,，¥￥$€£元圆块]/g, '');
+  if (!/^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) return 0;
   const v = Number(cleaned);
   if (!Number.isFinite(v)) return 0;
   return Math.round(v * 100);

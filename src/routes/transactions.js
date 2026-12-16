@@ -22,7 +22,10 @@ function readForm(body) {
   return {
     type: body.type || 'expense',
     amount_cents: u.parseAmountToCents(body.amount),
-    currency: body.currency || txn.baseCurrency(),
+    // 币种走 3–5 位字母白名单：乱传会原样写进 currency 列（开放 API 侧已经是这个口径）
+    currency: /^[A-Za-z]{3,5}$/.test(String(body.currency || '').trim())
+      ? String(body.currency).trim().toUpperCase()
+      : txn.baseCurrency(),
     rate: body.rate ? Number(body.rate) : 1,
     account_id: body.account_id || null,
     to_account_id: body.to_account_id || null,
@@ -96,7 +99,8 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     txn_date: req.query.date || todayStr(),
     category_id: req.query.category_id || '',
     account_id: req.query.account_id || (form.accounts[0] ? form.accounts[0].id : ''),
-    to_account_id: '',
+    // AI 文字记账识别出转账时带着转入账户过来预选；转账必须两个账户都选好，否则内核会拦
+    to_account_id: req.query.to_account_id || '',
     note: req.query.note || '',
     merchant: '',
     tags: '',

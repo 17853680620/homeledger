@@ -363,16 +363,29 @@ function parseTextByRules(text, { today = todayStr() } = {}) {
     if (!amount) continue;
     const cls = classifyByKeywords(line);
     const kind = /收入|工资|报销|退款|收|入账/.test(line) && !cls ? 'income' : (cls?.kind || 'expense');
+    const isTransfer = /转账|转出|转到/.test(line);
+    // 转账要两个账户：「支付宝到微信钱包」「从现金转到银行卡」按连接词切开各猜各的，
+    // 不切的话整行只会猜出一个账户，草稿永远缺转入账户、入库必被内核拦下
+    let fromText = line;
+    let toText = '';
+    if (isTransfer) {
+      const parts = line.split(/转到|转给|转入|转出|至|到/);
+      if (parts.length >= 2) {
+        fromText = parts[0];
+        toText = parts.slice(1).join('');
+      }
+    }
     out.push({
-      type: /转账|转出|转到/.test(line) ? 'transfer' : kind === 'income' ? 'income' : 'expense',
+      type: isTransfer ? 'transfer' : kind === 'income' ? 'income' : 'expense',
       amount_cents: amount,
       // 写了外币就带上币种（入库要汇率）；没写才是本位币（写死 CNY 的话，本位币不是 CNY 的站点上这些草稿会被外币门禁拦下）
       currency: foreignCurrencyOf(line) || txn.baseCurrency(),
       txn_date: parseDateWords(line, today),
       merchant: cleanMerchant(line),
       note: line.slice(0, 120),
-      category_name: cls?.category || null,
-      account_name: guessAccountName(line),
+      category_name: isTransfer ? null : (cls?.category || null),
+      account_name: guessAccountName(fromText),
+      to_account_name: isTransfer ? guessAccountName(toText) : null,
       confidence: 0.45,
       engine: 'rule',
     });
@@ -563,7 +576,8 @@ function normalizeItem(raw, ledgerId) {
     ? Number(raw.amount_cents)
     : parseAmountToCents(raw.amount);
   const catName = raw.category_name || raw.category || null;
-  let categoryId = resolveCategoryId(ledgerId, catName, kind);
+  // 转账不挂分类：模型/关键词表常从「钱包」这类字眼里猜出无关分类（箱包），草稿上看着像认错了
+  let categoryId = type === 'transfer' ? null : resolveCategoryId(ledgerId, catName, kind);
   let typeAdjusted = false;
   if (!categoryId && type !== 'transfer') {
     const kw = classifyByKeywords(`${raw.merchant || ''} ${raw.note || ''} ${catName || ''}`);
@@ -590,6 +604,11 @@ function normalizeItem(raw, ledgerId) {
     category_name: catName,
     account_id: resolveAccountId(ledgerId, raw.acct || raw.account || raw.account_name),
     account_name: raw.acct || raw.account || raw.account_name || null,
+    // 转账草稿必须带转入账户，否则入库时内核会拦下「转账需要选择转出与转入账户」
+    to_account_id: type === 'transfer'
+      ? resolveAccountId(ledgerId, raw.to_acct || raw.to_account || raw.to_account_name)
+      : null,
+    to_account_name: raw.to_acct || raw.to_account || raw.to_account_name || null,
     confidence: Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.8,
     // 收支类型被关键词表改过（见上）：调用方据此提示用户核对
     type_adjusted: typeAdjusted,

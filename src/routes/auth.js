@@ -9,11 +9,16 @@ const router = express.Router();
 
 const USERNAME_RE = /^[A-Za-z0-9_.@-]{3,32}$/;
 
+/** 登录页是否显示「注册」入口：站点关闭自助注册时别给一个点了只会报错的死链 */
+function registerOpen() {
+  return String(getSetting('site.allow_register', 'false')) === 'true';
+}
+
 /* ---------------------------------- 登录 ---------------------------------- */
 
 router.get('/login', (req, res) => {
   if (res.locals.user) return res.redirect('/');
-  res.render('login', { title: '登录', next: auth.safeNext(req.query.next) || '/', layout: 'layout-blank', error: null, username: '' });
+  res.render('login', { title: '登录', next: auth.safeNext(req.query.next) || '/', layout: 'layout-blank', error: null, username: '', allowRegister: registerOpen() });
 });
 
 router.post('/login', (req, res) => {
@@ -22,19 +27,22 @@ router.post('/login', (req, res) => {
   const next = auth.safeNext(req.body.next) || '/';
   const maxFail = Number(getSetting('security.login_max_fail', '10')) || 10;
 
+  // 锁定只拦「猜密码」：先验密码，对的一律放行。
+  // 否则知道用户名的人连续试错 10 次就能把账号（含管理员）锁死 10 分钟，且本人没有解锁通道
   const locked = auth.tooManyAttempts(req, username, maxFail);
-  if (locked) {
-    return res.status(429).render('login', {
-      title: '登录', next, layout: 'layout-blank', username,
-      error: `尝试次数过多，请在 ${locked} 分钟后重试。`,
-    });
-  }
   const user = get('SELECT * FROM users WHERE username = ?', username);
-  if (!user || user.status !== 'active' || !auth.verifyPassword(password, user.password_hash)) {
+  const passwordOk = !!user && user.status === 'active' && auth.verifyPassword(password, user.password_hash);
+  if (!passwordOk) {
+    if (locked) {
+      return res.status(429).render('login', {
+        title: '登录', next, layout: 'layout-blank', username, allowRegister: registerOpen(),
+        error: `尝试次数过多，请在 ${locked} 分钟后重试。`,
+      });
+    }
     auth.recordFailure(req, username, maxFail);
     auth.audit(req, 'login.fail', { entity: 'user', detail: username });
     return res.status(401).render('login', {
-      title: '登录', next, layout: 'layout-blank', username,
+      title: '登录', next, layout: 'layout-blank', username, allowRegister: registerOpen(),
       error: '用户名或密码不正确。',
     });
   }
@@ -65,7 +73,7 @@ router.get('/register', (req, res) => {
   if (res.locals.user) return res.redirect('/');
   if (String(getSetting('site.allow_register', 'false')) !== 'true') {
     return res.render('login', {
-      title: '登录', next: '/', layout: 'layout-blank', username: '',
+      title: '登录', next: '/', layout: 'layout-blank', username: '', allowRegister: false,
       error: '本站未开放自助注册，请联系管理员邀请你加入账本。',
     });
   }

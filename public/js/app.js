@@ -232,8 +232,10 @@
             '<div class="field d-type-wrap"><label>类型</label><select class="d-type">' +
               ['expense', 'income', 'transfer'].map((t) => '<option value="' + t + '"' + (t === it.type ? ' selected' : '') + '>' + ({ expense: '支出', income: '收入', transfer: '转账' }[t]) + '</option>').join('') +
             '</select></div>' +
-            '<div class="field"><label>分类</label><select class="d-category"></select></div>' +
+            '<div class="field d-cat-wrap" style="' + (it.type === 'transfer' ? 'display:none' : '') + '"><label>分类</label><select class="d-category"></select></div>' +
             '<div class="field"><label>账户</label><select class="d-account"></select></div>' +
+            // 转账草稿必须有转入账户：内核拒绝缺对手方的转账，没有这个框用户只能删掉重记
+            '<div class="field d-to-wrap" style="' + (it.type === 'transfer' ? '' : 'display:none') + '"><label>转入账户</label><select class="d-to-account"></select></div>' +
             '<div class="field"><label>商家 / 备注</label><input type="text" class="d-note" value="' + esc((it.merchant || '') + (it.note && it.note !== it.merchant ? ' ' + it.note : '')) + '"></div>' +
           '</div>' +
         '</div>';
@@ -249,17 +251,29 @@
         const it = data.items[Number(card.dataset.i)];
         const catSel = $('.d-category', card);
         const accSel = $('.d-account', card);
+        const toSel = $('.d-to-account', card);
+        const toWrap = $('.d-to-wrap', card);
         const kind = it.type === 'income' ? 'income' : 'expense';
         catSel.innerHTML = '<option value="">未分类</option>' + cfg.categories
           .filter((c) => c.kind === kind)
           .map((c) => '<option value="' + c.id + '"' + (Number(c.id) === Number(it.category_id) ? ' selected' : '') + '>' + esc(c.path) + '</option>').join('');
-        accSel.innerHTML = '<option value="">未指定</option>' + cfg.accounts
-          .map((a) => '<option value="' + a.id + '"' + (Number(a.id) === Number(it.account_id) ? ' selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>').join('');
-        // 切换类型时联动分类
+        const accOptions = (sel) => {
+          sel.innerHTML = '<option value="">未指定</option>' + cfg.accounts
+            .map((a) => '<option value="' + a.id + '"' + (Number(a.id) === Number(sel.dataset.pick || 0) ? ' selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>').join('');
+        };
+        accSel.dataset.pick = it.account_id || 0;
+        toSel.dataset.pick = it.to_account_id || 0;
+        accOptions(accSel);
+        accOptions(toSel);
+        const catWrap = $('.d-cat-wrap', card);
+        // 切换类型时联动分类，并按需显示转入账户 / 隐藏分类（转账没有分类）
         $('.d-type', card).addEventListener('change', (e) => {
           const k = e.target.value === 'income' ? 'income' : 'expense';
+          const isTransfer = e.target.value === 'transfer';
           catSel.innerHTML = '<option value="">未分类</option>' + cfg.categories.filter((c) => c.kind === k)
             .map((c) => '<option value="' + c.id + '">' + esc(c.path) + '</option>').join('');
+          if (toWrap) toWrap.style.display = isTransfer ? '' : 'none';
+          if (catWrap) catWrap.style.display = isTransfer ? 'none' : '';
         });
         $('.draft-del', card).addEventListener('click', () => card.remove());
       });
@@ -275,17 +289,22 @@
       const confirmForm = $('#ai-confirm-form');
       confirmForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const items = $$('.draft', resultBox).map((card) => ({
-          type: $('.d-type', card).value,
-          amount_cents: Math.round(parseFloat($('.d-amount', card).value || '0') * 100),
-          // 带上识别出的币种：不带就等于按本位币入账，外币账单会被静默记成本位币金额
-          currency: (data.items[Number(card.dataset.i)] || {}).currency,
-          txn_date: $('.d-date', card).value,
-          category_id: $('.d-category', card).value || null,
-          account_id: $('.d-account', card).value || null,
-          note: $('.d-note', card).value,
-          merchant: $('.d-note', card).value,
-        })).filter((it) => it.amount_cents > 0);
+        const items = $$('.draft', resultBox).map((card) => {
+          const type = $('.d-type', card).value;
+          return {
+            type,
+            amount_cents: Math.round(parseFloat($('.d-amount', card).value || '0') * 100),
+            // 带上识别出的币种：不带就等于按本位币入账，外币账单会被静默记成本位币金额
+            currency: (data.items[Number(card.dataset.i)] || {}).currency,
+            txn_date: $('.d-date', card).value,
+            // 转账不挂分类（界面里这一栏也是隐藏的）
+            category_id: type === 'transfer' ? null : ($('.d-category', card).value || null),
+            account_id: $('.d-account', card).value || null,
+            to_account_id: type === 'transfer' ? ($('.d-to-account', card).value || null) : null,
+            note: $('.d-note', card).value,
+            merchant: $('.d-note', card).value,
+          };
+        }).filter((it) => it.amount_cents > 0);
         if (!items.length) return toast('请至少保留一笔有效金额', 'warn');
         const saveBtn = $('#ai-save');
         saveBtn.disabled = true;
@@ -322,6 +341,8 @@
           '&date=' + encodeURIComponent(single.txn_date) +
           (single.category_id ? '&category_id=' + single.category_id : '') +
           (single.account_id ? '&account_id=' + single.account_id : '') +
+          // 转账草稿带上转入账户，记一笔页才能预选好（否则用户要自己再找一遍）
+          (single.to_account_id ? '&to_account_id=' + single.to_account_id : '') +
           // 外币草稿带上币种，记一笔页才能预选对币种（否则会按本位币入账）
           (single.currency ? '&currency=' + encodeURIComponent(single.currency) : '') +
           '&note=' + encodeURIComponent(single.note || single.merchant || '') + '&from_ai=1';
@@ -557,6 +578,15 @@
       update();
     });
     boxes.forEach((b) => b.addEventListener('change', update));
+    // 每天一个小计行上的「全选本日」：勾上只选当天那几笔
+    $$('.bulk-all-day').forEach((dayBox) => {
+      dayBox.addEventListener('change', () => {
+        const day = dayBox.closest('.txn-day');
+        if (!day) return;
+        $$('.bulk-item', day).forEach((b) => { b.checked = dayBox.checked; });
+        update();
+      });
+    });
     function update() {
       const n = boxes.filter((b) => b.checked).length;
       if (bar) {
@@ -566,6 +596,14 @@
       }
       master.indeterminate = n > 0 && n < boxes.length;
       master.checked = n === boxes.length && n > 0;
+      // 每个日期小计行同步半选/全选状态
+      $$('.bulk-all-day').forEach((dayBox) => {
+        const day = dayBox.closest('.txn-day');
+        const own = day ? $$('.bulk-item', day) : [];
+        const checked = own.filter((b) => b.checked).length;
+        dayBox.indeterminate = checked > 0 && checked < own.length;
+        dayBox.checked = own.length > 0 && checked === own.length;
+      });
     }
   }
 
@@ -622,8 +660,40 @@
   function initNumberInputs() {
     $$('input[inputmode="decimal"]').forEach((inp) => {
       inp.addEventListener('blur', () => {
-        const v = parseFloat(inp.value);
+        // 预填值可能带千分位（「1,500.00」）：直接 parseFloat 会得到 1，离开输入框就把筛选条件改坏
+        const v = parseFloat(String(inp.value || '').replace(/,/g, ''));
         if (!isNaN(v) && inp.dataset.fixed !== '0') inp.value = v.toFixed(2);
+      });
+    });
+  }
+
+  /* ============================ 一键复制 ============================ */
+  function initCopy() {
+    $$('[data-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        // 相对路径按当前站点补全：邀请链接这类要发给别人，不能只复制 /join/xxx
+        const text = new URL(btn.dataset.copy, location.origin).href;
+        const label = btn.textContent;
+        const done = () => {
+          btn.textContent = '已复制 ✓';
+          setTimeout(() => { btn.textContent = label; }, 1600);
+        };
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.cssText = 'position:fixed;opacity:0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          done();
+        } catch (e) {
+          window.prompt('复制失败，请手动复制：', text);
+        }
       });
     });
   }
@@ -772,5 +842,6 @@
     initLightbox();
     initListActions();
     initNumberInputs();
+    initCopy();
   });
 })();
