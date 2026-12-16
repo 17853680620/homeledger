@@ -30,6 +30,7 @@ const SUITES = [
   'verify-model-list.js',
   'verify-subscriptions.js',
   'verify-ratelimit.js',
+  'verify-config.js',
 ];
 
 function healthz(timeoutMs) {
