@@ -83,6 +83,17 @@ function detectSource(headerLine, fullText) {
 
 const SKIP_STATUS = /已关闭|交易关闭|已退款|全额退款|退款成功|失败|已撤销|已取消|待付款|待收货|银行处理中|已退回/;
 
+/**
+ * 取「收/付款方式」里的主支付工具。
+ * 支付宝会把主卡和优惠 / 副卡用 & 串在一起（「招商银行信用卡(8207)&第一笔立减」）：
+ * 整串当账户名，导入一次就会自动建出十来个近似账户；只取主工具既能匹配到已有账户，新建时也不会污染账户列表。
+ * 「/」是「支付方式未知」，按没有账户处理，交给 guessAccountName 从文字里猜。
+ */
+function primaryAccount(text) {
+  const first = String(text || '').split('&').map((s) => s.trim()).find(Boolean) || '';
+  return first === '/' ? '' : first;
+}
+
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, accountText, status, orderNo }) {
   const amountCents = parseAmountToCents(amountText);
   const dir = String(direction || '').trim();
@@ -106,7 +117,7 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     note: [categoryText, desc, status].filter(Boolean).join(' · ').slice(0, 200) || null,
     category_hint: categoryText || null,
     text,
-    account_hint: accountText || guessAccountName(text) || null,
+    account_hint: primaryAccount(accountText) || guessAccountName(text) || null,
     order_no: orderNo || null,
   };
 }
