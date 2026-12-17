@@ -499,6 +499,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
 /* 图表容器 */
 .chart-box { width: 100%; overflow: hidden; }
+/* 宽屏 / 窄屏两版图表：窄屏那版 viewBox 收窄、字号加大，手机上才看得清坐标轴 */
+.chart-narrow { display: none; }
 .chart-legend-inline { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
 
 /* 登录页 */
@@ -709,6 +711,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   /* 流水行：操作按钮换到第二行靠右，正文才有整行宽度（原来正文只剩 85px，字被挤成四五行） */
   .txn { flex-wrap: wrap; gap: 8px; row-gap: 2px; }
   .txn-act { flex: 0 0 100%; justify-content: flex-end; }
+  /* 触屏目标放大到 44px：原来 39×30 容易点错（删掉一笔可比点错编辑麻烦得多） */
+  .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: 16px; }
+  /* 图表换成窄屏版：宽屏 SVG 在这个宽度会被缩到 0.46 倍，坐标轴字看不清 */
+  .chart-wide { display: none; }
+  .chart-narrow { display: block; }
   .card { padding: 13px; border-radius: 13px; }
   .draft-grid { grid-template-columns: 1fr 1fr; }
   .draft-grid .field:first-child { grid-column: span 2; }

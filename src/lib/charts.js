@@ -44,18 +44,24 @@ const nextGradientId = () => `hl-lg${++gradientSeq}`;
  * @param {object} o
  * @param {string[]} o.labels   横轴标签
  * @param {Array<{name:string,color:string,data:number[],dashed?:boolean}>} o.series 数据（单位为元）
+ * @param {boolean} [o.compact] 窄屏版：viewBox 收窄、字号加大、标签太密时隔一个显示一个。
+ *   宽屏 SVG 在 330px 的框里会被缩到 0.46 倍，坐标轴字根本看不清；页面上两版按媒体查询二选一。
  */
-function barChart({ labels = [], series = [], height = 240, showLegend = true, valueUnit = '' } = {}) {
-  const W = 720, H = height;
-  const padL = 52, padR = 16, padT = showLegend ? 34 : 16, padB = 30;
+function barChart({ labels = [], series = [], height = 240, showLegend = true, valueUnit = '', compact = false } = {}) {
+  const W = compact ? 360 : 720;
+  const H = compact ? Math.min(height, 190) : height;
+  const padL = compact ? 54 : 52, padR = compact ? 8 : 16;
+  const padT = showLegend ? (compact ? 30 : 34) : 16, padB = compact ? 26 : 30;
+  const fs = compact ? 12 : 11;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Math.abs(Number(v) || 0)));
   const max = niceMax(Math.max(...allVals, 0));
   const n = Math.max(labels.length, 1);
   const groupW = innerW / n;
-  const barW = Math.min(18, (groupW * 0.62) / Math.max(series.length, 1));
-  const gap = 4;
+  const barW = Math.min(compact ? 12 : 18, (groupW * 0.62) / Math.max(series.length, 1));
+  const gap = compact ? 3 : 4;
+  const labelStep = compact && n > 7 ? 2 : 1;
 
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">`;
   // 网格线 + Y 轴刻度
@@ -63,7 +69,7 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
     const y = padT + (innerH * i) / 4;
     const val = max - (max * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${C.grid}" stroke-width="1"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="11" fill="${C.axis}" text-anchor="end">${nf(val, val >= 1000 ? 0 : 0)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" fill="${C.axis}" text-anchor="end">${nf(val, val >= 1000 ? 0 : 0)}</text>`;
   }
   // 柱子
   labels.forEach((lab, i) => {
@@ -81,7 +87,9 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
       }
       x0 += barW + gap;
     });
-    s += `<text x="${cx.toFixed(1)}" y="${H - 10}" font-size="11" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
+    if (i % labelStep === 0) {
+      s += `<text x="${cx.toFixed(1)}" y="${H - 10}" font-size="${fs}" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
+    }
   });
   // 图例
   if (showLegend) {
@@ -89,7 +97,7 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
     series.forEach((se) => {
       s += `<rect x="${lx}" y="10" width="10" height="10" rx="2" fill="${esc(se.color)}"/>`;
       s += `<text x="${lx + 15}" y="19" font-size="12" fill="${C.text}">${esc(se.name)}</text>`;
-      lx += 15 + se.name.length * 12 + 22;
+      lx += 15 + se.name.length * 12 + (compact ? 14 : 22);
     });
   }
   s += `</svg>`;
@@ -98,9 +106,15 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
 
 /* ------------------------------ 折线图（余额/走势） ---------------------------- */
 
-function lineChart({ labels = [], series = [], height = 220, fill = true, valueUnit = '' } = {}) {
-  const W = 720, H = height;
-  const padL = 58, padR = 16, padT = 32, padB = 30;
+/**
+ * @param {boolean} [o.compact] 窄屏版：与 barChart 同理，viewBox 收窄、字号加大
+ */
+function lineChart({ labels = [], series = [], height = 220, fill = true, valueUnit = '', compact = false } = {}) {
+  const W = compact ? 360 : 720;
+  const H = compact ? Math.min(height, 190) : height;
+  const padL = 58, padR = compact ? 8 : 16, padT = compact ? 28 : 32, padB = compact ? 26 : 30;
+  const fs = compact ? 12 : 11;
+  const labelEvery = compact ? 8 : 14;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Number(v) || 0));
@@ -126,7 +140,7 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
     const y = padT + (innerH * i) / 4;
     const val = max - (span * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${C.grid}"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="11" fill="${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" fill="${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
   }
   series.forEach((se, si) => {
     const pts = se.data.map((v, i) => [xAt(i), yAt(v)]);
@@ -141,14 +155,14 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
     });
   });
   labels.forEach((lab, i) => {
-    if (n > 14 && i % 2 !== 0 && i !== n - 1) return;
-    s += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" font-size="11" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
+    if (n > labelEvery && i % 2 !== 0 && i !== n - 1) return;
+    s += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" font-size="${fs}" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
   });
   let lx = padL;
   series.forEach((se) => {
     s += `<line x1="${lx}" y1="14" x2="${lx + 14}" y2="14" stroke="${esc(se.color)}" stroke-width="2.5" stroke-linecap="round"/>`;
     s += `<text x="${lx + 19}" y="18" font-size="12" fill="${C.text}">${esc(se.name)}</text>`;
-    lx += 19 + se.name.length * 12 + 20;
+    lx += 19 + se.name.length * 12 + (compact ? 14 : 20);
   });
   s += `</svg>`;
   return s;

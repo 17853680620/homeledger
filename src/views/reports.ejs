@@ -116,14 +116,17 @@
 
 <div class="card">
   <div class="card-head"><h2>近 12 个月收支趋势</h2></div>
-  <div class="chart-box">
-    <%- charts.barChart({
-      labels: trend.map(function(t){ return helpers.monthShort(t.month); }),
-      series: [
-        { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
-        { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
-      ]
-    }) %>
+  <%# 宽屏 / 窄屏两版图表按媒体查询二选一 %>
+  <% var trendLabels = trend.map(function(t){ return helpers.monthShort(t.month); }); %>
+  <% var trendSeries = [
+    { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
+    { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
+  ]; %>
+  <div class="chart-box chart-wide">
+    <%- charts.barChart({ labels: trendLabels, series: trendSeries }) %>
+  </div>
+  <div class="chart-box chart-narrow">
+    <%- charts.barChart({ labels: trendLabels, series: trendSeries, compact: true }) %>
   </div>
 </div>
 
@@ -173,12 +176,13 @@
   <div class="card-head"><h2>每日支出走势</h2>
     <% if (maxDay) { %><span class="muted small">支出最高的一天：<%= maxDay.date %>（<%= helpers.fmtAmount(maxDay.expense) %>）</span><% } %>
   </div>
-  <div class="chart-box">
-    <%- charts.lineChart({
-      labels: days.map(function(d){ return d.date.slice(5); }),
-      series: [{ name: '每日支出', color: '#f5222d', data: days.map(function(d){ return d.expense / 100; }) }],
-      height: 200
-    }) %>
+  <% var dayLabels = days.map(function(d){ return d.date.slice(5); }); %>
+  <% var daySeries = [{ name: '每日支出', color: '#f5222d', data: days.map(function(d){ return d.expense / 100; }) }]; %>
+  <div class="chart-box chart-wide">
+    <%- charts.lineChart({ labels: dayLabels, series: daySeries, height: 200 }) %>
+  </div>
+  <div class="chart-box chart-narrow">
+    <%- charts.lineChart({ labels: dayLabels, series: daySeries, height: 200, compact: true }) %>
   </div>
 </div>
 
