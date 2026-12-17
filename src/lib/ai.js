@@ -556,6 +556,21 @@ function resolveCategoryId(ledgerId, nameHint, kind) {
 /** 卡种词：hint 里出现它，说明账单点名了卡的类型，可以按「账户名以 hint 开头」精确到具体某张卡 */
 const CARD_TYPE_RE = /信用卡|储蓄卡|借记卡|贷记卡/;
 
+/**
+ * 账单里的账户别名 → 账本里的账户名，按「更具体的排前面」匹配：
+ *   · 「花呗分期(12期)」是花呗的额度，不能被支付宝接走
+ *   · 「零钱 / 微信」是微信钱包余额的官方叫法，落到「零钱通」上等于把同一笔余额拆到理财账户里
+ *   · 支付宝的「账户余额 / 余额」就是支付宝账户本身（余额宝是另一个账户，不能混）
+ */
+const ACCOUNT_ALIASES = [
+  [/花呗/, /^花呗/],
+  [/支付宝/, /支付宝/],
+  [/微信|零钱/, /微信/],
+  [/现金/, /现金/],
+  [/信用/, /信用/],
+  [/^(账户)?余额$/, /支付宝/],
+];
+
 /** 账户名 → 账户 id（宽松匹配） */
 function resolveAccountId(ledgerId, nameHint) {
   if (!nameHint) return null;
@@ -612,13 +627,14 @@ function resolveAccountId(ledgerId, nameHint) {
   // 关键词兜底要排在「账户名比 hint 更具体」之前：
   // 微信的「零钱」是余额的官方叫法，账本里通常只有「微信钱包」，
   // 落到「零钱通」上等于把同一笔余额拆到理财账户里。
-  for (const a of accounts) {
-    if ((hint.includes('支付宝') || hint.includes('花呗')) && /支付宝|花呗/.test(a.name)) return Number(a.id);
-    if ((hint.includes('微信') || hint.includes('零钱')) && /微信/.test(a.name)) return Number(a.id);
-    if (hint.includes('现金') && /现金/.test(a.name)) return Number(a.id);
-    if (hint.includes('信用') && /信用/.test(a.name)) return Number(a.id);
-    // 支付宝账单里的「账户余额 / 余额」就是支付宝账户本身（余额宝是另一个账户，不能混）
-    if (/^(账户)?余额$/.test(hint) && /支付宝/.test(a.name)) return Number(a.id);
+  // 账单里的写法常带尾巴（「花呗分期(12期)」「账户余额(个人余额)」）：先去掉尾部括号说明再判，
+  // 否则前者会被「支付宝」接走、后者会新建出一个垃圾账户。
+  const bareHint = hint.replace(/[(（][^)）]*[)）]$/, '');
+  for (const [hintRe, nameRe] of ACCOUNT_ALIASES) {
+    if (!hintRe.test(bareHint)) continue;
+    for (const a of accounts) {
+      if (nameRe.test(a.name)) return Number(a.id);
+    }
   }
   // 账户名比 hint 更具体（hint「余额宝」对账户「余额宝理财」这类）：退而取名称最短的那个
   let partial = null;

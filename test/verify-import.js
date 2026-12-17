@@ -555,6 +555,22 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       && Number(tuRow.account_id) === accId('网商银行储蓄卡(7292)')
       && Number(tuRow.to_account_id) === accId('支付宝'),
     JSON.stringify({ commit: tu.commit, row: tuRow }));
+  // 11) 账单里的别名写法：「账户余额(个人余额)」是支付宝余额、「花呗分期(12期)」是花呗的额度，
+  //     都不能新建垃圾账户，也不能被「支付宝」把花呗的流水接走
+  await admin.post('/accounts', { name: '花呗', type: 'credit' });
+  const csvAlias = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-11-06,收入,1.67,别名测试甲,账户余额(个人余额),交易成功',
+    '2026-11-07,支出,88.00,别名测试乙,花呗分期(12期),交易成功'
+  );
+  const al = await run(csvAlias, { autoCreate: true });
+  const aliasRows = many(db, "SELECT t.merchant, a.name AS acc FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.ledger_id = ? AND t.merchant IN ('别名测试甲','别名测试乙')", ledgerId);
+  check('账单别名：账户余额(个人余额) → 支付宝、花呗分期(12期) → 花呗，不新建垃圾账户',
+    al.commit && al.commit.imported === 2 && (al.commit.createdAccounts || []).length === 0
+      && aliasRows.length === 2
+      && aliasRows.find((r) => r.merchant === '别名测试甲')?.acc === '支付宝'
+      && aliasRows.find((r) => r.merchant === '别名测试乙')?.acc === '花呗',
+    JSON.stringify({ commit: al.commit, rows: aliasRows }));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   process.exit(summary('账单导入'));
