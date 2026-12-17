@@ -45,17 +45,22 @@ function buildImportPreview(ledgerId, parsed) {
     if (!sides) {
       return { ...base, guess_from_account: '—', guess_to_account: '—', guess_to_status: 'skip' };
     }
+    // 与入库同一口径：解析不出的那一侧只有理财产品账户会被自动新建，其余一律跳过
     const fromId = sides.from ? ai.resolveAccountId(ledgerId, sides.from) : null;
+    const fromNew = !fromId && importer.isAutoCreatableAccount(sides.from);
     let toId = null;
     let toName = sides.to[0] || '—';
+    let toNew = false;
     for (const cand of sides.to) {
       const id = ai.resolveAccountId(ledgerId, cand);
       if (id) { toId = id; toName = cand; break; }
+      if (importer.isAutoCreatableAccount(cand)) { toNew = true; toName = cand; break; }
     }
     let status = 'matched';
-    if (!fromId) status = 'no-from'; // 付款账户推不出：不入库（不能拿默认账户顶）
-    else if (!toId) status = sides.toCreate ? 'new' : 'unresolved';
-    else if (Number(toId) === Number(fromId)) status = 'same';
+    if (!fromId && !fromNew) status = 'no-from'; // 付款账户推不出：不入库（不能拿默认账户顶）
+    else if (!toId && !toNew) status = 'unresolved';
+    else if (fromId && toId && Number(toId) === Number(fromId)) status = 'same';
+    else if (fromNew || toNew) status = 'new';
     return { ...base, guess_from_account: sides.from || '—', guess_to_account: toName, guess_to_status: status };
   };
 

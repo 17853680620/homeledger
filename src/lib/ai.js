@@ -553,6 +553,9 @@ function resolveCategoryId(ledgerId, nameHint, kind) {
   return null;
 }
 
+/** 卡种词：hint 里出现它，说明账单点名了卡的类型，可以按「账户名以 hint 开头」精确到具体某张卡 */
+const CARD_TYPE_RE = /信用卡|储蓄卡|借记卡|贷记卡/;
+
 /** 账户名 → 账户 id（宽松匹配） */
 function resolveAccountId(ledgerId, nameHint) {
   if (!nameHint) return null;
@@ -567,6 +570,28 @@ function resolveAccountId(ledgerId, nameHint) {
     const name = norm(a.name);
     if (name === hint) return Number(a.id);
     if (hint.includes(name) && (!best || name.length > best.len)) best = { id: Number(a.id), len: name.length };
+  }
+  // hint 带卡种词时，「账户名以 hint 开头」比「账户名是 hint 的子串」更具体：
+  // 账单写「徽商银行信用卡」就该落到「徽商银行信用卡(8207)」，而不是被通用账户「信用卡」接走。
+  // 只对带卡种词的 hint 生效，否则「零钱」会抢走「零钱通」、「余额」会抢走「余额宝」。
+  if (CARD_TYPE_RE.test(hint)) {
+    // 银行全称带「中国」前缀的（账单写「中国农业银行信用卡」，账户叫「农业银行信用卡(8805)」）去掉前缀再试一次；
+    // 只做前缀匹配不做模糊兜底，否则「中国银行」会退化成「银行」落到通用账户上
+    for (const h of [hint, hint.replace(/^中国/, '')]) {
+      let prefixed = null;
+      for (const a of accounts) {
+        const name = norm(a.name);
+        if (name.startsWith(h) && (!prefixed || name.length < prefixed.len)) prefixed = { id: Number(a.id), len: name.length };
+      }
+      if (prefixed) return prefixed.id;
+    }
+    // hint 是「账户名 + 卡种词」（花呗还款拼出来的「花呗信用卡」）：去掉卡种词后按账户名精确匹配
+    const bare = hint.replace(/(信用卡|储蓄卡|借记卡|贷记卡)$/, '');
+    if (bare) {
+      for (const a of accounts) {
+        if (norm(a.name) === bare) return Number(a.id);
+      }
+    }
   }
   if (best) return best.id;
   // 关键词兜底要排在「账户名比 hint 更具体」之前：

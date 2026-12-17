@@ -14,6 +14,8 @@
  *   · 状态为「已退款」的行按 skipped 跳过
  *   · 「不计收支」行（收/支列为 /）：不勾选 include_neutral 不导入；勾选但对方账户与付款账户
  *     相同时不导入（不产生自转账）；两边是不同账户时记成转账
+ *   · 不计收支行的两端语义：还款落到具体卡、缺付款方式不凭空记出处、「已到账」不当账户名、
+ *     理财收益发放不按转账记、提现用交易对方当目标账户、泛指的「银行卡」不落到通用账户
  *   · 同一文件导入两次 → 第二次全部按重复跳过
  *
  * 运行：node test/verify-import.js
@@ -409,6 +411,92 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     cardRun.commit && cardRun.commit.imported === 1 && cardRow && Number(cardRow.account_id) === specificId
       && specificId !== genericId,
     JSON.stringify({ row: cardRow && cardRow.account_id, specificId, genericId }));
+
+  /* ------------------------------ 不计收支行的两端语义（回归） ------------------------------ */
+  // 真实全年账单里踩到的坑：两端推错方向、凭空建垃圾账户、还款记到通用账户上
+  await admin.post('/accounts', { name: '招商银行储蓄卡(5537)', type: 'debit' });
+
+  // 1) 还款：欠款账户必须落到具体卡；收/付款方式为空或只写优惠名时不能从文字里猜一个出处
+  const csvRepay = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-10-02 10:00:00,信用借还,中国银行,信用卡还款,不计收支,100.00,招商银行储蓄卡(5537),还款成功,R1',
+    '2026-10-03 10:00:00,信用借还,徽商银行,信用卡还款,不计收支,200.00,,还款成功,R2',
+    '2026-10-04 10:00:00,信用借还,徽商银行,信用卡还款,不计收支,300.00,服务费减免,还款成功,R3'
+  );
+  const repay = await run(csvRepay, { autoCreate: false, includeNeutral: true });
+  const repayRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-02'", ledgerId);
+  check('还款：欠款账户落到具体卡，不被通用「信用卡」接走',
+    repay.commit && repay.commit.imported === 1 && repay.commit.failed === 2
+      && repayRow && Number(repayRow.account_id) === accId('招商银行储蓄卡(5537)')
+      && Number(repayRow.to_account_id) === specificId,
+    JSON.stringify({ commit: repay.commit, row: repayRow }));
+  check('还款缺付款方式：不凭空记成从通用信用卡转出',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND txn_date IN ('2026-10-03','2026-10-04')", ledgerId) === 0);
+
+  // 2) 微信「零钱提现」：说明里的「提现已到账」是状态，当成目标账户会建出一个叫「账」的账户
+  const csvWithdraw = csv(
+    '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+    '2026-10-05 10:00:00,零钱提现,招商银行(5537),/,/,20.54,招商银行储蓄卡(5537),提现已到账,W1'
+  );
+  const wd = await run(csvWithdraw, { autoCreate: true, includeNeutral: true });
+  const wdRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-05'", ledgerId);
+  check('微信零钱提现：「已到账」不当账户名，不新建垃圾账户',
+    wd.commit && wd.commit.imported === 1 && (wd.commit.createdAccounts || []).length === 0
+      && cnt("SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ? AND name = '账'", ledgerId) === 0,
+    JSON.stringify(wd.commit));
+  check('微信零钱提现：微信钱包 → 收/付款方式那张卡',
+    wdRow && Number(wdRow.account_id) === accId('微信钱包') && Number(wdRow.to_account_id) === accId('招商银行储蓄卡(5537)'),
+    JSON.stringify(wdRow));
+
+  // 3) 理财收益发放是收入不是转账：记成转账会把钱从产品账户里搬出去，方向正好相反
+  const csvYield = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-10-06 10:00:00,投资理财,万家日日薪货币A类,余额宝-2026.10.05-收益发放,不计收支,0.02,余额宝,交易成功,Y1'
+  );
+  const yld = await run(csvYield, { includeNeutral: true });
+  check('理财收益发放：不按转账导入，也不顺手建出账户',
+    yld.commit && yld.commit.imported === 0 && yld.commit.failed === 1
+      && (yld.commit.createdAccounts || []).length === 0,
+    JSON.stringify(yld.commit));
+
+  // 4) 提现-实时提现：交易对方就是那家银行，目标账户按储蓄卡解析
+  const csvCashOut = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-10-07 10:00:00,账户存取,招商银行,提现-实时提现,不计收支,112.63,余额,交易成功,T1'
+  );
+  const co = await run(csvCashOut, { autoCreate: false, includeNeutral: true });
+  const coRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-07'", ledgerId);
+  check('提现-实时提现：支付宝余额 → 交易对方那家银行的储蓄卡',
+    co.commit && co.commit.imported === 1 && coRow && Number(coRow.account_id) === accId('支付宝')
+      && Number(coRow.to_account_id) === accId('招商银行储蓄卡(5537)'),
+    JSON.stringify({ commit: co.commit, row: coRow }));
+
+  // 5) 理财转出到银行卡：「银行卡」只是泛指，真正收到钱的是收/付款方式里那张卡
+  const csvToCard = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-10-08 10:00:00,投资理财,余额宝,余额宝-转出到银行卡,不计收支,500.00,招商银行储蓄卡(5537),交易成功,P1'
+  );
+  const tc = await run(csvToCard, { autoCreate: true, includeNeutral: true });
+  const tcRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-08'", ledgerId);
+  check('理财转出到银行卡：泛指的「银行卡」不落到通用账户，记到收/付款方式那张卡',
+    tc.commit && tc.commit.imported === 1
+      && tcRow && Number(tcRow.account_id) === accId('余额宝')
+      && Number(tcRow.to_account_id) === accId('招商银行储蓄卡(5537)'),
+    JSON.stringify({ commit: tc.commit, row: tcRow }));
+
+  // 6) 微信还款：对方已经写明卡种，不能再拼一个「信用卡」拼成对不上账户的怪名字
+  const csvWxRepay = csv(
+    '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+    '2026-10-09 10:00:00,信用卡还款,中国银行信用卡还款,/,/,57.10,招商银行储蓄卡(5537),支付成功,WR1'
+  );
+  const wxRepay = await run(csvWxRepay, { autoCreate: false, includeNeutral: true });
+  const wxRepayRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-09'", ledgerId);
+  check('微信还款：对方已写明卡种时不再重复拼「信用卡」，欠款账户落到具体卡',
+    wxRepay.commit && wxRepay.commit.imported === 1 && wxRepayRow
+      && Number(wxRepayRow.account_id) === accId('招商银行储蓄卡(5537)')
+      && Number(wxRepayRow.to_account_id) === specificId,
+    JSON.stringify({ commit: wxRepay.commit, row: wxRepayRow }));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

@@ -127,6 +127,10 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
   // text 只放分类 / 说明 / 对方（给关键词分类用）；交易类型单独存 kind_hint：
   // 微信的「转入零钱通-来自零钱」这类语义全在交易类型里，混进 text 会干扰关键词分类
   const text = `${categoryText || ''} ${desc || ''} ${merchant || ''}`;
+  // 收/付款方式里写的是真账户；方式为空或只写了优惠名时，才从文字里猜一个。
+  // 猜出来的账户不能当「钱从哪来」的依据（不计收支行会因此凭空多出一个付款账户）
+  const realAccount = primaryAccount(accountText);
+  const guessedAccount = realAccount ? null : guessAccountName(text);
   return {
     skip: false,
     neutral,
@@ -138,7 +142,8 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     category_hint: categoryText || null,
     kind_hint: kindText || null,
     text,
-    account_hint: primaryAccount(accountText) || guessAccountName(text) || null,
+    account_hint: realAccount || guessedAccount || null,
+    account_guessed: !realAccount && !!guessedAccount,
     order_no: orderNo || null,
   };
 }
@@ -287,13 +292,16 @@ function ensureAccount(ledgerId, name, createdList) {
   return r.lastInsertRowid;
 }
 
-/** 「不计收支」记录（提现/充值）找不到对方账户时使用的兜底账户，保证转账双边平衡 */
-const NEUTRAL_FALLBACK_ACCOUNT = '外部往来账户';
-
 /** 理财产品 / 零钱账户名：这些行的两端一边是产品账户、一边是银行卡（长的排前面，否则「零钱」会先吃掉「零钱通」） */
 const PRODUCT_RE = /余额宝|余利宝|零钱通|理财通|零钱/;
 /** 不是本人账户付的钱（亲情卡 / 因公付）：不该动账本的账 */
 const NOT_OWN_RE = /亲情卡|因公付/;
+/** 理财收益发放是收入不是转账：记成转账会把钱从产品账户里搬出去，方向正好相反 */
+const YIELD_RE = /收益发放|收益到账|分红/;
+/** 「转出到银行卡」里的泛指词：真正收到钱的是收/付款方式里那张具体卡，不能拿通用账户顶 */
+const GENERIC_DEST_RE = /^(银行卡|信用卡|现金)$/;
+/** 交易对方是银行（提现 / 还款行的名字写法）：用来判断「对方」列写的是不是账户 */
+const BANK_RE = /银行|农信|信用社|邮政/;
 
 /**
  * 「不计收支」行的两端账户，必须按账单语义推——原来用 guessAccountName 从说明文字里猜，
@@ -302,30 +310,58 @@ const NOT_OWN_RE = /亲情卡|因公付/;
  *   · 转入 / 购买 / 来自：付款账户 → 产品账户（来源优先取「来自X」，其次收/付款方式）
  *   · 转出 / 提现 / 到：产品账户 → 目标账户（目标优先取「到X」，其次收/付款方式）
  *   · 还款：付款账户 → 欠款账户（交易对方是发卡行，落到「XX信用卡」或花呗上）
+ *   · 提现到卡：付款账户 → 交易对方那家银行的储蓄卡
  *   · 亲情卡 / 因公付：不是本人账户付的钱，不入账
+ *   · 理财收益发放：是收入不是转账，不入账
  *
  * 推不出两端就返回 null：宁可少记一笔，也不能把钱记成反方向。
- * @returns {{from:?string, to:string[], toCreate:boolean}|null}
+ * @returns {{from:?string, to:string[]}|null}
  */
 function neutralSides(rec) {
-  const pay = rec.account_hint || null;
+  // 付款账户只认账单「收/付款方式」里写的：方式为空或只写优惠名时从文字里猜出来的账户不能当出处，
+  // 否则「信用卡还款」会凭空记成从通用「信用卡」账户转出
+  const pay = rec.account_guessed ? null : (rec.account_hint || null);
   const text = `${rec.kind_hint || ''} ${rec.category_hint || ''} ${rec.note || ''}`;
   if (NOT_OWN_RE.test(String(pay || '')) || NOT_OWN_RE.test(text)) return null;
+  if (YIELD_RE.test(text)) return null;
   const product = (text.match(PRODUCT_RE) || [])[0] || null;
   const fromWord = (text.match(/来自\s*([^\s，,、\-]+)/) || [])[1] || null;
-  const toWord = (text.match(/到\s*([^\s，,、\-]+)/) || [])[1] || null;
+  // 「已到账 / 资金已到账」是状态不是目标账户：照原样会把「账」当成账户名建出来
+  const toWord = (text.match(/到(?!账|帐)\s*([^\s，,、\-]+)/) || [])[1] || null;
   // 「转入到 X」里既有「转入」又有「到」：先判转入，否则会被当成转出
-  if (product && /转入|购买|来自/.test(text)) return { from: fromWord || pay, to: [product], toCreate: true };
-  if (product && /转出|提现|到/.test(text)) return { from: product, to: [toWord, pay].filter(Boolean), toCreate: true };
-  if (/还款/.test(text)) {
-    // 欠款账户只解析不新建：账户名对不上时新建一个「XX信用卡」只会多一个垃圾账户
-    const cp = String(rec.merchant || '').trim().replace(/还款$/, '');
-    return { from: pay, to: cp ? [`${cp}信用卡`, cp] : [], toCreate: false };
+  if (product && /转入|购买|来自/.test(text)) return { from: fromWord || pay, to: [product] };
+  if (product && /转出|提现|到/.test(text)) {
+    // 「余额宝-转出到银行卡」的「银行卡」只是泛指，落到通用账户上等于钱凭空消失；
+    // 真正收到钱的是收/付款方式里那张卡
+    const dest = toWord && GENERIC_DEST_RE.test(toWord) ? null : toWord;
+    return { from: product, to: [dest, pay].filter(Boolean) };
   }
-  // 普通提现 / 充值：对方账户从说明文字里找（只解析不新建——猜错名字宁可少记一笔）
+  if (/还款/.test(text)) {
+    // 欠款账户只解析不新建：账户名对不上时新建一个「XX信用卡」只会多一个垃圾账户。
+    // 微信的对方已经写明卡种（「徽商银行信用卡还款」），再拼一个「信用卡」就成了对不上任何账户的怪名字
+    const cp = String(rec.merchant || '').trim().replace(/还款$/, '');
+    const card = /信用卡$/.test(cp) ? cp : `${cp}信用卡`;
+    return { from: pay, to: cp ? [card, cp] : [] };
+  }
+  // 提现到卡：交易对方就是那家银行（支付宝「提现-实时提现」），目标账户按储蓄卡解析（只解析不新建）。
+  // 对方不是银行时不走这条：说明文字里的「提现到银行卡」仍按原来的关键词兜底
+  if (/提现/.test(text) && BANK_RE.test(String(rec.merchant || ''))) {
+    const cp = String(rec.merchant || '').trim();
+    return { from: pay, to: cp ? [`${cp}储蓄卡`, cp] : [] };
+  }
+  // 普通转账 / 充值：对方账户从说明文字里找（只解析不新建——猜错名字宁可少记一笔）
   const guess = guessAccountName(`${rec.kind_hint || ''} ${rec.text || ''}`);
-  if (guess) return { from: pay, to: [guess], toCreate: false };
+  if (guess) return { from: pay, to: [guess] };
   return null;
+}
+
+/**
+ * 「不计收支」行的两端账户里，哪些名字允许在导入时自动新建。
+ * 只有理财产品（余利宝 / 余额宝 / 零钱通…）：账单里必然出现、账本里可能还没建。
+ * 银行卡、商家名、「账」这类从文字里抠出来的词建出来就是垃圾账户，宁可不导入。
+ */
+function isAutoCreatableAccount(name) {
+  return PRODUCT_RE.test(String(name || ''));
 }
 
 /**
@@ -367,31 +403,33 @@ function importRecords({
 
         let categoryId = null;
         let toAccountId = null;
-        let accountId = (autoCreateAccount
-          ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
-          : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
-        // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
-        if (!accountId) { accountFailed++; failed++; continue; }
+        let accountId = null;
 
         if (rec.neutral) {
           // 提现 / 充值 / 还款 / 理财申购赎回：账户之间搬钱，不计入收支。
-          // 两端按账单语义推（见 neutralSides），推不出就不入库——方向记反比不记更糟
+          // 两端按账单语义推（见 neutralSides），推不出就不入库——方向记反比不记更糟。
+          // 账户在这一步才解析：先给推不出的行建个账户再跳过，账本里就多出没用的账户
           const sides = neutralSides(rec);
           if (!sides) { accountFailed++; failed++; continue; }
-          const resolveSide = (name, allowCreate) => {
+          const resolveSide = (name) => {
             if (!name) return null;
-            return allowCreate && autoCreateAccount
+            return autoCreateAccount && isAutoCreatableAccount(name)
               ? ensureAccount(ledgerId, name, createdAccounts)
               : resolveAccountId(ledgerId, name);
           };
-          const fromId = resolveSide(sides.from, true);
+          const fromId = resolveSide(sides.from);
           let toId = null;
-          for (const cand of sides.to) { toId = resolveSide(cand, sides.toCreate); if (toId) break; }
+          for (const cand of sides.to) { toId = resolveSide(cand); if (toId) break; }
           // 付款账户推不出时不能拿默认账户顶：默认账户只是「记哪张卡」，不是这笔钱的出处
           if (!fromId || !toId || Number(fromId) === Number(toId)) { accountFailed++; failed++; continue; }
           accountId = fromId;
           toAccountId = toId;
         } else {
+          accountId = (autoCreateAccount
+            ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
+            : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
+          // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
+          if (!accountId) { accountFailed++; failed++; continue; }
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
           if (rec.category_hint) categoryId = resolveCategoryId(ledgerId, rec.category_hint, kind);
@@ -465,4 +503,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides };
+module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount };

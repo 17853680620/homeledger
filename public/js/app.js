@@ -409,8 +409,13 @@
         // 两端账户按账单语义推：推不出可靠两端的宁可不入库，也不把方向记反
         const risky = res.neutralSample.filter((r) => r.guess_to_status && r.guess_to_status !== 'matched');
         if (risky.length) {
-          html += '<div class="notice mb12">下面 ' + risky.length + ' 条<b>不会入库</b>：「需新建」表示会自动建一个同名账户；' +
-            '「对不上账户 / 两边相同 / 转出账户不明」表示推不出可靠的两端——方向记反比不记更糟，所以跳过。</div>';
+          const willCreate = risky.filter((r) => r.guess_to_status === 'new').length;
+          const willSkip = risky.length - willCreate;
+          html += '<div class="notice mb12">' +
+            (willCreate ? '其中 ' + willCreate + ' 条会先自动新建一个同名理财账户再入库；' : '') +
+            (willSkip ? '另外 ' + willSkip + ' 条<b>不会入库</b>：对不上账户、两端相同、转出账户不明，或不是本人账户付的钱——' +
+              '方向记反比不记更糟，所以跳过。' : '') +
+            '</div>';
         }
         html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>说明</th><th>转出</th><th>转入</th></tr></thead><tbody>';
         res.neutralSample.forEach((r) => {
