@@ -29,6 +29,12 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 
 打开 `http://<NAS或服务器的IP>:5111` 即可使用。
 
+> **数据目录属主要对得上**：镜像里是 `USER node`（UID 1000），而 `./data` 若由 Docker 守护进程自动创建，属主是 `root:root`、权限 0755，容器写不进去、启动会失败。二选一：
+> - 先手动建目录并授权：`mkdir -p data && sudo chown -R 1000:1000 data`
+> - 或在 `docker-compose.yml` 里加一行 `user: "0:0"`（容器以 root 运行，与流水线部署的 `deploy/docker-compose.yaml` 一致）
+>
+> 已有数据目录时（升级、迁移），按现有目录的属主选上面其中一种即可，不要改目录属主以免数据库文件读写异常。
+
 仓库自带的 `docker-compose.yml` 已配好端口、数据卷与环境变量，常见可调项：
 
 | 配置项 | 说明 |

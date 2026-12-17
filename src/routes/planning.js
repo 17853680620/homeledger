@@ -318,7 +318,13 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
   // 负数必须拦下：createTransaction 会取绝对值记成一笔真实还款，而这里台账余额会反向增加
   const input = u.parseAmountToCents(req.body.amount);
   if (input < 0) { res.flash('error', '金额不能为负数'); return res.redirect('/debts'); }
-  const amount = Math.min(input || Number(d.balance_cents), Number(d.balance_cents));
+  const balance = Number(d.balance_cents);
+  // 超额不能静默截断：原来 Math.min(input, balance) 会把多收的钱直接吞掉，账实不符且无处可查
+  if (input > balance) {
+    res.flash('error', `金额超过未结余额 ${u.money(balance)}，请核对后再核销；多收的部分请另记一笔流水`);
+    return res.redirect('/debts');
+  }
+  const amount = input || balance;
   if (!amount) { res.flash('error', '金额无效'); return res.redirect('/debts'); }
 
   try {

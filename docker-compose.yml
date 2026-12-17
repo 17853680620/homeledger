@@ -27,6 +27,11 @@ services:
     volumes:
       # 飞牛 NAS：把左侧换成你自己的共享文件夹路径，例如
       #   /vol1/1000/docker/homeledger/data
+      #
+      # 属主要对得上：镜像里是 USER node（UID 1000），而这个目录若由 Docker 自动创建，
+      # 属主是 root:root（0755），容器写不进去、启动会失败。二选一：
+      #   1) 先手动建好并授权：mkdir -p data && sudo chown -R 1000:1000 data
+      #   2) 或在本文件加一行 user: "0:0"（容器以 root 运行，与 deploy/docker-compose.yaml 一致）
       - ./data:/data
 
 # 说明：
@@ -34,3 +39,4 @@ services:
 #    备份时直接复制该目录即可，迁移时整目录搬走即可。
 # 2. 部署完成后访问 http://<NAS内网IP>:5111
 # 3. AI 识别在登录后到「设置 → AI 记账」里配置（接口地址、Key、模型名）。
+# 4. 上面 volumes 处的属主说明别忽略：属主对不上时容器起不来。

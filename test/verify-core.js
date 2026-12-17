@@ -468,6 +468,21 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     !!autoB0 && !!autoB1 && Number(autoB1.balance_cents) === Number(autoB0.balance_cents) && Number(autoB1.id) === Number(autoB0.id),
     `${autoB0 && autoB0.balance_cents} → ${autoB1 && autoB1.balance_cents}`);
 
+  // 超额核销必须拒绝：原来会静默截断到余额，多收的钱凭空消失
+  const cpC = `对手方C${Date.now()}`;
+  await admin.post('/debts', { counterparty: cpC, amount: '50.00', direction: 'receivable', account_id: accId, date: today, note: '超额测试' });
+  const manualC = one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note != '系统自动汇总' AND counterparty = ? ORDER BY id DESC LIMIT 1", ledgerId, cpC);
+  const overC = await admin.post(`/debts/${manualC.id}/settle`, { amount: '80.00', account_id: accId });
+  const manualC2 = one(db, 'SELECT * FROM debts WHERE id = ?', manualC.id);
+  const txnC = one(db, 'SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, cpC);
+  check('超额核销被拒：台账余额不变且不产生流水',
+    overC.text.includes('超过未结余额') && Number(manualC2.balance_cents) === 5000 && Number(txnC.c) === 0,
+    `余额 ${manualC2.balance_cents} / 流水 ${txnC.c} / 提示 ${overC.text.includes('超过未结余额')}`);
+  // 恰好等于余额仍可正常核销
+  await admin.post(`/debts/${manualC.id}/settle`, { amount: '50.00', account_id: accId });
+  const manualC3 = one(db, 'SELECT * FROM debts WHERE id = ?', manualC.id);
+  check('等于余额的核销正常完成', Number(manualC3.balance_cents) === 0 && manualC3.status === 'closed', JSON.stringify({ b: manualC3.balance_cents, s: manualC3.status }));
+
   /* ------------------------------ 报销联动（K8） ------------------------------ */
   const rExp = await createTxn({ type: 'expense', amount: '60.00', is_reimbursable: '1', note: 'K8待报销' });
   const rExpId = rExp.json.id;
