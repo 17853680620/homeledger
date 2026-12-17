@@ -383,5 +383,21 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       && cnt("SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ? AND name LIKE '%立减%'", ledgerId) === 0,
     JSON.stringify({ created: disc.commit.createdAccounts, acc: discDefault && discDefault.account_id }));
 
+  /* ------------------------------ 账户解析：精确匹配优先 ------------------------------ */
+  // 通用账户「信用卡」是「中国银行信用卡(4773)」的子串：按遍历顺序先命中就会把具体卡的流水全抢走
+  const csr = await admin.post('/accounts', { name: '中国银行信用卡(4773)', type: 'credit' });
+  const specificId = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '中国银行信用卡(4773)'", ledgerId).id);
+  const genericId = accId('信用卡');
+  const csvCard = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-09-01,支出,66.00,具体卡测试,中国银行信用卡(4773),支付成功'
+  );
+  const cardRun = await run(csvCard, { autoCreate: false });
+  const cardRow = one(db, "SELECT account_id FROM transactions WHERE ledger_id = ? AND merchant = '具体卡测试'", ledgerId);
+  check('账户解析：精确匹配优先于通用账户',
+    cardRun.commit && cardRun.commit.imported === 1 && cardRow && Number(cardRow.account_id) === specificId
+      && specificId !== genericId,
+    JSON.stringify({ row: cardRow && cardRow.account_id, specificId, genericId }));
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

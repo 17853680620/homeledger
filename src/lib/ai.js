@@ -557,8 +557,25 @@ function resolveCategoryId(ledgerId, nameHint, kind) {
 function resolveAccountId(ledgerId, nameHint) {
   if (!nameHint) return null;
   const accounts = all('SELECT id, name FROM accounts WHERE ledger_id = ? AND is_archived = 0', ledgerId);
-  const hint = String(nameHint).replace(/\s/g, '');
-  for (const a of accounts) if (hint.includes(a.name.replace(/\s/g, '')) || a.name.replace(/\s/g, '').includes(hint)) return Number(a.id);
+  const norm = (s) => String(s || '').replace(/\s/g, '');
+  const hint = norm(nameHint);
+  // 精确匹配优先，其次取「账户名是 hint 子串」里最长的那个。
+  // 原来按遍历顺序先命中就返回：通用账户「信用卡」会抢走「中国银行信用卡(4773)」的流水，
+  // 具体卡账户一分钱都收不到。
+  let best = null;
+  for (const a of accounts) {
+    const name = norm(a.name);
+    if (name === hint) return Number(a.id);
+    if (hint.includes(name) && (!best || name.length > best.len)) best = { id: Number(a.id), len: name.length };
+  }
+  if (best) return best.id;
+  // 账户名比 hint 更具体（hint「零钱」对账户「零钱通」）：退而取名称最短的那个
+  let partial = null;
+  for (const a of accounts) {
+    const name = norm(a.name);
+    if (name.includes(hint) && (!partial || name.length < partial.len)) partial = { id: Number(a.id), len: name.length };
+  }
+  if (partial) return partial.id;
   for (const a of accounts) {
     if ((hint.includes('支付宝') || hint.includes('花呗')) && /支付宝|花呗/.test(a.name)) return Number(a.id);
     if (hint.includes('微信') && /微信/.test(a.name)) return Number(a.id);
