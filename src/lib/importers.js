@@ -266,6 +266,19 @@ function parseBill(buffer) {
       norm.neutral = false;
       norm.type = 'income';
     }
+    if (norm.neutral) {
+      const semantic = `${norm.kind_hint || ''} ${norm.category_hint || ''} ${norm.note || ''}`;
+      if (YIELD_RE.test(semantic)) {
+        // 理财收益发放是收入：钱真的变多了，记成转账会把钱从产品账户里搬出去
+        norm.neutral = false;
+        norm.type = 'income';
+      } else if (NOT_OWN_RE.test(`${norm.account_hint || ''} ${semantic}`)) {
+        // 亲情卡 / 因公付：钱不是本人账户出的，但消费是真实发生的——按支出入库，
+        // 付款账户建成代付账户（不动本人任何账户余额）；信用卡还款仍留在不计收支里按转账记
+        norm.not_own = true;
+        if (!/还款/.test(norm.text || '')) { norm.neutral = false; norm.type = 'expense'; }
+      }
+    }
     // 金额 ≤ 0（负数 / 0 / 解析不出）与日期无法识别的行一律不入库：
     // 取绝对值可能把退款行记成支出，猜成今天会把脏日期写进流水，方向猜错比不导入更糟
     if (norm.skip || !(norm.amount_cents > 0) || !norm.txn_date) { invalid++; continue; }
@@ -292,6 +305,23 @@ function ensureAccount(ledgerId, name, createdList) {
   return r.lastInsertRowid;
 }
 
+/**
+ * 代付卡账户（亲情卡 / 因公付）：钱不是本人出的。账户只用来记「谁代付了多少」，
+ * 类型归 other、不计入净资产，绝不动本人账户的余额。
+ */
+function ensureForeignAccount(ledgerId, name, createdList) {
+  if (!name) return null;
+  const id = resolveAccountId(ledgerId, name);
+  if (id) return id;
+  const r = run(
+    `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, sort_order, note, include_in_net, created_at)
+     VALUES (?,?,?,?,?,0,0,999,?,0,?)`,
+    ledgerId, String(name).slice(0, 30), 'other', '🤝', txn.baseCurrency(), '他人代付（亲情卡 / 因公付），不计入净资产', nowStr()
+  );
+  createdList.push(name);
+  return r.lastInsertRowid;
+}
+
 /** 理财产品 / 零钱账户名：这些行的两端一边是产品账户、一边是银行卡（长的排前面，否则「零钱」会先吃掉「零钱通」） */
 const PRODUCT_RE = /余额宝|余利宝|零钱通|理财通|零钱/;
 /** 不是本人账户付的钱（亲情卡 / 因公付）：不该动账本的账 */
@@ -311,8 +341,10 @@ const BANK_RE = /银行|农信|信用社|邮政/;
  *   · 转出 / 提现 / 到：产品账户 → 目标账户（目标优先取「到X」，其次收/付款方式）
  *   · 还款：付款账户 → 欠款账户（交易对方是发卡行，落到「XX信用卡」或花呗上）
  *   · 提现到卡：付款账户 → 交易对方那家银行的储蓄卡
- *   · 亲情卡 / 因公付：不是本人账户付的钱，不入账
- *   · 理财收益发放：是收入不是转账，不入账
+ *   · 转入 / 充值（没有产品账户）：对方那家银行的储蓄卡 → 支付宝余额
+ *
+ * 亲情卡 / 因公付的消费行与理财收益发放行已在 parseBill 里改成分类收支，不走这里；
+ * 亲情卡还的信用卡款仍然走「还款」分支，付款侧是代付卡账户。
  *
  * 推不出两端就返回 null：宁可少记一笔，也不能把钱记成反方向。
  * @returns {{from:?string, to:string[]}|null}
@@ -322,8 +354,6 @@ function neutralSides(rec) {
   // 否则「信用卡还款」会凭空记成从通用「信用卡」账户转出
   const pay = rec.account_guessed ? null : (rec.account_hint || null);
   const text = `${rec.kind_hint || ''} ${rec.category_hint || ''} ${rec.note || ''}`;
-  if (NOT_OWN_RE.test(String(pay || '')) || NOT_OWN_RE.test(text)) return null;
-  if (YIELD_RE.test(text)) return null;
   const product = (text.match(PRODUCT_RE) || [])[0] || null;
   const fromWord = (text.match(/来自\s*([^\s，,、\-]+)/) || [])[1] || null;
   // 「已到账 / 资金已到账」是状态不是目标账户：照原样会把「账」当成账户名建出来
@@ -349,6 +379,11 @@ function neutralSides(rec) {
     const cp = String(rec.merchant || '').trim();
     return { from: pay, to: cp ? [`${cp}储蓄卡`, cp] : [] };
   }
+  // 转入 / 充值：钱从对方那家银行进来，进的是支付宝余额（收/付款方式为空时，「余额」就是支付宝账户本身）
+  if (/转入|充值/.test(text)) {
+    const bank = (text.match(/([\u4e00-\u9fa5]{2,6}银行)/) || [])[1] || null;
+    if (bank) return { from: `${bank}储蓄卡`, to: [pay, '余额'].filter(Boolean) };
+  }
   // 普通转账 / 充值：对方账户从说明文字里找（只解析不新建——猜错名字宁可少记一笔）
   const guess = guessAccountName(`${rec.kind_hint || ''} ${rec.text || ''}`);
   if (guess) return { from: pay, to: [guess] };
@@ -362,6 +397,11 @@ function neutralSides(rec) {
  */
 function isAutoCreatableAccount(name) {
   return PRODUCT_RE.test(String(name || ''));
+}
+
+/** 代付卡账户名（亲情卡 / 因公付）：钱不是本人出的，导入时按代付账户新建、不计入净资产 */
+function isForeignPayAccount(name) {
+  return NOT_OWN_RE.test(String(name || ''));
 }
 
 /**
@@ -411,23 +451,34 @@ function importRecords({
           // 账户在这一步才解析：先给推不出的行建个账户再跳过，账本里就多出没用的账户
           const sides = neutralSides(rec);
           if (!sides) { accountFailed++; failed++; continue; }
-          const resolveSide = (name) => {
+          const resolveSide = (name, isFrom) => {
             if (!name) return null;
+            // 代付卡只可能出现在付款侧：按代付账户建，不碰本人账户
+            if (isFrom && rec.not_own && isForeignPayAccount(name)) {
+              return autoCreateAccount ? ensureForeignAccount(ledgerId, name, createdAccounts) : resolveAccountId(ledgerId, name);
+            }
             return autoCreateAccount && isAutoCreatableAccount(name)
               ? ensureAccount(ledgerId, name, createdAccounts)
               : resolveAccountId(ledgerId, name);
           };
-          const fromId = resolveSide(sides.from);
+          const fromId = resolveSide(sides.from, true);
           let toId = null;
-          for (const cand of sides.to) { toId = resolveSide(cand); if (toId) break; }
+          for (const cand of sides.to) { toId = resolveSide(cand, false); if (toId) break; }
           // 付款账户推不出时不能拿默认账户顶：默认账户只是「记哪张卡」，不是这笔钱的出处
           if (!fromId || !toId || Number(fromId) === Number(toId)) { accountFailed++; failed++; continue; }
           accountId = fromId;
           toAccountId = toId;
         } else {
-          accountId = (autoCreateAccount
-            ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
-            : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
+          if (rec.not_own) {
+            // 代付卡付的消费：记成支出，但账户只能是那张代付卡——不拿默认账户顶，本人账户余额一分不动
+            accountId = autoCreateAccount
+              ? ensureForeignAccount(ledgerId, rec.account_hint, createdAccounts)
+              : resolveAccountId(ledgerId, rec.account_hint);
+          } else {
+            accountId = (autoCreateAccount
+              ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
+              : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
+          }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
           if (!accountId) { accountFailed++; failed++; continue; }
           const kind = rec.type === 'income' ? 'income' : 'expense';
@@ -503,4 +554,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount };
+module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };

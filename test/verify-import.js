@@ -15,7 +15,9 @@
  *   · 「不计收支」行（收/支列为 /）：不勾选 include_neutral 不导入；勾选但对方账户与付款账户
  *     相同时不导入（不产生自转账）；两边是不同账户时记成转账
  *   · 不计收支行的两端语义：还款落到具体卡、缺付款方式不凭空记出处、「已到账」不当账户名、
- *     理财收益发放不按转账记、提现用交易对方当目标账户、泛指的「银行卡」不落到通用账户
+ *     提现用交易对方当目标账户、泛指的「银行卡」不落到通用账户、转入余额的方向
+ *   · 理财收益发放按收入记进产品账户；亲情卡 / 因公付记成支出但账户是代付卡（不动本人账户、不计入净资产）；
+ *     卡号尾号匹配（账单「招商银行(5537)」对上账户「招商银行储蓄卡(5537)」）
  *   · 同一文件导入两次 → 第二次全部按重复跳过
  *
  * 运行：node test/verify-import.js
@@ -453,11 +455,12 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
     '2026-10-06 10:00:00,投资理财,万家日日薪货币A类,余额宝-2026.10.05-收益发放,不计收支,0.02,余额宝,交易成功,Y1'
   );
-  const yld = await run(csvYield, { includeNeutral: true });
-  check('理财收益发放：不按转账导入，也不顺手建出账户',
-    yld.commit && yld.commit.imported === 0 && yld.commit.failed === 1
-      && (yld.commit.createdAccounts || []).length === 0,
-    JSON.stringify(yld.commit));
+  const yld = await run(csvYield, { autoCreate: true });
+  const yldRow = one(db, "SELECT type, account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-10-06'", ledgerId);
+  check('理财收益发放：按收入记进产品账户（不勾选不计收支也导入）',
+    yld.commit && yld.commit.imported === 1 && yldRow && yldRow.type === 'income'
+      && Number(yldRow.account_id) === accId('余额宝'),
+    JSON.stringify({ commit: yld.commit, row: yldRow }));
 
   // 4) 提现-实时提现：交易对方就是那家银行，目标账户按储蓄卡解析
   const csvCashOut = csv(
@@ -496,6 +499,62 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       && Number(wxRepayRow.account_id) === accId('招商银行储蓄卡(5537)')
       && Number(wxRepayRow.to_account_id) === specificId,
     JSON.stringify({ commit: wxRepay.commit, row: wxRepayRow }));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
+  /* ------------------------------ 代付卡 / 收益 / 尾号 / 转入 ------------------------------ */
+  // 7) 亲情卡消费：钱不是本人出的，记成支出但账户是代付卡——本人账户余额一分不动、也不计入净资产
+  const ownBefore = balanceOf(accId('支付宝')) + balanceOf(accId('微信钱包'));
+  const csvForeignPay = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-01 10:00:00,服饰装扮,花作衣店,婚服,不计收支,1465.41,亲情卡(宝贝(吴慧兰)),交易成功,FP1'
+  );
+  const fp = await run(csvForeignPay, { autoCreate: true });
+  const fpRow = one(db, "SELECT t.type, t.account_id, a.name AS acc, a.type AS atype, a.include_in_net FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.ledger_id = ? AND t.merchant = '花作衣店'", ledgerId);
+  check('亲情卡消费：记成支出，账户是代付卡（other 类型、不计入净资产）',
+    fp.commit && fp.commit.imported === 1 && fpRow && fpRow.type === 'expense'
+      && fpRow.acc === '亲情卡(宝贝(吴慧兰))' && fpRow.atype === 'other' && Number(fpRow.include_in_net) === 0,
+    JSON.stringify({ commit: fp.commit, row: fpRow }));
+  check('亲情卡消费：本人账户余额一分未动',
+    balanceOf(accId('支付宝')) + balanceOf(accId('微信钱包')) === ownBefore,
+    `${ownBefore} → ${balanceOf(accId('支付宝')) + balanceOf(accId('微信钱包'))}`);
+
+  // 8) 亲情卡还的信用卡款：记成「代付卡 → 具体卡」的转账，卡债照减
+  const csvForeignRepay = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-02 10:00:00,信用借还,中国银行,信用卡还款,不计收支,1571.00,亲情卡(嗝咯(**兰)),还款成功,FR1'
+  );
+  const fr = await run(csvForeignRepay, { autoCreate: true, includeNeutral: true });
+  const frRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-11-02'", ledgerId);
+  check('亲情卡还款：记成「代付卡 → 具体卡」的转账',
+    fr.commit && fr.commit.imported === 1 && frRow
+      && Number(frRow.account_id) === accId('亲情卡(嗝咯(**兰))')
+      && Number(frRow.to_account_id) === specificId,
+    JSON.stringify({ commit: fr.commit, row: frRow }));
+
+  // 9) 卡号尾号匹配：账单写「招商银行(5537)」，账户叫「招商银行储蓄卡(5537)」
+  const csvTail = csv(
+    '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+    '2026-11-04 10:00:00,零钱通转出-到招商银行(5537),招商银行(5537),/,/,1.03,零钱通,资金已到账,TL1'
+  );
+  const tl = await run(csvTail, { autoCreate: true, includeNeutral: true });
+  const tlRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-11-04'", ledgerId);
+  check('卡号尾号匹配：账单写「招商银行(5537)」对上「招商银行储蓄卡(5537)」',
+    tl.commit && tl.commit.imported === 1 && tlRow && Number(tlRow.to_account_id) === accId('招商银行储蓄卡(5537)'),
+    JSON.stringify({ commit: tl.commit, row: tlRow }));
+
+  // 10) 转入余额：对方那家银行的储蓄卡 → 支付宝（收/付款方式为空时「余额」就是支付宝）
+  await admin.post('/accounts', { name: '网商银行储蓄卡(7292)', type: 'debit' });
+  const csvTopup = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-05 10:00:00,其他,余额转入,网商银行转入,不计收支,2.27,,交易成功,TU1'
+  );
+  const tu = await run(csvTopup, { autoCreate: false, includeNeutral: true });
+  const tuRow = one(db, "SELECT account_id, to_account_id FROM transactions WHERE ledger_id = ? AND txn_date = '2026-11-05'", ledgerId);
+  check('转入余额：对方银行的储蓄卡 → 支付宝',
+    tu.commit && tu.commit.imported === 1 && tuRow
+      && Number(tuRow.account_id) === accId('网商银行储蓄卡(7292)')
+      && Number(tuRow.to_account_id) === accId('支付宝'),
+    JSON.stringify({ commit: tu.commit, row: tuRow }));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   process.exit(summary('账单导入'));

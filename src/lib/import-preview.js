@@ -45,9 +45,11 @@ function buildImportPreview(ledgerId, parsed) {
     if (!sides) {
       return { ...base, guess_from_account: '—', guess_to_account: '—', guess_to_status: 'skip' };
     }
-    // 与入库同一口径：解析不出的那一侧只有理财产品账户会被自动新建，其余一律跳过
+    // 与入库同一口径：解析不出的那一侧只有理财产品账户、付款侧的代付卡会被自动新建，其余一律跳过
+    const canCreate = (name, isFrom) =>
+      importer.isAutoCreatableAccount(name) || (isFrom && r.not_own && importer.isForeignPayAccount(name));
     const fromId = sides.from ? ai.resolveAccountId(ledgerId, sides.from) : null;
-    const fromNew = !fromId && importer.isAutoCreatableAccount(sides.from);
+    const fromNew = !fromId && canCreate(sides.from, true);
     let toId = null;
     let toName = sides.to[0] || '—';
     let toNew = false;

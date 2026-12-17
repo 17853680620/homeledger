@@ -571,6 +571,21 @@ function resolveAccountId(ledgerId, nameHint) {
     if (name === hint) return Number(a.id);
     if (hint.includes(name) && (!best || name.length > best.len)) best = { id: Number(a.id), len: name.length };
   }
+  // 卡号尾号相同、且 hint 的文字部分是账户名文字部分的一部分：
+  // 账单写「招商银行(5537)」，账户叫「招商银行储蓄卡(5537)」。只认尾号会撞车，所以文字部分也必须对得上
+  const tailDigits = (s) => (s.match(/(\d{3,4})\)?$/) || [])[1] || null;
+  const hDigits = tailDigits(hint);
+  if (hDigits) {
+    const hText = hint.replace(/[\d()（）]+$/, '');
+    let tail = null;
+    for (const a of accounts) {
+      const name = norm(a.name);
+      if (tailDigits(name) !== hDigits) continue;
+      const nText = name.replace(/[\d()（）]+$/, '');
+      if (hText && nText.includes(hText) && (!tail || name.length < tail.len)) tail = { id: Number(a.id), len: name.length };
+    }
+    if (tail) return tail.id;
+  }
   // hint 带卡种词时，「账户名以 hint 开头」比「账户名是 hint 的子串」更具体：
   // 账单写「徽商银行信用卡」就该落到「徽商银行信用卡(8207)」，而不是被通用账户「信用卡」接走。
   // 只对带卡种词的 hint 生效，否则「零钱」会抢走「零钱通」、「余额」会抢走「余额宝」。
