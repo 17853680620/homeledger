@@ -93,6 +93,8 @@ svg { vertical-align: middle; }
   display: flex;
   flex-direction: column;
   padding: 18px 12px;
+  /* 全面屏安全区：APK 里页面是 viewport-fit=cover，状态栏会盖住内容顶部，用它把内容让出来 */
+  padding-top: calc(18px + env(safe-area-inset-top, 0px));
   overflow-y: auto;
 }
 
@@ -159,6 +161,8 @@ svg { vertical-align: middle; }
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; gap: 12px;
   padding: 14px 22px;
+  /* 全面屏安全区：APK 里状态栏会盖住顶栏，这层内边距把顶栏内容让到状态栏下面（桌面浏览器为 0） */
+  padding-top: calc(14px + env(safe-area-inset-top, 0px));
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: saturate(150%) blur(10px);
   border-bottom: 1px solid var(--border);
@@ -345,7 +349,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-day-head {
   display: flex; align-items: center; gap: 8px;
   padding: 9px 2px 7px; font-size: 12px; color: var(--muted);
-  background: var(--card); position: sticky; top: 57px; z-index: 5;
+  background: var(--card); position: sticky; top: calc(57px + env(safe-area-inset-top, 0px)); z-index: 5;
 }
 .txn-day-head .day-sum { margin-left: auto; display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
 
@@ -563,7 +567,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .hidden { display: none !important; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .divider { height: 1px; background: var(--border); margin: 14px 0; }
-.sticky-side { position: sticky; top: 72px; }
+.sticky-side { position: sticky; top: calc(72px + env(safe-area-inset-top, 0px)); }
 /* 批量操作条：吸在视口底部；窄屏要让开底部导航，否则整条按钮被盖住点不到 */
 .bulk-bar { position: sticky; bottom: 8px; z-index: 40; }
 @media (max-width: 820px) {
@@ -708,8 +712,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
   /* 底部留 140px：底部导航 62px + AI 悬浮按钮（底 84px、高 48px），
      不留够的话页面最后一行的按钮（创建账本 / 解析）会被悬浮按钮盖住 */
-  .content { padding: 14px 14px 140px; }
-  .topbar { padding: 12px 14px; }
+  .content { padding: 14px 14px calc(140px + env(safe-area-inset-bottom, 0px)); }
+  .topbar { padding: 12px 14px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
   .topbar h1 { font-size: 17px; }
   .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -726,7 +730,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .card { padding: 13px; border-radius: 13px; }
   .draft-grid { grid-template-columns: 1fr 1fr; }
   .draft-grid .field:first-child { grid-column: span 2; }
-  .txn-day-head { top: 53px; }
+  .txn-day-head { top: calc(53px + env(safe-area-inset-top, 0px)); }
   .stat .value { font-size: 19px; }
   .amount.big { font-size: 23px; }
   /* 日历格：左右内边距收到 2px，六位数金额（如 -121.82）才不会被截成「-121…」 */
@@ -767,8 +771,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .mobile-nav .fab .ico { font-size: 26px; }
 
   /* AI 助手：避开底部导航 */
-  .ai-fab { right: 14px; bottom: 84px; width: 48px; height: 48px; font-size: 21px; }
-  .ai-panel { right: 12px; bottom: 140px; height: min(480px, calc(100vh - 170px)); }
+  .ai-fab { right: 14px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 21px; }
+  .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px)); height: min(480px, calc(100vh - 170px)); }
 }
 
 @media (max-width: 520px) {
