@@ -502,6 +502,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 /* 宽屏 / 窄屏两版图表：窄屏那版 viewBox 收窄、字号加大，手机上才看得清坐标轴 */
 .chart-narrow { display: none; }
 .chart-legend-inline { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+/* 报表同期对比：区间列不换行（「去年同期」四个字在窄屏会被拆成两行） */
+.table-compare td:first-child { white-space: nowrap; }
 
 /* 登录页 */
 .auth-wrap {
@@ -732,6 +734,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .card-head h2 { flex: 0 0 auto; }
   /* 窄屏下隐去的次要信息（如对比表里重复的月份，日期选择器里已经有了） */
   .hide-narrow { display: none; }
+  /* 对比表区间列不换行后要收一点内边距，否则整表会比卡片宽 6px、冒出横向滚动条 */
+  .table-compare td, .table-compare th { padding: 8px; }
   /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域 */
   .acc-actions a { padding: 8px 4px; }
   .table.responsive th:nth-child(n+5):not(.col-act),
