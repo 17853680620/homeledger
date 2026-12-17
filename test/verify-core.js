@@ -116,6 +116,27 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     notifPage.status === 200 && !/\|(?:budget|debt|goal|recurring|sub-hold|sub|subtrial):/.test(notifPage.text),
     (notifPage.text.match(/\|(?:budget|debt|goal|recurring|sub-hold|sub|subtrial):[^<]*/) || [''])[0]);
 
+  /* ------------------------------ 周期账单积压：一次补齐 ------------------------------ */
+  // API 建规则时会把过去的执行日推到未来，所以先正常建、再把执行日改回 70 天前构造「积压 3 期」
+  await admin.post('/recurring', {
+    name: '补扣测试', item_type: 'expense', item_amount: '100', item_category_id: catId, item_account_id: accId,
+    frequency: 'monthly', next_run_at: today, auto_post: '1',
+  });
+  const catchId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '补扣测试'").id);
+  // 先记下基线再改执行日：后台定时任务若恰好在这中间跑了一次，也不会把断言搞乱
+  const beforeCatch = count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%补扣测试%'");
+  const dbw = require('../src/db');
+  dbw.run('UPDATE recurring_rules SET next_run_at = ? WHERE id = ?', localDate(-70), catchId);
+  await admin.post('/admin/run-scheduler', {});
+  const catchRows = many(db, "SELECT txn_date, amount_cents FROM transactions WHERE source = 'recurring' AND note LIKE '%补扣测试%' ORDER BY txn_date");
+  check('积压 3 期一次补齐', catchRows.length - beforeCatch === 3, `${beforeCatch} → ${catchRows.length}`);
+  check('每期按自己的计划日期入账', new Set(catchRows.map((r) => r.txn_date)).size === catchRows.length,
+    JSON.stringify(catchRows.map((r) => r.txn_date)));
+  check('补扣后执行日落在未来', one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', catchId).n > today);
+  check('补扣多期会发通知', count("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:catchup:%'") === 1);
+  const catchNotif = await admin.get('/notifications');
+  check('补扣通知的正文不显示去重键', !/\|recurring:catchup:/.test(catchNotif.text));
+
   /* ------------------------------ 报表「全部」 ------------------------------ */
   const oldDate = localDate(-70);
   await createTxn({ type: 'expense', amount: '88.00', txn_date: oldDate, note: '两个月前' });
@@ -482,6 +503,17 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post(`/debts/${manualC.id}/settle`, { amount: '50.00', account_id: accId });
   const manualC3 = one(db, 'SELECT * FROM debts WHERE id = ?', manualC.id);
   check('等于余额的核销正常完成', Number(manualC3.balance_cents) === 0 && manualC3.status === 'closed', JSON.stringify({ b: manualC3.balance_cents, s: manualC3.status }));
+
+  /* ------------------------------ 净资产含借贷（K9） ------------------------------ */
+  // 借出只是把钱从账户换成应收：净资产不该因此变少
+  const txnLibK9 = require('../src/lib/txn');
+  const netBefore = Number(txnLibK9.accountOverview(ledgerId).net);
+  await createTxn({ type: 'lend', amount: '100.00', merchant: `净资产对手方${Date.now()}`, note: 'K9借出' });
+  const ov = txnLibK9.accountOverview(ledgerId);
+  check('借出后净资产不变（账户少 100、应收多 100）', Number(ov.net) === netBefore, `${netBefore} → ${ov.net}`);
+  check('总资产 − 总负债 = 净资产（含应收应付）', Number(ov.assets) - Number(ov.liabilities) === Number(ov.net),
+    `资产 ${ov.assets} − 负债 ${ov.liabilities} = ${ov.net}`);
+  check('应收已计入总资产', Number(ov.receivable) > 0, `应收 ${ov.receivable} / 应付 ${ov.payable}`);
 
   /* ------------------------------ 报销联动（K8） ------------------------------ */
   const rExp = await createTxn({ type: 'expense', amount: '60.00', is_reimbursable: '1', note: 'K8待报销' });

@@ -29,6 +29,10 @@
     <div class="label">净资产</div>
     <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.compactMoney(overview.net) %></div>
     <div class="delta">资产 <%= helpers.compactMoney(overview.assets) %> · 负债 <%= helpers.compactMoney(overview.liabilities) %></div>
+    <%# 应收 / 应付已计入上面两个数里，单独点出来免得「借出一万净资产就少一万」看着像亏了 %>
+    <% if (overview.receivable || overview.payable) { %>
+      <div class="delta">含应收 <%= helpers.compactMoney(overview.receivable) %> · 应付 <%= helpers.compactMoney(overview.payable) %></div>
+    <% } %>
   </div>
 </div>
 

@@ -17,6 +17,8 @@ const attach = require('./attachments');
 const ORPHAN_ATTACHMENT_DAYS = 30;
 /** 开放 API 草稿模式显式要求留档（ai_status='kept'）的图片多留一阵，但一直没关联到交易也要清，否则会无限占盘 */
 const KEPT_ATTACHMENT_DAYS = 90;
+/** 周期账单积压时一次最多补几期：停机两年回来不能一次性补出几十笔把余额改乱 */
+const CATCH_UP_MAX = 12;
 
 /* ------------------------------ 周期账单自动记账 ----------------------------- */
 
@@ -160,8 +162,32 @@ function runDueRecurring(today = todayStr()) {
     const postAs = rulePostUser(rule, payload);
     if (!postAs) continue;
 
-    const n = postRule(rule, items, postAs);
-    if (n) { recalcBalances(rule.ledger_id); created += n; }
+    // 积压多期时一次补齐（口径与手动「立即记一笔」一致），每期按它自己的计划日期入账。
+    // 原来每次轮询只补一期：停机三个月回来要等三轮才追平，而手动点一次却会把积压全丢掉。
+    let periods = 0;
+    let current = rule;
+    while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
+      created += postRule(current, items, postAs);
+      periods++;
+      const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
+      if (!next || !next.is_active) break;
+      current = next;
+    }
+    if (periods) recalcBalances(rule.ledger_id);
+    if (periods > 1) {
+      // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）
+      const dedupeKey = `recurring:catchup:${rule.id}:${today}`;
+      if (!alreadyNotified(dedupeKey)) {
+        for (const uid of ledgerWriterIds(rule.ledger_id)) {
+          notify(uid, {
+            kind: 'recurring', ledgerId: rule.ledger_id,
+            title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
+            body: `未到期期间积压的 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
+            link: '/recurring',
+          });
+        }
+      }
+    }
   }
   return created;
 }

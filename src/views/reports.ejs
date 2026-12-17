@@ -224,6 +224,9 @@
     <span class="small muted">当前净资产 <b class="amount"><%= helpers.money(overview.net) %></b></span>
     <span class="small muted">总资产 <b class="amount"><%= helpers.money(overview.assets) %></b></span>
     <span class="small muted">总负债 <b class="amount expense"><%= helpers.money(overview.liabilities) %></b></span>
+    <% if (overview.receivable || overview.payable) { %>
+      <span class="small muted">其中应收 <b class="amount"><%= helpers.money(overview.receivable) %></b> · 应付 <b class="amount expense"><%= helpers.money(overview.payable) %></b></span>
+    <% } %>
   </div>
 </div>
 

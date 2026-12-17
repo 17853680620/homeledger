@@ -715,9 +715,46 @@ function dailyBreakdown(ledgerId, start, end) {
 }
 
 /**
+ * 借贷净额（应收 / 应付），按流水累计到 endDate。
+ * 口径与 syncDebts 一致：逐（方向, 对手方）算「借出 − 收回」「借入 − 偿还」，各自不小于 0。
+ * 只统计流水能支撑的那部分（related_id 为空的还款才抵扣），手工台账不参与：
+ * 手工台账没有对应流水、账户余额没动，把它计进净资产会重复计算。
+ */
+function debtNetAt(ledgerId, endDate = '9999-12-31') {
+  const rows = all(
+    `SELECT type, merchant, amount_base_cents, related_id FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date <= ?
+       AND type IN ('lend','borrow','repay_receive','repay_pay')`,
+    ledgerId, endDate
+  );
+  const principal = new Map();
+  const paid = new Map();
+  for (const t of rows) {
+    const cp = String(t.merchant || '').trim() || '未指定';
+    const amount = Number(t.amount_base_cents) || 0;
+    if (t.type === 'lend' || t.type === 'borrow') {
+      const key = `${t.type}|${cp}`;
+      principal.set(key, (principal.get(key) || 0) + amount);
+    } else if (t.related_id == null) {
+      const key = `${t.type === 'repay_receive' ? 'lend' : 'borrow'}|${cp}`;
+      paid.set(key, (paid.get(key) || 0) + amount);
+    }
+  }
+  let receivable = 0;
+  let payable = 0;
+  for (const [key, p] of principal) {
+    const balance = Math.max(0, p - (paid.get(key) || 0));
+    if (key.startsWith('lend|')) receivable += balance;
+    else payable += balance;
+  }
+  return { receivable, payable };
+}
+
+/**
  * 账户概览。三个数必须同一集合、同一口径，否则「总资产 − 总负债 ≠ 净资产」：
  *   · 都只算未归档且勾了「计入净资产」的账户（与 netWorthTrend 的曲线口径一致）
  *   · 按余额符号归类，不按账户类型猜：信用卡欠款是负余额 → 负债；溢缴款是正余额 → 资产
+ *   · 应收 / 应付按 debtNetAt 计入：借出的钱只是换了形态，仍是资产；欠的仍是负债
  */
 function accountOverview(ledgerId) {
   const accounts = all('SELECT * FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id', ledgerId);
@@ -729,7 +766,11 @@ function accountOverview(ledgerId) {
     if (b >= 0) assets += b;
     else liabilities -= b;
   }
-  return { accounts, assets, liabilities, net };
+  const { receivable, payable } = debtNetAt(ledgerId);
+  assets += receivable;
+  liabilities += payable;
+  net += receivable - payable;
+  return { accounts, assets, liabilities, net, receivable, payable };
 }
 
 /** 累计净支出（用于净资产走势的近似） */
@@ -740,7 +781,7 @@ function netWorthTrend(ledgerId, months = 6) {
      WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY txn_date`,
     ledgerId
   );
-  // 口径必须与 accountOverview().net 一致（未归档 + 勾了「计入净资产」），否则同一页上曲线末端和「当前净资产」对不上
+  // 口径必须与 accountOverview().net 一致（未归档 + 勾了「计入净资产」+ 借贷净额），否则同一页上曲线末端和「当前净资产」对不上
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1', ledgerId);
   const inNet = new Set(accounts.map((a) => Number(a.id)));
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
@@ -757,7 +798,8 @@ function netWorthTrend(ledgerId, months = 6) {
       for (const e of txnEffects(allTxns[idx])) if (inNet.has(e.accountId)) cum += e.delta;
       idx++;
     }
-    out.push({ month: m, value: cum });
+    const debt = debtNetAt(ledgerId, end);
+    out.push({ month: m, value: cum + debt.receivable - debt.payable });
   }
   return out;
 }
@@ -770,5 +812,5 @@ module.exports = {
   baseCurrency, assertCurrencyRate, typeKind,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
-  dailyBreakdown, accountOverview, netWorthTrend, syncDebts,
+  dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,
 };
