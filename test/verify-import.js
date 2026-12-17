@@ -270,16 +270,27 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     && Number(transfer.to_account_id) === accId('银行卡'),
     JSON.stringify(transfer && { t: transfer.type, a: transfer.account_id, to: transfer.to_account_id }));
 
-  // 对方账户是猜的：猜出来和付款账户是同一个（X→X 两边抵消）时不能入库
+  // 理财产品转出：两端按账单语义推（产品账户 → 收/付款方式），不再靠文字猜
+  const csvProduct = csv(
+    '日期,收/支,金额,交易对方,商品说明,收/付款方式,状态',
+    '2026-07-02,/,300.00,余额宝,余额宝-转出到支付宝,支付宝,支付成功'
+  );
+  const prod = await run(csvProduct, { includeNeutral: true });
+  const prodRow = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '余额宝'", ledgerId);
+  check('理财转出：按语义记成「余额宝 → 支付宝」转账',
+    prod.commit && prod.commit.imported === 1 && prodRow && prodRow.type === 'transfer'
+      && Number(prodRow.to_account_id) === accId('支付宝'),
+    JSON.stringify({ commit: prod.commit, row: prodRow && { a: prodRow.account_id, to: prodRow.to_account_id } }));
+
+  // 两端推出来是同一个账户（X→X 两边抵消）时不能入库
   const csvSelf = csv(
     '日期,收/支,金额,交易对方,商品说明,收/付款方式,状态',
-    '2026-07-02,/,300.00,余额宝转出,支付宝余额宝转出,支付宝,支付成功'
+    '2026-07-03,/,200.00,支付宝提现,支付宝余额提现,支付宝,支付成功'
   );
   const self = await run(csvSelf, { includeNeutral: true });
-  check('对方账户与付款账户相同：不导入、记为失败', self.commit && self.commit.imported === 0 && self.commit.failed === 1, JSON.stringify(self.commit));
+  check('两端账户相同：不导入、记为失败', self.commit && self.commit.imported === 0 && self.commit.failed === 1, JSON.stringify(self.commit));
   check('库里没有自转账（转出账户 = 转入账户）',
-    cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND to_account_id IS NOT NULL AND to_account_id = account_id', ledgerId) === 0
-    && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '余额宝转出'", ledgerId) === 0);
+    cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND to_account_id IS NOT NULL AND to_account_id = account_id', ledgerId) === 0);
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   /* ------------------------------ 分类不跨收支类型 ------------------------------ */

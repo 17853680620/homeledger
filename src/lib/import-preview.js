@@ -6,9 +6,7 @@
 const { TXN_TYPE_MAP } = require('../db');
 const ai = require('./ai');
 const fd = require('./formdata');
-
-/** 与 importers.js 的 NEUTRAL_FALLBACK_ACCOUNT 保持一致：猜不出对方账户时用的兜底名 */
-const NEUTRAL_FALLBACK_ACCOUNT = '外部往来账户';
+const importer = require('./importers');
 
 /**
  * @param {number} ledgerId 账本 id：建议分类按该账本的分类解析
@@ -41,15 +39,24 @@ function buildImportPreview(ledgerId, parsed) {
       guess_account: r.account_hint || '—',
     };
     if (!r.neutral) return base;
-    // 对方账户是猜的：预览里必须写出来并标明状态，否则猜错会把钱搬进错误账户而用户看不见。
-    // 口径与 importers.js 的 importRecords 一致。
-    const cpName = ai.guessAccountName(r.text) || NEUTRAL_FALLBACK_ACCOUNT;
-    const fromId = r.account_hint ? ai.resolveAccountId(ledgerId, r.account_hint) : null;
-    const toId = ai.resolveAccountId(ledgerId, cpName);
-    let status = 'matched'; // 命中已有账户
-    if (!toId) status = 'new'; // 没有同名账户：开自动创建会新建，不开则这条记为失败
-    else if (fromId && Number(toId) === Number(fromId)) status = 'same'; // 与付款账户相同：入库时会跳过，否则钱凭空消失
-    return { ...base, guess_to_account: cpName, guess_to_status: status };
+    // 两端账户按账单语义推（与 importers.js 的 importRecords 同一份 neutralSides），
+    // 预览必须把「从哪到哪」和状态写出来，否则方向记反了用户在预览里看不见。
+    const sides = importer.neutralSides(r);
+    if (!sides) {
+      return { ...base, guess_from_account: '—', guess_to_account: '—', guess_to_status: 'skip' };
+    }
+    const fromId = sides.from ? ai.resolveAccountId(ledgerId, sides.from) : null;
+    let toId = null;
+    let toName = sides.to[0] || '—';
+    for (const cand of sides.to) {
+      const id = ai.resolveAccountId(ledgerId, cand);
+      if (id) { toId = id; toName = cand; break; }
+    }
+    let status = 'matched';
+    if (!fromId) status = 'no-from'; // 付款账户推不出：不入库（不能拿默认账户顶）
+    else if (!toId) status = sides.toCreate ? 'new' : 'unresolved';
+    else if (Number(toId) === Number(fromId)) status = 'same';
+    return { ...base, guess_from_account: sides.from || '—', guess_to_account: toName, guess_to_status: status };
   };
 
   const sample = parsed.records.slice(0, 200).map(withGuess);

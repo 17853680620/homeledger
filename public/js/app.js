@@ -406,21 +406,24 @@
         html += '<div class="notice mb12">提现、充值、零钱通转出等记录属于<b>账户之间搬钱</b>，导入后会记成转账、不计入收支统计。' +
           '默认不导入，若你的账户余额需要与账单对齐，可勾选下方选项一并导入。</div>';
         html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-include-neutral"> 一并导入这 ' + res.neutralCount + ' 条「不计收支」记录（记作账户间转账）</label></div>';
-        // 对方账户是猜的：把状态标出来，猜错会把钱搬进错误账户
+        // 两端账户按账单语义推：推不出可靠两端的宁可不入库，也不把方向记反
         const risky = res.neutralSample.filter((r) => r.guess_to_status && r.guess_to_status !== 'matched');
         if (risky.length) {
-          html += '<div class="notice mb12">下面 ' + risky.length + ' 条的<b>对方账户是猜的</b>：「需新建」表示会自动建一个同名账户；' +
-            '「会被跳过」表示对方账户与付款账户相同（钱会凭空消失），导入时会跳过。请核对后再决定是否勾选导入。</div>';
+          html += '<div class="notice mb12">下面 ' + risky.length + ' 条<b>不会入库</b>：「需新建」表示会自动建一个同名账户；' +
+            '「对不上账户 / 两边相同 / 转出账户不明」表示推不出可靠的两端——方向记反比不记更糟，所以跳过。</div>';
         }
-        html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>说明</th><th>付款账户</th><th>对方账户（猜的）</th></tr></thead><tbody>';
+        html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>说明</th><th>转出</th><th>转入</th></tr></thead><tbody>';
         res.neutralSample.forEach((r) => {
-          const mark = r.guess_to_status === 'new'
-            ? ' <span class="chip warn">需新建</span>'
-            : r.guess_to_status === 'same' ? ' <span class="chip expense">会被跳过</span>' : '';
+          const st = r.guess_to_status;
+          const mark = st === 'new' ? ' <span class="chip warn">需新建</span>'
+            : st === 'same' ? ' <span class="chip expense">两边相同·跳过</span>'
+            : st === 'unresolved' ? ' <span class="chip expense">对不上账户·跳过</span>'
+            : st === 'no-from' ? ' <span class="chip expense">转出账户不明·跳过</span>'
+            : st === 'skip' ? ' <span class="chip">不记入本账本</span>' : '';
           html += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
             '<td class="num amount neutral">' + money(r.amount_cents) + '</td>' +
             '<td>' + esc(r.merchant || r.note || '—') + '</td>' +
-            '<td class="small muted">' + esc(r.guess_account || '—') + '</td>' +
+            '<td class="small muted">' + esc(r.guess_from_account || '—') + '</td>' +
             '<td class="small muted">' + esc(r.guess_to_account || '—') + mark + '</td></tr>';
         });
         html += '</tbody></table></div>';

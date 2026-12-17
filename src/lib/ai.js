@@ -577,6 +577,8 @@ function resolveAccountId(ledgerId, nameHint) {
     if ((hint.includes('微信') || hint.includes('零钱')) && /微信/.test(a.name)) return Number(a.id);
     if (hint.includes('现金') && /现金/.test(a.name)) return Number(a.id);
     if (hint.includes('信用') && /信用/.test(a.name)) return Number(a.id);
+    // 支付宝账单里的「账户余额 / 余额」就是支付宝账户本身（余额宝是另一个账户，不能混）
+    if (/^(账户)?余额$/.test(hint) && /支付宝/.test(a.name)) return Number(a.id);
   }
   // 账户名比 hint 更具体（hint「余额宝」对账户「余额宝理财」这类）：退而取名称最短的那个
   let partial = null;

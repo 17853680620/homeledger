@@ -112,7 +112,7 @@ function primaryAccount(text) {
   return first;
 }
 
-function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, accountText, status, orderNo }) {
+function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo }) {
   const amountCents = parseAmountToCents(amountText);
   const dir = String(direction || '').trim();
   let type = 'expense';
@@ -124,6 +124,8 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     neutral = true;
   } else if (/收入|收/.test(dir)) type = 'income';
   else if (/支出|支/.test(dir)) type = 'expense';
+  // text 只放分类 / 说明 / 对方（给关键词分类用）；交易类型单独存 kind_hint：
+  // 微信的「转入零钱通-来自零钱」这类语义全在交易类型里，混进 text 会干扰关键词分类
   const text = `${categoryText || ''} ${desc || ''} ${merchant || ''}`;
   return {
     skip: false,
@@ -134,6 +136,7 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     merchant: (merchant || desc || '').slice(0, 60) || null,
     note: [categoryText, desc, status].filter(Boolean).join(' · ').slice(0, 200) || null,
     category_hint: categoryText || null,
+    kind_hint: kindText || null,
     text,
     account_hint: primaryAccount(accountText) || guessAccountName(text) || null,
     order_no: orderNo || null,
@@ -208,6 +211,8 @@ function parseBill(buffer) {
   const iMerchant = headerIndex(header, ['交易对方', '对方', 'merchant', '商家']);
   const iDesc = headerIndex(header, ['商品说明', '商品', '备注', '描述', '说明', 'note', 'detail']);
   const iCategory = headerIndex(header, ['交易分类', '分类', 'category']);
+  // 微信没有「交易分类」，语义在「交易类型」列（转入零钱通-来自零钱 / 零钱提现 / 信用卡还款）
+  const iKind = headerIndex(header, ['交易类型']);
   const iAccount = headerIndex(header, ['收/付款方式', '支付方式', '付款方式', '账户', 'account']);
   const iStatus = headerIndex(header, ['当前状态', '交易状态', '状态', 'status']);
   const iOrder = headerIndex(header, ['交易订单号', '交易单号', '订单号', 'order']);
@@ -246,6 +251,7 @@ function parseBill(buffer) {
       merchant: iMerchant >= 0 ? r[iMerchant] : '',
       desc: iDesc >= 0 ? r[iDesc] : '',
       categoryText: iCategory >= 0 ? r[iCategory] : '',
+      kindText: iKind >= 0 ? r[iKind] : '',
       accountText: iAccount >= 0 ? r[iAccount] : '',
       status,
       orderNo: iOrder >= 0 ? r[iOrder] : '',
@@ -283,6 +289,44 @@ function ensureAccount(ledgerId, name, createdList) {
 
 /** 「不计收支」记录（提现/充值）找不到对方账户时使用的兜底账户，保证转账双边平衡 */
 const NEUTRAL_FALLBACK_ACCOUNT = '外部往来账户';
+
+/** 理财产品 / 零钱账户名：这些行的两端一边是产品账户、一边是银行卡（长的排前面，否则「零钱」会先吃掉「零钱通」） */
+const PRODUCT_RE = /余额宝|余利宝|零钱通|理财通|零钱/;
+/** 不是本人账户付的钱（亲情卡 / 因公付）：不该动账本的账 */
+const NOT_OWN_RE = /亲情卡|因公付/;
+
+/**
+ * 「不计收支」行的两端账户，必须按账单语义推——原来用 guessAccountName 从说明文字里猜，
+ * 会把「支付宝转入到余利宝」猜成 支付宝→支付宝（方向反了），或者猜不出就落进「外部往来账户」。
+ *
+ *   · 转入 / 购买 / 来自：付款账户 → 产品账户（来源优先取「来自X」，其次收/付款方式）
+ *   · 转出 / 提现 / 到：产品账户 → 目标账户（目标优先取「到X」，其次收/付款方式）
+ *   · 还款：付款账户 → 欠款账户（交易对方是发卡行，落到「XX信用卡」或花呗上）
+ *   · 亲情卡 / 因公付：不是本人账户付的钱，不入账
+ *
+ * 推不出两端就返回 null：宁可少记一笔，也不能把钱记成反方向。
+ * @returns {{from:?string, to:string[], toCreate:boolean}|null}
+ */
+function neutralSides(rec) {
+  const pay = rec.account_hint || null;
+  const text = `${rec.kind_hint || ''} ${rec.category_hint || ''} ${rec.note || ''}`;
+  if (NOT_OWN_RE.test(String(pay || '')) || NOT_OWN_RE.test(text)) return null;
+  const product = (text.match(PRODUCT_RE) || [])[0] || null;
+  const fromWord = (text.match(/来自\s*([^\s，,、\-]+)/) || [])[1] || null;
+  const toWord = (text.match(/到\s*([^\s，,、\-]+)/) || [])[1] || null;
+  // 「转入到 X」里既有「转入」又有「到」：先判转入，否则会被当成转出
+  if (product && /转入|购买|来自/.test(text)) return { from: fromWord || pay, to: [product], toCreate: true };
+  if (product && /转出|提现|到/.test(text)) return { from: product, to: [toWord, pay].filter(Boolean), toCreate: true };
+  if (/还款/.test(text)) {
+    // 欠款账户只解析不新建：账户名对不上时新建一个「XX信用卡」只会多一个垃圾账户
+    const cp = String(rec.merchant || '').trim().replace(/还款$/, '');
+    return { from: pay, to: cp ? [`${cp}信用卡`, cp] : [], toCreate: false };
+  }
+  // 普通提现 / 充值：对方账户从说明文字里找（只解析不新建——猜错名字宁可少记一笔）
+  const guess = guessAccountName(`${rec.kind_hint || ''} ${rec.text || ''}`);
+  if (guess) return { from: pay, to: [guess], toCreate: false };
+  return null;
+}
 
 /**
  * 把解析结果写入数据库
@@ -323,20 +367,30 @@ function importRecords({
 
         let categoryId = null;
         let toAccountId = null;
-        const accountId = (autoCreateAccount
+        let accountId = (autoCreateAccount
           ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
           : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
         // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
         if (!accountId) { accountFailed++; failed++; continue; }
 
         if (rec.neutral) {
-          // 提现 / 充值：账户之间搬钱，不计入收支。对方账户优先从说明文字推断
-          const cpName = guessAccountName(rec.text) || NEUTRAL_FALLBACK_ACCOUNT;
-          toAccountId = autoCreateAccount
-            ? ensureAccount(ledgerId, cpName, createdAccounts) || ensureAccount(ledgerId, NEUTRAL_FALLBACK_ACCOUNT, createdAccounts)
-            : resolveAccountId(ledgerId, cpName) || null;
-          // 对方账户是猜的：猜不出、或与付款账户是同一个（X→X 两边抵消，钱凭空消失）都不能入库
-          if (!toAccountId || Number(toAccountId) === Number(accountId)) { accountFailed++; failed++; continue; }
+          // 提现 / 充值 / 还款 / 理财申购赎回：账户之间搬钱，不计入收支。
+          // 两端按账单语义推（见 neutralSides），推不出就不入库——方向记反比不记更糟
+          const sides = neutralSides(rec);
+          if (!sides) { accountFailed++; failed++; continue; }
+          const resolveSide = (name, allowCreate) => {
+            if (!name) return null;
+            return allowCreate && autoCreateAccount
+              ? ensureAccount(ledgerId, name, createdAccounts)
+              : resolveAccountId(ledgerId, name);
+          };
+          const fromId = resolveSide(sides.from, true);
+          let toId = null;
+          for (const cand of sides.to) { toId = resolveSide(cand, sides.toCreate); if (toId) break; }
+          // 付款账户推不出时不能拿默认账户顶：默认账户只是「记哪张卡」，不是这笔钱的出处
+          if (!fromId || !toId || Number(fromId) === Number(toId)) { accountFailed++; failed++; continue; }
+          accountId = fromId;
+          toAccountId = toId;
         } else {
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
@@ -411,4 +465,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate };
+module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides };
