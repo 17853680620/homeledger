@@ -82,14 +82,14 @@
       <thead><tr><th>区间</th><th class="num">支出</th><th class="num">收入</th><th class="num">结余</th><th class="num">环比</th></tr></thead>
       <tbody>
         <tr>
-          <td class="bold">本期（<%= range.label %>）</td>
+          <td class="bold">本期<span class="hide-narrow">（<%= range.label %>）</span></td>
           <td class="num amount expense"><%= helpers.fmtAmount(sum.expense) %></td>
           <td class="num amount income"><%= helpers.fmtAmount(sum.income) %></td>
           <td class="num amount"><%= helpers.fmtAmount(sum.net) %></td>
           <td class="num">—</td>
         </tr>
         <tr>
-          <td>上月（<%= compare.prevMonth.label %>）</td>
+          <td>上月<span class="hide-narrow">（<%= compare.prevMonth.label %>）</span></td>
           <td class="num amount expense"><%= helpers.fmtAmount(compare.prevMonth.expense) %></td>
           <td class="num amount income"><%= helpers.fmtAmount(compare.prevMonth.income) %></td>
           <td class="num amount"><%= helpers.fmtAmount(compare.prevMonth.net) %></td>
@@ -99,7 +99,7 @@
           </td>
         </tr>
         <tr>
-          <td>去年同期（<%= compare.lastYear.label %>）</td>
+          <td>去年同期<span class="hide-narrow">（<%= compare.lastYear.label %>）</span></td>
           <td class="num amount expense"><%= helpers.fmtAmount(compare.lastYear.expense) %></td>
           <td class="num amount income"><%= helpers.fmtAmount(compare.lastYear.income) %></td>
           <td class="num amount"><%= helpers.fmtAmount(compare.lastYear.net) %></td>

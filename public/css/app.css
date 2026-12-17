@@ -701,7 +701,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
     opacity: 0; pointer-events: none; transition: opacity .2s ease;
   }
   body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
-  .content { padding: 14px 14px 92px; }
+  /* 底部留 140px：底部导航 62px + AI 悬浮按钮（底 84px、高 48px），
+     不留够的话页面最后一行的按钮（创建账本 / 解析）会被悬浮按钮盖住 */
+  .content { padding: 14px 14px 140px; }
   .topbar { padding: 12px 14px; }
   .topbar h1 { font-size: 17px; }
   .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
@@ -722,8 +724,16 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .txn-day-head { top: 53px; }
   .stat .value { font-size: 19px; }
   .amount.big { font-size: 23px; }
-  .cal-cell { min-height: 52px; padding: 4px; }
+  /* 日历格：左右内边距收到 2px，六位数金额（如 -121.82）才不会被截成「-121…」 */
+  .cal-cell { min-height: 52px; padding: 3px 2px; }
   .cal-cell .e, .cal-cell .i { font-size: 9.5px; }
+  /* 卡片标题栏：标题不参与压缩，说明文字放不下就换到下一行（原来「台账明细」会被挤成竖排） */
+  .card-head { flex-wrap: wrap; }
+  .card-head h2 { flex: 0 0 auto; }
+  /* 窄屏下隐去的次要信息（如对比表里重复的月份，日期选择器里已经有了） */
+  .hide-narrow { display: none; }
+  /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域 */
+  .acc-actions a { padding: 8px 4px; }
   .table.responsive th:nth-child(n+5):not(.col-act),
   .table.responsive td:nth-child(n+5):not(.col-act) { display: none; }
 

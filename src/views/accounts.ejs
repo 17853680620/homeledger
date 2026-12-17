@@ -47,7 +47,7 @@
                 <div class="tiny muted">近30天 −<%= helpers.fmtAmount(a.flow.out) %> / +<%= helpers.fmtAmount(a.flow.inflow) %></div>
               </div>
             </div>
-            <div class="row tiny mt8" style="gap:8px">
+            <div class="row tiny mt8 acc-actions" style="gap:8px">
               <a href="/accounts/<%= a.id %>">明细</a>
               <a href="#" class="acc-edit" data-id="<%= a.id %>">编辑</a>
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>">余额调整</a>
