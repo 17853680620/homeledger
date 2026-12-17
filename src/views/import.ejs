@@ -8,7 +8,9 @@
     <span class="big">📥</span>
     <div class="bold">把账单文件拖到这里，或点击选择</div>
     <div class="muted small mt8">支持支付宝账单、微信支付账单（CSV 或 Excel）、以及通用 CSV（含日期/金额/备注列即可）</div>
-    <input type="file" id="import-file" accept=".csv,.txt,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden">
+    <%# application/octet-stream 是给手机端兜底：有些下载器 / 网盘把 CSV 存成未知类型，
+        安卓文件选择器按 MIME 过滤时会把这类文件藏起来；解析是按内容魔数判断的，不依赖 MIME %>
+    <input type="file" id="import-file" accept=".csv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream" class="hidden">
   </div>
 
   <div class="grid grid-3 mt16">
