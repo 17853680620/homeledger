@@ -559,16 +559,17 @@ const CARD_TYPE_RE = /信用卡|储蓄卡|借记卡|贷记卡/;
 /**
  * 账单里的账户别名 → 账本里的账户名，按「更具体的排前面」匹配：
  *   · 「花呗分期(12期)」是花呗的额度，不能被支付宝接走
- *   · 「零钱 / 微信」是微信钱包余额的官方叫法，落到「零钱通」上等于把同一笔余额拆到理财账户里
+ *   · 「零钱 / 微信」是微信钱包余额的官方叫法；但「零钱通 / 理财通」是理财账户，
+ *     账本里还没有时必须留着让导入去新建，不能被微信钱包接走（否则钱会记成在余额里）
  *   · 支付宝的「账户余额 / 余额」就是支付宝账户本身（余额宝是另一个账户，不能混）
  */
 const ACCOUNT_ALIASES = [
-  [/花呗/, /^花呗/],
-  [/支付宝/, /支付宝/],
-  [/微信|零钱/, /微信/],
-  [/现金/, /现金/],
-  [/信用/, /信用/],
-  [/^(账户)?余额$/, /支付宝/],
+  { hint: /花呗/, name: /^花呗/ },
+  { hint: /支付宝/, name: /支付宝/ },
+  { hint: /微信|零钱/, name: /微信/, unless: /零钱通|理财通/ },
+  { hint: /现金/, name: /现金/ },
+  { hint: /信用/, name: /信用/ },
+  { hint: /^(账户)?余额$/, name: /支付宝/ },
 ];
 
 /** 账户名 → 账户 id（宽松匹配） */
@@ -630,10 +631,10 @@ function resolveAccountId(ledgerId, nameHint) {
   // 账单里的写法常带尾巴（「花呗分期(12期)」「账户余额(个人余额)」）：先去掉尾部括号说明再判，
   // 否则前者会被「支付宝」接走、后者会新建出一个垃圾账户。
   const bareHint = hint.replace(/[(（][^)）]*[)）]$/, '');
-  for (const [hintRe, nameRe] of ACCOUNT_ALIASES) {
-    if (!hintRe.test(bareHint)) continue;
+  for (const alias of ACCOUNT_ALIASES) {
+    if (!alias.hint.test(bareHint) || (alias.unless && alias.unless.test(bareHint))) continue;
     for (const a of accounts) {
-      if (nameRe.test(a.name)) return Number(a.id);
+      if (alias.name.test(a.name)) return Number(a.id);
     }
   }
   // 账户名比 hint 更具体（hint「余额宝」对账户「余额宝理财」这类）：退而取名称最短的那个

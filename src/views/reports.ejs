@@ -64,7 +64,8 @@
   <div class="stat">
     <div class="label">结余</div>
     <div class="value amount <%= sum.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(sum.net) %></div>
-    <div class="delta">储蓄率 <%= sum.income > 0 ? ((sum.net / sum.income) * 100).toFixed(1) : '—' %>%</div>
+    <% var saveRate = sum.income > 0 ? (sum.net / sum.income) * 100 : null; %>
+    <div class="delta">储蓄率 <%= saveRate === null || saveRate < -100 ? '—' : saveRate.toFixed(1) %>%</div>
   </div>
   <div class="stat">
     <div class="label">笔均支出</div>
@@ -92,9 +93,9 @@
           <td class="num amount expense"><%= helpers.fmtAmount(compare.prevMonth.expense) %></td>
           <td class="num amount income"><%= helpers.fmtAmount(compare.prevMonth.income) %></td>
           <td class="num amount"><%= helpers.fmtAmount(compare.prevMonth.net) %></td>
-          <td class="num <%= sum.expense > compare.prevMonth.expense ? 'amount expense' : 'amount income' %>">
-            <% var d1 = compare.prevMonth.expense > 0 ? ((sum.expense - compare.prevMonth.expense) / compare.prevMonth.expense * 100) : 0; %>
-            <%= d1 >= 0 ? '↑' : '↓' %> <%= Math.abs(d1).toFixed(1) %>%
+          <td class="num <%= compare.prevMonth.expense > 0 ? (sum.expense > compare.prevMonth.expense ? 'amount expense' : 'amount income') : '' %>">
+            <% var d1 = compare.prevMonth.expense > 0 ? ((sum.expense - compare.prevMonth.expense) / compare.prevMonth.expense * 100) : null; %>
+            <%= d1 === null ? '—' : (d1 >= 0 ? '↑ ' : '↓ ') + Math.abs(d1).toFixed(1) + '%' %>
           </td>
         </tr>
         <tr>
@@ -102,9 +103,9 @@
           <td class="num amount expense"><%= helpers.fmtAmount(compare.lastYear.expense) %></td>
           <td class="num amount income"><%= helpers.fmtAmount(compare.lastYear.income) %></td>
           <td class="num amount"><%= helpers.fmtAmount(compare.lastYear.net) %></td>
-          <td class="num <%= sum.expense > compare.lastYear.expense ? 'amount expense' : 'amount income' %>">
-            <% var d2 = compare.lastYear.expense > 0 ? ((sum.expense - compare.lastYear.expense) / compare.lastYear.expense * 100) : 0; %>
-            <%= d2 >= 0 ? '↑' : '↓' %> <%= Math.abs(d2).toFixed(1) %>%
+          <td class="num <%= compare.lastYear.expense > 0 ? (sum.expense > compare.lastYear.expense ? 'amount expense' : 'amount income') : '' %>">
+            <% var d2 = compare.lastYear.expense > 0 ? ((sum.expense - compare.lastYear.expense) / compare.lastYear.expense * 100) : null; %>
+            <%= d2 === null ? '—' : (d2 >= 0 ? '↑ ' : '↓ ') + Math.abs(d2).toFixed(1) + '%' %>
           </td>
         </tr>
       </tbody>

@@ -79,6 +79,15 @@ LEFT JOIN accounts ta ON ta.id = t.to_account_id
 LEFT JOIN users u ON u.id = t.user_id
 `;
 
+/**
+ * 微信账单没有商家时，商品列写的是「/」占位符，备注也以「/ · 」开头。
+ * 展示层（列表 / 日历 / 导出 / 编辑页）把这类占位当空处理，库里原值不动，导入去重也不受影响。
+ */
+function isPlaceholderText(s) {
+  const v = String(s || '').trim();
+  return v === '/' || /^\/\s*·/.test(v);
+}
+
 function decorate(t) {
   if (!t) return t;
   t.type_label = TXN_TYPE_MAP[t.type]?.label || t.type;
@@ -88,6 +97,8 @@ function decorate(t) {
   t.category_path = t.category_parent ? `${t.category_parent}/${t.category_name}` : (t.category_name || '未分类');
   t.is_income = INCOME_TYPES.includes(t.type);
   t.is_expense = EXPENSE_TYPES.includes(t.type);
+  if (isPlaceholderText(t.merchant)) t.merchant = '';
+  if (isPlaceholderText(t.note)) t.note = '';
   return t;
 }
 

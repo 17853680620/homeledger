@@ -589,5 +589,16 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     JSON.stringify({ commit: al.commit, rows: aliasRows }));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
+  // 12) 微信账单没有商家时交易对方 / 商品列写的是「/」占位符：列表里不该把它当商家显示
+  const csvPlaceholder = csv(
+    '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+    '2026-11-07 10:00:00,转入零钱通-来自零钱,/,/,/,1.00,零钱,支付成功,PH1'
+  );
+  const ph = await run(csvPlaceholder, { autoCreate: true, includeNeutral: true });
+  const listHtml = (await admin.get('/transactions?from=2026-11-07&to=2026-11-07')).text || '';
+  check('列表不把「/」占位符当商家 / 备注显示',
+    ph.commit && ph.commit.imported === 1 && !listHtml.includes('class="note">/'),
+    JSON.stringify({ commit: ph.commit, hasPlaceholder: listHtml.includes('class="note">/') }));
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });
