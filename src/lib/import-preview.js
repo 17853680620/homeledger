@@ -7,6 +7,9 @@ const { TXN_TYPE_MAP } = require('../db');
 const ai = require('./ai');
 const fd = require('./formdata');
 
+/** 与 importers.js 的 NEUTRAL_FALLBACK_ACCOUNT 保持一致：猜不出对方账户时用的兜底名 */
+const NEUTRAL_FALLBACK_ACCOUNT = '外部往来账户';
+
 /**
  * @param {number} ledgerId 账本 id：建议分类按该账本的分类解析
  * @param {object} parsed parseBill 的返回值（已确认没有 error）
@@ -30,12 +33,24 @@ function buildImportPreview(ledgerId, parsed) {
     return (fb && cats.find((c) => Number(c.id) === Number(fb))?.path) || (kind === 'income' ? '其他收入' : '其他支出');
   };
   // 页面与工具看到的每一行都带类型中文名、建议分类与建议账户
-  const withGuess = (r) => ({
-    ...r,
-    type_label: TXN_TYPE_MAP[r.type]?.label || r.type,
-    guess_category: guessCat(r),
-    guess_account: r.account_hint || '—',
-  });
+  const withGuess = (r) => {
+    const base = {
+      ...r,
+      type_label: TXN_TYPE_MAP[r.type]?.label || r.type,
+      guess_category: guessCat(r),
+      guess_account: r.account_hint || '—',
+    };
+    if (!r.neutral) return base;
+    // 对方账户是猜的：预览里必须写出来并标明状态，否则猜错会把钱搬进错误账户而用户看不见。
+    // 口径与 importers.js 的 importRecords 一致。
+    const cpName = ai.guessAccountName(r.text) || NEUTRAL_FALLBACK_ACCOUNT;
+    const fromId = r.account_hint ? ai.resolveAccountId(ledgerId, r.account_hint) : null;
+    const toId = ai.resolveAccountId(ledgerId, cpName);
+    let status = 'matched'; // 命中已有账户
+    if (!toId) status = 'new'; // 没有同名账户：开自动创建会新建，不开则这条记为失败
+    else if (fromId && Number(toId) === Number(fromId)) status = 'same'; // 与付款账户相同：入库时会跳过，否则钱凭空消失
+    return { ...base, guess_to_account: cpName, guess_to_status: status };
+  };
 
   const sample = parsed.records.slice(0, 200).map(withGuess);
 

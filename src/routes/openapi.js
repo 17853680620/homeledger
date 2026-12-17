@@ -13,9 +13,55 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
 const rateLimit = require('../lib/ratelimit');
+const u = require('../lib/util');
 const { MIME_EXT } = att;
 
 const router = express.Router();
+
+/* ------------------------------- AI 草稿 -------------------------------- */
+
+/** 草稿有效期（分钟）：念给用户核对再确认，不该隔夜 */
+const DRAFT_TTL_MIN = 30;
+
+function localStamp(date) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
+}
+
+/** 把草稿存下来，返回 draft_id：确认时用这份内容，不重新识别 */
+function saveDraft(ledgerId, userId, source, items, imageIds) {
+  const id = u.uid(24);
+  const now = new Date();
+  run(
+    'INSERT INTO ai_drafts (id, ledger_id, user_id, source, items, image_ids, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)',
+    id, ledgerId, userId, source || null, JSON.stringify(items), JSON.stringify(imageIds || []),
+    localStamp(now), localStamp(new Date(now.getTime() + DRAFT_TTL_MIN * 60000))
+  );
+  return id;
+}
+
+/** 取草稿并校验归属、是否已用过、是否过期 */
+function loadDraft(id, ledgerId, userId) {
+  const row = get('SELECT * FROM ai_drafts WHERE id = ?', String(id || ''));
+  if (!row) throw new Error('草稿不存在或已失效，请重新识别（confirm=false）');
+  if (Number(row.ledger_id) !== Number(ledgerId) || Number(row.user_id) !== Number(userId)) {
+    throw new Error('草稿不属于当前账本或令牌');
+  }
+  if (row.used_at) throw new Error('该草稿已确认过，不能重复入库；需要再记请重新识别');
+  if (row.expires_at < nowStr()) throw new Error('草稿已过期，请重新识别');
+  let items;
+  let imageIds = [];
+  try {
+    items = JSON.parse(row.items);
+    imageIds = JSON.parse(row.image_ids || '[]');
+  } catch { throw new Error('草稿内容已损坏，请重新识别'); }
+  if (!Array.isArray(items) || !items.length) throw new Error('草稿里没有可入库的记录');
+  return { items, imageIds: Array.isArray(imageIds) ? imageIds : [] };
+}
+
+function markDraftUsed(id) {
+  run('UPDATE ai_drafts SET used_at = ? WHERE id = ?', nowStr(), id);
+}
 
 /* ------------------------------- 令牌工具 -------------------------------- */
 
@@ -228,9 +274,14 @@ const MAX_AI_ITEMS = 50;
  */
 async function runOpenAiBill(req, body) {
   const { ledgerId, userId } = req.openAuth;
+  const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
+  const draftId = String(body.draft_id || '').trim();
   const rawImages = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : [];
   const text = String(body.text || '').slice(0, 4000);
-  if (!rawImages.length && !text) throw new Error('请提供 images（dataURL 数组）或 text 账单文字');
+  // 按草稿确认时内容已经定下来了，不需要再传 text / images
+  if (!rawImages.length && !text && !(confirm && draftId)) {
+    throw new Error('请提供 images（dataURL 数组）或 text 账单文字');
+  }
   // 统一规范成 { dataUrl }：既接受纯 dataURL 字符串（推荐），也接受 { dataUrl } 对象
   const images = [];
   for (const img of rawImages) {
@@ -243,9 +294,12 @@ async function runOpenAiBill(req, body) {
     images.push({ dataUrl: url });
   }
 
-  const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
+  if (confirm && draftId && images.length) {
+    // 按草稿确认时内容已经定下来了，再传图片只会重复留档
+    images.length = 0;
+  }
   // 图片留档：入库时必然保存并关联；草稿模式默认不留档（试探性调用不堆垃圾），传 save_images=true 可强制留档
-  const wantSave = confirm || body.save_images === true || body.save_images === 'true' || body.save_images === 1;
+  const wantSave = (confirm && !draftId) || body.save_images === true || body.save_images === 'true' || body.save_images === 1;
   const savedImages = [];
   const saveWarnings = [];
   if (wantSave) {
@@ -258,21 +312,44 @@ async function runOpenAiBill(req, body) {
     }
   }
 
-  const result = await ai.analyzeBill({ images, text, ledgerId });
-  const warnings = [...(result.warnings || []), ...saveWarnings];
-  // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批
-  if (result.items.length > MAX_AI_ITEMS) {
-    throw new Error(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${result.items.length} 笔），请拆成多次调用`);
+  // 两条路径：按草稿确认（用当时念给用户看的那份内容，不重新识别）或现识别现入库
+  let items;
+  let engine;
+  let model = null;
+  let analyzeWarnings = [];
+  let draftImages = [];
+  if (confirm && draftId) {
+    const draft = loadDraft(draftId, ledgerId, userId);
+    items = draft.items;
+    draftImages = draft.imageIds;
+    engine = 'draft';
+  } else {
+    const result = await ai.analyzeBill({ images, text, ledgerId });
+    items = result.items;
+    engine = result.engine;
+    model = result.model || null;
+    analyzeWarnings = result.warnings || [];
+    // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批
+    if (items.length > MAX_AI_ITEMS) {
+      throw new Error(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${items.length} 笔），请拆成多次调用`);
+    }
   }
+  const warnings = [...analyzeWarnings, ...saveWarnings];
 
   if (!confirm) {
     // 草稿模式显式要求留档的图片：标记为保留，不参与「未关联截图」的定期清理
     for (const s of savedImages) run("UPDATE attachments SET ai_status = 'kept' WHERE id = ?", s.id);
+    const savedDraftId = items.length
+      ? saveDraft(ledgerId, userId, body.source || engine, items, savedImages.map((s) => s.id))
+      : null;
     return {
-      ok: true, engine: result.engine, model: result.model || null,
-      warnings, drafts: result.items, confirmed: false,
+      ok: true, engine, model,
+      warnings, drafts: items, confirmed: false,
+      draft_id: savedDraftId,
       images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel), size: s.size, txn_id: null })),
-      hint: '检查 drafts 无误后，用 confirm=true 重新调用即可直接入库（图片会随记录一起保存并关联）',
+      hint: savedDraftId
+        ? '把 drafts 逐笔念给用户核对；用户确认后带 draft_id 再调用一次（confirm=true）即可按这份草稿入库，不会重新识别'
+        : '没有可入库的记录',
     };
   }
 
@@ -282,7 +359,7 @@ async function runOpenAiBill(req, body) {
     Number(get('SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY sort_order, id LIMIT 1', ledgerId)?.id) || null;
   const createdAccounts = [];
   // 账户解析逐条来（可能要自动建账户）；写入合成一次批量——逐笔 createTransaction 会让 N 笔变成 N 次整账重算
-  const list = result.items.map((it) => ({
+  const list = items.map((it) => ({
     type: it.type || 'expense',
     amount_cents: Number(it.amount_cents) || 0,
     // 不写死 CNY：识别项没带币种就是本位币，否则本位币不是 CNY 的站点会被外币门禁整批拦下
@@ -306,26 +383,29 @@ async function runOpenAiBill(req, body) {
   const batch = txn.createTransactions(ledgerId, userId, list);
   const created = batch.ids;
   const errors = batch.errors.map((e) => {
-    const it = result.items[e.index] || {};
+    const it = items[e.index] || {};
     return `${it.merchant || it.note || '一笔'}：${e.message}`;
   });
+  if (confirm && draftId) markDraftUsed(draftId);
   // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
-  const linked = att.linkImagesToTxns({ ledgerId, imageIds: savedImages.map((s) => s.id), txnIds: created });
+  const linkIds = confirm && draftId ? draftImages : savedImages.map((s) => s.id);
+  const linked = att.linkImagesToTxns({ ledgerId, imageIds: linkIds, txnIds: created });
 
   auth.audit(req, 'api.ai.bill', {
-    ledgerId, detail: `开放API·${req.openAuth.tokenName} ${result.engine} 识别并入库 ${created.length} 笔，图片 ${savedImages.length} 张`,
+    ledgerId,
+    detail: `开放API·${req.openAuth.tokenName} ${confirm && draftId ? '按草稿确认' : `${engine} 识别`}入库 ${created.length} 笔，图片 ${linkIds.length} 张`,
   });
   return {
     ok: created.length > 0,
-    engine: result.engine, model: result.model || null,
+    engine, model,
     warnings,
     accounts_created: createdAccounts,
     confirmed: true, created: created.length, ids: created, errors,
-    images: savedImages.map((s) => ({
-      id: s.id,
-      path: att.signedUrl(s.rel),
-      size: s.size,
-      txn_id: (linked.find((l) => l.image_id === s.id) || {}).txn_id ?? null,
+    images: (confirm && draftId ? draftImages.map((id) => ({ id })) : savedImages).map((img) => ({
+      id: img.id,
+      path: img.rel ? att.signedUrl(img.rel) : null,
+      size: img.size ?? null,
+      txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,
     })),
   };
 }

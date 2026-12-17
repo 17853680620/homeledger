@@ -370,6 +370,21 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
 
+-- AI 草稿：MCP / 开放 API 先出草稿、用户核对后再按 draft_id 确认入库。
+-- 确认时用存下来的那份内容（不重新识别），且只能用一次，避免「念给用户看的是 A、入库的是 B」。
+CREATE TABLE IF NOT EXISTS ai_drafts (
+  id         TEXT PRIMARY KEY,
+  ledger_id  INTEGER NOT NULL,
+  user_id    INTEGER NOT NULL,
+  source     TEXT,
+  items      TEXT NOT NULL,
+  image_ids  TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_drafts_expires ON ai_drafts(expires_at);
+
 CREATE TABLE IF NOT EXISTS exchange_rates (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   base   TEXT NOT NULL,

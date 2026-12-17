@@ -349,6 +349,8 @@ function cleanup() {
   try {
     run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
     run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr());
+    // 过期 / 已用过的 AI 草稿
+    run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr());
     // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
     // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
     const cutoff = `${addDays(todayStr(), -ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;

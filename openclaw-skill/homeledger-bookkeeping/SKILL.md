@@ -26,7 +26,8 @@ curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
 ```
 
 - `confirm: true` 表示识别后直接入库；若用户说"先给我看看"，改为 `confirm: false`，
-  把返回的 `drafts`（每笔含 `type/txn_date/amount_cents/merchant/note`）列给用户确认后再以 `confirm: true` 重发。
+  把返回的 `drafts`（每笔含 `type/txn_date/amount_cents/merchant/note`）列给用户确认，
+  再带 `draft_id` 以 `confirm: true` 确认——入库的就是念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。
 - 返回 `ok: true` 时，用 `created`（笔数）和 `warnings` 向用户汇报；`errors` 非空要如实转述。
 
 **截图会自动存档**：`confirm: true` 入库时，家账簿会把本次图片一并保存到账本附件库，

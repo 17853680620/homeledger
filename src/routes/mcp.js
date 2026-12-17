@@ -84,15 +84,16 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
     server.registerTool('recognize_bill', {
       description: [
         '识别账单：把用户口述或粘贴的账单文字（text）和/或账单截图（images）解析成记账草稿。',
-        '必须先用 confirm=false（默认）调用，把返回的草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
-        '只有用户明确确认后，才带着同样的 text / images 再调用一次并传 confirm=true 入库，用户没确认不要入库。',
-        '识别结果有拿不准的地方就问用户，不要猜。',
+        '推荐流程：先 confirm=false（默认）拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
+        '用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次。',
+        '用户已经明确说「直接记」时，也可以不带 draft_id 直接 confirm=true（会重新识别后入库）；拿不准就问用户，不要猜。',
         'save_images=true 时草稿阶段也把图片留档（入库时图片本来就会保存）。',
       ].join(''),
       inputSchema: z.object({
         text: z.string().optional().describe('口述或粘贴的账单文字'),
         images: z.array(z.string()).max(6, '最多 6 张图片').optional().describe('账单截图：dataURL 字符串（data:image/...;base64,xxx）'),
         confirm: z.boolean().default(false).describe('false（默认）只返回草稿；用户确认后传 true 才入库'),
+        draft_id: z.string().optional().describe('confirm=false 返回的草稿 id：带上它确认，就按那份草稿入库（不重新识别、只能用一次）'),
         save_images: z.boolean().default(false).describe('草稿阶段是否也把图片留档'),
       }),
     }, async (args) => {
@@ -103,6 +104,7 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
           confirmed: false,
           engine: out.engine,
           warnings: out.warnings,
+          draft_id: out.draft_id || null,
           drafts: out.drafts.map((d) => ({
             type: d.type,
             date: d.txn_date,

@@ -163,6 +163,28 @@ async function callTool(token, name, args) {
       && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 1,
     failed.text.slice(0, 200));
 
+  /* --------------------------- 按草稿确认（draft_id） --------------------------- */
+  // 先出草稿拿到 draft_id，确认时带上：入库的就是念给用户看的那份内容，且只能用一次
+  const draft2 = await callTool(token, 'recognize_bill', { text: '瑞幸咖啡 28 元' });
+  const draftId = draft2.data?.draft_id;
+  check('草稿阶段返回 draft_id', !!draftId && draft2.data?.confirmed === false, draft2.text.slice(0, 160));
+  const beforeDraft = count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'");
+  const confirmedByDraft = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true });
+  const draftRow = confirmedByDraft.data?.ids?.[0]
+    ? one(db, 'SELECT amount_cents, merchant FROM transactions WHERE id = ?', confirmedByDraft.data.ids[0]) : null;
+  check('带 draft_id 确认：按草稿内容入库',
+    !confirmedByDraft.isError && confirmedByDraft.data?.created === 1
+      && !!draftRow && Number(draftRow.amount_cents) === 2800,
+    confirmedByDraft.text.slice(0, 200));
+  check('确认时不需要再传 text / images',
+    count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === beforeDraft + 1);
+  const reuse = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true });
+  check('同一草稿不能重复确认', reuse.isError && /已确认过/.test(reuse.text || ''), (reuse.text || '').slice(0, 160));
+  check('重复确认没有新增流水',
+    count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === beforeDraft + 1);
+  const unknown = await callTool(token, 'recognize_bill', { draft_id: 'not-a-real-draft', confirm: true });
+  check('不存在的 draft_id 被拒', unknown.isError && /草稿不存在/.test(unknown.text || ''), (unknown.text || '').slice(0, 160));
+
   /* -------------------------------- 查询工具 -------------------------------- */
   const recent = await callTool(token, 'list_recent_transactions', { limit: 10 });
   check('list_recent_transactions 含刚记的那笔',

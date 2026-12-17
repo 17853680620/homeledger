@@ -254,6 +254,11 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   check('不勾选 include_neutral：不导入', neutralOff.commit && neutralOff.commit.imported === 0, JSON.stringify(neutralOff.commit));
   check('库里没有这条转账',
     cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '零钱提现'", ledgerId) === 0);
+  // 对方账户是猜的：预览必须把「猜成哪个账户」和状态写出来，否则猜错用户看不见
+  const nRow = (neutralOff.preview.neutralSample || [])[0] || {};
+  check('预览：标出猜出来的对方账户与状态',
+    nRow.guess_to_account === '银行卡' && nRow.guess_to_status === 'matched',
+    JSON.stringify({ to: nRow.guess_to_account, status: nRow.guess_to_status }));
 
   const neutralOn = await run(csvNeutral, { autoCreate: false, includeNeutral: true });
   check('勾选 include_neutral 且两边账户不同：记成转账', neutralOn.commit && neutralOn.commit.imported === 1 && neutralOn.commit.failed === 0, JSON.stringify(neutralOn.commit));
