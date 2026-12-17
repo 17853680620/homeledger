@@ -364,6 +364,24 @@
     const preview = $('#import-preview');
     const state = { token: null };
 
+    /** 没入库 / 没写付款账户的明细表：带订单号，用户才能照着去账单详情里查 */
+    function failedRowsCard(rows, title, total, notice) {
+      let h = '<div class="card"><div class="card-head"><h2>' + esc(title) + '</h2><span class="chip">' + (total || rows.length) + ' 条</span></div>';
+      h += '<div class="notice mb12">' + notice + '</div>';
+      h += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>商家/说明</th><th>订单号</th><th>原因</th></tr></thead><tbody>';
+      rows.forEach((r) => {
+        h += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
+          '<td class="num amount">' + money(r.amount_cents) + '</td>' +
+          '<td>' + esc(r.merchant || '—') + '</td>' +
+          '<td class="small muted">' + esc(r.order_no || '—') + '</td>' +
+          '<td class="small muted">' + esc(r.reason || '') + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+      if ((total || rows.length) > rows.length) h += '<p class="small muted mt8">仅列出前 ' + rows.length + ' 条。</p>';
+      h += '</div>';
+      return h;
+    }
+
     async function handle(file) {
       if (!file) return;
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
@@ -438,6 +456,14 @@
         html += '</div>';
       }
 
+      // 账单里没写付款账户的行：先列出来，用户可以照着订单号去 App 的账单详情里查真实付款方式
+      if (res.noAccount && res.noAccount.length) {
+        html += failedRowsCard(res.noAccount.map((r) => ({ ...r, reason: '账单没写付款账户' })),
+          '没写付款账户的记录', res.noAccountCount,
+          '这些行账单里没写付款账户：选了默认账户就落到默认账户，没选就<b>不入库</b>。' +
+          '支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），照着订单号查到后可以补记。');
+      }
+
       html += '<div class="card">';
       html += '<div class="card-head"><h2>将导入的明细</h2></div>';
       html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th>类型</th><th class="num">金额</th><th>商家/说明</th><th>建议分类</th><th>账户</th></tr></thead><tbody>';
@@ -475,6 +501,14 @@
         });
         if (r.ok) {
           toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条，失败 ' + r.failed + ' 条', r.failed ? 'warn' : 'success');
+          // 有行没入库时把明细留在页面上：只报条数的话，用户没法照着去账单详情里查真实付款方式
+          if (r.failedRows && r.failedRows.length) {
+            btn.textContent = '已导入';
+            preview.insertAdjacentHTML('beforeend', failedRowsCard(r.failedRows, '没有入库的记录', r.failed,
+              '这些行<b>没有入库</b>。支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），' +
+              '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
+            return;
+          }
           setTimeout(() => { window.location.href = '/transactions'; }, 900);
         } else {
           toast('导入失败：' + r.error, 'error');

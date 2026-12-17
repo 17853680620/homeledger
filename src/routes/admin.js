@@ -578,7 +578,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
 
     // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
     const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-    const { sample, neutralSample, stat } = buildImportPreview(ledgerId, parsed);
+    const { sample, neutralSample, noAccount, noAccountCount, stat } = buildImportPreview(ledgerId, parsed);
 
     res.json({
       ok: true, token,
@@ -592,6 +592,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
       accounts,
       neutralCount: (parsed.neutralRecords || []).length,
       neutralSample,
+      noAccount, noAccountCount,
       sample, stat,
     });
   } catch (e) {

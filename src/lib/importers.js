@@ -408,13 +408,23 @@ function isForeignPayAccount(name) {
  * 把解析结果写入数据库
  * @param {object} o
  * @param {boolean} [o.includeNeutral] 是否同时导入「不计收支」记录（提现 / 充值等）
- * @returns {{imported:number, skipped:number, failed:number, createdAccounts:string[], jobId:number}}
+ * @returns {{imported:number, skipped:number, failed:number, createdAccounts:string[], failedRows:object[], jobId:number}}
  */
 function importRecords({
   ledgerId, userId, records, neutralRecords = [], includeNeutral = false,
   source, fileName, autoCreateAccount = true, defaultAccountId = null,
 }) {
   const createdAccounts = [];
+  // 失败明细：用户要照着订单号去账单详情里查真实付款方式（导出文件里常没有这一列）
+  const failedRows = [];
+  const noteFailed = (rec, reason) => {
+    if (failedRows.length < 200) {
+      failedRows.push({
+        txn_date: rec.txn_date, amount_cents: rec.amount_cents,
+        merchant: rec.merchant || '', order_no: rec.order_no || '', reason,
+      });
+    }
+  };
   let imported = 0, skipped = 0, failed = 0, accountFailed = 0;
   const list = includeNeutral ? records.concat(neutralRecords) : records.slice();
   // 账单币种无法从 CSV 得知，一律按本位币记
@@ -450,7 +460,7 @@ function importRecords({
           // 两端按账单语义推（见 neutralSides），推不出就不入库——方向记反比不记更糟。
           // 账户在这一步才解析：先给推不出的行建个账户再跳过，账本里就多出没用的账户
           const sides = neutralSides(rec);
-          if (!sides) { accountFailed++; failed++; continue; }
+          if (!sides) { accountFailed++; failed++; noteFailed(rec, '推不出两端账户'); continue; }
           const resolveSide = (name, isFrom) => {
             if (!name) return null;
             // 代付卡只可能出现在付款侧：按代付账户建，不碰本人账户
@@ -465,7 +475,11 @@ function importRecords({
           let toId = null;
           for (const cand of sides.to) { toId = resolveSide(cand, false); if (toId) break; }
           // 付款账户推不出时不能拿默认账户顶：默认账户只是「记哪张卡」，不是这笔钱的出处
-          if (!fromId || !toId || Number(fromId) === Number(toId)) { accountFailed++; failed++; continue; }
+          if (!fromId || !toId || Number(fromId) === Number(toId)) {
+            accountFailed++; failed++;
+            noteFailed(rec, !fromId ? '转出账户不明' : !toId ? '转入账户对不上' : '两端是同一账户');
+            continue;
+          }
           accountId = fromId;
           toAccountId = toId;
         } else {
@@ -480,7 +494,7 @@ function importRecords({
               : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
-          if (!accountId) { accountFailed++; failed++; continue; }
+          if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); continue; }
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
           if (rec.category_hint) categoryId = resolveCategoryId(ledgerId, rec.category_hint, kind);
@@ -503,6 +517,7 @@ function importRecords({
         imported++;
       } catch {
         failed++;
+        noteFailed(rec, '写入失败');
       }
     }
   });
@@ -519,7 +534,7 @@ function importRecords({
     ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
     messages.length ? messages.join('；') : null, nowStr()
   );
-  return { imported, skipped, failed, createdAccounts, jobId: job.lastInsertRowid };
+  return { imported, skipped, failed, createdAccounts, failedRows, jobId: job.lastInsertRowid };
 }
 
 /* --------------------------------- 导出 ---------------------------------- */

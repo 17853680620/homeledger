@@ -226,6 +226,22 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   check('没有产生 account_id 为空的流水',
     cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND account_id IS NULL', ledgerId) === 0);
 
+  // 没写付款账户的行：预览先单独列出来，导入失败时带上订单号返回——只报条数的话用户没法照着去账单详情里查
+  const csvNoPay = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-06-05 10:00:00,信用借还,徽商银行,信用卡还款,不计收支,100.00,,还款成功,NP1',
+    '2026-06-06 10:00:00,餐饮美食,某小店,午饭,支出,25.00,,支付成功,NP2'
+  );
+  const noPay = await run(csvNoPay, { autoCreate: false, includeNeutral: true });
+  check('预览：没写付款账户的行单独列出（带订单号）',
+    noPay.preview.ok && noPay.preview.noAccountCount === 1
+      && noPay.preview.noAccount[0].order_no === 'NP2' && noPay.preview.noAccount[0].amount_cents === 2500,
+    JSON.stringify(noPay.preview.noAccount));
+  check('导入失败时返回失败明细（日期 / 金额 / 订单号 / 原因）',
+    noPay.commit && noPay.commit.failed === 2 && (noPay.commit.failedRows || []).length === 2
+      && noPay.commit.failedRows.every((r) => r.order_no && r.reason && r.txn_date),
+    JSON.stringify(noPay.commit && noPay.commit.failedRows));
+
   const withDefault = await run(csvNoAcc, { autoCreate: false, defaultAccountId: accId('银行卡') });
   check('给了默认账户：2 条全部落到默认账户', withDefault.commit && withDefault.commit.imported === 2 && withDefault.commit.failed === 0, JSON.stringify(withDefault.commit));
   check('默认账户下的流水与余额正确',

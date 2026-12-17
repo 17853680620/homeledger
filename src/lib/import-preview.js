@@ -11,7 +11,7 @@ const importer = require('./importers');
 /**
  * @param {number} ledgerId 账本 id：建议分类按该账本的分类解析
  * @param {object} parsed parseBill 的返回值（已确认没有 error）
- * @returns {{sample: object[], neutralSample: object[], stat: {income:number, expense:number, transfer:number, minDate:?string, maxDate:?string}}}
+ * @returns {{sample: object[], neutralSample: object[], noAccount: object[], noAccountCount: number, stat: {income:number, expense:number, transfer:number, minDate:?string, maxDate:?string}}}
  */
 function buildImportPreview(ledgerId, parsed) {
   const cats = fd.flatCategories(ledgerId);
@@ -79,7 +79,10 @@ function buildImportPreview(ledgerId, parsed) {
 
   const neutralSample = (parsed.neutralRecords || []).slice(0, 20).map(withGuess);
 
-  return { sample, neutralSample, stat };
+  // 账单里没写付款账户的行：预览里先列出来，用户可以照着订单号去 App 的账单详情里查真实付款方式
+  const noAccountAll = parsed.records.filter((r) => !r.account_hint);
+
+  return { sample, neutralSample, stat, noAccount: noAccountAll.slice(0, 200), noAccountCount: noAccountAll.length };
 }
 
 module.exports = { buildImportPreview };
