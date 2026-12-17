@@ -163,6 +163,14 @@
 
     zone.addEventListener('click', () => input && input.click());
     if (input) input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
+    // 手机上直接调摄像头：带 capture 的 input 会被安卓 WebView（APK）转成 ACTION_IMAGE_CAPTURE；
+    // 上面那个不带 capture 的走系统文件选择器，多数机型只给相册 / 文件
+    const cam = $('#ai-camera');
+    const camBtn = $('#ai-camera-btn');
+    if (cam && camBtn) {
+      camBtn.addEventListener('click', () => cam.click());
+      cam.addEventListener('change', () => { addFiles(cam.files); cam.value = ''; });
+    }
     ['dragenter', 'dragover'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('dragover'); }));
     ['dragleave', 'drop'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove('dragover'); }));
     zone.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files); });

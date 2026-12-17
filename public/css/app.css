@@ -273,6 +273,9 @@ svg { vertical-align: middle; }
 .btn-block { width: 100%; }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
 .btn-icon { padding: 7px 9px; }
+/* 只在触屏设备上出现的控件（如「直接拍照」：桌面浏览器点了只会弹出文件框） */
+.touch-only { display: none; }
+@media (hover: none) { .touch-only { display: inline-flex; } }
 
 /* 表单 */
 .field { margin-bottom: 14px; }

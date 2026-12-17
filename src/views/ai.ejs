@@ -33,6 +33,9 @@
         <div class="bold">把账单截图拖到这里，或点击选择</div>
         <div class="muted small mt8">支持支付宝 / 微信 / 银行 App / 购物订单截图，一次最多 6 张，每张不超过 8MB</div>
         <input type="file" id="ai-file" accept="image/*" multiple class="hidden">
+        <%# 带 capture 的 input 在安卓 WebView（APK）里会被 Capacitor 转成直接调相机；
+            不带 capture 的那个走系统文件选择器，多数机型只给相册 / 文件，不给相机 %>
+        <input type="file" id="ai-camera" accept="image/*" capture="environment" class="hidden">
       </div>
 
       <div class="thumbs" id="ai-thumbs"></div>
@@ -44,6 +47,7 @@
 
       <div class="row">
         <button class="btn btn-primary btn-lg" id="ai-scan-btn" type="button" disabled>🤖 开始识别</button>
+        <button class="btn btn-lg touch-only" id="ai-camera-btn" type="button">📷 直接拍照</button>
         <a class="btn btn-lg" href="/transactions/new">手动记一笔</a>
       </div>
     </div>
