@@ -82,7 +82,20 @@ function detectSource(headerLine, fullText) {
 
 /* ------------------------------- 单条规范化 ------------------------------- */
 
-const SKIP_STATUS = /已关闭|交易关闭|已退款|全额退款|退款成功|失败|已撤销|已取消|待付款|待收货|银行处理中|已退回/;
+/**
+ * 状态过滤按平台分三套——两个平台的退款语义完全相反，用同一套规则必然有一边出错。
+ *
+ * · 微信：退款是「原支付 + 退款行」成对出现，两行都是真实资金往来。
+ *   全额退款两行都跳过净 0 没问题，但部分退款（已退款(¥X) + 已退款¥X）两行都跳过会把净支出整个丢掉，
+ *   「对方已退还」的转账同样只有支出那行会被导入。所以微信只跳过「钱没动」的状态。
+ * · 支付宝：退款是「原支付交易关闭 + 一行不计收支的退款行」。交易关闭 = 支付没完成，钱没动 → 跳过；
+ *   退款行若能配到同额的交易关闭 → 两行都不入库；配不到（原件在账单范围外或金额不同）→ 钱确实退回来了，按收入记。
+ * · 通用 CSV：认不出平台约定，退款类一律跳过（与历史行为一致）。
+ */
+const NO_MONEY_STATUS = /已关闭|交易关闭|失败|已撤销|已取消|待付款|待收货|银行处理中/;
+const REFUND_STATUS = /退款成功|已全额退款|已退款|对方已退还/;
+const SKIP_STATUS_GENERIC = /已关闭|交易关闭|已退款|全额退款|退款成功|失败|已撤销|已取消|待付款|待收货|银行处理中|已退回/;
+const CLOSED_STATUS = /交易关闭/;
 
 /**
  * 取「收/付款方式」里的主支付工具。
@@ -199,13 +212,33 @@ function parseBill(buffer) {
   const neutralRecords = []; // 提现 / 充值 / 余额宝转出等「不计收支」记录，默认不入库
   let skipped = 0;
   let invalid = 0;
+  // 支付宝：同额的「交易关闭」行集合，用来判断退款行的原支付有没有真的完成
+  const closedAmounts = new Set(
+    source === 'alipay' && iStatus >= 0 && iAmount >= 0
+      ? body.filter((r) => CLOSED_STATUS.test(String(r[iStatus] || ''))).map((r) => String(r[iAmount] ?? '').trim())
+      : []
+  );
   for (const r of body) {
     const status = iStatus >= 0 ? r[iStatus] : '';
-    if (status && SKIP_STATUS.test(status)) { skipped++; continue; }
+    const amountText = iAmount >= 0 ? r[iAmount] : '';
+    let forceIncome = false;
+    if (status) {
+      const s = String(status);
+      if (source === 'wechat') {
+        // 退款两行都入库：全额退款净额 0，部分退款才不丢净额
+        if (NO_MONEY_STATUS.test(s)) { skipped++; continue; }
+      } else if (source === 'alipay') {
+        if (NO_MONEY_STATUS.test(s)) { skipped++; continue; }
+        if (REFUND_STATUS.test(s)) {
+          if (closedAmounts.has(String(amountText).trim())) { skipped++; continue; } // 原支付没完成，两行都不入库
+          forceIncome = true; // 钱确实退回来了，按收入记（与「退款不冲减原支出」口径一致）
+        }
+      } else if (SKIP_STATUS_GENERIC.test(s)) { skipped++; continue; }
+    }
     const norm = normalizeRow({
       date: iDate >= 0 ? r[iDate] : '',
       direction: iDir >= 0 ? r[iDir] : '',
-      amountText: iAmount >= 0 ? r[iAmount] : '',
+      amountText,
       merchant: iMerchant >= 0 ? r[iMerchant] : '',
       desc: iDesc >= 0 ? r[iDesc] : '',
       categoryText: iCategory >= 0 ? r[iCategory] : '',
@@ -213,6 +246,11 @@ function parseBill(buffer) {
       status,
       orderNo: iOrder >= 0 ? r[iOrder] : '',
     });
+    if (forceIncome) {
+      // 支付宝的退款行收/支写的是「不计收支」，但钱是退回来的：按收入入库才不丢这笔钱
+      norm.neutral = false;
+      norm.type = 'income';
+    }
     // 金额 ≤ 0（负数 / 0 / 解析不出）与日期无法识别的行一律不入库：
     // 取绝对值可能把退款行记成支出，猜成今天会把脏日期写进流水，方向猜错比不导入更糟
     if (norm.skip || !(norm.amount_cents > 0) || !norm.txn_date) { invalid++; continue; }

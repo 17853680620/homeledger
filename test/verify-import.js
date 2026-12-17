@@ -193,17 +193,19 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   check('没有把无法识别的日期记成今天',
     cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('非法日期行','日期无法解析行')", ledgerId) === 0);
 
-  /* ------------------------------ 状态跳过 ------------------------------ */
+  /* ------------------------------ 状态处理 ------------------------------ */
+  // 这份 CSV 因为收/付款方式写了「支付宝」被识别成支付宝来源：退款行配不到同额「交易关闭」，
+  // 说明钱确实退回来了 → 按收入入库（与「退款不冲减原支出」口径一致）
   const csvStatus = csv(
     '日期,收/支,金额,交易对方,收/付款方式,状态',
     '2026-05-04,支出,88.00,已退款行,支付宝,已退款',
     '2026-05-04,支出,66.00,状态正常行,支付宝,支付成功'
   );
   const status = await run(csvStatus);
-  check('预览：状态为「已退款」的行计入 skipped', status.preview.ok && status.preview.skipped === 1 && status.preview.count === 1, JSON.stringify({ s: status.preview.skipped, c: status.preview.count }));
-  check('提交：只导入状态正常的那条', status.commit && status.commit.imported === 1 && status.commit.skipped === 0, JSON.stringify(status.commit));
-  check('「已退款」行没有入库',
-    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '已退款行'", ledgerId) === 0);
+  check('预览：未配到交易关闭的退款行不跳过', status.preview.ok && status.preview.skipped === 0 && status.preview.count === 2, JSON.stringify({ s: status.preview.skipped, c: status.preview.count }));
+  check('提交：两条都导入', status.commit && status.commit.imported === 2 && status.commit.skipped === 0, JSON.stringify(status.commit));
+  const refundRow = one(db, "SELECT type FROM transactions WHERE ledger_id = ? AND merchant = '已退款行'", ledgerId);
+  check('退款行按收入入库', refundRow && refundRow.type === 'income', JSON.stringify(refundRow));
 
   /* --------------------------- 没有账户列的通用 CSV --------------------------- */
   const csvNoAcc = csv(
@@ -310,9 +312,10 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     ['2026-11-15 18:00:00', '退款', '某商家', '退款-商品', '收入', '99.00', '零钱', '已退款', 'X4', 'MX4', ''],
   ]);
   const xl = await runBuf(xlsxBuf, { fileName: '微信支付账单流水文件.csv' });
-  check('xlsx：能识别表头并给出预览', xl.preview.ok && xl.preview.count === 3, JSON.stringify({ count: xl.preview.count, error: xl.preview.error }));
-  check('xlsx：已退款行按状态跳过', xl.preview.ok && xl.preview.skipped === 1, `skipped=${xl.preview.skipped}`);
-  check('xlsx：提交后 3 条入库', xl.commit && xl.commit.ok && xl.commit.imported === 3, JSON.stringify(xl.commit));
+  // 微信的退款行按新规则入库（成对出现，净额才对），不再跳过
+  check('xlsx：能识别表头并给出预览', xl.preview.ok && xl.preview.count === 4, JSON.stringify({ count: xl.preview.count, error: xl.preview.error }));
+  check('xlsx：退款行不跳过（微信规则）', xl.preview.ok && xl.preview.skipped === 0, `skipped=${xl.preview.skipped}`);
+  check('xlsx：提交后 4 条入库', xl.commit && xl.commit.ok && xl.commit.imported === 4, JSON.stringify(xl.commit));
   const serialRow = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = '星巴克'", ledgerId);
   check('xlsx：日期序列值还原成正确日期',
     serialRow && serialRow.txn_date === '2026-11-14' && Number(serialRow.amount_base_cents) === 3800,
@@ -328,6 +331,42 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   const again = await run(csvOk);
   check('同一文件第二次导入：全部按重复跳过', again.commit && again.commit.imported === 0 && again.commit.skipped === 2, JSON.stringify(again.commit));
   check('重复导入没有新增流水', importCnt() === beforeAgain, `${beforeAgain} → ${importCnt()}`);
+
+  /* ------------------------------ 退款语义（按平台） ------------------------------ */
+  // 微信：退款是「原支付 + 退款行」成对出现，两行都是真实资金往来，必须都入库
+  //   —— 全额退款两行净额 0；部分退款只跳两行会把净支出整个丢掉；「对方已退还」同理
+  const csvWechatRefund = csv(
+    '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+    '2026-06-01 10:00:00,商户消费,某店,商品,支出,100.00,微信钱包,已退款(¥30.00),WR1',
+    '2026-06-02 10:00:00,商户消费-退款,某店,退款,收入,30.00,微信钱包,已退款¥30.00,WR2',
+    '2026-06-03 10:00:00,转账,某人,转账,支出,50.00,微信钱包,对方已退还,WR3',
+    '2026-06-04 10:00:00,转账-退款,某人,退款,收入,50.00,微信钱包,已全额退款,WR4'
+  );
+  const wxRefund = await run(csvWechatRefund, { autoCreate: false });
+  check('微信：退款两行都入库（不跳过）',
+    wxRefund.preview.ok && wxRefund.preview.count === 4 && wxRefund.preview.skipped === 0,
+    JSON.stringify({ count: wxRefund.preview.count, skipped: wxRefund.preview.skipped, error: wxRefund.preview.error }));
+  const wxRows = many(db, "SELECT type, amount_base_cents FROM transactions WHERE ledger_id = ? AND source = 'import' AND merchant IN ('某店','某人')", ledgerId);
+  const wxExpense = wxRows.filter((r) => r.type === 'expense').reduce((s, r) => s + Number(r.amount_base_cents), 0);
+  const wxIncome = wxRows.filter((r) => r.type === 'income').reduce((s, r) => s + Number(r.amount_base_cents), 0);
+  check('微信：部分退款净额 = 支出 150 − 收入 80', wxExpense === 15000 && wxIncome === 8000, `支出 ${wxExpense} / 收入 ${wxIncome}`);
+
+  // 支付宝：退款是「原支付交易关闭 + 一行不计收支的退款行」
+  //   配到同额交易关闭 → 两行都不入库（钱没动）；配不到 → 钱确实退回来了，按收入记
+  const csvAlipayRefund = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-07-01 10:00:00,服饰装扮,某店,商品,支出,200.00,支付宝,交易关闭,AR1',
+    '2026-07-02 10:00:00,退款,某店,退款,不计收支,200.00,支付宝,退款成功,AR2',
+    '2026-07-03 10:00:00,退款,另一店,退款,不计收支,88.00,支付宝,退款成功,AR3'
+  );
+  const alRefund = await run(csvAlipayRefund, { autoCreate: false });
+  check('支付宝：配到交易关闭的退款两行都不入库',
+    alRefund.preview.ok && alRefund.preview.skipped === 2 && alRefund.preview.count === 1,
+    JSON.stringify({ count: alRefund.preview.count, skipped: alRefund.preview.skipped, error: alRefund.preview.error }));
+  const alRefundRow = one(db, "SELECT type, amount_base_cents, txn_date FROM transactions WHERE ledger_id = ? AND source = 'import' AND txn_date = '2026-07-03'", ledgerId);
+  check('支付宝：没配到交易关闭的退款按收入入库',
+    alRefundRow && alRefundRow.type === 'income' && Number(alRefundRow.amount_base_cents) === 8800,
+    JSON.stringify(alRefundRow));
 
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });
