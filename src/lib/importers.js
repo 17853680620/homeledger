@@ -102,10 +102,14 @@ const CLOSED_STATUS = /交易关闭/;
  * 支付宝会把主卡和优惠 / 副卡用 & 串在一起（「招商银行信用卡(8207)&第一笔立减」）：
  * 整串当账户名，导入一次就会自动建出十来个近似账户；只取主工具既能匹配到已有账户，新建时也不会污染账户列表。
  * 「/」是「支付方式未知」，按没有账户处理，交给 guessAccountName 从文字里猜。
+ * 整串本身就是优惠名（数字人民币立减、服务费减免、网商银行福利金抵扣…）时同样不是账户：
+ * 真实账单里这类行有几十笔，当账户名会直接建出一堆垃圾账户。
  */
+const DISCOUNT_METHOD = /立减|抵扣|减免|红包/;
 function primaryAccount(text) {
   const first = String(text || '').split('&').map((s) => s.trim()).find(Boolean) || '';
-  return first === '/' ? '' : first;
+  if (first === '/' || DISCOUNT_METHOD.test(first)) return '';
+  return first;
 }
 
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, accountText, status, orderNo }) {

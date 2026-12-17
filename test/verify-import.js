@@ -368,5 +368,20 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     alRefundRow && alRefundRow.type === 'income' && Number(alRefundRow.amount_base_cents) === 8800,
     JSON.stringify(alRefundRow));
 
+  /* ------------------------------ 优惠名不是账户 ------------------------------ */
+  // 「收/付款方式」整串是优惠名时不能当账户名，否则导入一次就建出一堆垃圾账户
+  const csvDiscount = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-08-01,支出,12.34,优惠测试店,数字人民币立减,支付成功',
+    '2026-08-02,支出,56.78,优惠测试店,招商银行信用卡(8207)&碰一下立减,支付成功'
+  );
+  const disc = await run(csvDiscount, { autoCreate: true, defaultAccountId: accId('支付宝') });
+  const discDefault = one(db, "SELECT account_id FROM transactions WHERE ledger_id = ? AND merchant = '优惠测试店' AND amount_cents = 1234", ledgerId);
+  check('优惠名不当账户：纯优惠行落到默认账户、不新建垃圾账户',
+    disc.commit && disc.commit.imported === 2 && (disc.commit.createdAccounts || []).length === 0
+      && discDefault && Number(discDefault.account_id) === accId('支付宝')
+      && cnt("SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ? AND name LIKE '%立减%'", ledgerId) === 0,
+    JSON.stringify({ created: disc.commit.createdAccounts, acc: discDefault && discDefault.account_id }));
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });
