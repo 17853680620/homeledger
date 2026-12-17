@@ -670,7 +670,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 /* ------------------------------ 响应式 ------------------------------ */
 
 @media (max-width: 1100px) {
-  .grid-main { grid-template-columns: 1fr; }
+  /* 单列必须用 minmax(0, 1fr)：裸 1fr 的最小值是内容的 min-content，
+     列里有一张宽表或一行不换行的按钮就会把整页撑出横向滚动条 */
+  .grid-main { grid-template-columns: minmax(0, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -700,8 +702,13 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .content { padding: 14px 14px 92px; }
   .topbar { padding: 12px 14px; }
   .topbar h1 { font-size: 17px; }
-  .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* 一行放不下就换行：原来会被压扁成「共 / 2122 / 笔」这种竖排 */
+  .row { flex-wrap: wrap; }
+  /* 流水行：操作按钮换到第二行靠右，正文才有整行宽度（原来正文只剩 85px，字被挤成四五行） */
+  .txn { flex-wrap: wrap; gap: 8px; row-gap: 2px; }
+  .txn-act { flex: 0 0 100%; justify-content: flex-end; }
   .card { padding: 13px; border-radius: 13px; }
   .draft-grid { grid-template-columns: 1fr 1fr; }
   .draft-grid .field:first-child { grid-column: span 2; }

@@ -31,6 +31,7 @@
   <% if (!jobs.length) { %>
     <div class="empty" style="padding:20px"><span class="big">📄</span>还没有导入过账单</div>
   <% } else { %>
+    <div class="scroll-x">
     <table class="table responsive">
       <thead><tr><th>时间</th><th>来源</th><th>文件</th><th class="num">成功</th><th class="num">跳过</th><th class="num">失败</th><th>说明</th></tr></thead>
       <tbody>
@@ -47,5 +48,6 @@
         <% }); %>
       </tbody>
     </table>
+    </div>
   <% } %>
 </div>
