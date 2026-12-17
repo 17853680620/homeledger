@@ -84,9 +84,9 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
     server.registerTool('recognize_bill', {
       description: [
         '识别账单：把用户口述或粘贴的账单文字（text）和/或账单截图（images）解析成记账草稿。',
-        '推荐流程：先 confirm=false（默认）拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
-        '用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次。',
-        '用户已经明确说「直接记」时，也可以不带 draft_id 直接 confirm=true（会重新识别后入库）；拿不准就问用户，不要猜。',
+        '流程固定两步：① 先用 confirm=false（默认）调用，拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
+        '② 用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。',
+        '不带 draft_id 直接 confirm=true 会被拒绝：用户没确认过的内容不能入库。',
         'save_images=true 时草稿阶段也把图片留档（入库时图片本来就会保存）。',
       ].join(''),
       inputSchema: z.object({

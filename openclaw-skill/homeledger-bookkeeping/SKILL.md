@@ -16,18 +16,27 @@ description: 家账簿（HomeLedger）自动记账。当用户发送账单截图
 
 ### 1. 用户发来账单/支付截图
 
-把截图转为 dataURL（`data:image/png;base64,…`），调用：
+把截图转为 dataURL（`data:image/png;base64,…`），**先出草稿**：
 
 ```bash
 curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
   -H "Authorization: Bearer $HOMELEDGER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"images":["<dataURL>"],"confirm":true}'
+  -d '{"images":["<dataURL>"]}'
 ```
 
-- `confirm: true` 表示识别后直接入库；若用户说"先给我看看"，改为 `confirm: false`，
-  把返回的 `drafts`（每笔含 `type/txn_date/amount_cents/merchant/note`）列给用户确认，
-  再带 `draft_id` 以 `confirm: true` 确认——入库的就是念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。
+把返回的 `drafts`（每笔含 `type/txn_date/amount_cents/merchant/note`）逐笔念给用户核对；
+用户确认后，**带上 `draft_id`** 再调用一次入库：
+
+```bash
+curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
+  -H "Authorization: Bearer $HOMELEDGER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"draft_id":"<上一步返回的 draft_id>","confirm":true}'
+```
+
+- **不带 `draft_id` 直接 `confirm: true` 会被拒绝**（返回 400 与说明）：用户没确认过的内容不能入库。
+- 入库的就是刚才念给用户看的那份内容，不会重新识别；草稿只能用一次，30 分钟内有效。
 - 返回 `ok: true` 时，用 `created`（笔数）和 `warnings` 向用户汇报；`errors` 非空要如实转述。
 
 **截图会自动存档**：`confirm: true` 入库时，家账簿会把本次图片一并保存到账本附件库，
@@ -48,16 +57,23 @@ curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
 
 ### 2. 用户口述消费 / 粘贴账单文字
 
-优先走 AI 识别（能自动归类）：
+优先走 AI 识别（能自动归类），同样**先出草稿、再确认**：
 
 ```bash
+# ① 出草稿
 curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
   -H "Authorization: Bearer $HOMELEDGER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"text":"昨天午饭 35 元，打车 26.5 元","confirm":true}'
+  -d '{"text":"昨天午饭 35 元，打车 26.5 元"}'
+
+# ② 用户核对后，带 draft_id 确认
+curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
+  -H "Authorization: Bearer $HOMELEDGER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"draft_id":"<上一步返回的 draft_id>","confirm":true}'
 ```
 
-一条明确简单的记录也可以直接记（更稳、更快）：
+一条明确简单的记录也可以直接记（更稳、更快，不需要草稿确认）：
 
 ```bash
 curl -sS -X POST "$HOMELEDGER_URL/api/open/transactions" \

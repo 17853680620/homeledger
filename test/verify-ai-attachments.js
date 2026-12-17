@@ -131,11 +131,16 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   const stubVision = Object.fromEntries((mj.models || []).map((m) => [m.id, m.vision]));
   check('列表中可读图模型被标注', stubVision['stub-4.6V-flash'] === true, String(stubVision['stub-4.6V-flash']));
 
-  /* ② 开放 API 发图入库 —— 图片应随记录保存并关联 */
+  /* ② 开放 API 发图：先出草稿并留档图片，再按 draft_id 确认入库 —— 图片应随记录保存并关联 */
   const before = uploadFiles().length;
-  let res = await req('POST', '/api/open/ai/bill', { headers: H, json: { images: [DATA_URL], confirm: true } });
+  let res = await req('POST', '/api/open/ai/bill', { headers: H, json: { images: [DATA_URL], save_images: true } });
   let j = JSON.parse(res.text);
-  check('发图入库成功', j.ok === true && j.created === 1, `engine=${j.engine} created=${j.created}`);
+  check('草稿阶段返回 draft_id 并留档图片',
+    j.ok === true && j.confirmed === false && !!j.draft_id && (j.images || []).length === 1,
+    JSON.stringify({ id: j.draft_id, imgs: (j.images || []).length }));
+  res = await req('POST', '/api/open/ai/bill', { headers: H, json: { draft_id: j.draft_id, confirm: true } });
+  j = JSON.parse(res.text);
+  check('按 draft_id 确认后入库', j.ok === true && j.created === 1, `engine=${j.engine} created=${j.created}`);
   const txnId = (j.ids || [])[0];
   check('响应返回已保存的图片', Array.isArray(j.images) && j.images.length === 1, JSON.stringify(j.images));
   const img = (j.images || [])[0] || {};

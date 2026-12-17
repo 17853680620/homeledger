@@ -294,6 +294,10 @@ async function runOpenAiBill(req, body) {
     images.push({ dataUrl: url });
   }
 
+  // 入库必须基于用户核对过的草稿：原来 confirm=true 可以「识别完直接写」，模型能一口气写 50 笔而不经用户确认
+  if (confirm && !draftId) {
+    throw new Error('入库前必须先出草稿：用 confirm=false 调用拿到 draft_id，把草稿逐笔念给用户核对，用户确认后再带 draft_id + confirm=true 确认');
+  }
   if (confirm && draftId && images.length) {
     // 按草稿确认时内容已经定下来了，再传图片只会重复留档
     images.length = 0;
@@ -390,6 +394,10 @@ async function runOpenAiBill(req, body) {
   // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
   const linkIds = confirm && draftId ? draftImages : savedImages.map((s) => s.id);
   const linked = att.linkImagesToTxns({ ledgerId, imageIds: linkIds, txnIds: created });
+  // 草稿路径只有图片 id：回查一次拿 rel / size，响应里照样给出签名链接
+  const imageRows = confirm && draftId
+    ? linkIds.map((id) => get('SELECT id, rel_path, size FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), ledgerId)).filter(Boolean)
+    : savedImages.map((s) => ({ id: s.id, rel_path: s.rel, size: s.size }));
 
   auth.audit(req, 'api.ai.bill', {
     ledgerId,
@@ -401,9 +409,9 @@ async function runOpenAiBill(req, body) {
     warnings,
     accounts_created: createdAccounts,
     confirmed: true, created: created.length, ids: created, errors,
-    images: (confirm && draftId ? draftImages.map((id) => ({ id })) : savedImages).map((img) => ({
+    images: imageRows.map((img) => ({
       id: img.id,
-      path: img.rel ? att.signedUrl(img.rel) : null,
+      path: img.rel_path ? att.signedUrl(img.rel_path) : null,
       size: img.size ?? null,
       txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,
     })),

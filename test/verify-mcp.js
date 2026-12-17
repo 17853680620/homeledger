@@ -150,14 +150,22 @@ async function callTool(token, name, args) {
     draft.text.slice(0, 200));
   check('草稿阶段没有入库', count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 0);
 
-  const saved = await callTool(token, 'recognize_bill', { text: billText, confirm: true });
+  // 不带 draft_id 直接 confirm=true 现在必须被拒：用户没核对过的内容不能入库
+  const noDraft = await callTool(token, 'recognize_bill', { text: billText, confirm: true });
+  check('不带 draft_id 直接入库被拒',
+    noDraft.isError && /必须先出草稿/.test(noDraft.text || '')
+      && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 0,
+    (noDraft.text || '').slice(0, 160));
+
+  const saved = await callTool(token, 'recognize_bill', { draft_id: draft.data?.draft_id, confirm: true });
   const aiRow = saved.data?.ids?.[0] ? one(db, 'SELECT amount_cents, source FROM transactions WHERE id = ?', saved.data.ids[0]) : null;
-  check('confirm=true 入库',
+  check('带 draft_id 确认后入库',
     !saved.isError && saved.data?.created === 1 && !!aiRow && Number(aiRow.amount_cents) === 3500 && aiRow.source === 'api_open_ai',
     saved.text.slice(0, 200));
 
   // 识别出的转账没有转入账户，一笔都入不了库：按失败返回，别让模型把 created: 0 当成记好了
-  const failed = await callTool(token, 'recognize_bill', { text: '转账 100 元', confirm: true });
+  const failedDraft = await callTool(token, 'recognize_bill', { text: '转账 100 元' });
+  const failed = await callTool(token, 'recognize_bill', { draft_id: failedDraft.data?.draft_id, confirm: true });
   check('全部入库失败时返回工具错误',
     failed.isError && failed.data?.created === 0 && failed.data?.errors?.length === 1
       && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 1,
@@ -280,7 +288,7 @@ async function callTool(token, name, args) {
   /* --------------------------- 单次识别条数上限与币种白名单 --------------------------- */
   // 限流按请求计数：一次识别写上百笔的话，120 次 / 分钟这道闸等于没有
   const capText = Array.from({ length: 51 }, (_, i) => `Cap${i} 午饭 ${i + 1}.5 元`).join('\n');
-  const capRes = await callTool(token, 'recognize_bill', { text: capText, confirm: true });
+  const capRes = await callTool(token, 'recognize_bill', { text: capText });
   check('一次识别超过 50 笔被拒且不入库',
     capRes.isError && /一次最多识别 50 笔/.test(capRes.text) && count("SELECT COUNT(*) AS c FROM transactions WHERE note LIKE 'Cap% 午饭%'") === 0,
     capRes.text.slice(0, 120));
