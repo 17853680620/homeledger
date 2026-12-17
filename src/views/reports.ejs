@@ -65,7 +65,7 @@
     <div class="label">结余</div>
     <div class="value amount <%= sum.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(sum.net) %></div>
     <% var saveRate = sum.income > 0 ? (sum.net / sum.income) * 100 : null; %>
-    <div class="delta">储蓄率 <%= saveRate === null || saveRate < -100 ? '—' : saveRate.toFixed(1) %>%</div>
+    <div class="delta">储蓄率 <%= saveRate === null || saveRate < -100 ? '—' : saveRate.toFixed(1) + '%' %></div>
   </div>
   <div class="stat">
     <div class="label">笔均支出</div>
