@@ -129,6 +129,14 @@
     });
   }
 
+  /* ============================ 记账日历 ============================ */
+  function initCalendar() {
+    // 窄屏下当天明细排在日历和热力图下面：点完日期页面重载后要滚过去，否则看着像没反应
+    if (!new URLSearchParams(location.search).has('date')) return;
+    const detail = $('#cal-day-detail');
+    if (detail && window.matchMedia('(max-width: 820px)').matches) detail.scrollIntoView({ block: 'start' });
+  }
+
   /* ============================ AI 截图记账 ============================ */
   function initAiPage() {
     const zone = $('#ai-dropzone');
@@ -894,6 +902,7 @@
     initUserMenu();
     initAvatarUpload();
     initTxnForm();
+    initCalendar();
     initAiPage();
     initImportPage();
     initSettings();

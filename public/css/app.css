@@ -547,6 +547,10 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 .cal-cell.empty { background: transparent; border-color: transparent; }
 .cal-cell.today { border-color: var(--primary); border-width: 1.6px; }
+/* 选中的那天：点完日期要有反馈（窄屏下明细排在日历下面，不标出来看着像没反应） */
+.cal-cell.selected { box-shadow: 0 0 0 2px var(--primary); border-color: var(--primary); }
+/* 窄屏点完日期自动滚到明细卡片时，别被吸顶的顶栏盖住 */
+#cal-day-detail { scroll-margin-top: calc(70px + env(safe-area-inset-top, 0px)); }
 .cal-cell.active { cursor: pointer; }
 .cal-cell.active:hover { border-color: var(--primary); background: var(--primary-soft); }
 .cal-cell .d { font-size: 12px; font-weight: 600; color: var(--text-2); }

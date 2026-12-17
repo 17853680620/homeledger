@@ -26,7 +26,7 @@
         <% WEEKDAYS.forEach(function(w){ %><div class="cal-head"><%= w %></div><% }); %>
         <% cells.forEach(function(c){ %>
           <% if (!c) { %><div class="cal-cell empty"></div><% } else { %>
-            <a class="cal-cell active <%= c.date === today ? 'today' : '' %>" href="/calendar?month=<%= month %>&date=<%= c.date %>"
+            <a class="cal-cell active <%= c.date === today ? 'today' : '' %> <%= c.date === selected ? 'selected' : '' %>" href="/calendar?month=<%= month %>&date=<%= c.date %>"
                style="text-decoration:none;color:inherit;<%= c.count ? 'background:rgba(245,34,45,' + (0.04 + Math.min(c.expense / (maxExpense || 1), 1) * 0.14).toFixed(3) + ')' : '' %>">
               <span class="d"><%= c.day %></span>
               <% if (c.expense) { %><span class="e">-<%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span><% } %>
@@ -47,7 +47,7 @@
   </div>
 
   <div>
-    <div class="card sticky-side">
+    <div class="card sticky-side" id="cal-day-detail">
       <div class="card-head">
         <h2><%= helpers.relDate(selected) %></h2>
         <span class="muted small"><%= helpers.weekdayOf(selected) %></span>
