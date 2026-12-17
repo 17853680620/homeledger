@@ -569,19 +569,22 @@ function resolveAccountId(ledgerId, nameHint) {
     if (hint.includes(name) && (!best || name.length > best.len)) best = { id: Number(a.id), len: name.length };
   }
   if (best) return best.id;
-  // 账户名比 hint 更具体（hint「零钱」对账户「零钱通」）：退而取名称最短的那个
+  // 关键词兜底要排在「账户名比 hint 更具体」之前：
+  // 微信的「零钱」是余额的官方叫法，账本里通常只有「微信钱包」，
+  // 落到「零钱通」上等于把同一笔余额拆到理财账户里。
+  for (const a of accounts) {
+    if ((hint.includes('支付宝') || hint.includes('花呗')) && /支付宝|花呗/.test(a.name)) return Number(a.id);
+    if ((hint.includes('微信') || hint.includes('零钱')) && /微信/.test(a.name)) return Number(a.id);
+    if (hint.includes('现金') && /现金/.test(a.name)) return Number(a.id);
+    if (hint.includes('信用') && /信用/.test(a.name)) return Number(a.id);
+  }
+  // 账户名比 hint 更具体（hint「余额宝」对账户「余额宝理财」这类）：退而取名称最短的那个
   let partial = null;
   for (const a of accounts) {
     const name = norm(a.name);
     if (name.includes(hint) && (!partial || name.length < partial.len)) partial = { id: Number(a.id), len: name.length };
   }
   if (partial) return partial.id;
-  for (const a of accounts) {
-    if ((hint.includes('支付宝') || hint.includes('花呗')) && /支付宝|花呗/.test(a.name)) return Number(a.id);
-    if (hint.includes('微信') && /微信/.test(a.name)) return Number(a.id);
-    if (hint.includes('现金') && /现金/.test(a.name)) return Number(a.id);
-    if (hint.includes('信用') && /信用/.test(a.name)) return Number(a.id);
-  }
   return null;
 }
 
