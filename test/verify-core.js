@@ -261,6 +261,24 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post('/admin/run-scheduler', {});
   check('已删除账本不再产生扣费', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', lid) === 0);
 
+  /* ------------------------------ 按名称纠正账户类型 ------------------------------ */
+  // 存量账户是按旧规则建的（建户时不推断类型）：建一个「花呗」但类型是虚拟账户，
+  // 账户页应提示类型与名称不符并给出一键纠正；纠正只改类型与默认图标，余额不动
+  await admin.post('/accounts', { name: '花呗', type: 'virtual', icon: '📱', currency: 'CNY', initial_balance: '0' });
+  const hbId = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '花呗' ORDER BY id DESC LIMIT 1", ledgerId).id);
+  const accPage = await admin.get('/accounts');
+  check('账户页提示类型与名称不符并给出一键纠正',
+    accPage.text.includes('一键纠正') && accPage.text.includes('花呗') && accPage.text.includes('消费信贷'),
+    accPage.text.includes('一键纠正') ? '有提示' : '没有提示');
+  const fixed = await admin.post('/accounts/fix-types', {});
+  const hbRow = one(db, 'SELECT type, icon, balance_cents, include_in_net FROM accounts WHERE id = ?', hbId);
+  check('一键纠正后类型与图标变成推断值，余额与计入净资产不动',
+    fixed.status === 200 && hbRow.type === 'consumer_credit' && hbRow.icon === '🧾'
+      && Number(hbRow.balance_cents) === 0 && hbRow.include_in_net === 1,
+    JSON.stringify(hbRow));
+  const fixAgain = await admin.post('/accounts/fix-types', {});
+  check('没有可纠正的账户时不再改任何东西', fixAgain.text.includes('没有需要纠正'), fixAgain.text.slice(0, 80));
+
   /* ------------------------------ CSV 导出 ------------------------------ */
   await createTxn({ type: 'expense', amount: '12.34', merchant: '=SUM(1,2)', note: '导出测试' });
   const csv = await admin.get('/export/csv');

@@ -16,6 +16,21 @@
   </div>
 </div>
 
+<% if (typeof typeFixes !== 'undefined' && typeFixes.length) { %>
+  <div class="card mb16">
+    <div class="notice warn">
+      <div>有 <b><%= typeFixes.length %></b> 个账户的类型与名称不符（按名称推断）。改类型不影响余额、流水和「计入净资产」。</div>
+      <% typeFixes.forEach(function(f){ %>
+        <div class="tiny mt8"><%= f.name %>：<%= f.fromLabel %> → <b><%= f.toLabel %></b>（图标 <%= f.icon %>）</div>
+      <% }); %>
+      <form method="post" action="/accounts/fix-types" class="mt12" data-confirm="按名称纠正这 <%= typeFixes.length %> 个账户的类型？余额、流水与「计入净资产」都不动。">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <button class="btn btn-sm btn-primary" type="submit">一键纠正</button>
+      </form>
+    </div>
+  </div>
+<% } %>
+
 <div class="row between mb12">
   <div class="muted small">共 <%= accounts.length %> 个在用账户<%= archived.length ? '，' + archived.length + ' 个已停用' : '' %></div>
   <a class="btn btn-primary btn-sm" href="#new-account">＋ 添加账户</a>

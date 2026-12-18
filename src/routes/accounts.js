@@ -15,6 +15,31 @@ function clampDay(value) {
   return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;
 }
 
+/**
+ * 按名字推断出的类型与当前类型不一致的账户（只看在用的）。
+ * 账单导入和开放 API 以前建户时不会推断类型，存量账户要逐个手改；
+ * 图标只在「当前图标就是旧类型的默认图标」时才跟着换——用户自己挑过的图标不动。
+ */
+function typeFixCandidates(ledgerId) {
+  const rows = all('SELECT id, name, type, icon FROM accounts WHERE ledger_id = ? AND is_archived = 0', ledgerId);
+  const out = [];
+  for (const a of rows) {
+    const to = u.inferAccountType(a.name);
+    if (to === a.type) continue;
+    const fromIcon = ACCOUNT_TYPE_MAP[a.type]?.icon;
+    out.push({
+      id: Number(a.id),
+      name: a.name,
+      from: a.type,
+      to,
+      fromLabel: ACCOUNT_TYPE_MAP[a.type]?.label || a.type,
+      toLabel: ACCOUNT_TYPE_MAP[to]?.label || to,
+      icon: a.icon === fromIcon ? (ACCOUNT_TYPE_MAP[to]?.icon || a.icon) : a.icon,
+    });
+  }
+  return out;
+}
+
 /* ---------------------------------- 账户 ---------------------------------- */
 
 router.get('/accounts', auth.requireLogin, (req, res) => {
@@ -53,7 +78,28 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   res.render('accounts', {
     title: '账户管理', activeNav: 'accounts',
     accounts, archived, groups, overview, budgetsByAccount,
+    typeFixes: typeFixCandidates(ledgerId),
   });
+});
+
+/** 一键按名称纠正账户类型：只改 type（与默认图标），余额 / 流水 / 计入净资产都不动 */
+router.post('/accounts/fix-types', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  // 应用时重新算一遍候选：页面上的清单可能已经过时（用户刚手动改过某个账户）
+  const fixes = typeFixCandidates(ledgerId);
+  if (!fixes.length) {
+    res.flash('success', '没有需要纠正的账户类型');
+    return res.redirect('/accounts');
+  }
+  for (const f of fixes) {
+    run('UPDATE accounts SET type = ?, icon = ? WHERE id = ? AND ledger_id = ?', f.to, f.icon, f.id, ledgerId);
+  }
+  auth.audit(req, 'account.type_fix', {
+    ledgerId,
+    detail: fixes.map((f) => `${f.name}：${f.fromLabel} → ${f.toLabel}`).join('；'),
+  });
+  res.flash('success', `已按名称纠正 ${fixes.length} 个账户的类型`);
+  res.redirect('/accounts');
 });
 
 router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
