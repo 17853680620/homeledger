@@ -7,6 +7,7 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const sch = require('../lib/scheduler');
+const planning = require('../lib/planning');
 
 const router = express.Router();
 
@@ -55,55 +56,15 @@ function remainingDays(b, range) {
   return Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
 }
 
-/**
- * 预算预警线：夹到 1–100（500 永不预警、负数恒预警）。
- * 没填或填的不是数字时用 fallback：新建按 80，编辑沿用原值（编辑表单把这一项清空不该把预警线重置掉）
- */
-function clampAlertPct(v, fallback = 80) {
-  if (v === undefined || v === null || String(v).trim() === '') return fallback;
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : fallback;
-}
-
 router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const name = String(req.body.name || '').trim();
-  // 负数与超大值不能落库：原来只判 !amount，-100 会被当成合法额度写进去
-  const amount = u.positiveCents(req.body.amount);
-  if (!name || !amount) { res.flash('error', '请填写预算名称与金额（金额须大于 0）'); return res.redirect('/budgets'); }
-  const scope = ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : 'overall';
-  // 只接受本账本（或系统内置）的分类与账户
-  const categoryId = scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null;
-  const accountId = scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null;
-  // 选了「按分类 / 按账户」却没选具体对象：预算会静默变成总预算（已用金额按全部支出算），到点按总支出报警
-  if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
-    res.flash('error', scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
-    return res.redirect('/budgets');
+  try {
+    const created = planning.createBudget(ledgerId, req.body);
+    auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: created.name });
+    res.flash('success', `预算「${created.name}」已创建`);
+  } catch (e) {
+    res.flash('error', e.message);
   }
-  const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : 'monthly';
-  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.start_date || '')) ? req.body.start_date : null;
-  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.end_date || '')) ? req.body.end_date : null;
-  // 「自定义区间」没有起止日就会退化成按月滚动，标签却写着「自定义周期」：要么填全，要么别选
-  if (period === 'custom' && (!startDate || !endDate)) {
-    res.flash('error', '选了「自定义区间」就要填开始和结束日期');
-    return res.redirect('/budgets');
-  }
-  run(
-    `INSERT INTO budgets (ledger_id, name, scope, category_id, account_id, period, amount_cents, currency,
-      trigger_type, rollover, alert_pct, start_date, end_date, is_active, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
-    ledgerId, name.slice(0, 30), scope,
-    categoryId,
-    accountId,
-    period,
-    amount, req.body.currency || 'CNY',
-    req.body.trigger_type === 'income' ? 'income' : 'expense',
-    req.body.rollover ? 1 : 0,
-    clampAlertPct(req.body.alert_pct),
-    startDate, endDate, nowStr()
-  );
-  auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: name });
-  res.flash('success', `预算「${name}」已创建`);
   res.redirect('/budgets');
 });
 
@@ -143,7 +104,7 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     // 否则一次普通编辑就把收入型预算改成支出型、滚存静默清空
     req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
     req.body.rollover === undefined ? Number(b.rollover) : (req.body.rollover ? 1 : 0),
-    clampAlertPct(req.body.alert_pct, Number(b.alert_pct)),
+    planning.clampAlertPct(req.body.alert_pct, Number(b.alert_pct)),
     startDate,
     endDate,
     req.body.is_active ? 1 : 0, id
@@ -231,70 +192,13 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
 
 router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const name = String(req.body.name || '').trim();
-  if (!name) { res.flash('error', '请填写账单名称'); return res.redirect('/recurring'); }
-  const types = [].concat(req.body.item_type || []);
-  const amounts = [].concat(req.body.item_amount || []);
-  const cats = [].concat(req.body.item_category_id || []);
-  const accs = [].concat(req.body.item_account_id || []);
-  const toAccs = [].concat(req.body.item_to_account_id || []);
-  const notes = [].concat(req.body.item_note || []);
-  const items = [];
-  types.forEach((t, i) => {
-    // 明细金额必须为正：负数会原样存进 payload，到期自动记账时被内核取绝对值，方向就反了
-    const amt = u.positiveCents(amounts[i]);
-    if (!amt) return;
-    const type = ['expense', 'income', 'transfer'].includes(t) ? t : 'expense';
-    items.push({
-      type, amount_cents: amt,
-      // 只接受本账本（或系统内置）的账户与分类，避免规则挂到别的账本的数据上
-      // 转账不挂分类：内核同样这么要求，而自动记账是直接写表的，得自己守住
-      category_id: type === 'transfer' ? null : txn.pickCategory(ledgerId, cats[i]),
-      account_id: txn.pickAccount(ledgerId, accs[i]),
-      to_account_id: type === 'transfer' ? txn.pickAccount(ledgerId, toAccs[i]) : null,
-      note: String(notes[i] || name).slice(0, 200),
-      // 表单没有币种选择：明细默认就是本位币
-      currency: txn.baseCurrency(),
-    });
-  });
-  if (!items.length) { res.flash('error', '请至少填写一项金额'); return res.redirect('/recurring'); }
-  // 每项明细必须有账户：自动记账是绕过内核直接写表的，没选账户就会生成「无账户流水」——
-  // 钱进了收支、预算和报表，任何账户余额却一分不动，而且不报错。
-  // 转账还要有转入账户且两端不能是同一个账户（同一个账户的转账等于凭空记一笔）
-  const badItem = items.find((it) => !it.account_id
-    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
-  if (badItem) {
-    res.flash('error', badItem.type === 'transfer'
-      ? '转账明细要同时选转出与转入账户，且不能是同一个账户'
-      : '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
-    return res.redirect('/recurring');
+  try {
+    const created = planning.createRecurring(ledgerId, req.body, req.session.userId);
+    auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: created.name });
+    res.flash('success', `周期账单「${created.name}」已创建，下次执行 ${created.next}`);
+  } catch (e) {
+    res.flash('error', e.message);
   }
-
-  const frequency = ['daily', 'weekly', 'monthly', 'yearly'].includes(req.body.frequency) ? req.body.frequency : 'monthly';
-  // 夹住区间：interval_n 过大（如 1000000）会把下次执行日推到几万年外、规则永久停摆；
-  // day_of_month 非法（如 -5）会写出 2026-02--5 这种坏日期
-  const intervalN = Math.max(1, Math.min(365, Number(req.body.interval_n) || 1));
-  const dayOfMonth = req.body.day_of_month
-    ? Math.max(1, Math.min(31, Number(req.body.day_of_month) || 1))
-    : null;
-  // 只接受真实日期：'abc' 这类值会原样入库，之后 advanceDate 算出 NaN-NaN-NaN，规则永久静默失效
-  let next = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.next_run_at || '').trim())
-    ? String(req.body.next_run_at).trim()
-    : todayStr();
-  // 若首次执行日已过，自动推到下一个周期
-  let guard = 0;
-  while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });
-
-  run(
-    `INSERT INTO recurring_rules (ledger_id, name, payload, frequency, interval_n, day_of_month, next_run_at,
-      auto_post, is_active, created_at) VALUES (?,?,?,?,?,?,?,?,1,?)`,
-    ledgerId, name.slice(0, 40), JSON.stringify({ items, user_id: req.session.userId }),
-    frequency, intervalN,
-    dayOfMonth === null ? Number(next.slice(8, 10)) : dayOfMonth,
-    next, req.body.auto_post ? 1 : 0, nowStr()
-  );
-  auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: name });
-  res.flash('success', `周期账单「${name}」已创建，下次执行 ${next}`);
   res.redirect('/recurring');
 });
 

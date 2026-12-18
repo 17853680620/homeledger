@@ -46,6 +46,7 @@ const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catc
 /** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
 const READ_ONLY_TOOLS = new Set([
   'ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories',
+  'list_budgets', 'list_recurring', 'list_subscriptions',
 ]);
 
 module.exports = ({
@@ -53,6 +54,7 @@ module.exports = ({
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
   runOpenImport,
+  listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
 }) => {
   const router = express.Router();
 
@@ -385,6 +387,94 @@ module.exports = ({
         restore: z.boolean().default(false).describe('true = 恢复已停用的账户'),
       }),
     }, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore)));
+
+    server.registerTool('list_budgets', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
+      description: '列出预算：名称、范围（总预算 / 分类 / 账户）、周期、额度、已用、剩余、预警线与当前区间。金额单位：元。只读。',
+      inputSchema: z.object({}),
+    }, async () => runTool(() => listOpenBudgets(ledgerId)));
+
+    server.registerTool('create_budget', {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '新建预算。scope：overall 总预算 / category 按分类 / account 按账户；选了 category 或 account 就必须给出对应的名字。',
+        'period：monthly / yearly / weekly / custom；custom 必须同时给 start_date 和 end_date。',
+        'alert_pct 是预警线（1–100，缺省 80）：用到这个比例时提醒。预算只提醒不记账，不会自动改任何流水。',
+      ].join(''),
+      inputSchema: z.object({
+        name: z.string().min(1, '预算名称不能为空'),
+        amount: z.string().describe('额度（元）'),
+        scope: z.enum(['overall', 'category', 'account']).default('overall'),
+        category: z.string().optional().describe('分类名或完整路径（scope=category 时必填）'),
+        account: z.string().optional().describe('账户名（scope=account 时必填）'),
+        period: z.enum(['monthly', 'yearly', 'weekly', 'custom']).default('monthly'),
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        alert_pct: z.number().int().min(1).max(100).optional(),
+      }),
+    }, async (args) => runTool(() => createOpenBudget(req, args)));
+
+    server.registerTool('list_recurring', {
+      annotations: { readOnlyHint: true },
+      description: '列出周期账单：名称、频率、每几期、下次执行日、是否自动记账，以及每项明细（类型 / 金额 / 分类 / 账户）。金额单位：元。只读。',
+      inputSchema: z.object({}),
+    }, async () => runTool(() => listOpenRecurring(ledgerId)));
+
+    server.registerTool('create_recurring', {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account。',
+        'frequency：daily / weekly / monthly / yearly；interval_n 是「每几期」（2 = 每两个月）。',
+        'auto_post 缺省 false（只提醒）：自动记账建错一条会每月自动记错账，要自动入账必须显式传 true，且每项明细都要有账户。',
+      ].join(''),
+      inputSchema: z.object({
+        name: z.string().min(1, '账单名称不能为空'),
+        frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
+        interval_n: z.number().int().min(1).max(365).default(1),
+        next_run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('下次执行日，缺省今天'),
+        auto_post: z.boolean().default(false).describe('true = 到期自动记账；缺省只提醒'),
+        items: z.array(z.object({
+          type: z.enum(['expense', 'income', 'transfer']).default('expense'),
+          amount: z.string().describe('金额（元）'),
+          category: z.string().optional(),
+          account: z.string().describe('账户名'),
+          to_account: z.string().optional().describe('转入账户名；转账必填'),
+          note: z.string().optional(),
+        })).min(1, '至少一项明细'),
+      }),
+    }, async (args) => runTool(() => createOpenRecurring(req, args)));
+
+    server.registerTool('list_subscriptions', {
+      annotations: { readOnlyHint: true },
+      description: '列出订阅：名称、套餐、每期金额与币种、计费周期、下次扣费日、扣费账户、是否自动扣费、折合月成本。金额单位：元。只读。',
+      inputSchema: z.object({}),
+    }, async () => runTool(() => listOpenSubscriptions(ledgerId)));
+
+    server.registerTool('create_subscription', {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '新建订阅（Netflix、网盘会员这类订阅制消费）。amount 是每期金额（元），cycle：weekly / monthly / quarterly / half_yearly / yearly。',
+        'auto_renew 缺省 false（只提醒、不自动扣费）：自动扣费建错一条会每月自动记错账，要自动扣费必须显式传 true 并给 account。',
+        '下次扣费日缺省今天；试用中（status=trial）请给 trial_ends_on。',
+      ].join(''),
+      inputSchema: z.object({
+        name: z.string().min(1, '订阅名称不能为空'),
+        amount: z.string().describe('每期金额（元）'),
+        cycle: z.enum(['weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']).default('monthly'),
+        cycle_n: z.number().int().min(1).max(12).default(1).describe('每几期'),
+        account: z.string().optional().describe('扣费账户名（auto_renew=true 时必填）'),
+        category: z.string().optional(),
+        plan: z.string().optional().describe('套餐说明'),
+        icon: z.string().optional(),
+        currency: z.string().optional().describe('币种代码，缺省本位币'),
+        next_charge_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        trial_ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        status: z.enum(['trial', 'active', 'paused']).default('active'),
+        auto_renew: z.boolean().default(false).describe('true = 到期自动扣费；缺省只提醒'),
+        reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒，缺省 3'),
+      }),
+    }, async (args) => runTool(() => createOpenSubscription(req, args)));
 
     server.registerTool('list_categories', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据

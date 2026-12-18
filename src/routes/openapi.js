@@ -14,6 +14,9 @@ const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
 const acc = require('../lib/accounts');
 const importFlow = require('../lib/import-flow');
+const sch = require('../lib/scheduler');
+const planningLib = require('../lib/planning');
+const subsLib = require('../lib/subscriptions');
 const rateLimit = require('../lib/ratelimit');
 const u = require('../lib/util');
 const { MIME_EXT } = att;
@@ -158,6 +161,7 @@ router.use('/mcp', bigJson, require('./mcp')({
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
   runOpenImport,
+  listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
 }));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
@@ -1013,6 +1017,199 @@ router.post('/accounts/:id(\\d+)/archive', (req, res) => {
   try {
     const archived = !(req.body || {}).restore;
     res.json({ ok: true, account: archiveOpenAccount(req, Number(req.params.id), archived) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+/* --------------------- 预算 / 周期账单 / 订阅（读 + 建） --------------------- */
+
+/** 名字 → id：智能体手上只有名字；解析不到返回 null，由核心报「要选一个分类 / 账户」 */
+function idOfCategory(ledgerId, name) {
+  return name ? (resolveCategory(ledgerId, name, null)?.id ?? null) : null;
+}
+function idOfAccount(ledgerId, name) {
+  return name ? resolveAccount(ledgerId, name, { autoCreate: false }) : null;
+}
+
+function listOpenBudgets(ledgerId) {
+  const rows = all(
+    `SELECT b.*, c.name AS category_name, a.name AS account_name
+     FROM budgets b LEFT JOIN categories c ON c.id = b.category_id LEFT JOIN accounts a ON a.id = b.account_id
+     WHERE b.ledger_id = ? ORDER BY b.is_active DESC, b.id`,
+    ledgerId
+  );
+  return rows.map((b) => {
+    const range = sch.budgetPeriodRange(b, new Date());
+    const used = sch.budgetUsedInRange(b, range.start, range.end);
+    const amount = Number(b.amount_cents);
+    return {
+      id: Number(b.id),
+      name: b.name,
+      scope: b.scope,
+      category: b.category_name || null,
+      account: b.account_name || null,
+      period: b.period,
+      amount: amount / 100,
+      used: used / 100,
+      remain: (amount - used) / 100,
+      alert_pct: Number(b.alert_pct),
+      is_active: !!b.is_active,
+      range: range.label,
+    };
+  });
+}
+
+function createOpenBudget(req, body) {
+  const { ledgerId } = req.openAuth;
+  let created;
+  try {
+    created = planningLib.createBudget(ledgerId, {
+      ...body,
+      category_id: body.category ? idOfCategory(ledgerId, body.category) : body.category_id,
+      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+      currency: body.currency || txn.baseCurrency(),
+    });
+  } catch (e) {
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  auth.audit(req, 'budget.create', { ledgerId, entity: 'budget', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
+  return { id: created.id, name: created.name };
+}
+
+function listOpenRecurring(ledgerId) {
+  const rows = all('SELECT * FROM recurring_rules WHERE ledger_id = ? ORDER BY is_active DESC, next_run_at', ledgerId);
+  const cats = fd.flatCategories(ledgerId);
+  const accs = fd.accounts(ledgerId);
+  const nameOf = (list, id) => list.find((x) => Number(x.id) === Number(id))?.name || null;
+  const pathOf = (id) => cats.find((x) => Number(x.id) === Number(id))?.path || null;
+  return rows.map((r) => {
+    let payload = null;
+    try { payload = JSON.parse(r.payload); } catch { payload = null; }
+    return {
+      id: Number(r.id),
+      name: r.name,
+      frequency: r.frequency,
+      interval_n: Number(r.interval_n) || 1,
+      next_run_at: r.next_run_at,
+      auto_post: !!r.auto_post,
+      is_active: !!r.is_active,
+      items: sch.ruleItems(payload).map((i) => ({
+        type: i.type,
+        amount: Number(i.amount_cents) / 100,
+        category: i.category_id ? pathOf(i.category_id) : null,
+        account: i.account_id ? nameOf(accs, i.account_id) : null,
+        to_account: i.to_account_id ? nameOf(accs, i.to_account_id) : null,
+      })),
+    };
+  });
+}
+
+/** 建周期账单：智能体给的是名字，核心要的是 id；默认「仅提醒」，自动入账要显式开 */
+function createOpenRecurring(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) throw apiErr('invalid_request', 400, 'items 至少要有一项明细');
+  const built = {
+    ...body,
+    auto_post: body.auto_post === true || body.auto_post === 'true',
+    item_type: items.map((i) => i.type || 'expense'),
+    item_amount: items.map((i) => String(i.amount ?? '')),
+    item_category_id: items.map((i) => (i.category ? (idOfCategory(ledgerId, i.category) ?? '') : (i.category_id ?? ''))),
+    item_account_id: items.map((i) => (i.account ? (idOfAccount(ledgerId, i.account) ?? '') : (i.account_id ?? ''))),
+    item_to_account_id: items.map((i) => (i.to_account ? (idOfAccount(ledgerId, i.to_account) ?? '') : (i.to_account_id ?? ''))),
+    item_note: items.map((i) => i.note || ''),
+  };
+  let created;
+  try {
+    created = planningLib.createRecurring(ledgerId, built, userId);
+  } catch (e) {
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  auth.audit(req, 'recurring.create', { ledgerId, entity: 'recurring', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
+  return { id: created.id, name: created.name, next_run_at: created.next, auto_post: !!built.auto_post };
+}
+
+function listOpenSubscriptions(ledgerId) {
+  const rows = all(
+    `SELECT s.*, a.name AS account_name FROM subscriptions s LEFT JOIN accounts a ON a.id = s.account_id
+     WHERE s.ledger_id = ? ORDER BY s.status, s.next_charge_at`,
+    ledgerId
+  );
+  return rows.map((s) => ({
+    id: Number(s.id),
+    name: s.name,
+    plan: s.plan || null,
+    amount: Number(s.amount_cents) / 100,
+    currency: s.currency,
+    cycle: s.cycle,
+    cycle_n: Number(s.cycle_n) || 1,
+    next_charge_at: s.next_charge_at,
+    account: s.account_name || null,
+    auto_renew: !!s.auto_renew,
+    status: s.status,
+    monthly_cost: subsLib.monthlyCents(s) / 100,
+  }));
+}
+
+/** 建订阅：默认不自动扣费——智能体建错一条会每月自动记错账，要自动扣费得显式打开并给账户 */
+function createOpenSubscription(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const built = {
+    ...body,
+    account_id: body.account ? (idOfAccount(ledgerId, body.account) ?? '') : body.account_id,
+    category_id: body.category ? (idOfCategory(ledgerId, body.category) ?? '') : body.category_id,
+    auto_renew: body.auto_renew === true || body.auto_renew === 'true',
+  };
+  let created;
+  try {
+    created = subsLib.createSubscription(ledgerId, built, userId);
+  } catch (e) {
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  auth.audit(req, 'subscription.create', { ledgerId, entity: 'subscription', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
+  return {
+    id: created.id,
+    name: created.name,
+    amount: created.amount_cents / 100,
+    currency: created.currency,
+    cycle: created.cycle,
+    next_charge_at: created.next_charge_at,
+    auto_renew: !!created.auto_renew,
+  };
+}
+
+router.get('/budgets', (req, res) => {
+  res.json({ ok: true, budgets: listOpenBudgets(req.openAuth.ledgerId) });
+});
+
+router.post('/budgets', (req, res) => {
+  try {
+    res.json({ ok: true, ...createOpenBudget(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.get('/recurring', (req, res) => {
+  res.json({ ok: true, rules: listOpenRecurring(req.openAuth.ledgerId) });
+});
+
+router.post('/recurring', (req, res) => {
+  try {
+    res.json({ ok: true, ...createOpenRecurring(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.get('/subscriptions', (req, res) => {
+  res.json({ ok: true, subscriptions: listOpenSubscriptions(req.openAuth.ledgerId) });
+});
+
+router.post('/subscriptions', (req, res) => {
+  try {
+    res.json({ ok: true, ...createOpenSubscription(req, req.body || {}) });
   } catch (e) {
     sendApiError(res, e);
   }

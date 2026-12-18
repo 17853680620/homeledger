@@ -26,6 +26,12 @@ const MCP_TOOLS = [
   { name: 'update_account', label: '改账户（只覆盖传了的字段）' },
   { name: 'adjust_account_balance', label: '余额调整（账面余额对齐实际值）' },
   { name: 'archive_account', label: '停用 / 恢复账户' },
+  { name: 'list_budgets', label: '查看预算（额度 / 已用 / 剩余）' },
+  { name: 'create_budget', label: '新建预算' },
+  { name: 'list_recurring', label: '查看周期账单' },
+  { name: 'create_recurring', label: '新建周期账单（默认仅提醒）' },
+  { name: 'list_subscriptions', label: '查看订阅' },
+  { name: 'create_subscription', label: '新建订阅（默认不自动扣费）' },
   { name: 'list_categories', label: '查看全部分类' },
 ];
 

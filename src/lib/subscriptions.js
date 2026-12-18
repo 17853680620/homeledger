@@ -19,7 +19,7 @@
  */
 const { all, run, tx, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
-const { pad } = require('./util');
+const u = require('./util');
 const txn = require('./txn');
 
 /** 计费周期 → 月数（weekly 单独算） */
@@ -61,7 +61,7 @@ function advance(dateStr, sub = {}) {
 
   if (cycle === 'weekly') {
     base.setDate(base.getDate() + 7 * n);
-    return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
+    return `${base.getFullYear()}-${u.pad(base.getMonth() + 1)}-${u.pad(base.getDate())}`;
   }
   const months = CYCLE_MONTHS[cycle] * n;
   const anchorDay = Number(sub.anchor_day) || base.getDate();
@@ -70,7 +70,7 @@ function advance(dateStr, sub = {}) {
   const targetYear = year + Math.floor(monthIdx / 12);
   const targetMonth = (monthIdx % 12) + 1; // 1-12
   const day = Math.min(anchorDay, lastDayOf(targetYear, targetMonth));
-  return `${targetYear}-${pad(targetMonth)}-${pad(day)}`;
+  return `${targetYear}-${u.pad(targetMonth)}-${u.pad(day)}`;
 }
 
 /**
@@ -91,7 +91,7 @@ function firstChargeDate({ cycle, cycle_n, anchor_month, anchor_day, startFrom =
   let month = Number(from.slice(5, 7));
   if (c === 'yearly' && Number(anchor_month)) month = Math.max(1, Math.min(12, Number(anchor_month)));
 
-  const build = (y, m) => `${y}-${pad(m)}-${pad(Math.min(day, lastDayOf(y, m)))}`;
+  const build = (y, m) => `${y}-${u.pad(m)}-${u.pad(Math.min(day, lastDayOf(y, m)))}`;
   let date = build(year, month);
   if (date < from) {
     const idx = (month - 1) + step;
@@ -384,9 +384,79 @@ function checkReminders(today = todayStr()) {
   return n;
 }
 
+/* -------------------------------- 表单解析 -------------------------------- */
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 表单 → 订阅字段（网页端与开放 API / MCP 共用） */
+function buildSubscription(body, userId, ledgerId) {
+  const name = String(body.name || '').trim();
+  // 负数与超大值不能落库：原来 Math.abs 会把 -9.99 悄悄记成 9.99，1e22 直接存成 REAL
+  const amount = u.positiveCents(body.amount) ?? 0;
+  const cycle = cycleOf(body.cycle);
+  const cycleN = Math.max(1, Math.min(12, Number(body.cycle_n) || 1));
+  const anchorDay = Math.max(1, Math.min(31, Number(body.anchor_day) || Number(todayStr().slice(8, 10))));
+  const anchorMonth = body.anchor_month ? Math.max(1, Math.min(12, Number(body.anchor_month))) : null;
+  const trialEnds = DAY_RE.test(String(body.trial_ends_on || '')) ? body.trial_ends_on : null;
+  const status = ['trial', 'active', 'paused'].includes(body.status) ? body.status : 'active';
+
+  // 首次扣费日：填了就用，填的日期已过则按周期顺延；试用中且未填则默认试用结束日
+  let next = DAY_RE.test(String(body.next_charge_at || '')) ? body.next_charge_at : '';
+  if (!next && trialEnds) next = trialEnds;
+  if (!next) next = todayStr();
+  let guard = 0;
+  while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay });
+
+  return {
+    name: name.slice(0, 40),
+    icon: u.safeIcon(body.icon, '🧾'),
+    plan: body.plan ? String(body.plan).slice(0, 40) : null,
+    // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
+    vendor_url: u.safeUrl(body.vendor_url),
+    amount_cents: amount,
+    // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝
+    currency: String(body.currency || txn.baseCurrency()).toUpperCase().slice(0, 8),
+    cycle, cycle_n: cycleN,
+    anchor_month: anchorMonth, anchor_day: anchorDay,
+    // 扣费账户与分类只接受本账本（或系统内置）的，避免挂到别的账本数据上
+    account_id: txn.pickAccount(ledgerId, body.account_id),
+    category_id: txn.pickCategory(ledgerId, body.category_id),
+    auto_renew: body.auto_renew ? 1 : 0,
+    trial_ends_on: trialEnds,
+    next_charge_at: next,
+    reminder_days: Math.max(0, Math.min(60, Number(body.reminder_days ?? 3) || 0)),
+    status,
+    note: body.note ? String(body.note).slice(0, 200) : null,
+    created_by_user_id: userId,
+  };
+}
+
+/** 新建订阅。失败抛错，消息就是给调用方看的说明。 */
+function createSubscription(ledgerId, body, userId) {
+  const d = buildSubscription(body, userId, ledgerId);
+  if (!d.name) throw new Error('请填写订阅名称');
+  if (!d.amount_cents) throw new Error('请填写每期扣费金额');
+  // 开了自动续费就必须有扣费账户：自动扣费绕过内核直接写表，没账户会生成「无账户流水」——
+  // 钱进了收支报表，任何账户余额都不动，而且不报错
+  if (d.auto_renew && !d.account_id) {
+    throw new Error('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+  }
+  const info = run(
+    `INSERT INTO subscriptions (ledger_id, name, icon, plan, vendor_url, amount_cents, currency, cycle, cycle_n,
+      anchor_month, anchor_day, account_id, category_id, auto_renew, trial_ends_on, next_charge_at,
+      reminder_days, status, note, created_by_user_id, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ledgerId, d.name, d.icon, d.plan, d.vendor_url, d.amount_cents, d.currency, d.cycle, d.cycle_n,
+    d.anchor_month, d.anchor_day, d.account_id, d.category_id, d.auto_renew, d.trial_ends_on, d.next_charge_at,
+    d.reminder_days, d.status, d.note, d.created_by_user_id, nowStr()
+  );
+  return { id: Number(info.lastInsertRowid), ...d };
+}
+
 module.exports = {
   CYCLE_MONTHS, CYCLE_LABEL, CYCLE_UNIT, STATUS_LABEL,
   cycleOf, cycleLabel, statusLabel,
+  DAY_RE, buildSubscription, createSubscription,
   advance, firstChargeDate, daysUntil, lastDayOf,
   annualCents, monthlyCents,
   decorate, overview, chargesOf,

@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -332,7 +332,7 @@ async function callTool(token, name, args) {
   const roTools = (await rpc(roToken, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
   check('只读令牌的 MCP 只看得到只读工具',
     roTools.length > 0 && !roTools.includes('record_transaction') && !roTools.includes('delete_transaction')
-      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories'].includes(n)),
+      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories', 'list_budgets', 'list_recurring', 'list_subscriptions'].includes(n)),
     roTools.join(', ') || '（空）');
   const roCall = await callTool(roToken, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: roNote });
   check('只读令牌调用写工具被拒且没入库',
@@ -428,6 +428,44 @@ async function callTool(token, name, args) {
   const impAgain = await callTool(token, 'import_bill', { confirm: true, token: impPreview.data?.token });
   check('预览令牌只能用一次：重复确认被拒',
     impAgain.isError && /过期/.test(impAgain.text) && importedCount() === 2, impAgain.text.slice(0, 160));
+
+  /* --------------------------- 预算 / 周期账单 / 订阅 --------------------------- */
+  const budget = await callTool(token, 'create_budget', { name: 'MCP 预算', amount: '2000', scope: 'category', category: '餐饮' });
+  check('create_budget：按分类建预算',
+    !budget.isError && !!budget.data?.id && budget.data?.name === 'MCP 预算', budget.text.slice(0, 160));
+  const budgets = await callTool(token, 'list_budgets', {});
+  check('list_budgets：能查到刚建的预算',
+    !budgets.isError && (budgets.data || []).some((b) => Number(b.id) === Number(budget.data?.id) && b.category === '餐饮'),
+    budgets.text.slice(0, 200));
+  const badBudget = await callTool(token, 'create_budget', { name: '缺分类', amount: '100', scope: 'category' });
+  check('create_budget：选了按分类却没给分类被拒', badBudget.isError && /分类/.test(badBudget.text), badBudget.text.slice(0, 160));
+
+  const recRule = await callTool(token, 'create_recurring', {
+    name: 'MCP 房租', frequency: 'monthly', interval_n: 1,
+    items: [{ type: 'expense', amount: '3500', category: '居住/房租', account: '现金' }],
+  });
+  check('create_recurring：默认仅提醒、明细带账户',
+    !recRule.isError && !!recRule.data?.id && recRule.data?.auto_post === false, recRule.text.slice(0, 200));
+  const recRules = await callTool(token, 'list_recurring', {});
+  check('list_recurring：能查到规则与明细',
+    !recRules.isError && (recRules.data || []).some((r) => Number(r.id) === Number(recRule.data?.id) && r.items?.[0]?.account === '现金'),
+    recRules.text.slice(0, 220));
+  const badRec = await callTool(token, 'create_recurring', { name: '缺账户', items: [{ type: 'expense', amount: '10' }] });
+  // 账户在工具 schema 里就是必填：缺了会在参数校验阶段被拒（JSON-RPC 错误），规则一条都不会建
+  check('create_recurring：明细没账户被拒',
+    (!!badRec.body?.error || badRec.isError) && /account|账户/.test(JSON.stringify(badRec.body?.error || badRec.text))
+      && count('SELECT COUNT(*) AS c FROM recurring_rules WHERE name = ?', '缺账户') === 0,
+    badRec.text.slice(0, 160));
+
+  const sub = await callTool(token, 'create_subscription', { name: 'MCP 订阅', amount: '45', cycle: 'monthly', account: '现金' });
+  check('create_subscription：默认不自动扣费',
+    !sub.isError && !!sub.data?.id && sub.data?.auto_renew === false && sub.data?.amount === 45, sub.text.slice(0, 200));
+  const subsList = await callTool(token, 'list_subscriptions', {});
+  check('list_subscriptions：能查到订阅与月成本',
+    !subsList.isError && (subsList.data || []).some((s) => Number(s.id) === Number(sub.data?.id) && s.monthly_cost === 45),
+    subsList.text.slice(0, 220));
+  const badSub = await callTool(token, 'create_subscription', { name: '自动扣费缺账户', amount: '10', auto_renew: true });
+  check('create_subscription：开了自动扣费却没给账户被拒', badSub.isError && /账户/.test(badSub.text), badSub.text.slice(0, 160));
 
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {

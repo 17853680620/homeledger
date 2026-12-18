@@ -73,51 +73,6 @@ const PRESET_GROUPS = [
   ] },
 ];
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** 表单 → 订阅字段 */
-function readForm(body, userId, ledgerId) {
-  const name = String(body.name || '').trim();
-  // 负数与超大值不能落库：原来 Math.abs 会把 -9.99 悄悄记成 9.99，1e22 直接存成 REAL
-  const amount = u.positiveCents(body.amount) ?? 0;
-  const cycle = subs.cycleOf(body.cycle);
-  const cycleN = Math.max(1, Math.min(12, Number(body.cycle_n) || 1));
-  const anchorDay = Math.max(1, Math.min(31, Number(body.anchor_day) || Number(todayStr().slice(8, 10))));
-  const anchorMonth = body.anchor_month ? Math.max(1, Math.min(12, Number(body.anchor_month))) : null;
-  const trialEnds = DAY_RE.test(String(body.trial_ends_on || '')) ? body.trial_ends_on : null;
-  const status = ['trial', 'active', 'paused'].includes(body.status) ? body.status : 'active';
-
-  // 首次扣费日：填了就用，填的日期已过则按周期顺延；试用中且未填则默认试用结束日
-  let next = DAY_RE.test(String(body.next_charge_at || '')) ? body.next_charge_at : '';
-  if (!next && trialEnds) next = trialEnds;
-  if (!next) next = todayStr();
-  let guard = 0;
-  while (next < todayStr() && guard++ < 500) next = subs.advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay });
-
-  return {
-    name: name.slice(0, 40),
-    icon: u.safeIcon(body.icon, '🧾'),
-    plan: body.plan ? String(body.plan).slice(0, 40) : null,
-    // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
-    vendor_url: u.safeUrl(body.vendor_url),
-    amount_cents: amount,
-    // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝
-    currency: String(body.currency || txn.baseCurrency()).toUpperCase().slice(0, 8),
-    cycle, cycle_n: cycleN,
-    anchor_month: anchorMonth, anchor_day: anchorDay,
-    // 扣费账户与分类只接受本账本（或系统内置）的，避免挂到别的账本数据上
-    account_id: txn.pickAccount(ledgerId, body.account_id),
-    category_id: txn.pickCategory(ledgerId, body.category_id),
-    auto_renew: body.auto_renew ? 1 : 0,
-    trial_ends_on: trialEnds,
-    next_charge_at: next,
-    reminder_days: Math.max(0, Math.min(60, Number(body.reminder_days ?? 3) || 0)),
-    status,
-    note: body.note ? String(body.note).slice(0, 200) : null,
-    created_by_user_id: userId,
-  };
-}
-
 /* ---------------------------------- 列表 ---------------------------------- */
 
 router.get('/subscriptions', auth.requireLogin, (req, res) => {
@@ -153,26 +108,13 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
 
 router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const d = readForm(req.body, req.session.userId, ledgerId);
-  if (!d.name) { res.flash('error', '请填写订阅名称'); return res.redirect('/subscriptions'); }
-  if (!d.amount_cents) { res.flash('error', '请填写每期扣费金额'); return res.redirect('/subscriptions'); }
-  // 开了自动续费就必须有扣费账户：自动扣费绕过内核直接写表，没账户会生成「无账户流水」——
-  // 钱进了收支报表，任何账户余额都不动，而且不报错
-  if (d.auto_renew && !d.account_id) {
-    res.flash('error', '开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
-    return res.redirect('/subscriptions');
+  try {
+    const d = subs.createSubscription(ledgerId, req.body, req.session.userId);
+    auth.audit(req, 'subscription.create', { entity: 'subscription', ledgerId, detail: d.name });
+    res.flash('success', `订阅「${d.name}」已添加，下次扣费 ${d.next_charge_at}` + (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）'));
+  } catch (e) {
+    res.flash('error', e.message);
   }
-  run(
-    `INSERT INTO subscriptions (ledger_id, name, icon, plan, vendor_url, amount_cents, currency, cycle, cycle_n,
-      anchor_month, anchor_day, account_id, category_id, auto_renew, trial_ends_on, next_charge_at,
-      reminder_days, status, note, created_by_user_id, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, d.name, d.icon, d.plan, d.vendor_url, d.amount_cents, d.currency, d.cycle, d.cycle_n,
-    d.anchor_month, d.anchor_day, d.account_id, d.category_id, d.auto_renew, d.trial_ends_on, d.next_charge_at,
-    d.reminder_days, d.status, d.note, d.created_by_user_id, nowStr()
-  );
-  auth.audit(req, 'subscription.create', { entity: 'subscription', ledgerId, detail: d.name });
-  res.flash('success', `订阅「${d.name}」已添加，下次扣费 ${d.next_charge_at}` + (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）'));
   res.redirect('/subscriptions');
 });
 
@@ -183,7 +125,7 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
   const id = Number(req.params.id);
   const old = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!old) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  const d = readForm(req.body, req.session.userId, ledgerId);
+  const d = subs.buildSubscription(req.body, req.session.userId, ledgerId);
   if (!d.name || !d.amount_cents) { res.flash('error', '名称与金额不能为空'); return res.redirect(`/subscriptions/${id}/edit`); }
   if (d.auto_renew && !d.account_id) {
     res.flash('error', '开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
@@ -210,7 +152,7 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
   if (!sub) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
   let txnId;
   try {
-    txnId = subs.charge(sub, req.session.userId, { date: DAY_RE.test(String(req.body.date || '')) ? req.body.date : todayStr() });
+    txnId = subs.charge(sub, req.session.userId, { date: subs.DAY_RE.test(String(req.body.date || '')) ? req.body.date : todayStr() });
   } catch (e) {
     // 外币订阅无法折算入账：把原因说给用户听，不要让页面 500
     res.flash('error', e.message);
