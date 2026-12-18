@@ -114,12 +114,29 @@ function requireToken(req, res, next) {
   }
   if (!ledgerId) return res.status(403).json({ ok: false, error: '该令牌未绑定账本，且用户名下没有可写的账本' });
 
-  req.openAuth = { userId: Number(row.user_id), username: row.username, ledgerId, tokenId: Number(row.id), tokenName: row.name };
+  req.openAuth = {
+    userId: Number(row.user_id), username: row.username, ledgerId,
+    tokenId: Number(row.id), tokenName: row.name,
+    // 只读令牌：REST 侧拦写请求，MCP 侧只注册只读工具
+    scope: row.scope === 'read' ? 'read' : 'write',
+  };
   run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), row.id);
   next();
 }
 
 router.use(requireToken);
+
+// 只读令牌：除 MCP 外的写请求一律 403。
+// MCP 走 POST 承载的 JSON-RPC，不能按方法拦，交给 mcp.js 按 scope 只注册只读工具。
+router.use((req, res, next) => {
+  if (req.openAuth.scope === 'read' && !req.path.startsWith('/mcp')
+    && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
+    return res.status(403).json({
+      ok: false, error: '这是只读令牌，不能写入：需要记账请用可读写令牌', code: 'forbidden', retryable: false,
+    });
+  }
+  next();
+});
 
 // 令牌等于写账权限：跑飞的脚本或泄露的令牌不该无限记账、按名字无限建账户。按令牌计数，互不影响
 router.use(rateLimit.middleware({

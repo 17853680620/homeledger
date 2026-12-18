@@ -301,6 +301,32 @@ async function callTool(token, name, args) {
   check('REST 幂等键配另一份请求：409 且带 code',
     r3.status === 409 && r3.json.code === 'idempotency_conflict', `HTTP ${r3.status} ${JSON.stringify(r3.json).slice(0, 140)}`);
 
+  /* ------------------------------- 只读令牌 ------------------------------- */
+  // 只用来查账的智能体给只读令牌：写请求一律拒绝，MCP 里也只看得到只读工具
+  const roToken = tokenOf((await admin.post('/settings/api-tokens', { name: 'mcp-readonly', scope: 'read' })).text);
+  const roNote = '只读令牌写入';
+  const roCount = () => count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', roNote);
+  const roWrite = await fetch(new URL('/api/open/transactions', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${roToken}` },
+    body: JSON.stringify({ type: 'expense', amount: 1, account: '现金', note: roNote }),
+  });
+  const roWriteJson = await roWrite.json().catch(() => ({}));
+  check('只读令牌 REST 写入被拒（403 + forbidden）且没入库',
+    !!roToken && roWrite.status === 403 && roWriteJson.code === 'forbidden' && roCount() === 0,
+    `HTTP ${roWrite.status} ${JSON.stringify(roWriteJson).slice(0, 140)}`);
+  const roRead = await fetch(new URL('/api/open/transactions?limit=1', BASE), { headers: { authorization: `Bearer ${roToken}` } });
+  check('只读令牌可以查账', roRead.status === 200 && (await roRead.json().catch(() => ({}))).ok === true, `HTTP ${roRead.status}`);
+  const roTools = (await rpc(roToken, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
+  check('只读令牌的 MCP 只看得到只读工具',
+    roTools.length > 0 && !roTools.includes('record_transaction') && !roTools.includes('delete_transaction')
+      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories'].includes(n)),
+    roTools.join(', ') || '（空）');
+  const roCall = await callTool(roToken, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: roNote });
+  check('只读令牌调用写工具被拒且没入库',
+    (!!roCall.body?.error || roCall.isError) && roCount() === 0,
+    `HTTP ${roCall.status} ${JSON.stringify(roCall.body?.error || roCall.text).slice(0, 160)}`);
+
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {
     const res = await fetch(new URL('/api/open/mcp', BASE), {

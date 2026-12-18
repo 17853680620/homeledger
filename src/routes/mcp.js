@@ -43,6 +43,11 @@ function failResult(e) {
 const runTool = (fn) => { try { return toolResult(fn()); } catch (e) { return failResult(e); } };
 const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catch (e) { return failResult(e); } };
 
+/** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
+const READ_ONLY_TOOLS = new Set([
+  'ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories',
+]);
+
 module.exports = ({
   createOpenTransaction, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
@@ -59,14 +64,18 @@ module.exports = ({
     // 预先声明 tools 能力：一个工具都没勾时 tools/list 也要回空列表，而不是「方法不存在」
     const mcp = new McpServer({ name: 'homeledger', version: APP_VERSION }, { capabilities: { tools: {} } });
     const allowed = new Set(parseAllowedTools(getSetting('mcp.tools', '')));
+    const readOnly = req.openAuth.scope === 'read';
     // server 只是注册入口：保持下面各工具 registerTool 的写法不变，真正的 McpServer 是 mcp
     const server = {
       registerTool: (name, config, handler) => {
+        if (readOnly && !READ_ONLY_TOOLS.has(name)) return;
         if (allowed.has(name)) mcp.registerTool(name, config, handler);
       },
     };
 
     server.registerTool('ping', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: '连通性检查：返回当前账本名、用户名和今天日期，不读写任何数据。',
       inputSchema: z.object({}),
     }, async () => {
@@ -75,6 +84,8 @@ module.exports = ({
     });
 
     server.registerTool('record_transaction', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: false },
       description: [
         '记一笔账。金额单位是元（不是分）。日期格式 YYYY-MM-DD，缺省为今天。',
         'type：expense 支出 / income 收入 / transfer 转账（也可传中文）。',
@@ -105,6 +116,8 @@ module.exports = ({
     }, async (args) => runTool(() => createOpenTransaction(req, args)));
 
     server.registerTool('recognize_bill', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: false },
       description: [
         '识别账单：把用户口述或粘贴的账单文字（text）和/或账单截图（images）解析成记账草稿。',
         '流程固定两步：① 先用 confirm=false（默认）调用，拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
@@ -165,6 +178,8 @@ module.exports = ({
     });
 
     server.registerTool('list_recent_transactions', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: '查最近 N 笔流水（limit 1–50，默认 10）。返回每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
       inputSchema: z.object({
         limit: z.number().int().min(1).max(50).default(10).describe('返回笔数，1–50'),
@@ -182,6 +197,8 @@ module.exports = ({
     }))));
 
     server.registerTool('list_transactions', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: [
         '按条件查流水：日期区间（from / to，YYYY-MM-DD）、类型、账户名、分类名、关键词（q），加分页（limit 1–200，page 从 1 开始）。',
         '返回 total / page / pages 与每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
@@ -200,11 +217,15 @@ module.exports = ({
     }, async (args) => runTool(() => listOpenTransactions(ledgerId, args)));
 
     server.registerTool('get_transaction', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: '按 id 取单笔流水的详情（金额单位：元）。只读。',
       inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
     }, async ({ id }) => runTool(() => getOpenTransaction(req, id)));
 
     server.registerTool('update_transaction', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       description: [
         '改单笔流水：只覆盖传了的字段，没传的保持原值，改完返回改后的流水。',
         '要改哪几笔先用 list_transactions 查 id。',
@@ -226,11 +247,15 @@ module.exports = ({
     }, async (args) => runTool(() => updateOpenTransaction(req, args.id, args)));
 
     server.registerTool('delete_transaction', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       description: '删单笔流水（软删，可在网页端「回收站」恢复）。删之前先用 list_transactions 确认 id。',
       inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
     }, async ({ id }) => runTool(() => deleteOpenTransaction(req, id)));
 
     server.registerTool('list_accounts', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: '列出当前账本的全部账户及余额（余额单位：元）。记账前用它确认账户名。只读。',
       inputSchema: z.object({}),
     }, async () => toolResult(fd.accounts(ledgerId).map((a) => ({
@@ -240,6 +265,8 @@ module.exports = ({
     }))));
 
     server.registerTool('list_categories', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
       description: '列出当前账本的全部分类路径，支出与收入分开。记账前用它确认分类名。只读。',
       inputSchema: z.object({}),
     }, async () => {

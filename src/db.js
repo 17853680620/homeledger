@@ -452,6 +452,8 @@ if (ensureColumn('transactions', 'subscription_id', 'INTEGER')) migrated.push('t
 if (ensureColumn('ai_drafts', 'result', 'TEXT')) migrated.push('ai_drafts.result');
 if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_path');
 if (ensureColumn('users', 'avatar_ver', 'INTEGER')) migrated.push('users.avatar_ver');
+// 令牌权限：write（默认，可读写）/ read（只读，给只用来查账的智能体）
+if (ensureColumn('api_tokens', 'scope', "TEXT NOT NULL DEFAULT 'write'")) migrated.push('api_tokens.scope');
 if (migrated.length) console.log(`[db] 已补齐字段：${migrated.join('、')}`);
 // 订阅扣费生成的流水按订阅维度回查（必须在 ensureColumn 之后建索引）
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_subscription ON transactions(subscription_id);');

@@ -59,7 +59,7 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   delete req.session.newToken;
   const isAdmin = !!res.locals.user.is_admin;
   const apiTokens = all(
-    `SELECT id, name, token_tail, last_used_at, created_at FROM api_tokens
+    `SELECT id, name, token_tail, scope, last_used_at, created_at FROM api_tokens
      WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`,
     res.locals.user.id
   );
@@ -141,15 +141,17 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
     return res.redirect(back);
   }
   const name = String(req.body.name || '').trim().slice(0, 30) || 'API 令牌';
+  // 只读令牌：只能查账，给只用来读账的智能体；缺省可读写
+  const scope = String(req.body.scope || 'write') === 'read' ? 'read' : 'write';
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
   run(
-    `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, created_at)
-     VALUES (?,?,?,?,?,?)`,
+    `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, scope, created_at)
+     VALUES (?,?,?,?,?,?,?)`,
     res.locals.user.id,
     res.locals.ledger ? Number(res.locals.ledger.id) : null,
-    name, hashToken(plain), plain.slice(-4), nowStr()
+    name, hashToken(plain), plain.slice(-4), scope, nowStr()
   );
-  auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建令牌「${name}」` });
+  auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建${scope === 'read' ? '只读' : '可读写'}令牌「${name}」` });
   // 明文只在下一次渲染中通过专用卡片展示一次（库里只存摘要）；via 决定提示框渲染在哪张卡片
   req.session.newToken = { name, token: plain, via: viaMcp ? 'mcp' : '' };
   res.redirect(back);
