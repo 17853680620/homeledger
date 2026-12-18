@@ -244,6 +244,9 @@ function safeUrl(v) {
  */
 function inferAccountType(name) {
   const s = String(name || '');
+  // 亲情卡 / 因公付是别人的卡：账单导入按「代付账户」建成 other 且不计入净资产，
+  // 这里也要认出来，否则会被「卡」字带成储蓄卡
+  if (/亲情卡|因公付/.test(s)) return 'other';
   if (/花呗|白条|月付|分期|任性付|借呗|信用付|消费贷/.test(s)) return 'consumer_credit';
   if (/信用卡/.test(s)) return 'credit';
   if (/余额宝|零钱通|余利宝|理财通|货币基金/.test(s)) return 'money_market';

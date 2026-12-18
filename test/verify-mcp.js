@@ -135,6 +135,10 @@ async function callTool(token, name, args) {
   await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '花呗', note: 'MCP 建户类型' });
   const hb = one(db, 'SELECT type AS t FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, '花呗');
   check('自动新建的账户按名字推断类型（花呗 → 消费信贷）', !!hb && hb.t === 'consumer_credit', hb ? hb.t : '没建出来');
+  // 亲情卡 / 因公付是别人的卡：不能被「卡」字带成储蓄卡（账单导入也是按代付账户建成 other）
+  await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '亲情卡(测试)', note: 'MCP 代付卡类型' });
+  const kin = one(db, 'SELECT type AS t FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, '亲情卡(测试)');
+  check('代付卡不会被推断成储蓄卡（亲情卡 → 其他）', !!kin && kin.t === 'other', kin ? kin.t : '没建出来');
 
   const badDate = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '现金', date: '2026-02-30', note: 'MCP 非法日期' });
   check('非法日期返回工具错误', badDate.status === 200 && badDate.isError && /日期/.test(badDate.text), `HTTP ${badDate.status} ${badDate.text.slice(0, 120)}`);
