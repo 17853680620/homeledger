@@ -46,7 +46,7 @@
         <a class="nav-item <%= activeNav === 'new' ? 'active' : '' %>" href="/transactions/new"><span class="ico">✏️</span>记一笔</a>
         <a class="nav-item <%= activeNav === 'transactions' ? 'active' : '' %>" href="/transactions"><span class="ico">📋</span>账单明细</a>
         <a class="nav-item <%= activeNav === 'calendar' ? 'active' : '' %>" href="/calendar"><span class="ico">🗓️</span>记账日历</a>
-        <a class="nav-item <%= activeNav === 'ai' ? 'active' : '' %>" href="/ai"><span class="ico">🤖</span>AI 截图记账</a>
+        <a class="nav-item <%= activeNav === 'ai' ? 'active' : '' %>" href="/ai"><span class="ico">🤖</span>AI 记账</a>
       </div>
 
       <div class="nav-group">
@@ -181,11 +181,15 @@
   <div id="aiThumbs" class="ai-thumbs hidden"></div>
   <footer class="ai-inputbar">
     <button id="aiAttach" class="ai-icon-btn" type="button" title="添加截图">📎</button>
+    <%# 拍照按钮不做触屏限定：有的安卓 WebView 不上报 (hover: none)，限定了手机上反而看不到；
+        桌面上它和 📎 一样是打开文件选择器，无害 %>
+    <button id="aiCamera" class="ai-icon-btn" type="button" title="拍照">📷</button>
     <%# 语音按钮默认隐藏：只有浏览器支持 Web Speech 时才由 assistant.js 显示出来 %>
     <button id="aiVoice" class="ai-icon-btn" type="button" title="语音输入" hidden>🎤</button>
     <textarea id="aiText" rows="1" placeholder="例如：午饭 35 元，打车 26.5"></textarea>
     <button id="aiSend" class="ai-send" type="button" title="发送">➤</button>
     <input id="aiFile" type="file" accept="image/*" multiple hidden>
+    <input id="aiCameraFile" type="file" accept="image/*" capture="environment" hidden>
   </footer>
 </section>
 <% } %>

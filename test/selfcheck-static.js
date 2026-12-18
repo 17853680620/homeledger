@@ -82,7 +82,7 @@ ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题
 ok('触屏与键盘下交易行的编辑/删除按钮可见',
   appCss.includes('.txn:focus-within .txn-act') && appCss.includes('@media (hover: none)'));
 ok('AI 草稿确认带上识别出的币种（不带会把外币账单静默记成本位币）',
-  appJs.includes('currency: (data.items[Number(card.dataset.i)] || {}).currency'));
+  fs.readFileSync(path.join(ROOT, 'public', 'js', 'assistant.js'), 'utf8').includes('currency: it.currency || undefined'));
 
 // 8b) 探活：/healthz 必须排在读库的全局中间件之前，否则库坏了只会拿到 500，503 分支永远走不到
 const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
@@ -126,15 +126,13 @@ ok('mcp.js 注册的工具与 MCP_TOOLS 一一对应',
     && MCP_TOOLS.every((t) => t.name && t.label),
   `注册 ${registeredTools.length} 个 / 目录 ${ALL_TOOL_NAMES.length} 个`);
 
-// 12) 语音输入：按钮必须默认 hidden、由能力检测显示（壳内 WebView 不一定有 Web Speech，
-//     留一个点了没反应的按钮比没有更糟）；iPhone「添加到主屏幕」的全屏 meta 两套布局都要有
-const aiView = fs.readFileSync(path.join(ROOT, 'src', 'views', 'ai.ejs'), 'utf8');
+// 12) 语音输入：能力检测统一在 app.js 的 window.hlSpeech 里（壳内 WebView 不一定有 Web Speech，
+//     不支持时按钮保持隐藏）；iPhone「添加到主屏幕」的全屏 meta 两套布局都要有
 const layoutMainSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout.ejs'), 'utf8');
 const layoutBlankSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout-blank.ejs'), 'utf8');
 const cssSrc = fs.readFileSync(path.join(ROOT, 'public', 'css', 'app.css'), 'utf8');
-ok('语音按钮默认隐藏 + 由 Web Speech 能力检测显示',
-  /id="ai-voice-btn"[^>]*hidden/.test(aiView)
-    && appSrc.includes('webkitSpeechRecognition') && appSrc.includes('voiceBtn.hidden = false')
+ok('语音输入统一走 window.hlSpeech + hidden 属性真的隐藏',
+  appSrc.includes('webkitSpeechRecognition') && appSrc.includes('window.hlSpeech = createSpeechInput')
     // .btn 的 display 会盖掉浏览器默认的 [hidden]{display:none}，没有这条规则按钮在不支持的环境里也会显示
     && /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(cssSrc));
 ok('两套布局都带 iPhone 全屏 meta（apple-mobile-web-app-capable）',

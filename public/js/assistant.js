@@ -13,14 +13,28 @@
   const textEl = $('aiText');
   const sendBtn = $('aiSend');
   const attachBtn = $('aiAttach');
+  const cameraBtn = $('aiCamera');
   const voiceBtn = $('aiVoice');
   const fileEl = $('aiFile');
+  const cameraEl = $('aiCameraFile');
   const thumbsEl = $('aiThumbs');
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
 
   const pendingImages = []; // { dataUrl, name }
   let busy = false;
   let speech = null;
+
+  // /ai 页把面板挂进页面当「全屏版」：同一个组件，页面里不再有第二套输入，也不再有悬浮入口
+  const mount = document.getElementById('aiPanelMount');
+  const inline = !!mount;
+  if (inline) {
+    panel.classList.add('ai-panel-inline');
+    panel.classList.remove('hidden');
+    mount.appendChild(panel);
+    fab.classList.add('hidden');
+    const closeBtn = $('aiClose');
+    if (closeBtn) closeBtn.classList.add('hidden');
+  }
 
   function esc(s) {
     const d = document.createElement('div');
@@ -31,6 +45,7 @@
   /* ------------------------------ 开合 ------------------------------ */
   let unregisterOverlay = null;
   function open() {
+    if (inline) return;
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;
@@ -39,19 +54,22 @@
     if (typeof window.hlPushOverlay === 'function') unregisterOverlay = window.hlPushOverlay(close);
   }
   function close() {
+    if (inline) return;
     panel.classList.add('hidden');
     fab.classList.remove('hidden');
     // 面板收起了就别让麦克风继续开着
     if (speech && speech.listening) speech.stop();
     if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
-  fab.addEventListener('click', open);
-  $('aiClose').addEventListener('click', close);
+  if (!inline) {
+    fab.addEventListener('click', open);
+    $('aiClose').addEventListener('click', close);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !panel.classList.contains('hidden')) close();
+    });
+  }
   $('aiClear').addEventListener('click', () => {
     while (msgs.children.length > 1) msgs.removeChild(msgs.lastChild);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !panel.classList.contains('hidden')) close();
   });
 
   /* --------------------------- 输入与附件 --------------------------- */
@@ -65,9 +83,9 @@
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   });
   sendBtn.addEventListener('click', send);
-  attachBtn.addEventListener('click', () => fileEl.click());
-  fileEl.addEventListener('change', async () => {
-    for (const f of Array.from(fileEl.files || [])) {
+  /** 选图 / 拍照共用：最多 6 张、单张不超过 8MB */
+  async function addFiles(files) {
+    for (const f of Array.from(files || [])) {
       if (pendingImages.length >= 6) break;
       // 手机直接选原图十几 MB：不在这里拦的话会撞服务端 body 上限，只回一句笼统的「识别失败」
       if (f.size > 8 * 1024 * 1024) {
@@ -77,9 +95,15 @@
       const dataUrl = await readImage(f);
       if (dataUrl) pendingImages.push({ dataUrl, name: f.name });
     }
-    fileEl.value = '';
     renderThumbs();
-  });
+  }
+  attachBtn.addEventListener('click', () => fileEl.click());
+  fileEl.addEventListener('change', () => { addFiles(fileEl.files); fileEl.value = ''; });
+  if (cameraBtn && cameraEl) {
+    // 带 capture 的 input 在安卓 WebView（APK）里会被 Capacitor 转成直接调相机；📎 那个走文件选择器
+    cameraBtn.addEventListener('click', () => cameraEl.click());
+    cameraEl.addEventListener('change', () => { addFiles(cameraEl.files); cameraEl.value = ''; });
+  }
 
   /* --------------------------- 语音输入 --------------------------- */
   // 与 /ai 页共用 app.js 的 window.hlSpeech（app.js 没加载或浏览器不支持时保持隐藏）。

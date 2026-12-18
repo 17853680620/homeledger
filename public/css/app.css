@@ -830,3 +830,16 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   border-radius: 50%; background: var(--primary);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
 }
+
+/* /ai 页里的「全屏版」小机器人：同一个面板组件，去掉浮层定位，铺在页面里。
+   写在最后是为了盖过上面移动端那条 `.ai-panel { bottom/height }`。 */
+.ai-panel-inline {
+  position: static; z-index: auto;
+  width: 100%; max-width: none;
+  height: 62vh; min-height: 420px; max-height: none;
+  box-shadow: none; animation: none;
+  margin-bottom: 16px;
+}
+@media (max-width: 820px) {
+  .ai-panel-inline { height: 68vh; min-height: 360px; margin-bottom: 12px; }
+}

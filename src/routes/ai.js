@@ -19,7 +19,6 @@ router.get('/ai', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const cfg = ai.getAiConfig();
   const recent = all(
     `SELECT a.*, t.amount_cents, t.txn_date, t.merchant, c.name AS category_name, c.icon AS category_icon
      FROM attachments a LEFT JOIN transactions t ON t.id = a.txn_id
@@ -27,12 +26,8 @@ router.get('/ai', auth.requireLogin, (req, res) => {
      WHERE a.ledger_id = ? ORDER BY a.id DESC LIMIT 12`,
     ledgerId
   );
-  res.render('ai', {
-    title: 'AI 截图记账', activeNav: 'ai',
-    // 真实 API Key 不进模板上下文（页面只展示地址与模型名）
-    cfg: { ...cfg, apiKey: '' }, ready: ai.isAiReady(), usable: ai.isAiUsable(), recent,
-    form: fd.txFormData(ledgerId, req.session.userId),
-  });
+  // 页面只有「小机器人面板（全屏版）+ 识别历史」：面板自己读 AI 配置状态，这里不用再传
+  res.render('ai', { title: 'AI 记账', activeNav: 'ai', recent });
 });
 
 /* ------------------------------- 截图识别 -------------------------------- */
