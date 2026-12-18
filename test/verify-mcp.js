@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_goals', 'create_goal', 'deposit_goal', 'list_debts', 'settle_debt', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -332,7 +332,7 @@ async function callTool(token, name, args) {
   const roTools = (await rpc(roToken, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
   check('只读令牌的 MCP 只看得到只读工具',
     roTools.length > 0 && !roTools.includes('record_transaction') && !roTools.includes('delete_transaction')
-      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories', 'list_budgets', 'list_recurring', 'list_subscriptions'].includes(n)),
+      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories', 'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts'].includes(n)),
     roTools.join(', ') || '（空）');
   const roCall = await callTool(roToken, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: roNote });
   check('只读令牌调用写工具被拒且没入库',
@@ -466,6 +466,36 @@ async function callTool(token, name, args) {
     subsList.text.slice(0, 220));
   const badSub = await callTool(token, 'create_subscription', { name: '自动扣费缺账户', amount: '10', auto_renew: true });
   check('create_subscription：开了自动扣费却没给账户被拒', badSub.isError && /账户/.test(badSub.text), badSub.text.slice(0, 160));
+
+  /* --------------------------- 储蓄目标 / 借贷台账 --------------------------- */
+  const goal = await callTool(token, 'create_goal', { name: 'MCP 目标', target_amount: '5000', saved_amount: '1000' });
+  check('create_goal：建目标（已存 1000）',
+    !goal.isError && !!goal.data?.id && goal.data?.name === 'MCP 目标', goal.text.slice(0, 160));
+  const dep = await callTool(token, 'deposit_goal', { id: goal.data?.id, amount: '500' });
+  const goals = await callTool(token, 'list_goals', {});
+  check('deposit_goal：只改进度（默认不生成流水）',
+    !dep.isError && dep.data?.saved === 1500
+      && (goals.data || []).some((g) => Number(g.id) === Number(goal.data?.id) && g.saved === 1500 && g.remain === 3500),
+    dep.text.slice(0, 160));
+  const overWithdraw = await callTool(token, 'deposit_goal', { id: goal.data?.id, amount: '-99999' });
+  check('deposit_goal：取出超过已存被拒', overWithdraw.isError && /取出/.test(overWithdraw.text), overWithdraw.text.slice(0, 160));
+
+  // 借贷：借出要走 REST（MCP 的 record_transaction 只允许收 / 支 / 转账三种类型），内核会自动同步台账
+  const lendRes = await fetch(new URL('/api/open/transactions', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ type: 'lend', amount: 1000, account: '现金', merchant: 'MCP 借款对象', note: 'MCP 借出' }),
+  });
+  await lendRes.text();
+  const debts = await callTool(token, 'list_debts', {});
+  const myDebt = (debts.data || []).find((d) => d.counterparty === 'MCP 借款对象' && d.direction === 'receivable');
+  check('list_debts：借出后自动出现在台账里',
+    lendRes.status === 200 && !!myDebt && myDebt.balance === 1000, debts.text.slice(0, 200));
+  const settled = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '400', account: '现金' });
+  check('settle_debt：部分核销后台账余额减少',
+    !settled.isError && settled.data?.amount === 400 && settled.data?.balance === 600, settled.text.slice(0, 200));
+  const overSettle = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '99999' });
+  check('settle_debt：超过未结余额被拒', overSettle.isError && /超过未结余额/.test(overSettle.text), overSettle.text.slice(0, 160));
 
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {

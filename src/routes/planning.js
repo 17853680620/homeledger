@@ -301,53 +301,14 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
 router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const d = get('SELECT * FROM debts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!d) { res.flash('error', '台账不存在'); return res.redirect('/debts'); }
-  // 留空 = 按未结余额全额核销；填了却解析不出来（输入框的 pattern 放行「1.2.3」「¥」这类写法）
-  // 或填了 0/负数，必须报错——原来 parseAmountToCents 返回 0 时会静默当成「全额」，
-  // 粘个「1.2.3」就把整笔债一次性结清了
-  const rawAmount = String(req.body.amount ?? '').trim();
-  const input = rawAmount ? u.parseAmountToCents(rawAmount) : null;
-  if (input !== null && input <= 0) {
-    res.flash('error', '金额格式不对：请填大于 0 的数字（留空则按未结余额全额核销）');
-    return res.redirect('/debts');
-  }
-  const balance = Number(d.balance_cents);
-  // 超额不能静默截断：原来 Math.min(input, balance) 会把多收的钱直接吞掉，账实不符且无处可查
-  if (input !== null && input > balance) {
-    res.flash('error', `金额超过未结余额 ${u.money(balance)}，请核对后再核销；多收的部分请另记一笔流水`);
-    return res.redirect('/debts');
-  }
-  const amount = input === null ? balance : input;
-  if (!amount) { res.flash('error', '金额无效'); return res.redirect('/debts'); }
-
   try {
-    txn.createTransaction(ledgerId, req.session.userId, {
-      type: d.direction === 'receivable' ? 'repay_receive' : 'repay_pay',
-      amount_cents: amount,
-      account_id: req.body.account_id || d.account_id,
-      txn_date: req.body.date || todayStr(),
-      merchant: d.counterparty,
-      note: (d.direction === 'receivable' ? '收回借款 · ' : '偿还借款 · ') + d.counterparty,
-      source: 'manual',
-      // 手工台账由下面自己核销：带上 related_id，内核的 syncDebts 才会跳过这笔还款，
-      // 否则手工台账与自动汇总台账并存时，同一笔还款会被核销两次、应收合计少减一倍
-      related_id: d.note !== '系统自动汇总' ? d.id : null,
-    });
+    const r = planning.settleDebt(ledgerId, id, req.body, req.session.userId);
+    auth.audit(req, 'debt.settle', { entity: 'debt', entityId: id, ledgerId, detail: String(r.amount) });
+    res.flash('success', `已${r.direction === 'receivable' ? '收款' : '还款'} ${u.money(r.amount)}`);
   } catch (e) {
     // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
     res.flash('error', e.message);
-    return res.redirect('/debts');
   }
-  // 优先核销手工台账
-  const newBalance = Math.max(0, Number(d.balance_cents) - amount);
-  if (d.note !== '系统自动汇总') {
-    run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ?', newBalance, newBalance <= 0 ? 'closed' : 'open', id);
-  } else {
-    txn.syncDebts(ledgerId);
-  }
-  auth.audit(req, 'debt.settle', { entity: 'debt', entityId: id, ledgerId, detail: String(amount) });
-  res.flash('success', `已${d.direction === 'receivable' ? '收款' : '还款'} ${u.money(amount)}`);
   res.redirect('/debts');
 });
 
@@ -385,64 +346,30 @@ router.get('/goals', auth.requireLogin, (req, res) => {
 
 router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const name = String(req.body.name || '').trim();
-  const target = u.positiveCents(req.body.target_amount);
-  if (!name || !target) { res.flash('error', '请填写目标名称与目标金额（金额须大于 0）'); return res.redirect('/goals'); }
-  // 已存金额允许留空（=0），但填了就得是能解析的非负数字：写法非法不能静默当 0
-  const rawSaved = String(req.body.saved_amount ?? '').trim();
-  const saved = rawSaved ? u.strictCents(rawSaved) : 0;
-  if (saved === null || saved < 0) { res.flash('error', '已存金额格式不对：请填不小于 0 的数字'); return res.redirect('/goals'); }
-  run(
-    'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    ledgerId, name.slice(0, 30), req.body.icon || '🎯', target, saved,
-    txn.pickAccount(ledgerId, req.body.account_id), req.body.target_date || null, 'active',
-    req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
-  );
-  res.flash('success', `储蓄目标「${name}」已创建`);
+  try {
+    const created = planning.createGoal(ledgerId, req.body);
+    res.flash('success', `储蓄目标「${created.name}」已创建`);
+  } catch (e) {
+    res.flash('error', e.message);
+  }
   res.redirect('/goals');
 });
 
 router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
-  if (!g) { res.flash('error', '目标不存在'); return res.redirect('/goals'); }
-  // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义
-  const delta = u.safeCents(req.body.amount);
-  if (!delta) { res.flash('error', '请填写金额（取出请填负数）'); return res.redirect('/goals'); }
-  const current = Number(g.saved_cents);
-  // 取出不能超过已存：原来直接 Math.max(0, …) 夹住，超出的部分被静默吞掉，
-  // 勾了「生成流水」时还会按全额记一笔支出，进度和流水就对不上了
-  if (delta < 0 && -delta > current) {
-    res.flash('error', `取出金额不能超过已存金额（当前已存 ${u.money(current)}）`);
-    return res.redirect('/goals');
-  }
-  // 先建流水再建进度：反过来建流水失败时进度已经改了，用户只看到一句报错，两边对不上
-  if (req.body.create_txn) {
-    try {
-      txn.createTransaction(ledgerId, req.session.userId, {
-        type: delta > 0 ? 'expense' : 'income',
-        amount_cents: Math.abs(delta),
-        account_id: req.body.account_id || g.account_id || null,
-        txn_date: todayStr(),
-        note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
-        source: 'manual',
-      });
-    } catch (e) {
-      // 内核会先校验再写入（缺账户等）：把原因说给用户听，不要让页面 500
-      res.flash('error', e.message);
-      return res.redirect('/goals');
+  try {
+    const r = planning.depositGoal(ledgerId, Number(req.params.id), req.body, req.session.userId);
+    // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」
+    if (r.justDone) {
+      for (const uid of auth.ledgerWriterIds(ledgerId)) {
+        auth.notify(uid, { kind: 'success', ledgerId, title: `🎉 储蓄目标达成：${r.name}`, link: '/goals' });
+      }
     }
+    res.flash('success', r.status === 'done' ? '目标已达成 🎉' : '进度已更新');
+  } catch (e) {
+    // 内核会先校验再写入（缺账户等）：把原因说给用户听，不要让页面 500
+    res.flash('error', e.message);
   }
-  const saved = current + delta;
-  const status = saved >= Number(g.target_cents) ? 'done' : 'active';
-  run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
-  // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」
-  if (status === 'done' && g.status !== 'done') {
-    for (const uid of auth.ledgerWriterIds(ledgerId)) {
-      auth.notify(uid, { kind: 'success', ledgerId, title: `🎉 储蓄目标达成：${g.name}`, link: '/goals' });
-    }
-  }
-  res.flash('success', status === 'done' ? '目标已达成 🎉' : '进度已更新');
   res.redirect('/goals');
 });
 

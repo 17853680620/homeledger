@@ -32,6 +32,11 @@ const MCP_TOOLS = [
   { name: 'create_recurring', label: '新建周期账单（默认仅提醒）' },
   { name: 'list_subscriptions', label: '查看订阅' },
   { name: 'create_subscription', label: '新建订阅（默认不自动扣费）' },
+  { name: 'list_goals', label: '查看储蓄目标' },
+  { name: 'create_goal', label: '新建储蓄目标' },
+  { name: 'deposit_goal', label: '储蓄目标存入 / 取出' },
+  { name: 'list_debts', label: '查看借贷台账' },
+  { name: 'settle_debt', label: '收 / 还款核销' },
   { name: 'list_categories', label: '查看全部分类' },
 ];
 

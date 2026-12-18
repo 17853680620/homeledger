@@ -162,6 +162,7 @@ router.use('/mcp', bigJson, require('./mcp')({
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
   runOpenImport,
   listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
+  listOpenGoals, createOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
 }));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
@@ -1210,6 +1211,131 @@ router.get('/subscriptions', (req, res) => {
 router.post('/subscriptions', (req, res) => {
   try {
     res.json({ ok: true, ...createOpenSubscription(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+/* --------------------------- 储蓄目标 / 借贷台账 --------------------------- */
+
+function listOpenGoals(ledgerId) {
+  const rows = all(
+    `SELECT g.*, a.name AS account_name FROM goals g LEFT JOIN accounts a ON a.id = g.account_id
+     WHERE g.ledger_id = ? ORDER BY CASE g.status WHEN 'active' THEN 0 ELSE 1 END, g.id`,
+    ledgerId
+  );
+  return rows.map((g) => {
+    const target = Number(g.target_cents);
+    const saved = Number(g.saved_cents);
+    return {
+      id: Number(g.id),
+      name: g.name,
+      target: target / 100,
+      saved: saved / 100,
+      remain: Math.max(0, target - saved) / 100,
+      status: g.status,
+      target_date: g.target_date || null,
+      account: g.account_name || null,
+    };
+  });
+}
+
+function createOpenGoal(req, body) {
+  const { ledgerId } = req.openAuth;
+  let created;
+  try {
+    created = planningLib.createGoal(ledgerId, {
+      ...body,
+      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+    });
+  } catch (e) {
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  auth.audit(req, 'goal.create', { ledgerId, entity: 'goal', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
+  return { id: created.id, name: created.name };
+}
+
+/** 存入 / 取出：默认只改进度不生成流水（两套口径容易对不上），要流水得显式传 create_txn */
+function depositOpenGoal(req, id, body) {
+  const { ledgerId, userId } = req.openAuth;
+  let r;
+  try {
+    r = planningLib.depositGoal(ledgerId, id, {
+      ...body,
+      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+      create_txn: body.create_txn === true || body.create_txn === 'true',
+    }, userId);
+  } catch (e) {
+    const notFound = e.message === '目标不存在';
+    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+  }
+  auth.audit(req, 'goal.deposit', { ledgerId, entity: 'goal', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.saved}` });
+  return { id: r.id, name: r.name, saved: r.saved / 100, status: r.status, just_done: r.justDone };
+}
+
+function listOpenDebts(ledgerId) {
+  const rows = all(
+    `SELECT d.*, a.name AS account_name FROM debts d LEFT JOIN accounts a ON a.id = d.account_id
+     WHERE d.ledger_id = ? ORDER BY d.status DESC, COALESCE(d.due_date, '9999') LIMIT 300`,
+    ledgerId
+  );
+  return rows.map((d) => ({
+    id: Number(d.id),
+    direction: d.direction,
+    counterparty: d.counterparty,
+    principal: Number(d.principal_cents) / 100,
+    balance: Number(d.balance_cents) / 100,
+    status: d.status,
+    due_date: d.due_date || null,
+    account: d.account_name || null,
+    note: d.note || null,
+  }));
+}
+
+/** 收 / 还款核销：留空 amount = 按未结余额全额核销；超额与非法金额都会被拒 */
+function settleOpenDebt(req, id, body) {
+  const { ledgerId, userId } = req.openAuth;
+  let r;
+  try {
+    r = planningLib.settleDebt(ledgerId, id, {
+      ...body,
+      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+    }, userId);
+  } catch (e) {
+    const notFound = e.message === '台账不存在';
+    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+  }
+  auth.audit(req, 'debt.settle', { ledgerId, entity: 'debt', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.amount}` });
+  return { id: r.id, amount: r.amount / 100, balance: r.balance / 100, direction: r.direction, counterparty: r.counterparty };
+}
+
+router.get('/goals', (req, res) => {
+  res.json({ ok: true, goals: listOpenGoals(req.openAuth.ledgerId) });
+});
+
+router.post('/goals', (req, res) => {
+  try {
+    res.json({ ok: true, ...createOpenGoal(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.post('/goals/:id(d+)/deposit', (req, res) => {
+  try {
+    res.json({ ok: true, ...depositOpenGoal(req, Number(req.params.id), req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.get('/debts', (req, res) => {
+  res.json({ ok: true, debts: listOpenDebts(req.openAuth.ledgerId) });
+});
+
+router.post('/debts/:id(d+)/settle', (req, res) => {
+  try {
+    res.json({ ok: true, ...settleOpenDebt(req, Number(req.params.id), req.body || {}) });
   } catch (e) {
     sendApiError(res, e);
   }

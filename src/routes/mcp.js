@@ -46,7 +46,7 @@ const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catc
 /** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
 const READ_ONLY_TOOLS = new Set([
   'ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories',
-  'list_budgets', 'list_recurring', 'list_subscriptions',
+  'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts',
 ]);
 
 module.exports = ({
@@ -55,6 +55,7 @@ module.exports = ({
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
   runOpenImport,
   listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
+  listOpenGoals, createOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
 }) => {
   const router = express.Router();
 
@@ -475,6 +476,62 @@ module.exports = ({
         reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒，缺省 3'),
       }),
     }, async (args) => runTool(() => createOpenSubscription(req, args)));
+
+    server.registerTool('list_goals', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: true },
+      description: '列出储蓄目标：名称、目标金额、已存、还差多少、状态、目标日期。金额单位：元。只读。',
+      inputSchema: z.object({}),
+    }, async () => runTool(() => listOpenGoals(ledgerId)));
+
+    server.registerTool('create_goal', {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: '新建储蓄目标（target_amount 是目标金额，saved_amount 是已经存了多少，缺省 0）。建目标本身不产生流水。',
+      inputSchema: z.object({
+        name: z.string().min(1, '目标名称不能为空'),
+        target_amount: z.string().describe('目标金额（元）'),
+        saved_amount: z.string().optional().describe('已存金额（元），缺省 0'),
+        target_date: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+        account: z.string().optional().describe('关联账户名（生成流水时用）'),
+        icon: z.string().optional(),
+        note: z.string().optional(),
+      }),
+    }, async (args) => runTool(() => createOpenGoal(req, args)));
+
+    server.registerTool('deposit_goal', {
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      description: [
+        '往储蓄目标里存入（正数）或取出（负数）。取出不能超过已存。',
+        'create_txn 缺省 false：只改进度，不生成流水；传 true 会同时记一笔支出（存入）或收入（取出），这时需要账户。',
+      ].join(''),
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        amount: z.string().describe('金额（元）；取出填负数'),
+        create_txn: z.boolean().default(false).describe('是否同时生成流水'),
+        account: z.string().optional().describe('流水记到哪个账户（create_txn=true 时用）'),
+      }),
+    }, async (args) => runTool(() => depositOpenGoal(req, args.id, args)));
+
+    server.registerTool('list_debts', {
+      annotations: { readOnlyHint: true },
+      description: '列出借贷台账：方向（receivable 别人欠我 / payable 我欠别人）、对方、本金、未结余额、状态、到期日。金额单位：元。只读。',
+      inputSchema: z.object({}),
+    }, async () => runTool(() => listOpenDebts(ledgerId)));
+
+    server.registerTool('settle_debt', {
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      description: [
+        '收 / 还款核销：生成一笔收还款流水并扣减台账余额。',
+        'amount 留空 = 按未结余额全额核销；填了不能超过未结余额（超额会被拒，多收的部分另记一笔流水）。',
+        '台账 id 先用 list_debts 查。',
+      ].join(''),
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        amount: z.string().optional().describe('核销金额（元）；留空 = 全额'),
+        account: z.string().optional().describe('钱进 / 出哪个账户（账户名），缺省用台账上记的账户'),
+        date: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+      }),
+    }, async (args) => runTool(() => settleOpenDebt(req, args.id, args)));
 
     server.registerTool('list_categories', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
