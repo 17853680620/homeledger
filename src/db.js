@@ -420,6 +420,16 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   revoked_at   TEXT,
   created_at   TEXT NOT NULL
 );
+
+-- 开放 API 的幂等键：智能体超时重试时同一个键只记一次账（按令牌隔离，键 24 小时后清理）
+CREATE TABLE IF NOT EXISTS api_idempotency (
+  token_id     INTEGER NOT NULL,
+  key          TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  response     TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (token_id, key)
+);
 `);
 
 /* ----------------------------- 增量迁移（幂等） ----------------------------- */

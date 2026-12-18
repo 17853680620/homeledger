@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'recognize_bill', 'list_recent_transactions', 'list_accounts', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'recognize_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -236,6 +236,71 @@ async function callTool(token, name, args) {
     !categories.isError && categories.data?.expense?.length > 0 && categories.data?.income?.length > 0,
     `支出 ${categories.data?.expense?.length} / 收入 ${categories.data?.income?.length}`);
 
+  /* ------------------------- 幂等键 / 查改删单笔 / 显式建户 ------------------------- */
+  // 幂等键：智能体超时重试时带上同一个键，同一笔只记一次
+  const idemNote = 'MCP 幂等键';
+  const idemKey = 'mcp-idem-' + Date.now();
+  const idemCount = () => count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', idemNote);
+  const idem1 = await callTool(token, 'record_transaction', { type: 'expense', amount: 12.34, account: '现金', note: idemNote, idempotency_key: idemKey });
+  const idem2 = await callTool(token, 'record_transaction', { type: 'expense', amount: 12.34, account: '现金', note: idemNote, idempotency_key: idemKey });
+  check('同一个幂等键重试：只记一笔、第二次原样回放',
+    !idem1.isError && !idem2.isError && idem1.data?.id === idem2.data?.id && idem2.data?.replayed === true && idemCount() === 1,
+    `${idem1.data?.id} / ${idem2.data?.id} replayed=${idem2.data?.replayed} 共 ${idemCount()} 笔`);
+  const idem3 = await callTool(token, 'record_transaction', { type: 'expense', amount: 99, account: '现金', note: idemNote, idempotency_key: idemKey });
+  check('同一个幂等键配另一份请求：报冲突且不新增',
+    idem3.isError && idem3.data?.code === 'idempotency_conflict' && idemCount() === 1, idem3.text.slice(0, 160));
+
+  // 不自动建账户：账户名不存在直接报错，不给智能体悄悄建账户的机会
+  const strictAcc = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '不存在的账户', note: 'MCP 不建户', auto_create_account: false });
+  check('auto_create_account=false：账户不存在直接报错、不建账户',
+    strictAcc.isError && strictAcc.data?.code === 'account_not_found' && !one(db, "SELECT id FROM accounts WHERE name = '不存在的账户'"),
+    strictAcc.text.slice(0, 160));
+
+  // 草稿回读要把账户与币种一起念给用户核对
+  const draftAcc = await callTool(token, 'recognize_bill', { text: '瑞幸咖啡 28 元' });
+  const dItem = draftAcc.data?.drafts?.[0];
+  check('草稿回读带账户与币种', !!dItem && 'account' in dItem && 'currency' in dItem, draftAcc.text.slice(0, 160));
+
+  // 查单笔 / 改单笔 / 删单笔
+  const targetId = Number(idem1.data?.id);
+  const got = await callTool(token, 'get_transaction', { id: targetId });
+  check('get_transaction 按 id 取到刚记的那笔',
+    !got.isError && got.data?.id === targetId && got.data?.amount === 12.34 && got.data?.account === '现金', got.text.slice(0, 160));
+  const updated = await callTool(token, 'update_transaction', { id: targetId, amount: 20, note: 'MCP 改过了' });
+  const upRow = one(db, 'SELECT amount_cents, note, account_id FROM transactions WHERE id = ?', targetId);
+  check('update_transaction 只覆盖传了的字段（账户没传就保持原值）',
+    !updated.isError && Number(upRow.amount_cents) === 2000 && upRow.note === 'MCP 改过了'
+      && Number(upRow.account_id) === Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '现金'", ledgerId).id),
+    `${JSON.stringify(upRow)} ${updated.text.slice(0, 120)}`);
+  const listedQ = await callTool(token, 'list_transactions', { q: 'MCP 改过了', limit: 5 });
+  check('list_transactions 按关键词筛到改后的那笔',
+    !listedQ.isError && listedQ.data?.total === 1 && listedQ.data?.transactions?.[0]?.id === targetId, listedQ.text.slice(0, 160));
+  const listedMiss = await callTool(token, 'list_transactions', { account: '没有这个账户' });
+  check('list_transactions 账户名对不上返回空列表（不当成不筛）',
+    !listedMiss.isError && listedMiss.data?.total === 0 && listedMiss.data?.transactions?.length === 0, listedMiss.text.slice(0, 160));
+  const removed = await callTool(token, 'delete_transaction', { id: targetId });
+  const goneRow = one(db, 'SELECT deleted_at FROM transactions WHERE id = ?', targetId);
+  check('delete_transaction 软删成功', !removed.isError && removed.data?.deleted === true && !!goneRow?.deleted_at, removed.text.slice(0, 120));
+  const removedAgain = await callTool(token, 'delete_transaction', { id: targetId });
+  check('重复删除同一笔：报 not_found', removedAgain.isError && removedAgain.data?.code === 'not_found', removedAgain.text.slice(0, 160));
+
+  // REST 侧的幂等键走 HTTP 头；结构化错误带 code
+  const restKey = 'rest-idem-' + Date.now();
+  const restPost = (key, amount) => fetch(new URL('/api/open/transactions', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'Idempotency-Key': key },
+    body: JSON.stringify({ type: 'expense', amount, account: '现金', note: 'REST 幂等键' }),
+  }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => ({})) }));
+  const r1 = await restPost(restKey, 5);
+  const r2 = await restPost(restKey, 5);
+  check('REST 幂等键（HTTP 头）：重试只记一笔',
+    r1.status === 200 && r2.status === 200 && r1.json.id === r2.json.id && r2.json.replayed === true
+      && count("SELECT COUNT(*) AS c FROM transactions WHERE note = 'REST 幂等键'") === 1,
+    `${r1.json.id} / ${r2.json.id} replayed=${r2.json.replayed}`);
+  const r3 = await restPost(restKey, 9);
+  check('REST 幂等键配另一份请求：409 且带 code',
+    r3.status === 409 && r3.json.code === 'idempotency_conflict', `HTTP ${r3.status} ${JSON.stringify(r3.json).slice(0, 140)}`);
+
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {
     const res = await fetch(new URL('/api/open/mcp', BASE), {
@@ -361,7 +426,7 @@ async function callTool(token, name, args) {
 
   await saveMcp({ 'mcp.enabled': '1', 'mcp.tools': TOOLS });
   const restored = await toolNames();
-  check('重新打开 → 恢复 6 个工具',
+  check('重新打开 → 恢复全部工具',
     restored.length === TOOLS.length && TOOLS.every((n) => restored.includes(n)), restored.join(', ') || '（空）');
 
   const settingsPage = await admin.get('/settings');

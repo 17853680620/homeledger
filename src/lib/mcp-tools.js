@@ -12,9 +12,13 @@
 /** 工具目录：name 必须与 mcp.js 里 registerTool 的名字一一对应，label 是给用户看的一句说明 */
 const MCP_TOOLS = [
   { name: 'ping', label: '连通性检查（返回当前账本名、用户名和今天日期）' },
-  { name: 'record_transaction', label: '记一笔（支出 / 收入 / 转账）' },
+  { name: 'record_transaction', label: '记一笔（支出 / 收入 / 转账，支持幂等键）' },
   { name: 'recognize_bill', label: '识别账单文字或截图（先出草稿，确认后入库）' },
   { name: 'list_recent_transactions', label: '查看最近流水（最近 N 笔）' },
+  { name: 'list_transactions', label: '按日期 / 账户 / 分类 / 关键词查流水（可翻页）' },
+  { name: 'get_transaction', label: '按 id 查单笔流水' },
+  { name: 'update_transaction', label: '改单笔流水（只覆盖传了的字段）' },
+  { name: 'delete_transaction', label: '删单笔流水（软删，可在回收站恢复）' },
   { name: 'list_accounts', label: '查看全部账户与余额' },
   { name: 'list_categories', label: '查看全部分类' },
 ];

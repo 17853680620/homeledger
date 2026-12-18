@@ -133,8 +133,11 @@ router.use(rateLimit.middleware({
 const bigJson = express.json({ limit: '64mb' });
 
 // MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
-// 三个共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
-router.use('/mcp', bigJson, require('./mcp')({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }));
+// 共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
+router.use('/mcp', bigJson, require('./mcp')({
+  createOpenTransaction, runOpenAiBill, recentOpenTransactions,
+  listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
+}));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
   if (err?.type !== 'entity.parse.failed' && err?.type !== 'entity.too.large') return next(err);
@@ -180,12 +183,19 @@ function resolveCategory(ledgerId, name, kind) {
   );
 }
 
-function resolveAccount(ledgerId, name, { autoCreate = true, created = null } = {}) {
+function resolveAccount(ledgerId, name, { autoCreate = true, mustExist = false, created = null } = {}) {
   const s = String(name || '').trim();
   if (!s) return null;
-  const acc = fd.accounts(ledgerId).find((a) => a.name === s);
+  const accounts = fd.accounts(ledgerId);
+  const acc = accounts.find((a) => a.name === s);
   if (acc) return Number(acc.id);
-  if (!autoCreate) return null;
+  if (!autoCreate) {
+    // mustExist：调用方明确要求不自动建账户（auto_create_account=false），直接报错并列出可用账户
+    if (mustExist) {
+      throw apiErr('account_not_found', 404, `账户「${s}」不存在（已关闭自动建账户）：可用账户：${accounts.map((a) => a.name).join('、') || '（无）'}`);
+    }
+    return null;
+  }
   // 类型按名字推断：以前一律建成储蓄卡，智能体说「花呗」也会记成一张银行卡
   const type = u.inferAccountType(s);
   const info = run(
@@ -208,28 +218,90 @@ function parseAmount(body, type) {
   return signed ? Math.round(yuan * 100) : Math.abs(Math.round(yuan * 100));
 }
 
+/* ------------------------------- 幂等与错误 -------------------------------- */
+
+/** 幂等键：UUID / 业务单号都够用，最长 128 字符（再长就是拿来当存储了） */
+const IDEMPOTENCY_KEY_RE = /^[\w.:@/-]{1,128}$/;
+
+/** 带状态码与错误码的异常：路由统一交给 sendApiError 转成结构化响应 */
+function apiErr(code, status, message) {
+  const e = new Error(message);
+  e.code = code;
+  e.status = status;
+  return e;
+}
+
+/**
+ * 结构化错误：code 让调用方按类型分支（invalid_request / not_found / conflict / rate_limited），
+ * retryable 说明重试有没有意义——只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
+ */
+function sendApiError(res, e) {
+  const status = e.status || 400;
+  res.status(status).json({
+    ok: false,
+    error: e.message || '请求失败',
+    code: e.code || (status === 404 ? 'not_found' : 'invalid_request'),
+    retryable: status === 429 || status >= 500,
+  });
+}
+
+/** 取幂等键：优先 HTTP 头，其次请求体字段（MCP 工具只能走请求体） */
+function idempotencyKeyOf(req, body) {
+  const raw = String((req.get && req.get('Idempotency-Key')) || (body && body.idempotency_key) || '').trim();
+  if (!raw) return null;
+  if (!IDEMPOTENCY_KEY_RE.test(raw)) {
+    throw apiErr('invalid_request', 400, '幂等键只能由字母、数字、下划线、点、冒号、@、斜杠、短横线组成，最长 128 字符');
+  }
+  return raw;
+}
+
+/**
+ * 幂等执行：同一个令牌 + 同一个键 + 同一份请求体只执行一次，重复调用原样回放上次结果。
+ * 智能体超时重试时没有它就会把同一笔账记两遍。
+ * 同一个键配了另一份请求体 → 409：键被复用是调用方的 bug，不能悄悄按新请求执行。
+ */
+function withIdempotency(req, key, body, produce) {
+  const tokenId = req.openAuth.tokenId;
+  const hash = crypto.createHash('sha256').update(JSON.stringify(body || {})).digest('hex');
+  const hit = get('SELECT request_hash, response FROM api_idempotency WHERE token_id = ? AND key = ?', tokenId, key);
+  if (hit) {
+    if (hit.request_hash !== hash) {
+      throw apiErr('idempotency_conflict', 409, '这个幂等键已经用于另一份请求：换一个新键，或用原样的请求体重试');
+    }
+    return { ...JSON.parse(hit.response), replayed: true };
+  }
+  const result = produce();
+  run(
+    'INSERT OR REPLACE INTO api_idempotency (token_id, key, request_hash, response, created_at) VALUES (?,?,?,?,?)',
+    tokenId, key, hash, JSON.stringify(result), nowStr()
+  );
+  // 顺手清过期键：超过一天的重试已经没有意义
+  run('DELETE FROM api_idempotency WHERE created_at < ?', nowStr(new Date(Date.now() - 24 * 3600 * 1000)));
+  return result;
+}
+
 /* -------------------------------- 记一笔 --------------------------------- */
 
 /**
  * 记一笔（REST 与 MCP 共用）：按名称解析分类 / 账户（账户不存在自动创建），外币门禁交给内核。
  * 成功返回 { id, category_resolved, accounts_created }；失败抛错，消息就是给调用方的说明
  */
-function createOpenTransaction(req, body) {
+function createOpenTransactionOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   // 不传 = 支出；传了但不在别名表里必须报错——原来兜底成 expense，
   // 外部工具传「退款」「报销」这类没见过的词会被静默记成一笔支出
   const rawType = String(body.type ?? '').trim();
   const type = rawType ? TYPE_ALIASES[rawType] : 'expense';
   if (!type) {
-    throw new Error(`未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
+    throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
   }
   const amountCents = parseAmount(body, type);
-  if (!amountCents) throw new Error('金额无效（请传 amount，单位：元）');
+  if (!amountCents) throw apiErr('invalid_request', 400, '金额无效（请传 amount，单位：元）');
 
   // 不传币种 = 本位币。写死 CNY 的话，本位币不是 CNY 的站点不传 currency 就会被外币门禁拦下
   const rate = Number(body.rate);
   const curRaw = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
-  if (!/^[A-Z]{3,5}$/.test(curRaw)) throw new Error('currency 须是 3–5 位字母的币种代码（如 CNY、USD）');
+  if (!/^[A-Z]{3,5}$/.test(curRaw)) throw apiErr('invalid_request', 400, 'currency 须是 3–5 位字母的币种代码（如 CNY、USD）');
   // 外币门禁统一交给内核（与网页 / AI 入口同一套规则：rate 必须是真实汇率，1 也不行）。
   // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
   const currency = txn.assertCurrencyRate(curRaw, rate);
@@ -238,14 +310,17 @@ function createOpenTransaction(req, body) {
   const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
   const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
   const category = resolveCategory(ledgerId, body.category, kind);
+  // auto_create_account=false：不认识的账户名直接报错（并列出可用账户），不给智能体悄悄建账户的机会
+  const strict = body.auto_create_account === false || body.auto_create_account === 'false';
+  const accOpts = { created: createdAccounts, autoCreate: !strict, mustExist: strict };
 
   const txnId = txn.createTransaction(ledgerId, userId, {
     type,
     amount_cents: amountCents,
     currency,
     rate,
-    account_id: resolveAccount(ledgerId, body.account || body.account_name, { created: createdAccounts }),
-    to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, { created: createdAccounts }) : null,
+    account_id: resolveAccount(ledgerId, body.account || body.account_name, accOpts),
+    to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, accOpts) : null,
     category_id: category ? Number(category.id) : null,
     txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
     note: body.note || '',
@@ -267,11 +342,17 @@ function createOpenTransaction(req, body) {
   };
 }
 
+/** 记一笔的对外入口：带了幂等键就走幂等执行（超时重试不会记两遍） */
+function createOpenTransaction(req, body) {
+  const key = idempotencyKeyOf(req, body);
+  return key ? withIdempotency(req, key, body, () => createOpenTransactionOnce(req, body)) : createOpenTransactionOnce(req, body);
+}
+
 router.post('/transactions', (req, res) => {
   try {
     res.json({ ok: true, ...createOpenTransaction(req, req.body || {}) });
   } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
+    sendApiError(res, e);
   }
 });
 
@@ -487,6 +568,141 @@ function recentOpenTransactions(ledgerId, limit) {
 router.get('/transactions/recent', (req, res) => {
   const transactions = recentOpenTransactions(req.openAuth.ledgerId, req.query.limit);
   res.json({ ok: true, count: transactions.length, transactions });
+});
+
+/* --------------------------- 查 / 改 / 删单笔 --------------------------- */
+
+/** 给外部工具看的流水形状：金额用元，带分类路径与账户名 */
+function openTxnShape(t) {
+  return {
+    id: Number(t.id),
+    type: t.type,
+    date: t.txn_date,
+    amount: Number(t.amount_cents) / 100,
+    currency: t.currency,
+    merchant: t.merchant || null,
+    note: t.note || null,
+    category: t.category_path || t.category_name || null,
+    account: t.account_name || null,
+    to_account: t.to_account_name || null,
+    source: t.source,
+  };
+}
+
+/**
+ * 按条件查流水：日期区间 / 类型 / 账户 / 分类 / 关键词 + 分页（REST 与 MCP 共用）。
+ * 分类或账户名对不上时返回空列表而不是「不筛」——那会把全部流水交给调用方。
+ */
+function listOpenTransactions(ledgerId, q = {}) {
+  const empty = { total: 0, page: 1, pages: 1, transactions: [] };
+  const f = {
+    type: TYPE_ALIASES[String(q.type || '').trim()] || '',
+    from: /^\d{4}-\d{2}-\d{2}$/.test(String(q.from || '')) ? String(q.from) : '',
+    to: /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || '')) ? String(q.to) : '',
+    keyword: String(q.q || q.keyword || '').trim(),
+    sort: 'date_desc',
+    page: Math.max(1, Math.trunc(Number(q.page)) || 1),
+    pageSize: Math.min(200, Math.max(1, Math.trunc(Number(q.limit)) || 20)),
+  };
+  const catName = String(q.category || '').trim();
+  if (catName) {
+    const c = resolveCategory(ledgerId, catName, null);
+    if (!c) return empty;
+    f.categoryId = Number(c.id);
+  }
+  const accName = String(q.account || '').trim();
+  if (accName) {
+    const id = resolveAccount(ledgerId, accName, { autoCreate: false });
+    if (!id) return empty;
+    f.accountId = id;
+  }
+  const result = txn.listTransactions(ledgerId, f);
+  return {
+    total: result.total, page: result.page, pages: result.pages,
+    transactions: result.rows.map(openTxnShape),
+  };
+}
+
+router.get('/transactions', (req, res) => {
+  res.json({ ok: true, ...listOpenTransactions(req.openAuth.ledgerId, req.query || {}) });
+});
+
+// id 只匹配数字：否则 /transactions/recent 会先落到这条路由上
+router.get('/transactions/:id(\\d+)', (req, res) => {
+  try {
+    res.json({ ok: true, transaction: getOpenTransaction(req, Number(req.params.id)) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+/** 取单笔（REST 与 MCP 共用）：不存在抛 404 */
+function getOpenTransaction(req, id) {
+  const t = txn.getTransaction(id, req.openAuth.ledgerId);
+  if (!t) throw apiErr('not_found', 404, '记录不存在');
+  return openTxnShape(t);
+}
+
+/** 改单笔（REST 与 MCP 共用）：只覆盖传了的字段，没传的沿用原值；失败抛错 */
+function updateOpenTransaction(req, id, body = {}) {
+  const { ledgerId } = req.openAuth;
+  const old = txn.getTransaction(id, ledgerId);
+  if (!old) throw apiErr('not_found', 404, '记录不存在');
+  const rawType = body.type == null ? '' : String(body.type).trim();
+  const type = rawType ? TYPE_ALIASES[rawType] : old.type;
+  if (!type) throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
+  const amountCents = (body.amount != null || body.amount_cents != null) ? parseAmount(body, type) : Number(old.amount_cents);
+  if (!amountCents) throw apiErr('invalid_request', 400, '金额无效（请传 amount，单位：元）');
+  const rate = body.rate != null ? Number(body.rate) : Number(old.rate);
+  const curRaw = body.currency != null ? String(body.currency).trim().toUpperCase() : old.currency;
+  if (!/^[A-Z]{3,5}$/.test(curRaw)) throw apiErr('invalid_request', 400, 'currency 须是 3–5 位字母的币种代码（如 CNY、USD）');
+  const currency = txn.assertCurrencyRate(curRaw, rate);
+  const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
+  const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
+  const categoryId = body.category != null
+    ? (resolveCategory(ledgerId, body.category, kind)?.id ?? null)
+    : (old.category_id ?? null);
+  const accountId = body.account != null ? resolveAccount(ledgerId, body.account, { autoCreate: false }) : old.account_id;
+  const toAccountId = body.to_account != null
+    ? (isTransfer ? resolveAccount(ledgerId, body.to_account, { autoCreate: false }) : null)
+    : (isTransfer ? old.to_account_id : null);
+  txn.updateTransaction(id, ledgerId, {
+    type, amount_cents: amountCents, currency, rate,
+    account_id: accountId, to_account_id: toAccountId, category_id: categoryId,
+    txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : old.txn_date,
+    note: body.note != null ? body.note : old.note,
+    merchant: body.merchant != null ? body.merchant : old.merchant,
+    status: old.status,
+    is_reimbursable: body.is_reimbursable != null ? (body.is_reimbursable ? 1 : 0) : old.is_reimbursable,
+    // 标签必须显式回填：内核按「替换」处理，传空会把原有标签清掉
+    tags: body.tags != null ? body.tags : (old.tag_names || ''),
+  });
+  auth.audit(req, 'api.txn.update', { ledgerId, entity: 'transaction', entityId: id, detail: `开放API·${req.openAuth.tokenName} 修改` });
+  return openTxnShape(txn.getTransaction(id, ledgerId));
+}
+
+/** 删单笔（REST 与 MCP 共用）：软删，余额与借贷台账跟着重算；不存在或已删抛 404 */
+function deleteOpenTransaction(req, id) {
+  const { ledgerId } = req.openAuth;
+  if (!txn.softDelete(id, ledgerId)) throw apiErr('not_found', 404, '记录不存在或已删除');
+  auth.audit(req, 'api.txn.delete', { ledgerId, entity: 'transaction', entityId: id, detail: `开放API·${req.openAuth.tokenName} 删除` });
+  return { id, deleted: true };
+}
+
+router.patch('/transactions/:id(\\d+)', (req, res) => {
+  try {
+    res.json({ ok: true, transaction: updateOpenTransaction(req, Number(req.params.id), req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.delete('/transactions/:id(\\d+)', (req, res) => {
+  try {
+    res.json({ ok: true, ...deleteOpenTransaction(req, Number(req.params.id)) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
 });
 
 /** 取回某张账单截图（需令牌）。网页端的 /uploads/<路径> 需要登录或带签名 */

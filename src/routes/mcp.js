@@ -27,7 +27,26 @@ const toolError = (data) => ({ ...toolResult(data), isError: true });
 /** 请求在进 SDK 之前就被拒时回的 JSON-RPC 错误（HTTP 400） */
 const rpcReject = (res, message) => res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message } });
 
-module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions }) => {
+/**
+ * 工具抛错 → 结构化失败结果：模型能按 code 分支（invalid_request / not_found / idempotency_conflict …），
+ * 也能看到 retryable —— 只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
+ */
+function failResult(e) {
+  const status = e && e.status ? e.status : 400;
+  return toolError({
+    ok: false,
+    error: (e && e.message) || '操作失败',
+    code: (e && e.code) || 'invalid_request',
+    retryable: status === 429 || status >= 500,
+  });
+}
+const runTool = (fn) => { try { return toolResult(fn()); } catch (e) { return failResult(e); } };
+const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catch (e) { return failResult(e); } };
+
+module.exports = ({
+  createOpenTransaction, runOpenAiBill, recentOpenTransactions,
+  listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
+}) => {
   const router = express.Router();
 
   /**
@@ -61,11 +80,13 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
         'type：expense 支出 / income 收入 / transfer 转账（也可传中文）。',
         'category 填分类名（先用 list_categories 查），account 填账户名（先用 list_accounts 查；账户不存在会自动创建），转账必须同时给 account 和 to_account。',
         'currency 缺省为本位币；非本位币必须带 rate（1 外币 = rate 本位币的真实汇率，不能为 1），否则报错。',
+        'idempotency_key：网络超时重试时带上同一个键，同一笔只会记一次（重复调用原样返回上次结果，replayed=true）。',
+        'auto_create_account=false：账户名不存在就报错，不会自动建账户（不确定账户名时用它）。',
         '金额、日期、账户、分类等不确定时先问用户，不要猜。',
         '成功返回流水 id、解析到的分类、自动创建的账户。',
         '用户发来账单文件（微信 / 支付宝导出的 CSV 等）时：你自己读取并解析这份文件，先把笔数、金额范围和前几笔念给用户核对；',
         '用户确认后逐笔调用本工具录入，每笔都带上 date / amount / category / account。',
-        '不要把整份文件内容当参数传进来；同一份账单不要重复录入，不确定是否已录过先用 list_recent_transactions 查。',
+        '不要把整份文件内容当参数传进来；同一份账单不要重复录入，不确定是否已录过先用 list_transactions 查。',
       ].join(''),
       inputSchema: z.object({
         type: z.enum(['expense', 'income', 'transfer', '支出', '收入', '转账'], { error: 'type 只支持 expense / income / transfer（或 支出 / 收入 / 转账）' }),
@@ -78,8 +99,10 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('日期，缺省为今天'),
         currency: z.string().optional().describe('币种代码，缺省为本位币'),
         rate: z.number().positive('汇率必须是正数').optional().describe('1 外币 = rate 本位币；非本位币必填，不能为 1'),
+        idempotency_key: z.string().max(128).optional().describe('幂等键：重试时传同一个值，同一笔只记一次'),
+        auto_create_account: z.boolean().default(true).describe('false 时账户名不存在直接报错，不自动建账户'),
       }),
-    }, async (args) => toolResult(createOpenTransaction(req, args)));
+    }, async (args) => runTool(() => createOpenTransaction(req, args)));
 
     server.registerTool('recognize_bill', {
       description: [
@@ -97,9 +120,15 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
         save_images: z.boolean().default(false).describe('草稿阶段是否也把图片留档'),
       }),
     }, async (args) => {
-      const out = await runOpenAiBill(req, args);
+      let out;
+      try {
+        out = await runOpenAiBill(req, args);
+      } catch (e) {
+        return failResult(e);
+      }
       if (!out.confirmed) {
         const cats = fd.flatCategories(ledgerId);
+        const accounts = fd.accounts(ledgerId);
         return toolResult({
           confirmed: false,
           engine: out.engine,
@@ -109,9 +138,13 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
             type: d.type,
             date: d.txn_date,
             amount: yuan(d.amount_cents),
+            // 币种与账户一起念给用户核对：只念金额的话，外币账单和「记到哪个账户」都要等入库后才发现不对
+            currency: d.currency || null,
             merchant: d.merchant,
             note: d.note,
             category: cats.find((c) => Number(c.id) === Number(d.category_id))?.path || null,
+            account: accounts.find((a) => Number(a.id) === Number(d.account_id))?.name || d.account_name || null,
+            to_account: d.to_account_id ? (accounts.find((a) => Number(a.id) === Number(d.to_account_id))?.name || null) : null,
           })),
         });
       }
@@ -147,6 +180,55 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
       category: t.category_name,
       account: t.account_name,
     }))));
+
+    server.registerTool('list_transactions', {
+      description: [
+        '按条件查流水：日期区间（from / to，YYYY-MM-DD）、类型、账户名、分类名、关键词（q），加分页（limit 1–200，page 从 1 开始）。',
+        '返回 total / page / pages 与每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
+        '分类或账户名对不上时返回空列表，不会当成「不筛」把全部流水交给你。',
+      ].join(''),
+      inputSchema: z.object({
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('起始日期（含）'),
+        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('结束日期（含）'),
+        type: z.string().optional().describe('expense / income / transfer 等'),
+        account: z.string().optional().describe('账户名（转出或转入都算）'),
+        category: z.string().optional().describe('分类名或完整路径'),
+        q: z.string().optional().describe('备注 / 商家里的关键词'),
+        limit: z.number().int().min(1).max(200).default(20).describe('每页笔数'),
+        page: z.number().int().min(1).default(1).describe('页码，从 1 开始'),
+      }),
+    }, async (args) => runTool(() => listOpenTransactions(ledgerId, args)));
+
+    server.registerTool('get_transaction', {
+      description: '按 id 取单笔流水的详情（金额单位：元）。只读。',
+      inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
+    }, async ({ id }) => runTool(() => getOpenTransaction(req, id)));
+
+    server.registerTool('update_transaction', {
+      description: [
+        '改单笔流水：只覆盖传了的字段，没传的保持原值，改完返回改后的流水。',
+        '要改哪几笔先用 list_transactions 查 id。',
+        'account / to_account / category 传的是名字（先用 list_accounts / list_categories 查），不存在就报错，不会自动新建。',
+      ].join(''),
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        type: z.string().optional().describe('expense / income / transfer（不传则保持原类型）'),
+        amount: z.number().positive('金额必须大于 0，单位是元').optional(),
+        category: z.string().optional().describe('分类名或完整路径'),
+        account: z.string().optional().describe('账户名'),
+        to_account: z.string().optional().describe('转入账户名（转账用）'),
+        merchant: z.string().optional(),
+        note: z.string().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+        currency: z.string().optional(),
+        rate: z.number().positive('汇率必须是正数').optional(),
+      }),
+    }, async (args) => runTool(() => updateOpenTransaction(req, args.id, args)));
+
+    server.registerTool('delete_transaction', {
+      description: '删单笔流水（软删，可在网页端「回收站」恢复）。删之前先用 list_transactions 确认 id。',
+      inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
+    }, async ({ id }) => runTool(() => deleteOpenTransaction(req, id)));
 
     server.registerTool('list_accounts', {
       description: '列出当前账本的全部账户及余额（余额单位：元）。记账前用它确认账户名。只读。',
