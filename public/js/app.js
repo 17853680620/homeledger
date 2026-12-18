@@ -58,6 +58,65 @@
     });
   }
 
+  /* ---------------------------- 语音输入 ---------------------------- */
+  // 浏览器原生 Web Speech：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持；
+  // 壳内 WebView 不一定暴露这个 API（没有就返回 null，调用方据此隐藏按钮）。
+  // /ai 页与 AI 助手面板共用这一份，避免两处各写一遍、出错时状态不一致。
+  const SPEECH_ERRORS = {
+    'not-allowed': '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」，或在系统设置里给这个应用开麦克风',
+    'service-not-allowed': '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」，或在系统设置里给这个应用开麦克风',
+    'no-speech': '没听清，请再说一次',
+    network: '语音识别需要联网',
+    'audio-capture': '没找到可用的麦克风',
+  };
+  const speechErrorText = (code) => SPEECH_ERRORS[code] || ('语音识别失败：' + (code || '未知错误'));
+
+  /**
+   * @param {{onStateChange?:(listening:boolean)=>void, onResult?:(text:string)=>void,
+   *          onError?:(code:string)=>void, onEnd?:(info:{failed:boolean})=>void}} [cb]
+   * @returns {{listening:boolean, start:()=>void, stop:()=>void}|null} 不支持时返回 null
+   */
+  function createSpeechInput(cb = {}) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return null;
+    let rec = null;
+    let listening = false;
+    let failed = false;
+    const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
+    return {
+      get listening() { return listening; },
+      start() {
+        if (listening) return;
+        rec = new SR();
+        rec.lang = 'zh-CN';
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        failed = false;
+        rec.onresult = (ev) => {
+          let text = '';
+          for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+          if (cb.onResult) cb.onResult(text);
+        };
+        rec.onerror = (ev) => {
+          // 出错立刻收工：不能等 onend（有的环境不触发，按钮会一直卡在「正在听…」）
+          failed = true;
+          setState(false);
+          if (cb.onError) cb.onError((ev && ev.error) || 'unknown');
+        };
+        rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed }); };
+        setState(true);
+        try { rec.start(); } catch (e) { setState(false); if (cb.onError) cb.onError('start-failed'); }
+      },
+      stop() {
+        if (!rec) return;
+        // 再点一次 = 手动停止：onend 里照常回调，调用方决定要不要继续处理已说出的内容
+        try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed }); }
+      },
+    };
+  }
+  window.hlSpeech = createSpeechInput;
+  window.hlSpeechError = speechErrorText;
+
   async function postJson(url, body, timeoutMs = 90000) {
     // 断网 / 超时 / 被拦截时 fetch 会 reject：调用方统一按 r.ok 分支，
     // 没有这层兜底的话按钮会永远停在「导入中…」「保存中…」，用户只能刷新页面
@@ -431,52 +490,22 @@
       });
     }
 
-    // 语音输入（Web Speech）：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持；
-    // 壳内 WebView（APK / iOS 壳）不一定暴露这个 API，所以按钮默认 hidden，检测到支持才显示。
+    // 语音输入（与 AI 助手面板共用 window.hlSpeech）：按钮默认 hidden，检测到支持才显示。
     // 识别结果只填进输入框并触发解析——解析只出草稿 / 预填表单，不会直接入库。
     const voiceBtn = $('#ai-voice-btn');
     const quickInput = $('#ai-quick-text');
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (voiceBtn && quickInput && quickBtn && SpeechRec) {
+    const speech = voiceBtn && quickInput && quickBtn && typeof window.hlSpeech === 'function'
+      ? window.hlSpeech({
+        onStateChange: (on) => { voiceBtn.textContent = on ? '⏹ 正在听…' : '🎤 说一句'; },
+        onResult: (text) => { quickInput.value = text; },
+        onError: (code) => toast(window.hlSpeechError(code), 'warn'),
+        // 说完（或手动点停）就解析；出错时不动，免得把半截内容送出去
+        onEnd: ({ failed }) => { if (!failed && quickInput.value.trim()) quickBtn.click(); },
+      })
+      : null;
+    if (speech) {
       voiceBtn.hidden = false;
-      let rec = null;
-      let listening = false;
-      let failed = false;
-      const setIdle = () => { listening = false; voiceBtn.textContent = '🎤 说一句'; };
-      voiceBtn.addEventListener('click', () => {
-        // 再点一次 = 手动停止：onend 里照常解析已经说出的内容
-        if (listening) { try { rec.stop(); } catch (e) { setIdle(); } return; }
-        rec = new SpeechRec();
-        rec.lang = 'zh-CN';
-        rec.interimResults = true;
-        rec.maxAlternatives = 1;
-        failed = false;
-        listening = true;
-        voiceBtn.textContent = '⏹ 正在听…';
-        rec.onresult = (ev) => {
-          let text = '';
-          for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
-          quickInput.value = text;
-        };
-        rec.onerror = (ev) => {
-          failed = true;
-          const why = {
-            'not-allowed': '需要麦克风权限才能语音记账',
-            'service-not-allowed': '需要麦克风权限才能语音记账',
-            'no-speech': '没听清，请再说一次',
-            network: '语音识别需要联网',
-            'audio-capture': '没找到可用的麦克风',
-          }[ev.error];
-          toast(why || ('语音识别失败：' + (ev.error || '未知错误')), 'warn');
-        };
-        rec.onend = () => {
-          const wasListening = listening;
-          setIdle();
-          // 出错时不动，免得把半截内容送出去
-          if (wasListening && !failed && quickInput.value.trim()) quickBtn.click();
-        };
-        try { rec.start(); } catch (e) { setIdle(); toast('无法启动语音识别', 'error'); }
-      });
+      voiceBtn.addEventListener('click', () => (speech.listening ? speech.stop() : speech.start()));
     }
 
     renderThumbs();

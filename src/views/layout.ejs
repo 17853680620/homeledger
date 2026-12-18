@@ -181,6 +181,8 @@
   <div id="aiThumbs" class="ai-thumbs hidden"></div>
   <footer class="ai-inputbar">
     <button id="aiAttach" class="ai-icon-btn" type="button" title="添加截图">📎</button>
+    <%# 语音按钮默认隐藏：只有浏览器支持 Web Speech 时才由 assistant.js 显示出来 %>
+    <button id="aiVoice" class="ai-icon-btn" type="button" title="语音输入" hidden>🎤</button>
     <textarea id="aiText" rows="1" placeholder="例如：午饭 35 元，打车 26.5"></textarea>
     <button id="aiSend" class="ai-send" type="button" title="发送">➤</button>
     <input id="aiFile" type="file" accept="image/*" multiple hidden>

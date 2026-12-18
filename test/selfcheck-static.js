@@ -139,6 +139,12 @@ ok('语音按钮默认隐藏 + 由 Web Speech 能力检测显示',
     && /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(cssSrc));
 ok('两套布局都带 iPhone 全屏 meta（apple-mobile-web-app-capable）',
   layoutMainSrc.includes('name="apple-mobile-web-app-capable"') && layoutBlankSrc.includes('name="apple-mobile-web-app-capable"'));
+// AI 助手面板的语音按钮：同样默认隐藏，并复用 app.js 里的 window.hlSpeech（两处各写一遍容易状态不一致）
+const assistantSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'assistant.js'), 'utf8');
+ok('AI 助手面板的语音按钮默认隐藏 + 复用 window.hlSpeech',
+  /id="aiVoice"[^>]*hidden/.test(layoutMainSrc)
+    && assistantSrc.includes('window.hlSpeech') && assistantSrc.includes('voiceBtn.hidden = false')
+    && appSrc.includes('window.hlSpeech = createSpeechInput'));
 
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

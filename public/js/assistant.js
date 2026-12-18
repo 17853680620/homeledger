@@ -13,12 +13,14 @@
   const textEl = $('aiText');
   const sendBtn = $('aiSend');
   const attachBtn = $('aiAttach');
+  const voiceBtn = $('aiVoice');
   const fileEl = $('aiFile');
   const thumbsEl = $('aiThumbs');
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
 
   const pendingImages = []; // { dataUrl, name }
   let busy = false;
+  let speech = null;
 
   function esc(s) {
     const d = document.createElement('div');
@@ -39,6 +41,8 @@
   function close() {
     panel.classList.add('hidden');
     fab.classList.remove('hidden');
+    // 面板收起了就别让麦克风继续开着
+    if (speech && speech.listening) speech.stop();
     if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
   fab.addEventListener('click', open);
@@ -76,6 +80,29 @@
     fileEl.value = '';
     renderThumbs();
   });
+
+  /* --------------------------- 语音输入 --------------------------- */
+  // 与 /ai 页共用 app.js 的 window.hlSpeech（app.js 没加载或浏览器不支持时保持隐藏）。
+  // 识别结果只填进输入框、不自动发送：语音可能听错金额，让用户看一眼再点 ➤
+  // （开了「识别后自动入库」时发送即入账，更该留这一步）。
+  if (voiceBtn && typeof window.hlSpeech === 'function') {
+    speech = window.hlSpeech({
+      onStateChange: (on) => {
+        voiceBtn.textContent = on ? '⏹' : '🎤';
+        voiceBtn.title = on ? '正在听…点一下停止' : '语音输入';
+      },
+      onResult: (text) => {
+        textEl.value = text;
+        textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
+      },
+      onError: (code) => addBubble('bot error', esc(window.hlSpeechError ? window.hlSpeechError(code) : '语音识别失败')),
+      onEnd: () => textEl.focus(),
+    });
+    if (speech) {
+      voiceBtn.hidden = false;
+      voiceBtn.addEventListener('click', () => (speech.listening ? speech.stop() : speech.start()));
+    }
+  }
 
   function readImage(file) {
     return new Promise((resolve) => {
