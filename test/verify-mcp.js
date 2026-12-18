@@ -275,6 +275,14 @@ async function callTool(token, name, args) {
   const listedQ = await callTool(token, 'list_transactions', { q: 'MCP 改过了', limit: 5 });
   check('list_transactions 按关键词筛到改后的那笔',
     !listedQ.isError && listedQ.data?.total === 1 && listedQ.data?.transactions?.[0]?.id === targetId, listedQ.text.slice(0, 160));
+  // 传了不存在的分类 / 账户：必须报错，不能静默把原值清空
+  const badCat = await callTool(token, 'update_transaction', { id: targetId, category: '没有这个分类' });
+  const badAcc = await callTool(token, 'update_transaction', { id: targetId, account: '没有这个账户' });
+  const stillRow = one(db, 'SELECT account_id FROM transactions WHERE id = ?', targetId);
+  check('改单笔传了不存在的分类 / 账户：报错且原值不变',
+    badCat.isError && badCat.data?.code === 'invalid_request' && badAcc.isError && badAcc.data?.code === 'account_not_found'
+      && Number(stillRow.account_id) === Number(upRow.account_id),
+    `${badCat.text.slice(0, 80)} | ${badAcc.text.slice(0, 80)}`);
   const listedMiss = await callTool(token, 'list_transactions', { account: '没有这个账户' });
   check('list_transactions 账户名对不上返回空列表（不当成不筛）',
     !listedMiss.isError && listedMiss.data?.total === 0 && listedMiss.data?.transactions?.length === 0, listedMiss.text.slice(0, 160));

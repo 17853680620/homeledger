@@ -676,12 +676,21 @@ function updateOpenTransaction(req, id, body = {}) {
   const currency = txn.assertCurrencyRate(curRaw, rate);
   const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
   const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
-  const categoryId = body.category != null
-    ? (resolveCategory(ledgerId, body.category, kind)?.id ?? null)
-    : (old.category_id ?? null);
-  const accountId = body.account != null ? resolveAccount(ledgerId, body.account, { autoCreate: false }) : old.account_id;
+  // 传了名字就必须解析得到：解析不到就报错，不能静默把分类 / 账户清空（那样调用方以为改成了别的）
+  let categoryId = old.category_id ?? null;
+  if (body.category != null) {
+    const c = resolveCategory(ledgerId, body.category, kind);
+    if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 查）`);
+    categoryId = Number(c.id);
+  }
+  const mustExist = (name, label) => {
+    const id = resolveAccount(ledgerId, name, { autoCreate: false });
+    if (!id) throw apiErr('account_not_found', 404, `${label}「${name}」不存在（先用 list_accounts 查）`);
+    return id;
+  };
+  const accountId = body.account != null ? mustExist(body.account, '账户') : old.account_id;
   const toAccountId = body.to_account != null
-    ? (isTransfer ? resolveAccount(ledgerId, body.to_account, { autoCreate: false }) : null)
+    ? (isTransfer ? mustExist(body.to_account, '转入账户') : null)
     : (isTransfer ? old.to_account_id : null);
   txn.updateTransaction(id, ledgerId, {
     type, amount_cents: amountCents, currency, rate,
