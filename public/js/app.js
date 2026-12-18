@@ -996,7 +996,15 @@
     btn.addEventListener('click', () => set(!document.body.classList.contains('nav-open')));
     if (backdrop) backdrop.addEventListener('click', () => set(false));
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('nav-open')) set(false); });
-    if (narrow.addEventListener) narrow.addEventListener('change', sync);
+    const onNarrowChange = () => {
+      // 拉宽后侧栏常驻显示：抽屉状态要收掉，否则锁滚动不解除，下次拉窄还会自己弹出来
+      if (!narrow.matches && document.body.classList.contains('nav-open')) { set(false); return; }
+      sync();
+    };
+    if (narrow.addEventListener) narrow.addEventListener('change', onNarrowChange);
+    // 有些 WebView 不派发 matchMedia 的 change：再兜一层 resize（防抖），保证拉宽后状态一定同步
+    let resizeTimer = null;
+    window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(onNarrowChange, 120); });
     sync();
   }
 

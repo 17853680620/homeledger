@@ -188,6 +188,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     `HTTP ${batch.status} created=${batch.json && batch.json.created}`);
   check('非法日期的那笔失败且提示含「日期」',
     (batch.json.errors || []).length === 1 && /日期/.test(batch.json.errors[0]), JSON.stringify(batch.json.errors));
+  // 页面据此把已入库的草稿摘掉、只留失败的让用户改了重试；部分失败时不能给跳转地址
+  check('失败项下标与请求顺序对应且不跳转',
+    JSON.stringify(batch.json.failed_indexes) === '[1]' && batch.json.redirect === null,
+    JSON.stringify({ idx: batch.json.failed_indexes, redirect: batch.json.redirect }));
   const balanceAfter = readBalanceCents(accId);
   check('账户余额只扣成功入库的 2 笔（10.00 + 30.00 = 40.00）', balanceAfter === balanceBefore - 4000,
     `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
