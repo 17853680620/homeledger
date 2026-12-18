@@ -104,6 +104,16 @@
     cameraBtn.addEventListener('click', () => cameraEl.click());
     cameraEl.addEventListener('change', () => { addFiles(cameraEl.files); cameraEl.value = ''; });
   }
+  // 粘贴 / 拖拽截图：AI 页原来有这两个入口，合并后不能丢
+  panel.addEventListener('paste', (e) => {
+    const files = (e.clipboardData && e.clipboardData.files) || [];
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+  ['dragenter', 'dragover'].forEach((ev) => panel.addEventListener(ev, (e) => e.preventDefault()));
+  panel.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
+  });
 
   /* --------------------------- 语音输入 --------------------------- */
   // 与 /ai 页共用 app.js 的 window.hlSpeech（app.js 没加载或浏览器不支持时保持隐藏）。
