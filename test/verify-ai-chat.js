@@ -197,7 +197,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
 
   /* --- 规则引擎：收支方向、金额与日期口语（不配模型时走的就是它，方向错了余额和报表一起错）--- */
-  const parseText = async (text) => (await req('POST', '/api/ai/text', { json: { text }, cookie })).json || {};
+  const parseText = async (text) => (await req('POST', '/api/ai/chat', { json: { text }, cookie })).json || {};
   const firstOf = async (text) => ((await parseText(text)).items || [])[0] || {};
   const today0 = localToday();
   const daysAgo = (n) => {

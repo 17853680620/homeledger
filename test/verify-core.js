@@ -242,7 +242,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* ------------------------------ 删除账本 ------------------------------ */
   await admin.post('/ledgers/switch', { ledger_id: lid, back: '/' });
-  const scan = await admin.postJson('/api/ai/scan', { images: [{ dataUrl: TINY_PNG, name: 'x.png' }], text: '' });
+  const scan = await admin.postJson('/api/ai/chat', { images: [{ dataUrl: TINY_PNG, name: 'x.png' }], text: '' });
   const shot = scan.json && scan.json.images && scan.json.images[0];
   check('上传账单截图落盘', !!shot && uploadFiles().some((f) => f.endsWith(String(shot.rel).split('/').pop())), JSON.stringify(scan.json && scan.json.images));
   await admin.post('/subscriptions', { name: '测试订阅', amount: '10', cycle: 'monthly', anchor_day: '1', account_id: foreignAcc, auto_renew: '1', next_charge_at: today, status: 'active' });

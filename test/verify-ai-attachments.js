@@ -208,7 +208,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   const rowHtml = res.text.split('<div class="txn ').find((seg) => seg.includes(`data-del-txn="${txnId}"`)) || '';
   check('交易列表在该笔记录行内显示 📎 标记', /📎/.test(rowHtml), `txn=${txnId} 行内命中=${/📎/.test(rowHtml)}`);
 
-  /* ⑨ 网页端截图记账链路（/api/ai/scan → /api/ai/confirm）同样要保存并关联 */
+  /* ⑨ 网页端截图记账链路（/api/ai/chat → /api/ai/confirm）同样要保存并关联 */
   r = await req('GET', '/settings');
   const csrf = csrfOf(r.text);
   const post = async (p, body) => {
@@ -219,7 +219,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
     });
     return { status: x.status, json: JSON.parse(await x.text()) };
   };
-  const scan = await post('/api/ai/scan', { images: [{ dataUrl: DATA_URL, name: 'receipt.png' }], text: '' });
+  const scan = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'receipt.png' }], text: '' });
   check('网页端识别成功并落盘图片', scan.json.ok === true && (scan.json.images || []).length === 1,
     `HTTP ${scan.status} images=${(scan.json.images || []).length}`);
   const scanImg = (scan.json.images || [])[0] || {};
@@ -244,7 +244,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   /* ⑩ 伪装成图片的脚本必须被拒（按魔数识别，不信 dataURL 里声明的类型） */
   const fake = 'data:image/png;base64,' + Buffer.from('<html><script>alert(1)</script></html>').toString('base64');
   const filesBeforeFake = uploadFiles().length;
-  const bad = await post('/api/ai/scan', { images: [{ dataUrl: fake, name: 'evil.png' }], text: '' });
+  const bad = await post('/api/ai/chat', { images: [{ dataUrl: fake, name: 'evil.png' }], text: '' });
   check('伪装成 png 的 HTML 被拒且不落盘',
     bad.status === 400 && /图片内容无法识别/.test(bad.json.error || '') && uploadFiles().length === filesBeforeFake,
     `HTTP ${bad.status} ${JSON.stringify(bad.json).slice(0, 120)}`);

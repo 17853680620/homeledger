@@ -6,7 +6,7 @@
  * 并在记账成功后把附件关联到对应交易（txn_id）。
  *
  * 两条链路共用本模块，避免行为分叉：
- *   · 网页端  POST /api/ai/scan  → POST /api/ai/confirm
+ *   · 网页端  POST /api/ai/chat  → POST /api/ai/confirm
  *   · 开放 API POST /api/open/ai/bill（小龙虾等）
  *
  * 存储：文件落在 DATA_DIR/uploads/YYYYMM/，库里只记相对路径；

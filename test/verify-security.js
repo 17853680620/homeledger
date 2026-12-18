@@ -99,7 +99,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* ------------------------------ 账单截图访问 ------------------------------ */
   // （在 B 加入账本之前做：B 加入后就是成员，读取会被放行）
-  const scan = await admin.postJson('/api/ai/scan', { images: [{ dataUrl: TINY_PNG, name: 'a.png' }], text: '' });
+  const scan = await admin.postJson('/api/ai/chat', { images: [{ dataUrl: TINY_PNG, name: 'a.png' }], text: '' });
   const shot = scan.json && scan.json.images && scan.json.images[0];
   const rel = shot ? one(db, 'SELECT rel_path AS p FROM attachments WHERE id = ?', shot.id).p : null;
   check('A 上传账单截图', !!rel, JSON.stringify(scan.json && scan.json.images));
@@ -373,7 +373,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* ------------------------------ 畸形请求体与分页溢出 ------------------------------ */
   // 畸形 JSON 是客户端错误：回 400（以前落到全局错误处理变成 500，还把请求体原文写进日志）
-  const badJson = await fetch(new URL('/api/ai/scan', BASE), {
+  const badJson = await fetch(new URL('/api/ai/chat', BASE), {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json', cookie: admin.cookie, 'x-csrf-token': admin.csrf },
     body: '{',

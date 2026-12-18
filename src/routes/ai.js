@@ -1,5 +1,5 @@
 'use strict';
-/** AI 记账：截图识别、文本识别、草稿确认入库 */
+/** AI 记账：小助手对话（文字 / 语音 / 截图）、草稿确认入库、附件管理 */
 const express = require('express');
 const { all, get, run, todayStr } = require('../db');
 const auth = require('../lib/auth');
@@ -28,52 +28,6 @@ router.get('/ai', auth.requireLogin, (req, res) => {
   );
   // 页面只有「小机器人面板（全屏版）+ 识别历史」：面板自己读 AI 配置状态，这里不用再传
   res.render('ai', { title: 'AI 记账', activeNav: 'ai', recent });
-});
-
-/* ------------------------------- 截图识别 -------------------------------- */
-
-router.post('/api/ai/scan', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
-  const ledgerId = Number(res.locals.ledger.id);
-  try {
-    const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];
-    const text = String(req.body.text || '').slice(0, 4000);
-    if (!images.length && !text) return res.status(400).json({ ok: false, error: '请上传账单截图或输入账单文字' });
-
-    const saved = [];
-    for (const img of images) {
-      saved.push(att.saveDataUrlImage({ dataUrl: img.dataUrl, ledgerId, userId: req.session.userId, name: img.name }));
-    }
-
-    const result = await ai.analyzeBill({ images, text, ledgerId });
-    // 把识别结果挂到第一张附件上，便于回溯
-    if (saved[0]) run('UPDATE attachments SET ai_status = ? WHERE id = ?', result.engine === 'llm' ? 'recognized' : 'rule', saved[0].id);
-
-    const categories = fd.flatCategories(ledgerId);
-    const accounts = fd.accounts(ledgerId);
-    const items = result.items.map((it) => ({
-      ...it,
-      category_path: categories.find((c) => Number(c.id) === Number(it.category_id))?.path || (it.category_name || '未分类'),
-      account_name_resolved: accounts.find((a) => Number(a.id) === Number(it.account_id))?.name || '',
-      kind: it.type === 'income' ? 'income' : 'expense',
-    }));
-
-    auth.audit(req, 'ai.scan', {
-      entity: 'attachment', entityId: saved[0]?.id || null, ledgerId,
-      detail: `${result.engine} 识别 ${items.length} 笔`,
-    });
-
-    res.json({
-      ok: true,
-      engine: result.engine,
-      model: result.model || null,
-      items,
-      images: saved,
-      warnings: result.warnings || [],
-      autoSave: ai.getAiConfig().autoSave,
-    });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
-  }
 });
 
 /* ------------------------------- 确认入库 -------------------------------- */
@@ -122,34 +76,11 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   });
 });
 
-/* ------------------------------ 文本快速识别 ------------------------------ */
-
-router.post('/api/ai/text', auth.requireLogin, auth.requireLedgerWrite, aiLimit, async (req, res) => {
-  const ledgerId = Number(res.locals.ledger.id);
-  try {
-    const text = String(req.body.text || '').slice(0, 4000);
-    if (!text.trim()) return res.status(400).json({ ok: false, error: '请输入账单内容' });
-    const result = await ai.analyzeBill({ images: [], text, ledgerId });
-    const categories = fd.flatCategories(ledgerId);
-    res.json({
-      ok: true,
-      engine: result.engine,
-      warnings: result.warnings || [],
-      items: result.items.map((it) => ({
-        ...it,
-        category_path: categories.find((c) => Number(c.id) === Number(it.category_id))?.path || (it.category_name || '未分类'),
-      })),
-    });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
-  }
-});
-
 /* ------------------------------ AI 小助手对话 ------------------------------ */
 
 /**
  * 站内 AI 助手：文字或截图 → 识别 → 按「识别后自动入库」开关决定直接入库还是先出草稿。
- * 与 /api/ai/scan 的区别：面向全局浮动助手的轻量调用；开关关闭时（默认）返回草稿，
+ * 网页端只有这一个识别入口（/ai 页与悬浮面板是同一个面板）；开关关闭时（默认）返回草稿，
  * 用户点「确认记入」后由前端调用 /api/ai/confirm 入库，避免一句话被误记成账
  */
 router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
