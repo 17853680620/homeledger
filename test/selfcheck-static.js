@@ -131,9 +131,12 @@ ok('mcp.js 注册的工具与 MCP_TOOLS 一一对应',
 const aiView = fs.readFileSync(path.join(ROOT, 'src', 'views', 'ai.ejs'), 'utf8');
 const layoutMainSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout.ejs'), 'utf8');
 const layoutBlankSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout-blank.ejs'), 'utf8');
+const cssSrc = fs.readFileSync(path.join(ROOT, 'public', 'css', 'app.css'), 'utf8');
 ok('语音按钮默认隐藏 + 由 Web Speech 能力检测显示',
   /id="ai-voice-btn"[^>]*hidden/.test(aiView)
-    && appSrc.includes('webkitSpeechRecognition') && appSrc.includes('voiceBtn.hidden = false'));
+    && appSrc.includes('webkitSpeechRecognition') && appSrc.includes('voiceBtn.hidden = false')
+    // .btn 的 display 会盖掉浏览器默认的 [hidden]{display:none}，没有这条规则按钮在不支持的环境里也会显示
+    && /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(cssSrc));
 ok('两套布局都带 iPhone 全屏 meta（apple-mobile-web-app-capable）',
   layoutMainSrc.includes('name="apple-mobile-web-app-capable"') && layoutBlankSrc.includes('name="apple-mobile-web-app-capable"'));
 

@@ -569,6 +569,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 /* 工具类 */
 .scroll-x { overflow-x: auto; }
 .hidden { display: none !important; }
+/* hidden 属性要真的隐藏：.btn 这类元素有作者样式的 display，会盖掉浏览器默认的 [hidden]{display:none}，
+   写 hidden 的按钮（语音按钮）就会在不支持的环境里照样显示出来 */
+[hidden] { display: none !important; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .divider { height: 1px; background: var(--border); margin: 14px 0; }
 .sticky-side { position: sticky; top: calc(72px + env(safe-area-inset-top, 0px)); }
