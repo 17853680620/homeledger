@@ -430,6 +430,8 @@ CREATE TABLE IF NOT EXISTS api_idempotency (
   created_at   TEXT NOT NULL,
   PRIMARY KEY (token_id, key)
 );
+-- 每次写入都要按 created_at 清过期键：没有索引就是全表扫描
+CREATE INDEX IF NOT EXISTS idx_idem_created ON api_idempotency(created_at);
 `);
 
 /* ----------------------------- 增量迁移（幂等） ----------------------------- */

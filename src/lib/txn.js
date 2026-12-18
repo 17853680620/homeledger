@@ -863,7 +863,7 @@ module.exports = {
   pickAccount, pickCategory, buildWhere,
   listTransactions, groupByDate, getTransaction,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, markReimbursed,
-  baseCurrency, assertCurrencyRate, typeKind,
+  baseCurrency, assertCurrencyRate, typeKind, isValidDate,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,

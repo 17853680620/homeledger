@@ -269,6 +269,7 @@ module.exports = ({
         '按条件查流水：日期区间（from / to，YYYY-MM-DD）、类型、账户名、分类名、关键词（q），加分页（limit 1–200，page 从 1 开始）。',
         '返回 total / page / pages 与每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
         '分类或账户名对不上时返回空列表，不会当成「不筛」把全部流水交给你。',
+        'type 必须是流水类型 key（expense / income / transfer / lend / borrow / repay_receive / repay_pay / reimburse / refund / fee / interest / invest_buy / invest_sell / adjust，或 支出 / 收入 / 转账 / 借出 / 借入）：写错会直接报错，同样不会当成「不筛」。',
       ].join(''),
       inputSchema: z.object({
         from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('起始日期（含）'),

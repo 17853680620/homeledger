@@ -39,10 +39,20 @@ function createBudget(ledgerId, body = {}) {
     throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
   }
   const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : 'monthly';
-  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.start_date || '')) ? body.start_date : null;
-  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.end_date || '')) ? body.end_date : null;
+  // 填了日期就得是真实存在的日期（2026-13-45 这种不能落库：报表按区间查会直接查不到）
+  const rawStart = String(body.start_date ?? '').trim();
+  const rawEnd = String(body.end_date ?? '').trim();
+  if ((rawStart && !txn.isValidDate(rawStart)) || (rawEnd && !txn.isValidDate(rawEnd))) {
+    throw new Error('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）');
+  }
+  const startDate = rawStart || null;
+  const endDate = rawEnd || null;
   // 「自定义区间」没有起止日就会退化成按月滚动，标签却写着「自定义周期」：要么填全，要么别选
   if (period === 'custom' && (!startDate || !endDate)) throw new Error('选了「自定义区间」就要填开始和结束日期');
+  // 币种必须是代码：预算是直接 INSERT 的，不像流水那样过内核的外币门禁；
+  // 不填按本位币（原来写死 CNY，本位币不是 CNY 的站点会记出对不上的额度）
+  const currency = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
+  if (!/^[A-Z]{3,5}$/.test(currency)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
   const info = run(
     `INSERT INTO budgets (ledger_id, name, scope, category_id, account_id, period, amount_cents, currency,
       trigger_type, rollover, alert_pct, start_date, end_date, is_active, created_at)
@@ -51,7 +61,7 @@ function createBudget(ledgerId, body = {}) {
     categoryId,
     accountId,
     period,
-    amount, body.currency || 'CNY',
+    amount, currency,
     body.trigger_type === 'income' ? 'income' : 'expense',
     u.isTrue(body.rollover) ? 1 : 0,
     clampAlertPct(body.alert_pct),
@@ -121,10 +131,10 @@ function createRecurring(ledgerId, body = {}, userId) {
   const dayOfMonth = body.day_of_month
     ? Math.max(1, Math.min(31, Number(body.day_of_month) || 1))
     : null;
-  // 只接受真实日期：'abc' 这类值会原样入库，之后 advanceDate 算出 NaN-NaN-NaN，规则永久静默失效
-  let next = /^\d{4}-\d{2}-\d{2}$/.test(String(body.next_run_at || '').trim())
-    ? String(body.next_run_at).trim()
-    : todayStr();
+  // 只接受真实存在的日期：'abc' 会原样入库、2026-02-30 这类会让 advanceDate 算出 NaN-NaN-NaN，规则永久静默失效
+  const rawNext = String(body.next_run_at ?? '').trim();
+  if (rawNext && !txn.isValidDate(rawNext)) throw new Error('首次执行日不对：请填真实存在的日期（YYYY-MM-DD）');
+  let next = rawNext || todayStr();
   // 若首次执行日已过，自动推到下一个周期
   let guard = 0;
   while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });
@@ -201,10 +211,14 @@ function createGoal(ledgerId, body = {}) {
   const rawSaved = String(body.saved_amount ?? '').trim();
   const saved = rawSaved ? u.strictCents(rawSaved) : 0;
   if (saved === null || saved < 0) throw new Error('已存金额格式不对：请填不小于 0 的数字');
+  // 图标走清洗（与账户 / 分类 / 订阅同一套）；目标日期必须是真日期：这张表是直接 INSERT 的，没有内核校验
+  const icon = u.safeIcon(body.icon, '🎯');
+  const targetDate = String(body.target_date ?? '').trim();
+  if (targetDate && !txn.isValidDate(targetDate)) throw new Error('目标日期不对：请填真实存在的日期（YYYY-MM-DD）');
   const info = run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    ledgerId, name.slice(0, 30), body.icon || '🎯', target, saved,
-    txn.pickAccount(ledgerId, body.account_id), body.target_date || null, 'active',
+    ledgerId, name.slice(0, 30), icon, target, saved,
+    txn.pickAccount(ledgerId, body.account_id), targetDate || null, 'active',
     body.note ? String(body.note).slice(0, 200) : null, nowStr()
   );
   return { id: Number(info.lastInsertRowid), name };

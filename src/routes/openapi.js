@@ -125,6 +125,8 @@ function requireToken(req, res, next) {
     // 只读令牌：REST 侧拦写请求，MCP 侧只注册只读工具
     scope: row.scope === 'read' ? 'read' : 'write',
   };
+  // 审计用：开放 API 没有登录会话，auth.audit 靠这个字段记下是谁做的
+  req.auditUserId = Number(row.user_id);
   run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), row.id);
   next();
 }
@@ -287,6 +289,9 @@ function idempotencyKeyOf(req, body) {
   return raw;
 }
 
+/** 单个令牌最多保留的幂等键：24 小时窗口内够用，再多就是拿幂等表当存储了（响应体可能很大） */
+const IDEMPOTENCY_MAX_PER_TOKEN = 20000;
+
 /**
  * 幂等执行：同一个令牌 + 同一个键 + 同一份请求体只执行一次，重复调用原样回放上次结果。
  * 智能体超时重试时没有它就会把同一笔账记两遍。
@@ -294,7 +299,10 @@ function idempotencyKeyOf(req, body) {
  */
 function withIdempotency(req, key, body, produce) {
   const tokenId = req.openAuth.tokenId;
-  const hash = crypto.createHash('sha256').update(JSON.stringify(body || {})).digest('hex');
+  // 哈希带上账本：未绑定账本的令牌在成员关系变化后会解析到另一个账本，
+  // 这时同一个键不能回放旧账本的结果（调用方会以为写进了当前账本）
+  const hash = crypto.createHash('sha256')
+    .update(JSON.stringify({ ledger: req.openAuth.ledgerId, body: body || {} })).digest('hex');
   const hit = get('SELECT request_hash, response FROM api_idempotency WHERE token_id = ? AND key = ?', tokenId, key);
   if (hit) {
     if (hit.request_hash !== hash) {
@@ -309,6 +317,15 @@ function withIdempotency(req, key, body, produce) {
   );
   // 顺手清过期键：超过一天的重试已经没有意义
   run('DELETE FROM api_idempotency WHERE created_at < ?', nowStr(new Date(Date.now() - 24 * 3600 * 1000)));
+  // 单令牌行数上限：限流是 120 次 / 分钟，一天下来能堆十几万行响应体
+  const kept = Number(get('SELECT COUNT(*) AS c FROM api_idempotency WHERE token_id = ?', tokenId).c);
+  if (kept > IDEMPOTENCY_MAX_PER_TOKEN) {
+    run(
+      `DELETE FROM api_idempotency WHERE token_id = ? AND key IN (
+         SELECT key FROM api_idempotency WHERE token_id = ? ORDER BY created_at ASC LIMIT ?)`,
+      tokenId, tokenId, kept - IDEMPOTENCY_MAX_PER_TOKEN
+    );
+  }
   return result;
 }
 
@@ -790,8 +807,14 @@ function openTxnShape(t) {
  */
 function listOpenTransactions(ledgerId, q = {}) {
   const empty = { total: 0, page: 1, pages: 1, transactions: [] };
+  // 未知 type 必须报错：原来兜底成「不筛」，智能体传「退款」这类词会拿到全部流水，
+  // 还以为这就是筛选结果
+  const rawType = String(q.type || '').trim();
+  if (rawType && !TYPE_ALIASES[rawType]) {
+    throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${TXN_TYPES.map((t) => t.key).join(' / ')}`);
+  }
   const f = {
-    type: TYPE_ALIASES[String(q.type || '').trim()] || '',
+    type: rawType ? TYPE_ALIASES[rawType] : '',
     from: /^\d{4}-\d{2}-\d{2}$/.test(String(q.from || '')) ? String(q.from) : '',
     to: /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || '')) ? String(q.to) : '',
     keyword: String(q.q || q.keyword || '').trim(),
@@ -819,7 +842,11 @@ function listOpenTransactions(ledgerId, q = {}) {
 }
 
 router.get('/transactions', (req, res) => {
-  res.json({ ok: true, ...listOpenTransactions(req.openAuth.ledgerId, req.query || {}) });
+  try {
+    res.json({ ok: true, ...listOpenTransactions(req.openAuth.ledgerId, req.query || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
 });
 
 // id 只匹配数字：否则 /transactions/recent 会先落到这条路由上
@@ -974,7 +1001,9 @@ function adjustOpenAccountBalanceOnce(req, id, body) {
   const { ledgerId, userId } = req.openAuth;
   let r;
   try {
-    r = acc.adjustBalance(ledgerId, id, body, userId);
+    // REST 调用方习惯传 date（与 /transactions 一致），网页表单传的是 adjust_date：两个都认，
+    // 不传才落今天（内核会校验日期格式，非法的直接报错）
+    r = acc.adjustBalance(ledgerId, id, { ...body, adjust_date: body.adjust_date || body.date }, userId);
   } catch (e) {
     throw accountErr(e);
   }

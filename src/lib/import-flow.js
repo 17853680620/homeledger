@@ -103,6 +103,11 @@ function commitImport({ ledgerId, userId, token, autoCreateAccount = true, inclu
   if (!cached || cached.ledgerId !== ledgerId || cached.userId !== userId) {
     throw new Error('预览已过期，请重新上传文件');
   }
+  // 过期时间在这里也守一道：清扫是每 5 分钟一次，光靠它会多出几分钟的宽限
+  if (Date.now() - cached.createdAt > PREVIEW_TTL_MS) {
+    previewCache.delete(key);
+    throw new Error('预览已过期，请重新上传文件');
+  }
   const r = importer.importRecords({
     ledgerId, userId,
     records: cached.records,

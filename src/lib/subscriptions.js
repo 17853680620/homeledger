@@ -300,6 +300,11 @@ function runDue(today = todayStr()) {
       const isFx = !!e && e.code === 'FX_UNSUPPORTED';
       const noAcc = !!e && e.code === 'NO_ACCOUNT';
       if (!isFx && !noAcc) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
+      // 补记中途失败：前面几期已经入账（charge 里是各自提交的事务），余额必须在这里重算，
+      // 否则会一直停在旧值，账实不符
+      if (charged) {
+        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch { /* ignore */ }
+      }
       const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
       if (!alreadyNotified(key)) {
         const base = txn.baseCurrency();

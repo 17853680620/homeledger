@@ -23,6 +23,9 @@
  *   · recognize_bill 单次最多 50 笔；currency 必须是合法币种代码；改 MCP 设置写审计
  *   · 上限：周期账单最多 100 项明细（MCP schema 与 REST 内核各拦一道）；导入文件最多 20000 行
  *   · 变更轮询盲区：批量打标签 / 回收站恢复 / 报销 之后 updated_at 必须变，list_changes 才看得到
+ *   · 审计归属：开放 API 的审计记录带 user_id；网页端停用账户、存入目标也写审计
+ *   · list_transactions 未知 type 报错（不是当成「不筛」返回全部）；REST 余额调整认 date；
+ *     预算币种、目标日期非法直接 400
  */
 const crypto = require('node:crypto');
 const {
@@ -826,6 +829,65 @@ async function callTool(token, name, args) {
   await admin.post('/transactions/bulk', { ids: [reimbId], action: 'reimburse', account_id: cashId });
   check('报销后原支出的 updated_at 变了', updatedAt(reimbId) > reimbBefore, `${reimbBefore} → ${updatedAt(reimbId)}`);
   check('list_changes 能看到「刚被报销」的这笔', await changedSince(reimbCursor, reimbId));
+
+  /* ------------------- 审计第三批：审计归属 / 未知 type / adjust 日期 / 表单校验 ------------------- */
+  // 开放 API 没有登录会话：审计必须靠令牌身份记到人，否则 user_id 是空的
+  const apiAudit = one(db, "SELECT user_id AS u FROM audit_logs WHERE action = 'api.txn.create' ORDER BY id DESC LIMIT 1");
+  check('开放 API 的审计记录带 user_id', Number(apiAudit?.u) === adminId, JSON.stringify(apiAudit));
+
+  // 未知 type 不能当成「不筛」：原来传「退款」会拿到全部流水
+  const badType = await callTool(token, 'list_transactions', { type: '退款' });
+  check('list_transactions 未知 type 报错而不是返回全部', badType.isError && /未知的 type/.test(badType.text), badType.text.slice(0, 120));
+  const badTypeRest = await fetch(new URL(`/api/open/transactions?type=${encodeURIComponent('退款')}`, BASE), {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const badTypeBody = await badTypeRest.json().catch(() => null);
+  check('REST 未知 type → 400',
+    badTypeRest.status === 400 && /未知的 type/.test(String(badTypeBody?.error || '')),
+    `HTTP ${badTypeRest.status} ${JSON.stringify(badTypeBody)}`);
+
+  // 余额调整要认 date（与 /transactions 一致），不能一律落今天
+  const beforeAdj = Number(one(db, 'SELECT COALESCE(MAX(id), 0) AS m FROM transactions WHERE ledger_id = ?', ledgerId).m);
+  const adjDate = '2026-01-15';
+  const adjRes = await fetch(new URL(`/api/open/accounts/${cashId}/adjust`, BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ actual_balance: '98765.43', date: adjDate }),
+  });
+  const adjBody = await adjRes.json().catch(() => null);
+  const adjTxn = one(db, "SELECT txn_date AS d FROM transactions WHERE ledger_id = ? AND id > ? AND type = 'adjust' ORDER BY id DESC LIMIT 1", ledgerId, beforeAdj);
+  check('REST 余额调整认 date（不落今天）',
+    adjRes.status === 200 && adjBody?.adjusted === true && adjTxn?.d === adjDate,
+    `HTTP ${adjRes.status} ${JSON.stringify(adjBody)} 日期=${adjTxn?.d}`);
+
+  // 直接 INSERT 的表没有内核校验：预算币种、目标日期自己守住
+  const badCurBudget = await fetch(new URL('/api/open/budgets', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: '币种预算', amount: '100', currency: '人民币' }),
+  });
+  const badCurBudgetBody = await badCurBudget.json().catch(() => null);
+  check('预算币种不是代码 → 400',
+    badCurBudget.status === 400 && /币种/.test(String(badCurBudgetBody?.error || '')),
+    `HTTP ${badCurBudget.status} ${JSON.stringify(badCurBudgetBody)}`);
+  const badGoalDate = await fetch(new URL('/api/open/goals', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: '日期目标', target_amount: '100', target_date: '2026-13-45' }),
+  });
+  const badGoalBody = await badGoalDate.json().catch(() => null);
+  check('目标日期不是真日期 → 400',
+    badGoalDate.status === 400 && /目标日期/.test(String(badGoalBody?.error || '')),
+    `HTTP ${badGoalDate.status} ${JSON.stringify(badGoalBody)}`);
+
+  // 网页端补审计：停用账户、存入目标原来都不写审计
+  await admin.post(`/accounts/${cashId}/archive`, {});
+  check('网页停用账户写审计', count('SELECT COUNT(*) AS c FROM audit_logs WHERE action = ? AND user_id = ?', 'account.archive', adminId) >= 1);
+  await admin.post(`/accounts/${cashId}/archive`, {}); // 恢复回来，后面的用例还要用
+  await admin.post('/goals', { name: '审计目标', target_amount: '100', saved_amount: '0' });
+  const goalId = Number(one(db, 'SELECT id AS i FROM goals WHERE ledger_id = ? ORDER BY id DESC LIMIT 1', ledgerId).i);
+  await admin.post(`/goals/${goalId}/deposit`, { amount: '10' });
+  check('网页存入储蓄目标写审计', count('SELECT COUNT(*) AS c FROM audit_logs WHERE action = ? AND user_id = ?', 'goal.deposit', adminId) >= 1);
 
   process.exit(summary(TITLE));
 })().catch((e) => {

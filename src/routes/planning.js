@@ -109,12 +109,17 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     endDate,
     req.body.is_active ? 1 : 0, id
   );
+  auth.audit(req, 'budget.update', { entity: 'budget', entityId: id, ledgerId, detail: String(req.body.name || b.name).slice(0, 30) });
   res.flash('success', '预算已更新');
   res.redirect('/budgets');
 });
 
 router.post('/budgets/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  run('DELETE FROM budgets WHERE id = ? AND ledger_id = ?', Number(req.params.id), Number(res.locals.ledger.id));
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const b = get('SELECT name FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  run('DELETE FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (b) auth.audit(req, 'budget.delete', { entity: 'budget', entityId: id, ledgerId, detail: b.name });
   res.flash('success', '预算已删除');
   res.redirect('/budgets');
 });
@@ -122,7 +127,10 @@ router.post('/budgets/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (
 router.post('/budgets/:id/toggle', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const b = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
-  if (b) run('UPDATE budgets SET is_active = ? WHERE id = ?', b.is_active ? 0 : 1, b.id);
+  if (b) {
+    run('UPDATE budgets SET is_active = ? WHERE id = ?', b.is_active ? 0 : 1, b.id);
+    auth.audit(req, 'budget.toggle', { entity: 'budget', entityId: b.id, ledgerId, detail: b.is_active ? '停用' : '启用' });
+  }
   res.redirect('/budgets');
 });
 
@@ -205,7 +213,10 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
 router.post('/recurring/:id/toggle', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const r = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
-  if (r) run('UPDATE recurring_rules SET is_active = ? WHERE id = ?', r.is_active ? 0 : 1, r.id);
+  if (r) {
+    run('UPDATE recurring_rules SET is_active = ? WHERE id = ?', r.is_active ? 0 : 1, r.id);
+    auth.audit(req, 'recurring.toggle', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} ${r.is_active ? '停用' : '启用'}` });
+  }
   res.redirect('/recurring');
 });
 
@@ -229,12 +240,17 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   }
   const done = sch.postRuleNow(r, items, req.session.userId);
   require('../db').recalcBalances(ledgerId);
+  auth.audit(req, 'recurring.run', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} 立即记账 ${done.count} 笔` });
   res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
   res.redirect('/recurring');
 });
 
 router.post('/recurring/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  run('DELETE FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), Number(res.locals.ledger.id));
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const r = get('SELECT name FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  run('DELETE FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (r) auth.audit(req, 'recurring.delete', { entity: 'recurring', entityId: id, ledgerId, detail: r.name });
   res.flash('success', '周期账单已删除');
   res.redirect('/recurring');
 });
@@ -348,6 +364,7 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const created = planning.createGoal(ledgerId, req.body);
+    auth.audit(req, 'goal.create', { entity: 'goal', ledgerId, detail: created.name });
     res.flash('success', `储蓄目标「${created.name}」已创建`);
   } catch (e) {
     res.flash('error', e.message);
@@ -359,6 +376,7 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const r = planning.depositGoal(ledgerId, Number(req.params.id), req.body, req.session.userId);
+    auth.audit(req, 'goal.deposit', { entity: 'goal', entityId: Number(req.params.id), ledgerId, detail: `${r.name} 已存 ${r.saved}` });
     // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」
     if (r.justDone) {
       for (const uid of auth.ledgerWriterIds(ledgerId)) {
@@ -374,7 +392,11 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
 });
 
 router.post('/goals/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', Number(req.params.id), Number(res.locals.ledger.id));
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const g = get('SELECT name FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (g) auth.audit(req, 'goal.delete', { entity: 'goal', entityId: id, ledgerId, detail: g.name });
   res.flash('success', '目标已删除');
   res.redirect('/goals');
 });

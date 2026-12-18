@@ -130,6 +130,7 @@ router.post('/accounts/:id/archive', auth.requireLogin, auth.requireLedgerWrite,
   if (!row) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
   const next = row.is_archived ? 0 : 1;
   acc.setArchived(ledgerId, id, !!next);
+  auth.audit(req, 'account.archive', { entity: 'account', entityId: id, ledgerId, detail: next ? '停用' : '恢复' });
   res.flash('success', next ? '账户已停用（历史记录保留）' : '账户已恢复');
   res.redirect('/accounts');
 });

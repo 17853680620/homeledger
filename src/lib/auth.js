@@ -88,7 +88,9 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
   try {
     run(
       'INSERT INTO audit_logs (user_id, ledger_id, action, entity, entity_id, detail, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      req?.session?.userId ?? null,
+      // 开放 API 没有登录会话：令牌鉴权时把 userId 挂在 req.auditUserId 上，
+      // 否则这些写入在审计里 user_id 是空的，事后查不到是谁做的
+      req?.auditUserId ?? req?.session?.userId ?? null,
       ledgerId ?? req?.session?.ledgerId ?? null,
       action, entity, entityId,
       detail ? String(detail).slice(0, 500) : null,
