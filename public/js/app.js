@@ -63,13 +63,20 @@
   // 壳内 WebView 不一定暴露这个 API（没有就返回 null，调用方据此隐藏按钮）。
   // /ai 页与 AI 助手面板共用这一份，避免两处各写一遍、出错时状态不一致。
   const SPEECH_ERRORS = {
-    'not-allowed': '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」，或在系统设置里给这个应用开麦克风',
-    'service-not-allowed': '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」，或在系统设置里给这个应用开麦克风',
     'no-speech': '没听清，请再说一次',
     network: '语音识别需要联网',
     'audio-capture': '没找到可用的麦克风',
   };
-  const speechErrorText = (code) => SPEECH_ERRORS[code] || ('语音识别失败：' + (code || '未知错误'));
+  // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
+  const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
+    + '如果权限列表里没有「麦克风」，说明装的是还没申请麦克风权限的旧版：先卸载旧版再装新版即可——应用里没有本地数据，卸载不会丢账本。';
+  const WEB_MIC_HINT = '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」';
+  function speechErrorText(code) {
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      return window.Capacitor && window.Capacitor.Plugins ? SHELL_MIC_HINT : WEB_MIC_HINT;
+    }
+    return SPEECH_ERRORS[code] || ('语音识别失败：' + (code || '未知错误'));
+  }
 
   /**
    * @param {{onStateChange?:(listening:boolean)=>void, onResult?:(text:string)=>void,

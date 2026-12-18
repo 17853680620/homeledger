@@ -694,9 +694,22 @@
       <div class="kv"><span class="k">数据库大小</span><span class="v"><%= (envInfo.dbSize / 1024).toFixed(1) %> KB</span></div>
       <div class="kv"><span class="k">数据库文件</span><span class="v mono" style="font-size:11px">homeledger.db</span></div>
       <div class="kv"><span class="k">备份方式</span><span class="v">复制 data 目录即可（<a href="/export">导出备份</a><%= isAdmin ? ' 或 <a href="/backup/db">下载数据库备份</a>' : '' %>）</span></div>
+      <%# 壳里显示 App 版本：排查「手机端功能能不能用」时第一眼要看的就是这个 %>
+      <div class="kv"><span class="k">客户端</span><span class="v mono" id="envClient">浏览器</span></div>
     </div>
   </div>
 </div>
+
+<script>
+(function () {
+  var el = document.getElementById('envClient');
+  var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+  if (!el || !cap || typeof cap.getInfo !== 'function') return;
+  cap.getInfo().then(function (info) {
+    el.textContent = 'App 壳 v' + (info.version || '?') + '（build ' + (info.build || '?') + '）';
+  }).catch(function () { /* 拿不到就保持「浏览器」 */ });
+})();
+</script>
 
 <script>
 (function(){
