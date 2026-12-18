@@ -52,6 +52,7 @@ module.exports = ({
   createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
+  runOpenImport,
 }) => {
   const router = express.Router();
 
@@ -205,6 +206,28 @@ module.exports = ({
       // （草稿没作废，修正后可以带同一个 draft_id 重试）
       return out.created === 0 && out.errors.length ? toolError(result) : toolResult(result);
     });
+
+    server.registerTool('import_bill', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '导入账单文件（支付宝 / 微信导出的 CSV 或 xlsx，或通用 CSV），两步走，和 recognize_bill 同一个套路。',
+        '① confirm=false（默认）：把文件内容作为 dataURL 传进来（file 字段，形如 data:text/csv;base64,xxx），拿到预览——笔数、金额范围、前几笔、没写付款账户的行；',
+        '② 把笔数、金额范围和前几笔念给用户核对，确认后带 token 再调一次并传 confirm=true：入库的就是刚才那份预览，不会重新解析（令牌只能用一次、30 分钟内有效）。',
+        '不带 token 直接 confirm=true 会被拒绝：用户没核对过的内容不能入库。',
+        'include_neutral=true 才会导入「不计收支」的转账 / 提现 / 还款行；',
+        'default_account 填账户名：账单里没写付款账户的行落到它上面，不填这些行就不入库（会在 failed_rows 里带订单号列出来）。',
+      ].join(''),
+      inputSchema: z.object({
+        file: z.string().optional().describe('账单文件内容：dataURL（data:text/csv;base64,xxx）'),
+        file_name: z.string().optional().describe('文件名（留痕用），如 支付宝账单.csv'),
+        confirm: z.boolean().default(false).describe('false（默认）只返回预览；用户确认后带 token 传 true 才入库'),
+        token: z.string().optional().describe('confirm=false 返回的预览令牌'),
+        include_neutral: z.boolean().default(false).describe('是否导入「不计收支」行'),
+        default_account: z.string().optional().describe('没写付款账户的行落到这个账户（账户名）'),
+        auto_create_account: z.boolean().default(true).describe('false 时账单里出现的不认识账户不自动创建'),
+      }),
+    }, async (args) => runTool(() => runOpenImport(req, args)));
 
     server.registerTool('list_recent_transactions', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据

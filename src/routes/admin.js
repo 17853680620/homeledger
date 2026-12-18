@@ -12,7 +12,7 @@ const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const importer = require('../lib/importers');
-const { buildImportPreview } = require('../lib/import-preview');
+const importFlow = require('../lib/import-flow');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
@@ -23,32 +23,6 @@ const router = express.Router();
 
 /** 「MCP 接入」卡片只列名称以这个前缀开头的令牌（默认名称「MCP · Octop」） */
 const MCP_TOKEN_PREFIX = 'MCP ·';
-
-/* ------------------------------ 导入预览缓存 ------------------------------ */
-const previewCache = new Map(); // token -> { records, source, fileName, encoding, createdAt }
-/** 预览缓存条数上限：超过就淘汰最旧的一条，避免占着内存不释放 */
-const PREVIEW_CACHE_MAX = 50;
-/**
- * 单用户同时保留的预览条数。一份预览来自最大 20MB 的 CSV 解析结果，
- * 只靠全局 50 条上限的话，单个用户连续上传就能把常驻内存顶到 GB 级。
- */
-const PREVIEW_PER_USER = 3;
-function cachePreview(token, value) {
-  const mine = [...previewCache.entries()].filter(([, v]) => v.userId === value.userId);
-  if (mine.length >= PREVIEW_PER_USER) {
-    const oldest = mine.sort((a, b) => a[1].createdAt - b[1].createdAt)[0];
-    previewCache.delete(oldest[0]);
-  }
-  if (previewCache.size >= PREVIEW_CACHE_MAX) {
-    const oldest = previewCache.keys().next().value;
-    previewCache.delete(oldest);
-  }
-  previewCache.set(token, value);
-}
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of previewCache) if (now - v.createdAt > 30 * 60 * 1000) previewCache.delete(k);
-}, 5 * 60 * 1000).unref?.();
 
 /* ---------------------------------- 设置 ---------------------------------- */
 
@@ -579,40 +553,8 @@ router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
 router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
-    const { dataUrl, fileName } = req.body;
-    const m = String(dataUrl || '').match(/^data:.*?;base64,(.+)$/s);
-    if (!m) return res.status(400).json({ ok: false, error: '请选择 CSV 账单文件' });
-    const buf = Buffer.from(m[1], 'base64');
-    if (buf.length > 20 * 1024 * 1024) return res.status(400).json({ ok: false, error: '文件请小于 20MB' });
-    const parsed = importer.parseBill(buf);
-    if (parsed.error) return res.status(400).json({ ok: false, error: parsed.error });
-
-    const token = u.uid(24);
-    cachePreview(token, {
-      records: parsed.records, neutralRecords: parsed.neutralRecords || [],
-      source: parsed.source, fileName: fileName || 'bill.csv', encoding: parsed.encoding,
-      createdAt: Date.now(), ledgerId, userId: req.session.userId,
-    });
-
-    // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
-    const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-    const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat } = buildImportPreview(ledgerId, parsed);
-
-    res.json({
-      ok: true, token,
-      source: parsed.source,
-      sourceLabel: { alipay: '支付宝账单', wechat: '微信支付账单', generic: '通用 CSV' }[parsed.source] || parsed.source,
-      encoding: parsed.encoding,
-      header: parsed.header,
-      count: parsed.records.length,
-      skipped: parsed.skipped || 0,
-      invalid: parsed.invalid || 0,
-      accounts,
-      neutralCount: (parsed.neutralRecords || []).length,
-      neutralSample,
-      noAccount, noAccountCount, guessedAccountCount,
-      sample, stat,
-    });
+    const { dataUrl, fileName } = req.body || {};
+    res.json({ ok: true, ...importFlow.previewImport({ ledgerId, userId: req.session.userId, dataUrl, fileName }) });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }
@@ -620,23 +562,15 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
 
 router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const cached = previewCache.get(String(req.body.token || ''));
-  // 预览是「谁上传谁提交」：同账本的其他成员拿到 token 也不该替别人提交
-  if (!cached || cached.ledgerId !== ledgerId || cached.userId !== req.session.userId) {
-    return res.status(400).json({ ok: false, error: '预览已过期，请重新上传文件' });
-  }
   try {
-    const r = importer.importRecords({
+    const r = importFlow.commitImport({
       ledgerId, userId: req.session.userId,
-      records: cached.records,
-      neutralRecords: cached.neutralRecords || [],
+      token: req.body.token,
       includeNeutral: req.body.include_neutral === true || req.body.include_neutral === 'true',
-      source: cached.source, fileName: cached.fileName,
       autoCreateAccount: req.body.auto_create_account !== false,
       defaultAccountId: req.body.default_account_id ? Number(req.body.default_account_id) : null,
     });
-    previewCache.delete(String(req.body.token));
-    auth.audit(req, 'import.commit', { ledgerId, detail: `${cached.fileName} 导入 ${r.imported} 笔` });
+    auth.audit(req, 'import.commit', { ledgerId, detail: `${r.fileName} 导入 ${r.imported} 笔` });
     res.json({ ok: true, ...r, redirect: '/import' });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });

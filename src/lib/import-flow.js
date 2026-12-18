@@ -1,0 +1,108 @@
+'use strict';
+/**
+ * 账单导入的「预览 → 确认」流程：网页端（routes/admin.js）与开放 API / MCP（routes/openapi.js）共用。
+ * 预览缓存按上传者隔离——同账本的其他成员拿到令牌也不该替别人提交；30 分钟过期。
+ * 失败一律抛错，消息就是给调用方看的说明。
+ */
+const u = require('./util');
+const fd = require('./formdata');
+const importer = require('./importers');
+const { buildImportPreview } = require('./import-preview');
+
+const previewCache = new Map(); // token -> { records, neutralRecords, source, fileName, encoding, createdAt, ledgerId, userId }
+/** 预览缓存条数上限：超过就淘汰最旧的一条，避免占着内存不释放 */
+const PREVIEW_CACHE_MAX = 50;
+/**
+ * 单用户同时保留的预览条数。一份预览来自最大 20MB 的 CSV 解析结果，
+ * 只靠全局 50 条上限的话，单个用户连续上传就能把常驻内存顶到 GB 级。
+ */
+const PREVIEW_PER_USER = 3;
+const PREVIEW_TTL_MS = 30 * 60 * 1000;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+function cachePreview(token, value) {
+  const mine = [...previewCache.entries()].filter(([, v]) => v.userId === value.userId);
+  if (mine.length >= PREVIEW_PER_USER) {
+    const oldest = mine.sort((a, b) => a[1].createdAt - b[1].createdAt)[0];
+    previewCache.delete(oldest[0]);
+  }
+  if (previewCache.size >= PREVIEW_CACHE_MAX) {
+    const oldest = previewCache.keys().next().value;
+    previewCache.delete(oldest);
+  }
+  previewCache.set(token, value);
+}
+
+const sweep = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of previewCache) if (now - v.createdAt > PREVIEW_TTL_MS) previewCache.delete(k);
+}, 5 * 60 * 1000);
+sweep.unref?.();
+
+/**
+ * 解析上传的账单文件并缓存预览。
+ * @param {{ledgerId:number, userId:number, dataUrl:string, fileName?:string}} o dataUrl 是 base64 dataURL
+ * @returns {object} 预览数据（含 token、笔数、汇总、示例行、没写付款账户的行）
+ */
+function previewImport({ ledgerId, userId, dataUrl, fileName }) {
+  const m = String(dataUrl || '').match(/^data:.*?;base64,(.+)$/s);
+  if (!m) throw new Error('请选择 CSV 账单文件');
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length > MAX_FILE_BYTES) throw new Error('文件请小于 20MB');
+  const parsed = importer.parseBill(buf);
+  if (parsed.error) throw new Error(parsed.error);
+
+  const token = u.uid(24);
+  cachePreview(token, {
+    records: parsed.records, neutralRecords: parsed.neutralRecords || [],
+    source: parsed.source, fileName: fileName || 'bill.csv', encoding: parsed.encoding,
+    createdAt: Date.now(), ledgerId, userId,
+  });
+
+  // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
+  const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
+  const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat } = buildImportPreview(ledgerId, parsed);
+
+  return {
+    token,
+    source: parsed.source,
+    sourceLabel: { alipay: '支付宝账单', wechat: '微信支付账单', generic: '通用 CSV' }[parsed.source] || parsed.source,
+    encoding: parsed.encoding,
+    header: parsed.header,
+    count: parsed.records.length,
+    skipped: parsed.skipped || 0,
+    invalid: parsed.invalid || 0,
+    accounts,
+    neutralCount: (parsed.neutralRecords || []).length,
+    neutralSample,
+    noAccount, noAccountCount, guessedAccountCount,
+    sample, stat,
+  };
+}
+
+/**
+ * 按预览令牌提交导入。令牌不存在 / 属于别人 / 已过期都抛错。
+ * @param {{ledgerId:number, userId:number, token:string, autoCreateAccount?:boolean, includeNeutral?:boolean, defaultAccountId?:number|null}} o
+ * @returns {object} importer.importRecords 的结果，外加 fileName / source
+ */
+function commitImport({ ledgerId, userId, token, autoCreateAccount = true, includeNeutral = false, defaultAccountId = null }) {
+  const key = String(token || '');
+  const cached = previewCache.get(key);
+  // 预览是「谁上传谁提交」：同账本的其他成员拿到 token 也不该替别人提交
+  if (!cached || cached.ledgerId !== ledgerId || cached.userId !== userId) {
+    throw new Error('预览已过期，请重新上传文件');
+  }
+  const r = importer.importRecords({
+    ledgerId, userId,
+    records: cached.records,
+    neutralRecords: cached.neutralRecords || [],
+    includeNeutral,
+    source: cached.source, fileName: cached.fileName,
+    autoCreateAccount,
+    defaultAccountId,
+  });
+  previewCache.delete(key);
+  return { ...r, fileName: cached.fileName, source: cached.source };
+}
+
+module.exports = { previewImport, commitImport };

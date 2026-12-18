@@ -13,6 +13,7 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
 const acc = require('../lib/accounts');
+const importFlow = require('../lib/import-flow');
 const rateLimit = require('../lib/ratelimit');
 const u = require('../lib/util');
 const { MIME_EXT } = att;
@@ -156,6 +157,7 @@ router.use('/mcp', bigJson, require('./mcp')({
   createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
   listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
+  runOpenImport,
 }));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
@@ -625,6 +627,100 @@ router.post('/ai/bill', bigJson, async (req, res) => {
     res.json(await runOpenAiBill(req, req.body || {}));
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+/* ----------------------------- 账单文件导入 ------------------------------ */
+
+/**
+ * 账单文件导入（REST 与 MCP 共用）：confirm=false 只解析出预览，confirm=true 带 token 入库。
+ * 给智能体的预览是精简版（汇总 + 前几笔 + 没写付款账户的行）——整份 200 行预览会把模型上下文塞满。
+ */
+function runOpenImport(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
+  if (!confirm) {
+    let p;
+    try {
+      p = importFlow.previewImport({
+        ledgerId, userId,
+        dataUrl: body.file || body.data_url || body.dataUrl,
+        fileName: body.file_name || body.fileName,
+      });
+    } catch (e) {
+      throw apiErr('invalid_request', 400, e.message);
+    }
+    const yuan = (cents) => Number(cents || 0) / 100;
+    return {
+      confirmed: false,
+      token: p.token,
+      source: p.sourceLabel,
+      encoding: p.encoding,
+      count: p.count,
+      skipped: p.skipped,
+      invalid: p.invalid,
+      stat: {
+        income: yuan(p.stat.income), expense: yuan(p.stat.expense), transfer: yuan(p.stat.transfer),
+        from: p.stat.minDate, to: p.stat.maxDate,
+      },
+      neutral_count: p.neutralCount,
+      no_account_count: p.noAccountCount,
+      guessed_account_count: p.guessedAccountCount,
+      sample: p.sample.slice(0, 20).map((r) => ({
+        date: r.txn_date,
+        type: r.type_label || r.type,
+        amount: yuan(r.amount_cents),
+        merchant: r.merchant || r.note || null,
+        category: r.guess_category || null,
+        account: r.guess_account || null,
+        ...(r.guess_account_guessed ? { account_guessed: true } : {}),
+        ...(r.order_no ? { order_no: r.order_no } : {}),
+      })),
+      no_account: p.noAccount.slice(0, 20).map((r) => ({
+        date: r.txn_date, amount: yuan(r.amount_cents),
+        merchant: r.merchant || r.note || null, order_no: r.order_no || null,
+      })),
+      hint: '把笔数、金额范围和前几笔念给用户核对；确认后带 token 再调一次（confirm=true）即可按这份预览入库，不会重新解析',
+    };
+  }
+  const token = String(body.token || '').trim();
+  if (!token) throw apiErr('invalid_request', 400, 'confirm=true 必须带预览返回的 token：没核对过的内容不能入库');
+  // 默认账户既可以给 id 也可以给名字（智能体手上只有名字）
+  const defName = body.default_account || body.default_account_name;
+  const defId = body.default_account_id ? Number(body.default_account_id) : (defName ? resolveAccount(ledgerId, defName, { autoCreate: false }) : null);
+  if (defName && !defId) throw apiErr('account_not_found', 404, `默认账户「${defName}」不存在（先用 list_accounts 查）`);
+  let r;
+  try {
+    r = importFlow.commitImport({
+      ledgerId, userId, token,
+      includeNeutral: body.include_neutral === true || body.include_neutral === 'true',
+      autoCreateAccount: body.auto_create_account !== false,
+      defaultAccountId: defId,
+    });
+  } catch (e) {
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  auth.audit(req, 'import.commit', { ledgerId, detail: `开放API·${req.openAuth.tokenName} ${r.fileName} 导入 ${r.imported} 笔` });
+  return {
+    confirmed: true,
+    file_name: r.fileName,
+    imported: r.imported,
+    skipped: r.skipped,
+    failed: r.failed,
+    accounts_created: r.createdAccounts || [],
+    guessed_accounts: r.guessedAccounts || 0,
+    failed_rows: (r.failedRows || []).slice(0, 50).map((x) => ({
+      date: x.txn_date, amount: Number(x.amount_cents || 0) / 100,
+      merchant: x.merchant || null, order_no: x.order_no || null, reason: x.reason,
+    })),
+  };
+}
+
+router.post('/import', bigJson, (req, res) => {
+  try {
+    res.json({ ok: true, ...runOpenImport(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
   }
 });
 

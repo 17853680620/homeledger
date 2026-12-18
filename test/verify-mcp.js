@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -404,6 +404,30 @@ async function callTool(token, name, args) {
     archived.text.slice(0, 160));
   const accRestored = await callTool(token, 'archive_account', { id: accId, restore: true });
   check('archive_account restore=true：恢复', !accRestored.isError && accRestored.data?.is_archived === false, accRestored.text.slice(0, 160));
+
+  /* --------------------------- 账单文件导入 --------------------------- */
+  const importCsv = [
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-07-01 10:00:00,餐饮美食,导入测试小店,午饭,支出,25.00,现金,支付成功,IMP1',
+    '2026-07-02 10:00:00,餐饮美食,导入测试小店,晚饭,支出,35.00,现金,支付成功,IMP2',
+  ].join('\n');
+  const importUrl = 'data:text/csv;base64,' + Buffer.from(importCsv, 'utf8').toString('base64');
+  const importedCount = () => count("SELECT COUNT(*) AS c FROM transactions WHERE merchant = '导入测试小店'");
+  const impPreview = await callTool(token, 'import_bill', { file: importUrl, file_name: 'mcp-import.csv' });
+  check('import_bill 预览：解析出 2 笔并给令牌',
+    !impPreview.isError && impPreview.data?.confirmed === false && impPreview.data?.count === 2
+      && !!impPreview.data?.token && impPreview.data?.sample?.length === 2 && impPreview.data.sample[0].amount === 25,
+    impPreview.text.slice(0, 220));
+  const impNoToken = await callTool(token, 'import_bill', { confirm: true });
+  check('import_bill 不带令牌直接确认被拒且没入库',
+    impNoToken.isError && /token/.test(impNoToken.text) && importedCount() === 0, impNoToken.text.slice(0, 160));
+  const impCommit = await callTool(token, 'import_bill', { confirm: true, token: impPreview.data?.token });
+  check('import_bill 带令牌确认：2 笔入库',
+    !impCommit.isError && impCommit.data?.confirmed === true && impCommit.data?.imported === 2 && importedCount() === 2,
+    impCommit.text.slice(0, 220));
+  const impAgain = await callTool(token, 'import_bill', { confirm: true, token: impPreview.data?.token });
+  check('预览令牌只能用一次：重复确认被拒',
+    impAgain.isError && /过期/.test(impAgain.text) && importedCount() === 2, impAgain.text.slice(0, 160));
 
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {

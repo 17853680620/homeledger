@@ -15,6 +15,7 @@ const MCP_TOOLS = [
   { name: 'record_transaction', label: '记一笔（支出 / 收入 / 转账，支持幂等键）' },
   { name: 'record_transactions', label: '一次记多笔（最多 200 笔，逐笔返回结果）' },
   { name: 'recognize_bill', label: '识别账单文字或截图（先出草稿，确认后入库）' },
+  { name: 'import_bill', label: '导入账单文件（先预览，确认后入库）' },
   { name: 'list_recent_transactions', label: '查看最近流水（最近 N 笔）' },
   { name: 'list_transactions', label: '按日期 / 账户 / 分类 / 关键词查流水（可翻页）' },
   { name: 'get_transaction', label: '按 id 查单笔流水' },
