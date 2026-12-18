@@ -280,7 +280,7 @@ function form(o = {}) {
   check('预览页含分类、预算、即将到期与最大单笔',
     preview.status === 200 && preview.text.includes('餐饮') && preview.text.includes('交通')
     && preview.text.includes('小结预算') && preview.text.includes('小结房租') && preview.text.includes('最大单笔')
-    && preview.text.includes('收入') && preview.text.includes('支出'),
+    && preview.text.includes('收入来源') && preview.text.includes('支出 Top'),
     `HTTP ${preview.status}`);
   check('预览页注明不含 AI 小结', preview.text.includes('不含 AI 小结'));
 

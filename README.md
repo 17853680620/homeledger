@@ -132,6 +132,11 @@ ADMIN_PASSWORD=你的强密码
 - **借贷台账**：借出借入登记、还款进度、到期提醒
 - **储蓄目标**：目标金额 + 截止日期 + 进度条
 - **通知中心**：预算预警、账单与订阅到期、借贷逾期、目标达成（同一提醒自动去重，不会重复轰炸）
+- **通知推送（账单小结）**：按周 / 月 / 季 / 年把上一期的账单小结推到**邮箱（SMTP）、飞书群机器人、通用 Webhook**
+  - 小结内容：收支与环比、净资产、支出 Top、最大单笔、预算执行、未来 14 天到期的周期账单与订阅、储蓄目标
+  - 可让已配置的模型在末尾写两句点评（**数字全部由账本算出，模型不参与计算**；没配模型或调用失败会在消息里注明）
+  - 全部在「设置 → 通知推送」里配（仅管理员）：渠道默认全关，密钥留空 = 保持原值；一个渠道都没配好时只落站内通知
+  - 通用 Webhook 发的是 `{title, body, type}`，指向自建的 [apprise-api](https://github.com/caronc/apprise-api) `/notify/<tag>` 就能用它支持的 100+ 渠道
 
 ### 报表与图表
 
@@ -355,8 +360,8 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 ```
 homeledger/
 ├── server.js               # 入口：初始化、中间件、路由挂载、优雅关闭
-├── package.json            # 6 个生产依赖（ejs / express / express-session / zod / @modelcontextprotocol/server / @modelcontextprotocol/node）+ scripts
-├── package-lock.json       # 锁版本（87 个包，npm ci 按它装）
+├── package.json            # 7 个生产依赖（ejs / express / express-session / nodemailer / zod / @modelcontextprotocol/server / @modelcontextprotocol/node）+ scripts
+├── package-lock.json       # 锁版本（88 个包，npm ci 按它装）
 ├── .env.example            # 环境变量模板
 ├── src/
 │   ├── db.js               # 建表、种子数据、预编译语句、余额重算引擎
@@ -379,8 +384,9 @@ homeledger/
 │   │   ├── env.js          # 启动时加载 .env
 │   │   ├── formdata.js     # 表单下拉数据
 │   │   ├── ratelimit.js    # 进程内限流（开放 API 按令牌 / AI 接口按用户）
+│   │   ├── notify/         # 通知推送：渠道适配器（邮箱 / 飞书 / Webhook）、账单小结的汇总与渲染、到点发送
 │   │   └── util.js         # 金额/日期/转义/输入校验工具
-│   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / about / openapi / mcp
+│   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / notify / about / openapi / mcp
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署

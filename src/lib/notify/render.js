@@ -40,6 +40,13 @@ function textLines(data, llm) {
       out.push(`${i + 1}. ${c.icon} ${c.name} ${u.money(c.total, base)}（${share}% · ${c.cnt} 笔）`);
     });
   }
+  if (data.incomeTop.length) {
+    out.push('', '收入来源：');
+    data.incomeTop.forEach((c, i) => {
+      const share = s.income ? Math.round((c.total / s.income) * 100) : 0;
+      out.push(`${i + 1}. ${c.icon} ${c.name} ${u.money(c.total, base)}（${share}% · ${c.cnt} 笔）`);
+    });
+  }
   if (data.biggest) {
     const b = data.biggest;
     out.push('', `最大单笔：${b.txn_date} ${b.merchant || b.note || '（无商家）'} ${u.money(b.amount, base)}${b.category ? `（${b.category}）` : ''}`);
@@ -92,6 +99,11 @@ function htmlBody(data, llm) {
   if (data.expenseTop.length) {
     parts.push(section('支出 Top', table(['分类', '金额', '占比', '笔数'], data.expenseTop.map((c) => [
       `${c.icon} ${c.name}`, u.money(c.total, base), `${s.expense ? Math.round((c.total / s.expense) * 100) : 0}%`, String(c.cnt),
+    ]))));
+  }
+  if (data.incomeTop.length) {
+    parts.push(section('收入来源', table(['分类', '金额', '占比', '笔数'], data.incomeTop.map((c) => [
+      `${c.icon} ${c.name}`, u.money(c.total, base), `${s.income ? Math.round((c.total / s.income) * 100) : 0}%`, String(c.cnt),
     ]))));
   }
   if (data.biggest) {
@@ -161,6 +173,7 @@ async function polish(data, cfg) {
     上期收入: u.money(data.prev.income, base),
     上期支出: u.money(data.prev.expense, base),
     支出前几: data.expenseTop.map((c) => `${c.name} ${u.money(c.total, base)}`),
+    收入来源: data.incomeTop.map((c) => `${c.name} ${u.money(c.total, base)}`),
     预算: data.budgets.map((b) => `${b.name} 已用 ${b.pct}%`),
     即将到期: data.recurring.map((r) => r.name).concat(data.subscriptions.map((x) => x.name)),
     储蓄目标: data.goals.map((g) => `${g.name} ${g.pct}%`),
