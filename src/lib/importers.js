@@ -6,8 +6,8 @@
  *  - 通用 CSV（按表头智能匹配）
  * 自动识别编码、自动映射分类与账户、自动去重
  */
-const { all, run, tx, nowStr, recalcBalances } = require('../db');
-const { parseAmountToCents, safeCents } = require('./util');
+const { all, run, tx, nowStr, recalcBalances, ACCOUNT_TYPE_MAP } = require('../db');
+const { parseAmountToCents, safeCents, inferAccountType } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
 const txn = require('./txn');
 const xlsx = require('./xlsx');
@@ -296,8 +296,8 @@ function ensureAccount(ledgerId, name, createdList) {
   if (!name) return null;
   const id = resolveAccountId(ledgerId, name);
   if (id) return id;
-  const type = /信用/.test(name) ? 'credit' : /支付宝|微信|京东|云闪付/.test(name) ? 'virtual' : /银行|卡/.test(name) ? 'debit' : 'other';
-  const icon = type === 'credit' ? '💳' : type === 'virtual' ? '📱' : type === 'debit' ? '🏦' : '📦';
+  const type = inferAccountType(name);
+  const icon = ACCOUNT_TYPE_MAP[type]?.icon || '📦';
   const r = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, sort_order, note, created_at)
      VALUES (?,?,?,?,?,0,0,999,?,?)`,

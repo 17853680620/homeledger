@@ -452,9 +452,14 @@ const ACCOUNT_TYPES = [
   { key: 'cash', label: '现金', icon: '💵', nature: 'asset' },
   { key: 'debit', label: '储蓄卡', icon: '🏦', nature: 'asset' },
   { key: 'credit', label: '信用卡', icon: '💳', nature: 'liability' },
+  { key: 'consumer_credit', label: '消费信贷（花呗/白条/月付）', icon: '🧾', nature: 'liability' },
   { key: 'virtual', label: '虚拟账户（支付宝/微信）', icon: '📱', nature: 'asset' },
+  { key: 'money_market', label: '货币基金（余额宝/零钱通）', icon: '🪙', nature: 'asset' },
+  { key: 'ecny', label: '数字人民币', icon: '💴', nature: 'asset' },
   { key: 'prepaid', label: '储值卡/预付', icon: '🎫', nature: 'asset' },
   { key: 'investment', label: '投资账户', icon: '📈', nature: 'asset' },
+  { key: 'social_security', label: '社保公积金', icon: '🏛️', nature: 'asset' },
+  { key: 'real_asset', label: '实物资产（房/车/贵金属）', icon: '🏡', nature: 'asset' },
   { key: 'receivable', label: '应收款（别人欠我）', icon: '📥', nature: 'asset' },
   { key: 'payable', label: '应付款（我欠别人）', icon: '📤', nature: 'liability' },
   { key: 'loan', label: '贷款/负债', icon: '🏚️', nature: 'liability' },
@@ -488,13 +493,13 @@ const PRIMARY_TXN_TYPES = ['expense', 'income', 'transfer', 'lend'];
 
 const EXPENSE_SEED = [
   ['餐饮', '🍽️', '#ff7a45', ['早餐:🥣', '午餐:🍚', '晚餐:🍜', '外卖:🛵', '零食:🍪', '饮料:🧋', '咖啡:☕', '水果:🍎', '下馆子:🍢', '烟酒:🚬']],
-  ['交通', '🚗', '#1677ff', ['公交:🚌', '地铁:🚇', '打车:🚕', '加油:⛽', '停车:🅿️', '过路费:🛣️', '洗车:🚿', '车辆保养:🔧', '车辆维修:🛠️', '车险:🛡️', '年检:📋', '火车:🚄', '飞机:✈️', '共享单车:🚲']],
+  ['交通', '🚗', '#1677ff', ['公交:🚌', '地铁:🚇', '打车:🚕', '加油:⛽', '停车:🅿️', '过路费:🛣️', '洗车:🚿', '车辆保养:🔧', '车辆维修:🛠️', '车险:🛡️', '年检:📋', '火车:🚄', '飞机:✈️', '共享单车:🚲', '充电费:🔌']],
   ['购物', '🛍️', '#eb2f96', ['日用百货:🧺', '个护清洁:🧴', '家居用品:🛋️', '数码电器:📺', '家纺布艺:🧵', '五金工具:🔨', '礼品:🎁', '其他购物:🛒']],
   ['服饰', '👕', '#f759ab', ['上衣:👕', '裤装:👖', '鞋靴:👟', '内衣袜:🧦', '外套:🧥', '配饰:💍', '箱包:👜', '理发美发:💇']],
-  ['居住', '🏠', '#722ed1', ['房租:🏠', '房贷:🏦', '物业费:🏢', '水费:🚰', '电费:💡', '燃气费:🔥', '取暖费:♨️', '宽带费:📶', '家政保洁:🧹', '家电维修:🛠️', '装修:🧱']],
+  ['居住', '🏠', '#722ed1', ['房租:🏠', '房贷:🏦', '物业费:🏢', '水费:🚰', '电费:💡', '燃气费:🔥', '取暖费:♨️', '宽带费:📶', '家政保洁:🧹', '家电维修:🛠️', '装修:🧱', '搬家费:📦']],
   ['通讯', '📱', '#13c2c2', ['手机话费:📱', '流量充值:🌐', '宽带:📡', '快递邮费:📮', '云服务:☁️']],
   ['娱乐', '🎮', '#fa541c', ['电影:🎬', '游戏:🎮', '演出展览:🎤', '会员订阅:📺', '酒吧:🍺', 'KTV:🎙️', '玩具:🧸', '书籍影音:📚', '旅游门票:🎫']],
-  ['医疗健康', '🏥', '#ff4d4f', ['门诊:🩺', '药品:💊', '住院:🛏️', '体检:📋', '牙科:🦷', '眼科:👁️', '保健品:🧴', '医疗器械:🩹', '心理咨询:🧠']],
+  ['医疗健康', '🏥', '#ff4d4f', ['门诊:🩺', '药品:💊', '住院:🛏️', '体检:📋', '牙科:🦷', '眼科:👁️', '保健品:🧴', '医疗器械:🩹', '心理咨询:🧠', '疫苗:💉']],
   ['保险', '🛡️', '#40a9ff', ['重疾险:🛡️', '医疗险:🏥', '寿险:📜', '意外险:⚠️', '车险:🚗', '财产险:🏠', '社保:🏛️', '公积金:🏦']],
   ['教育', '🎓', '#2f54eb', ['学费:🎓', '培训费:📖', '教材文具:📕', '课外班:✏️', '在线课程:💻', '考试报名:📝', '考证:🎯']],
   ['人情往来', '🧧', '#f5222d', ['红包:🧧', '礼金:🎁', '请客:🍻', '孝敬长辈:👴', '随份子:💐', '慈善捐赠:❤️', '送礼:🎀']],
@@ -507,13 +512,17 @@ const EXPENSE_SEED = [
   ['办公经营', '💼', '#1d39c4', ['办公用品:🖇️', '打印耗材:🖨️', '差旅:🧳', '团建:🎉', '软件服务:💻', '广告推广:📣', '设备采购:🖥️', '商务招待:🤝']],
   ['金融支出', '🧾', '#8c8c8c', ['手续费:🧾', '利息支出:💸', '税费:🧮', '罚款违约金:🚨', '信用卡年费:💳', '投资亏损:📉', '兑换损失:💱']],
   ['其他支出', '❓', '#8c8c8c', ['待分类:📦', '丢失:🔍', '其他:❓']],
+  ['养老照护', '🧓', '#d48806', ['养老院:🏥', '居家照护:🧑‍⚕️', '护工保姆:👩‍⚕️', '适老改造:🛠️', '老年医疗:💊', '老年用品:🦯']],
+  ['孕产', '🤰', '#eb2f96', ['产检:🩺', '分娩:🏥', '月子中心:🛏️', '月嫂育儿嫂:👩‍🍼', '孕婴用品:🍼', '孕期营养:🥗']],
 ];
 
 const INCOME_SEED = [
   ['职业收入', '💼', '#52c41a', ['工资:💰', '奖金:🏆', '加班费:⏰', '补贴:🎫', '年终奖:🎊', '提成:📈', '公积金提取:🏛️']],
   ['经营收入', '🏪', '#13c2c2', ['营业收入:🏪', '项目款:📄', '分销分成:🤝', '带货佣金:🛒']],
   ['投资理财', '📈', '#fa541c', ['基金收益:📊', '股票收益:📈', '利息收入:🏦', '理财收益:💹', '债券收益:📜', '黄金收益:🥇', '房租收入:🏘️', '分红:🍰']],
-  ['其他收入', '✨', '#722ed1', ['兼职外快:💼', '报销回款:🧾', '退款:↩️', '红包:🧧', '礼金:🎁', '中奖:🎰', '二手闲置:♻️', '保险理赔:🛡️', '赔偿:⚖️', '其他收入:❓']],
+  ['其他收入', '✨', '#722ed1', ['兼职外快:💼', '报销回款:🧾', '退款:↩️', '红包:🧧', '礼金:🎁', '中奖:🎰', '二手闲置:♻️', '保险理赔:🛡️', '赔偿:⚖️', '其他收入:❓', '奖学金助学金:🎓']],
+  ['社会保障', '🏛️', '#40a9ff', ['养老金:🧓', '失业金:📄', '生育津贴:🤰', '低保:🤝', '工伤待遇:🩹']],
+  ['副业收入', '💡', '#722ed1', ['稿费稿酬:✍️', '咨询顾问:💬', '设计制作:🎨', '直播打赏:🎥', '摆摊经营:🛒']],
 ];
 
 /* ---------------------------------- 系统设置 -------------------------------- */
@@ -578,6 +587,46 @@ function seedSystemCategories() {
     walk(EXPENSE_SEED, 'expense');
     walk(INCOME_SEED, 'income');
   });
+}
+
+/**
+ * 存量库补齐系统分类（幂等、只增不改）。
+ * 种子只在空库跑一次，之后新增的内置分类靠这里补进去：已存在的同名同级分类不动，
+ * 用户自建分类（ledger_id 非空）不碰，也不会覆盖任何已有分类的名字与图标。
+ * @returns {string[]} 本次新增的分类（"kind/一级" 或 "kind/一级/二级"），用于启动日志
+ */
+function syncSystemCategories() {
+  const added = [];
+  tx(() => {
+    for (const [seed, kind] of [[EXPENSE_SEED, 'expense'], [INCOME_SEED, 'income']]) {
+      seed.forEach(([top, topIcon, color, children], i) => {
+        const parent = get(
+          'SELECT id FROM categories WHERE is_system = 1 AND ledger_id IS NULL AND kind = ? AND parent_id IS NULL AND name = ?',
+          kind, top
+        );
+        const pid = parent
+          ? Number(parent.id)
+          : Number(run(
+            'INSERT INTO categories (ledger_id, name, kind, parent_id, icon, color, is_system, sort_order) VALUES (NULL,?,?,NULL,?,?,1,?)',
+            top, kind, topIcon, color, i
+          ).lastInsertRowid);
+        if (!parent) added.push(`${kind}/${top}`);
+        children.forEach((c, j) => {
+          const [cname, cicon] = c.split(':');
+          if (get(
+            'SELECT id FROM categories WHERE is_system = 1 AND ledger_id IS NULL AND kind = ? AND parent_id = ? AND name = ?',
+            kind, pid, cname
+          )) return;
+          run(
+            'INSERT INTO categories (ledger_id, name, kind, parent_id, icon, color, is_system, sort_order) VALUES (NULL,?,?,?,?,?,1,?)',
+            cname, kind, pid, cicon || topIcon, color, j
+          );
+          added.push(`${kind}/${top}/${cname}`);
+        });
+      });
+    }
+  });
+  return added;
 }
 
 function seedSettings() {
@@ -719,6 +768,11 @@ let initialized = false;
 function init() {
   if (initialized) return;
   seedSystemCategories();
+  // 新增的内置分类补进存量库（只增不改，幂等）；没新增就什么都不做
+  const synced = syncSystemCategories();
+  if (synced.length) {
+    console.log(`[db] 已补齐系统分类 ${synced.length} 个：${synced.slice(0, 8).join('、')}${synced.length > 8 ? ' 等' : ''}`);
+  }
   seedSettings();
   seedExchangeRates();
   initialized = true;
@@ -733,7 +787,7 @@ module.exports = {
   ACCOUNT_TYPES, ACCOUNT_TYPE_MAP,
   TXN_TYPES, TXN_TYPE_MAP, PRIMARY_TXN_TYPES,
   getSetting, setSetting, allSettings,
-  init, seedSystemCategories,
+  init, seedSystemCategories, syncSystemCategories,
   createDefaultLedger, createDefaultAccounts, addLedgerMember,
   txnEffects, recalcBalances,
 };

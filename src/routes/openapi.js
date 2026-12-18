@@ -6,7 +6,7 @@
  */
 const crypto = require('node:crypto');
 const express = require('express');
-const { all, get, run, nowStr, todayStr, TXN_TYPES } = require('../db');
+const { all, get, run, nowStr, todayStr, TXN_TYPES, ACCOUNT_TYPE_MAP } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
@@ -186,9 +186,11 @@ function resolveAccount(ledgerId, name, { autoCreate = true, created = null } = 
   const acc = fd.accounts(ledgerId).find((a) => a.name === s);
   if (acc) return Number(acc.id);
   if (!autoCreate) return null;
+  // 类型按名字推断：以前一律建成储蓄卡，智能体说「花呗」也会记成一张银行卡
+  const type = u.inferAccountType(s);
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, created_at) VALUES (?,?,?,?,?,?)`,
-    ledgerId, s.slice(0, 30), 'debit', '🏦', txn.baseCurrency(), nowStr()
+    ledgerId, s.slice(0, 30), type, ACCOUNT_TYPE_MAP[type]?.icon || '🏦', txn.baseCurrency(), nowStr()
   );
   if (created) created.push(s.slice(0, 30));
   return Number(info.lastInsertRowid);

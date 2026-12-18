@@ -222,6 +222,20 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check(`规则引擎「${text}」→ ${type} ${cents / 100}`, it.type === type && Number(it.amount_cents) === cents && it.currency === (currency || 'CNY'),
       `${it.type} ${it.amount_cents} ${it.currency}`);
   }
+  // 2026-12 扩充的分类与规则：原来这些词要么落错类（地铁→公交、尿不湿→奶粉、车险→交通/车险），
+  // 要么根本没有规则（养老金、稿费、产检）
+  for (const [text, cat] of [
+    ['地铁 4 元', '地铁'],
+    ['买尿不湿 89 元', '尿不湿'],
+    ['车险 3200 元', '保险/车险'],
+    ['养老金到账 3200 元', '养老金'],
+    ['稿费 800 元', '稿费稿酬'],
+    ['产检 260 元', '产检'],
+    ['交社保 1200 元', '社保'],
+  ]) {
+    const it = await firstOf(text);
+    check(`规则引擎「${text}」→ ${cat}`, it.category_name === cat, String(it.category_name));
+  }
   const salaryText = await parseText('工资 12,000 元');
   check('千分位逗号不把一笔切成两笔', salaryText.items?.length === 1 && Number(salaryText.items[0].amount_cents) === 1200000,
     `${salaryText.items?.length} 笔`);
@@ -244,6 +258,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   try {
     const ledgerId = Number(ro.prepare('SELECT ledger_id FROM ledger_members ORDER BY id LIMIT 1').get().ledger_id);
     const kindOf = (id) => (id ? ro.prepare('SELECT kind FROM categories WHERE id = ?').get(id)?.kind : null);
+    // 种子只在空库跑一次：存量库靠启动时的 syncSystemCategories 把新增的内置分类补进去
+    const missingNew = ['养老照护', '孕产', '社会保障', '副业收入']
+      .filter((n) => !ro.prepare('SELECT id FROM categories WHERE is_system = 1 AND name = ?').get(n));
+    check('新增内置分类已补进存量库', missingNew.length === 0, missingNew.join('、') || '齐全');
     const refund = normalizeItem({ type: 'expense', amount: 20, merchant: '滴滴出行', note: '退款', category_name: '退款' }, ledgerId);
     check('模型给支出、文字是「退款」→ 草稿按收入归类，分类也是收入类',
       refund.type === 'income' && refund.type_adjusted === true && kindOf(refund.category_id) === 'income',

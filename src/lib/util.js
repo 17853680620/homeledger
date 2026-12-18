@@ -234,6 +234,31 @@ function safeUrl(v) {
   try { return ['http:', 'https:'].includes(new URL(s).protocol) ? s : null; } catch { return null; }
 }
 
+/**
+ * 按账户名推断账户类型（账单导入自动建户、开放 API 建户共用）。
+ * 顺序有讲究：先认具体产品再认泛称——「支付宝花呗」是消费信贷不是虚拟账户，
+ * 「微信零钱通」是货币基金不是零钱，「网商银行数字人民币」不是储蓄卡。
+ * 名字里没有明确信号时回退 other：宁可让用户自己改，也不要把「招商银行」猜成信用卡。
+ * @param {string} name 账户名
+ * @returns {string} db.js ACCOUNT_TYPES 里的 key
+ */
+function inferAccountType(name) {
+  const s = String(name || '');
+  if (/花呗|白条|月付|分期|任性付|借呗|信用付|消费贷/.test(s)) return 'consumer_credit';
+  if (/信用卡/.test(s)) return 'credit';
+  if (/余额宝|零钱通|余利宝|理财通|货币基金/.test(s)) return 'money_market';
+  if (/数字人民币|e-?cny/i.test(s)) return 'ecny';
+  if (/社保|公积金|养老金/.test(s)) return 'social_security';
+  if (/支付宝|微信|京东|云闪付|抖音|美团|钱包|零钱/.test(s)) return 'virtual';
+  if (/信用/.test(s)) return 'credit';
+  if (/储值|预付|购物卡|加油卡|交通卡/.test(s)) return 'prepaid';
+  if (/基金|股票|证券|理财|投资/.test(s)) return 'investment';
+  if (/房贷|车贷|贷款|借款/.test(s)) return 'loan';
+  if (/现金/.test(s)) return 'cash';
+  if (/银行|储蓄卡|借记卡|卡/.test(s)) return 'debit';
+  return 'other';
+}
+
 /** 把数据安全地内联进 <script>：转义 < 等字符，防止内容里的 </script> 提前闭合脚本块 */
 function jsonForScript(value) {
   return (JSON.stringify(value) ?? 'null')
@@ -348,7 +373,7 @@ module.exports = {
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,
   pct, clamp, esc, colorFor, initials, uid, toBase, barPct,
-  safeColor, safeIcon, safeUrl, jsonForScript,
+  safeColor, safeIcon, safeUrl, inferAccountType, jsonForScript,
   auditAction, auditTarget, auditDetail, avatarUrl,
   PALETTE,
 };

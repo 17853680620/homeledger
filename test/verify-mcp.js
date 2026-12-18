@@ -131,6 +131,11 @@ async function callTool(token, name, args) {
   const balance = row ? Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, '现金').b) : null;
   check('账户余额正确（现金 -35.50 元）', balance === -3550, String(balance));
 
+  // 智能体说到一个账本里没有的账户时会自动新建：类型按名字推断，不能一律建成储蓄卡
+  await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '花呗', note: 'MCP 建户类型' });
+  const hb = one(db, 'SELECT type AS t FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, '花呗');
+  check('自动新建的账户按名字推断类型（花呗 → 消费信贷）', !!hb && hb.t === 'consumer_credit', hb ? hb.t : '没建出来');
+
   const badDate = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '现金', date: '2026-02-30', note: 'MCP 非法日期' });
   check('非法日期返回工具错误', badDate.status === 200 && badDate.isError && /日期/.test(badDate.text), `HTTP ${badDate.status} ${badDate.text.slice(0, 120)}`);
   check('非法日期没有留下流水', count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', 'MCP 非法日期') === 0);
