@@ -504,6 +504,35 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const manualC3 = one(db, 'SELECT * FROM debts WHERE id = ?', manualC.id);
   check('等于余额的核销正常完成', Number(manualC3.balance_cents) === 0 && manualC3.status === 'closed', JSON.stringify({ b: manualC3.balance_cents, s: manualC3.status }));
 
+  // 金额填了但解析不出来（输入框的 pattern 放行「1.2.3」这类写法）：必须报错。
+  // 原来 parseAmountToCents 返回 0 会被当成「留空 = 全额核销」，整笔债被一次结清
+  const cpD = `对手方D${Date.now()}`;
+  await admin.post('/debts', { counterparty: cpD, amount: '50.00', direction: 'receivable', account_id: accId, date: today, note: '格式测试' });
+  const manualD = one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note != '系统自动汇总' AND counterparty = ? ORDER BY id DESC LIMIT 1", ledgerId, cpD);
+  const badD = await admin.post(`/debts/${manualD.id}/settle`, { amount: '1.2.3', account_id: accId });
+  const manualD2 = one(db, 'SELECT * FROM debts WHERE id = ?', manualD.id);
+  const txnD = one(db, 'SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, cpD);
+  check('核销金额格式不对：报错而不是静默全额结清',
+    badD.text.includes('金额格式不对') && Number(manualD2.balance_cents) === 5000 && Number(txnD.c) === 0,
+    `余额 ${manualD2.balance_cents} / 流水 ${txnD.c} / 提示 ${badD.text.includes('金额格式不对')}`);
+  await admin.post(`/debts/${manualD.id}/settle`, { amount: '', account_id: accId });
+  const manualD3 = one(db, 'SELECT * FROM debts WHERE id = ?', manualD.id);
+  check('核销金额留空：按未结余额全额核销', Number(manualD3.balance_cents) === 0 && manualD3.status === 'closed',
+    JSON.stringify({ b: manualD3.balance_cents, s: manualD3.status }));
+
+  // 删掉核销流水：手工台账余额要加回去，否则台账显示已核销、账户里的钱却已经回来了
+  const cpE = `对手方E${Date.now()}`;
+  await admin.post('/debts', { counterparty: cpE, amount: '80.00', direction: 'receivable', account_id: accId, date: today, note: '回滚测试' });
+  const manualE = one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note != '系统自动汇总' AND counterparty = ? ORDER BY id DESC LIMIT 1", ledgerId, cpE);
+  await admin.post(`/debts/${manualE.id}/settle`, { amount: '30.00', account_id: accId });
+  const repayE = one(db, "SELECT * FROM transactions WHERE ledger_id = ? AND merchant = ? AND type = 'repay_receive' ORDER BY id DESC LIMIT 1", ledgerId, cpE);
+  const beforeDel = one(db, 'SELECT balance_cents FROM debts WHERE id = ?', manualE.id);
+  await admin.post(`/transactions/${repayE.id}/delete`, { _json: '1' });
+  const afterDel = one(db, 'SELECT balance_cents, status FROM debts WHERE id = ?', manualE.id);
+  check('删除核销流水：手工台账余额回滚、状态重新打开',
+    Number(beforeDel.balance_cents) === 5000 && Number(afterDel.balance_cents) === 8000 && afterDel.status === 'open',
+    `${beforeDel.balance_cents} → ${afterDel.balance_cents} / ${afterDel.status}`);
+
   /* ------------------------------ 净资产含借贷（K9） ------------------------------ */
   // 借出只是把钱从账户换成应收：净资产不该因此变少
   const txnLibK9 = require('../src/lib/txn');

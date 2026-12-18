@@ -411,20 +411,45 @@ function updateTransaction(id, ledgerId, d) {
     run('DELETE FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ?', old.group_id, ledgerId, id);
     run('UPDATE transactions SET group_id = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
   }
+  // 核销手工台账的还款流水被改：金额变了按差额回滚台账余额，类型不再是还款就整笔回滚
+  const wasRepay = old.type === 'repay_receive' || old.type === 'repay_pay';
+  if (wasRepay && old.related_id) {
+    const isRepay = type === 'repay_receive' || type === 'repay_pay';
+    if (!isRepay) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents));
+    else if (Number(old.amount_base_cents) !== Number(base)) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents) - Number(base));
+  }
   recalcBalances(ledgerId);
   syncDebts(ledgerId);
   return id;
 }
 
+/**
+ * 手工借贷台账的余额不是由流水推导的（核销时直接改 balance_cents），所以那笔核销流水
+ * 被删 / 改 / 恢复时必须把台账余额同步回去，否则台账显示已核销、账户里的钱却已经回来了。
+ * @param {object} t 流水行（需要 type / related_id / amount_base_cents）
+ * @param {number} delta 台账余额的增减（分）：删掉还款 = 加回去，恢复 = 再减掉，改金额 = 按差额
+ */
+function adjustManualDebt(ledgerId, t, delta) {
+  if (!t || !t.related_id) return;
+  if (t.type !== 'repay_receive' && t.type !== 'repay_pay') return;
+  const d = get('SELECT id, balance_cents, principal_cents FROM debts WHERE id = ? AND ledger_id = ?', t.related_id, ledgerId);
+  if (!d) return;
+  // 夹在 [0, 本金] 之间：余额不能为负，也不能超过本金
+  const next = Math.max(0, Math.min(Number(d.principal_cents), Number(d.balance_cents) + Number(delta)));
+  run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ? AND ledger_id = ?', next, next <= 0 ? 'closed' : 'open', d.id, ledgerId);
+}
+
 /** 只打软删标记、不重算余额；返回这次是否真的删了一笔（已删过或不存在返回 false） */
 function markDeleted(id, ledgerId) {
-  const t = get('SELECT id, type, deleted_at FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const t = get('SELECT id, type, deleted_at, related_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!t || t.deleted_at) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
   // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
   if (t.type === 'reimburse') {
     run('UPDATE transactions SET reimbursed_at = NULL WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL', ledgerId, id);
   }
+  // 核销手工台账的还款流水被删：台账余额加回去
+  adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
   return true;
 }
 
@@ -460,7 +485,7 @@ function restoreTransactions(ids, ledgerId) {
   tx(() => {
     for (const raw of ids || []) {
       const id = Number(raw);
-      const t = get('SELECT id, type FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+      const t = get('SELECT id, type, related_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
       if (!t) continue;
       run('UPDATE transactions SET deleted_at = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
       if (t.type === 'reimburse') {
@@ -470,6 +495,8 @@ function restoreTransactions(ids, ledgerId) {
           nowStr(), ledgerId, id, ...EXPENSE_TYPES
         );
       }
+      // 恢复的是核销手工台账的还款流水：台账余额要再减回去（删的时候加回去过）
+      adjustManualDebt(ledgerId, t, -Number(t.amount_base_cents));
       n++;
     }
     // 必须重算：软删时余额与借贷台账已按「已删除」重算过，只把 deleted_at 清空会让余额与流水对不上

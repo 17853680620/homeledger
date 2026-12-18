@@ -7,7 +7,7 @@
  * 自动识别编码、自动映射分类与账户、自动去重
  */
 const { all, run, tx, nowStr, recalcBalances } = require('../db');
-const { parseAmountToCents } = require('./util');
+const { parseAmountToCents, safeCents } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
 const txn = require('./txn');
 const xlsx = require('./xlsx');
@@ -113,7 +113,9 @@ function primaryAccount(text) {
 }
 
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo }) {
-  const amountCents = parseAmountToCents(amountText);
+  // 用 safeCents：超出安全整数范围的金额（列错位把长数字串当金额、或者账单里离谱的天文数字）
+  // 不能落库——node:sqlite 会把它存成 REAL，SUM 与余额重算从此变浮点，净资产和报表整体失真
+  const amountCents = safeCents(amountText);
   const dir = String(direction || '').trim();
   let type = 'expense';
   let neutral = false;

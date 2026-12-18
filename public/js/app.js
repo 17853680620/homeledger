@@ -39,12 +39,24 @@
     });
   }
 
-  async function postJson(url, body) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
-      body: JSON.stringify(body || {}),
-    });
+  async function postJson(url, body, timeoutMs = 90000) {
+    // 断网 / 超时 / 被拦截时 fetch 会 reject：调用方统一按 r.ok 分支，
+    // 没有这层兜底的话按钮会永远停在「导入中…」「保存中…」，用户只能刷新页面
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
+        body: JSON.stringify(body || {}),
+        signal: ctl.signal,
+      });
+    } catch (e) {
+      return { ok: false, error: e && e.name === 'AbortError' ? '请求超时，请稍后重试' : '网络异常，请检查网络后重试' };
+    } finally {
+      clearTimeout(timer);
+    }
     let data = null;
     try { data = await res.json(); } catch (e) { data = { ok: false, error: '服务器返回异常（' + res.status + '）' }; }
     if (!res.ok && !data.error) data.error = '请求失败（' + res.status + '）';
@@ -307,9 +319,12 @@
         e.preventDefault();
         const items = $$('.draft', resultBox).map((card) => {
           const type = $('.d-type', card).value;
+          // 金额框是普通文本框，用户会粘「1,500」这种带千分位的值：
+          // parseFloat('1,500') 只取到 1，入库就少记 1499 元
+          const amtRaw = String($('.d-amount', card).value || '').replace(/[^\d.-]/g, '');
           return {
             type,
-            amount_cents: Math.round(parseFloat($('.d-amount', card).value || '0') * 100),
+            amount_cents: Math.round(parseFloat(amtRaw || '0') * 100),
             // 带上识别出的币种：不带就等于按本位币入账，外币账单会被静默记成本位币金额
             currency: (data.items[Number(card.dataset.i)] || {}).currency,
             txn_date: $('.d-date', card).value,
@@ -687,8 +702,21 @@
     if (bulkForm) {
       bulkForm.addEventListener('submit', (e) => {
         const action = e.submitter && e.submitter.value;
-        if (action === 'delete' && !confirm('确认删除选中的记录？')) e.preventDefault();
+        if (action !== 'delete') return;
+        const n = Number(($('#bulk-count') || {}).textContent) || 0;
+        if (!confirm(`确认删除选中的 ${n} 笔记录？`)) e.preventDefault();
       });
+      // 在输入框里按回车会触发表单的「第一个提交按钮」：删除按钮已挪到末尾，
+      // 这里再把标签框的回车显式接到「加标签」上，免得用户想加标签却触发别的动作
+      const tagInput = $('input[name="tag"]', bulkForm);
+      const tagBtn = $('button[value="tag"]', bulkForm);
+      if (tagInput && tagBtn) {
+        tagInput.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter' || e.isComposing) return;
+          e.preventDefault();
+          tagBtn.click();
+        });
+      }
     }
   }
 
@@ -716,10 +744,11 @@
         if (!confirm('删除这笔记录？')) return;
         const res = await postJson('/transactions/' + btn.dataset.delTxn + '/delete', { _json: '1' });
         if (res.ok) {
-          const row = btn.closest('.txn');
-          if (row) row.remove();
+          // 只删 DOM 的话，页头的「共 N 笔 / 支出 / 收入 / 结余」、日期小计和批量条的勾选状态全是旧值，
+          // 用户会照着错的合计做判断——整页重载最省事也最一致（滚动位置浏览器会还原）
           toast('已删除', 'success');
-        } else toast('删除失败', 'error');
+          setTimeout(() => location.reload(), 500);
+        } else toast('删除失败：' + (res.error || '未知错误'), 'error');
       });
     });
   }

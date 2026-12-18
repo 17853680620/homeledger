@@ -600,5 +600,17 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     ph.commit && ph.commit.imported === 1 && !listHtml.includes('class="note">/'),
     JSON.stringify({ commit: ph.commit, hasPlaceholder: listHtml.includes('class="note">/') }));
 
+  // 13) 超大金额不能落库：node:sqlite 会把它存成 REAL，SUM 与余额重算从此变浮点，净资产和报表整体失真
+  const csvHuge = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-05-20,支出,99999999999999999999,超大金额行,支付宝,支付成功'
+  );
+  const huge = await run(csvHuge, { autoCreate: false });
+  check('超大金额按「金额无效」处理，不落库',
+    huge.preview.ok && huge.preview.count === 0 && huge.preview.invalid === 1
+      && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '超大金额行'", ledgerId) === 0,
+    JSON.stringify({ count: huge.preview.count, invalid: huge.preview.invalid }));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

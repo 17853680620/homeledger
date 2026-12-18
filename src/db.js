@@ -438,6 +438,8 @@ function ensureColumn(table, column, ddl) {
 
 const migrated = [];
 if (ensureColumn('transactions', 'subscription_id', 'INTEGER')) migrated.push('transactions.subscription_id');
+// 草稿确认结果：重复确认（网络抖动重试）时原样返回，不再报错让模型重新识别一遍
+if (ensureColumn('ai_drafts', 'result', 'TEXT')) migrated.push('ai_drafts.result');
 if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_path');
 if (ensureColumn('users', 'avatar_ver', 'INTEGER')) migrated.push('users.avatar_ver');
 if (migrated.length) console.log(`[db] 已补齐字段：${migrated.join('、')}`);

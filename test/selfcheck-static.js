@@ -72,7 +72,8 @@ ok('「更多类型」切换会写隐藏域 #f-type（否则会按进入页面�
   txnFormSrc.includes("getElementById('f-type')") && txnFormSrc.includes('.chip[data-type]'));
 ok('app.js 不再重复绑定类型切换（避免两套实现互相覆盖）', !appJs.includes("$$('.type-tabs [data-type]')"));
 ok('金额输入允许负号（余额调整要能调减）', appJs.includes('replace(/[^\\d.-]/g'));
-ok('批量删除有二次确认', appJs.includes('e.submitter') && appJs.includes("action === 'delete'"));
+ok('批量删除有二次确认',
+  appJs.includes('e.submitter') && /action\s*[!=]==\s*'delete'/.test(appJs) && /confirm\(`?确认删除选中的/.test(appJs));
 const layoutSrc = fs.readFileSync(path.join(viewsDir, 'layout.ejs'), 'utf8');
 const appCss = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
 ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题切换没有任何入口）',
@@ -100,7 +101,19 @@ const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')
 const verifyIgnored = dockerignore.find((l) => /^data-verify[/*]*$/.test(l));
 ok('.dockerignore 排除 data-verify*（测试残留目录不进镜像）', !!verifyIgnored, verifyIgnored || '');
 
-// 10) MCP 工具目录：mcp.js 里 registerTool 的名字与 MCP_TOOLS 一一对应（防止以后加了工具忘了加勾选项）
+// 10) 批量操作栏：在输入框里按回车会触发表单的「第一个提交按钮」，删除必须排在最后，
+//     且标签框的回车要显式接到「加标签」上——否则用户想加标签却弹出了删除确认
+const txnView = fs.readFileSync(path.join(ROOT, 'src', 'views', 'transactions.ejs'), 'utf8');
+const bulkAt = txnView.indexOf('id="bulk-bar"');
+const bulkBlock = bulkAt >= 0 ? txnView.slice(bulkAt, txnView.indexOf('</form>', bulkAt)) : '';
+const submits = [...bulkBlock.matchAll(/<button[^>]*type="submit"[^>]*>/g)].map((m) => (m[0].match(/value="([^"]+)"/) || [])[1]);
+const appSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app.js'), 'utf8');
+ok('批量栏：删除按钮是最后一个提交按钮，标签框回车接到「加标签」',
+  submits.length > 1 && submits[submits.length - 1] === 'delete' && submits[0] !== 'delete'
+    && /input\[name="tag"\]/.test(appSrc) && /button\[value="tag"\]/.test(appSrc),
+  submits.join(' → '));
+
+// 11) MCP 工具目录：mcp.js 里 registerTool 的名字与 MCP_TOOLS 一一对应（防止以后加了工具忘了加勾选项）
 const { MCP_TOOLS, ALL_TOOL_NAMES } = require(path.join(ROOT, 'src', 'lib', 'mcp-tools.js'));
 const mcpSrc = fs.readFileSync(path.join(ROOT, 'src', 'routes', 'mcp.js'), 'utf8');
 const registeredTools = [...mcpSrc.matchAll(/server\.registerTool\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]);

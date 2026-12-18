@@ -158,6 +158,23 @@ function runDueRecurring(today = todayStr()) {
 
     // 规则里没有可记的明细：只推进执行日，避免每次轮询都被取出来
     if (!items.length) { advanceRule(rule); continue; }
+    // 明细没选账户（老规则是在「账户可留空」时建的）：不能生成无账户流水——
+    // 钱会进收支、预算和报表，但任何账户余额都不动，而且不报错。
+    // 不推进执行日：用户补上账户后下次轮询照常入账；同一执行日只提醒一次
+    if (items.some((p) => !p.account_id)) {
+      const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}`;
+      if (!alreadyNotified(dedupeKey)) {
+        for (const uid of ledgerWriterIds(rule.ledger_id)) {
+          notify(uid, {
+            kind: 'recurring', ledgerId: rule.ledger_id,
+            title: `周期账单「${rule.name}」没选账户，未自动记账`,
+            body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选一个账户 |${dedupeKey}`,
+            link: '/recurring',
+          });
+        }
+      }
+      continue;
+    }
     // 账本暂时没有可写成员：等有了再记
     const postAs = rulePostUser(rule, payload);
     if (!postAs) continue;

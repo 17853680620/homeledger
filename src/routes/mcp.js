@@ -117,6 +117,8 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
       }
       const result = {
         confirmed: true,
+        // 重复确认同一份草稿（超时重试 / 不确定成没成功）：结果原样回放，没有重复入库
+        already_confirmed: !!out.already_confirmed,
         engine: out.engine,
         created: out.created,
         ids: out.ids,
@@ -125,6 +127,7 @@ module.exports = ({ createOpenTransaction, runOpenAiBill, recentOpenTransactions
         accounts_created: out.accounts_created,
       };
       // 一笔都没入库且有失败原因：按失败返回，别让模型把 created: 0 当成记好了
+      // （草稿没作废，修正后可以带同一个 draft_id 重试）
       return out.created === 0 && out.errors.length ? toolError(result) : toolResult(result);
     });
 

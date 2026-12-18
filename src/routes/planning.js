@@ -195,6 +195,12 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     });
   });
   if (!items.length) { res.flash('error', '请至少填写一项金额'); return res.redirect('/recurring'); }
+  // 每项明细必须有账户：自动记账是绕过内核直接写表的，没选账户就会生成「无账户流水」——
+  // 钱进了收支、预算和报表，任何账户余额却一分不动，而且不报错
+  if (items.some((it) => !it.account_id)) {
+    res.flash('error', '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
+    return res.redirect('/recurring');
+  }
 
   const frequency = ['daily', 'weekly', 'monthly', 'yearly'].includes(req.body.frequency) ? req.body.frequency : 'monthly';
   // 夹住区间：interval_n 过大（如 1000000）会把下次执行日推到几万年外、规则永久停摆；
@@ -239,6 +245,11 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   try { payload = JSON.parse(r.payload); } catch { payload = null; }
   const items = sch.ruleItems(payload);
   if (!items.length) { res.flash('error', '这条规则没有可记账的明细，请删除后重新创建'); return res.redirect('/recurring'); }
+  // 老规则可能是在「账户可留空」时建的：没账户的明细不能入账（会生成无账户流水，余额一分不动）
+  if (items.some((it) => !it.account_id)) {
+    res.flash('error', '这条规则有明细没选账户，无法记账：请删除后重新创建并选上账户');
+    return res.redirect('/recurring');
+  }
   const done = sch.postRuleNow(r, items, req.session.userId);
   require('../db').recalcBalances(ledgerId);
   res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
@@ -315,16 +326,22 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
   const id = Number(req.params.id);
   const d = get('SELECT * FROM debts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!d) { res.flash('error', '台账不存在'); return res.redirect('/debts'); }
-  // 负数必须拦下：createTransaction 会取绝对值记成一笔真实还款，而这里台账余额会反向增加
-  const input = u.parseAmountToCents(req.body.amount);
-  if (input < 0) { res.flash('error', '金额不能为负数'); return res.redirect('/debts'); }
+  // 留空 = 按未结余额全额核销；填了却解析不出来（输入框的 pattern 放行「1.2.3」「¥」这类写法）
+  // 或填了 0/负数，必须报错——原来 parseAmountToCents 返回 0 时会静默当成「全额」，
+  // 粘个「1.2.3」就把整笔债一次性结清了
+  const rawAmount = String(req.body.amount ?? '').trim();
+  const input = rawAmount ? u.parseAmountToCents(rawAmount) : null;
+  if (input !== null && input <= 0) {
+    res.flash('error', '金额格式不对：请填大于 0 的数字（留空则按未结余额全额核销）');
+    return res.redirect('/debts');
+  }
   const balance = Number(d.balance_cents);
   // 超额不能静默截断：原来 Math.min(input, balance) 会把多收的钱直接吞掉，账实不符且无处可查
-  if (input > balance) {
+  if (input !== null && input > balance) {
     res.flash('error', `金额超过未结余额 ${u.money(balance)}，请核对后再核销；多收的部分请另记一笔流水`);
     return res.redirect('/debts');
   }
-  const amount = input || balance;
+  const amount = input === null ? balance : input;
   if (!amount) { res.flash('error', '金额无效'); return res.redirect('/debts'); }
 
   try {

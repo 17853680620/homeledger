@@ -170,6 +170,23 @@ async function callTool(token, name, args) {
     failed.isError && failed.data?.created === 0 && failed.data?.errors?.length === 1
       && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 1,
     failed.text.slice(0, 200));
+  // 一笔都没写进去时草稿不作废：修正后可以带同一个 draft_id 重试，不必重新识别、重新让用户确认
+  const retryFailed = await callTool(token, 'recognize_bill', { draft_id: failedDraft.data?.draft_id, confirm: true });
+  check('全部失败后草稿不作废：同一个 draft_id 可以重试',
+    retryFailed.isError && retryFailed.data?.already_confirmed !== true,
+    retryFailed.text.slice(0, 160));
+
+  // REST 侧传未知 type：必须 400，而不是静默兜底成支出（原来传「退款」会被记成一笔支出）
+  const unknownType = await fetch(new URL('/api/open/transactions', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ type: '退款', amount: 1, account: '现金', note: 'MCP 未知类型' }),
+  });
+  const unknownJson = await unknownType.json().catch(() => ({}));
+  check('REST 未知 type 返回 400 且不落库',
+    unknownType.status === 400 && /未知的 type/.test(unknownJson.error || '')
+      && count('SELECT COUNT(*) AS c FROM transactions WHERE note = ?', 'MCP 未知类型') === 0,
+    `HTTP ${unknownType.status} ${JSON.stringify(unknownJson).slice(0, 140)}`);
 
   /* --------------------------- 按草稿确认（draft_id） --------------------------- */
   // 先出草稿拿到 draft_id，确认时带上：入库的就是念给用户看的那份内容，且只能用一次
@@ -187,7 +204,11 @@ async function callTool(token, name, args) {
   check('确认时不需要再传 text / images',
     count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === beforeDraft + 1);
   const reuse = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true });
-  check('同一草稿不能重复确认', reuse.isError && /已确认过/.test(reuse.text || ''), (reuse.text || '').slice(0, 160));
+  // 重复确认（超时重试 / 模型不确定成没成功）原样回放上次结果，不再报错让模型重新识别一遍
+  check('同一草稿重复确认：回放上次结果、不再入库',
+    !reuse.isError && reuse.data?.already_confirmed === true
+      && JSON.stringify(reuse.data?.ids) === JSON.stringify(confirmedByDraft.data?.ids),
+    (reuse.text || '').slice(0, 160));
   check('重复确认没有新增流水',
     count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === beforeDraft + 1);
   const unknown = await callTool(token, 'recognize_bill', { draft_id: 'not-a-real-draft', confirm: true });

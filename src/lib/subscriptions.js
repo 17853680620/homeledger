@@ -210,6 +210,13 @@ function chargesOf(ledgerId, subId, limit = 12) {
 function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
   const amount = Math.abs(Number(sub.amount_cents) || 0);
   if (!amount) return null;
+  // 没选扣费账户：扣费是绕过内核直接写表的，account_id 为空会生成「无账户流水」——
+  // 钱进了收支、预算和报表，任何账户余额都不动，而且不报错。宁可拒绝并提醒用户补账户
+  if (!sub.account_id) {
+    const err = new Error(`订阅「${sub.name}」没有选扣费账户，无法自动扣费`);
+    err.code = 'NO_ACCOUNT';
+    throw err;
+  }
   // 订阅表没有汇率字段：外币金额按 1:1 记成本位币会把 9.99 USD 记成 999 分，所以宁可拒绝入账
   const base = txn.baseCurrency();
   const cur = String(sub.currency || base).toUpperCase();
@@ -291,8 +298,9 @@ function runDue(today = todayStr()) {
       // 扣不了不能连累整个调度任务：不产生流水、不推进扣费日，只提醒一次让用户手动处理。
       // 只有外币才说「是外币」；其他失败（多为数据库写入出错）如实记日志，不能拿外币措辞糊弄过去
       const isFx = !!e && e.code === 'FX_UNSUPPORTED';
-      if (!isFx) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
-      const key = `${isFx ? 'sub-fx' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
+      const noAcc = !!e && e.code === 'NO_ACCOUNT';
+      if (!isFx && !noAcc) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
+      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
       if (!alreadyNotified(key)) {
         const base = txn.baseCurrency();
         const cur = String(sub.currency || base).toUpperCase();
@@ -302,7 +310,9 @@ function runDue(today = todayStr()) {
             title: `订阅待处理：${sub.name}`,
             body: isFx
               ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
-              : `自动扣费失败，请手动处理 |${key}`,
+              : noAcc
+                ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
+                : `自动扣费失败，请手动处理 |${key}`,
             link: '/subscriptions',
           });
           stat.notified++;

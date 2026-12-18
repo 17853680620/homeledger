@@ -47,7 +47,13 @@ function loadDraft(id, ledgerId, userId) {
   if (Number(row.ledger_id) !== Number(ledgerId) || Number(row.user_id) !== Number(userId)) {
     throw new Error('草稿不属于当前账本或令牌');
   }
-  if (row.used_at) throw new Error('该草稿已确认过，不能重复入库；需要再记请重新识别');
+  // 已确认过的草稿：原样返回上次的结果（网络抖动重试、模型不确定有没有成功都会走到这里），
+  // 原来直接报错，模型只能重新识别一遍再确认，同一批账单就入库了两遍
+  if (row.used_at) {
+    let result = null;
+    try { result = row.result ? JSON.parse(row.result) : null; } catch { result = null; }
+    return { alreadyConfirmed: true, result };
+  }
   if (row.expires_at < nowStr()) throw new Error('草稿已过期，请重新识别');
   let items;
   let imageIds = [];
@@ -59,8 +65,8 @@ function loadDraft(id, ledgerId, userId) {
   return { items, imageIds: Array.isArray(imageIds) ? imageIds : [] };
 }
 
-function markDraftUsed(id) {
-  run('UPDATE ai_drafts SET used_at = ? WHERE id = ?', nowStr(), id);
+function markDraftUsed(id, result) {
+  run('UPDATE ai_drafts SET used_at = ?, result = ? WHERE id = ?', nowStr(), result ? JSON.stringify(result) : null, id);
 }
 
 /* ------------------------------- 令牌工具 -------------------------------- */
@@ -208,7 +214,13 @@ function parseAmount(body, type) {
  */
 function createOpenTransaction(req, body) {
   const { ledgerId, userId } = req.openAuth;
-  const type = TYPE_ALIASES[String(body.type || 'expense').trim()] || 'expense';
+  // 不传 = 支出；传了但不在别名表里必须报错——原来兜底成 expense，
+  // 外部工具传「退款」「报销」这类没见过的词会被静默记成一笔支出
+  const rawType = String(body.type ?? '').trim();
+  const type = rawType ? TYPE_ALIASES[rawType] : 'expense';
+  if (!type) {
+    throw new Error(`未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
+  }
   const amountCents = parseAmount(body, type);
   if (!amountCents) throw new Error('金额无效（请传 amount，单位：元）');
 
@@ -324,6 +336,19 @@ async function runOpenAiBill(req, body) {
   let draftImages = [];
   if (confirm && draftId) {
     const draft = loadDraft(draftId, ledgerId, userId);
+    if (draft.alreadyConfirmed) {
+      // 重复确认（超时重试 / 模型不确定成没成功）：原样回放上次结果，不再入库
+      const r = draft.result || {};
+      return {
+        ok: true,
+        engine: 'draft', model: null,
+        warnings: ['这份草稿已经确认过，下面是上次的结果，没有重复入库'],
+        accounts_created: r.accounts_created || [],
+        confirmed: true, already_confirmed: true,
+        created: r.created || 0, ids: r.ids || [], errors: r.errors || [],
+        images: (r.images || []).map((img) => ({ id: img.id, path: img.rel_path ? att.signedUrl(img.rel_path) : null, size: img.size ?? null, txn_id: null })),
+      };
+    }
     items = draft.items;
     draftImages = draft.imageIds;
     engine = 'draft';
@@ -390,7 +415,6 @@ async function runOpenAiBill(req, body) {
     const it = items[e.index] || {};
     return `${it.merchant || it.note || '一笔'}：${e.message}`;
   });
-  if (confirm && draftId) markDraftUsed(draftId);
   // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
   const linkIds = confirm && draftId ? draftImages : savedImages.map((s) => s.id);
   const linked = att.linkImagesToTxns({ ledgerId, imageIds: linkIds, txnIds: created });
@@ -398,6 +422,16 @@ async function runOpenAiBill(req, body) {
   const imageRows = confirm && draftId
     ? linkIds.map((id) => get('SELECT id, rel_path, size FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), ledgerId)).filter(Boolean)
     : savedImages.map((s) => ({ id: s.id, rel_path: s.rel, size: s.size }));
+
+  // 草稿只在真的入库了之后才作废：一笔都没写进去（全部因外币缺汇率、转账缺转入账户等失败）时
+  // 保留草稿，用户修正后可以重试，不必重新识别、重新确认一遍。
+  // 结果一并存下来：重复确认时原样回放，模型不会因为「不确定成没成功」再记一遍
+  if (confirm && draftId && created.length) {
+    markDraftUsed(draftId, {
+      created: created.length, ids: created, errors, accounts_created: createdAccounts,
+      images: imageRows.map((img) => ({ id: img.id, rel_path: img.rel_path, size: img.size })),
+    });
+  }
 
   auth.audit(req, 'api.ai.bill', {
     ledgerId,

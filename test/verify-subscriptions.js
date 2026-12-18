@@ -320,13 +320,15 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('订阅页含常用服务快选', r.text.includes('sub-preset') && r.text.includes('Netflix'));
   check('侧边栏出现「订阅扣费」入口', r.text.includes('href="/subscriptions"'));
   const csrf = csrfOf(r.text);
+  // 页面里第一个可选的扣费账户：上面那个 accountId 属于进程内自建的账本，不能拿来给 HTTP 用
+  const httpAccountId = (r.text.match(/<select name="account_id"[\s\S]*?<option value="(\d+)"/) || [])[1];
 
   /* 新建：年付订阅（月均应被摊平）。扣费日取一年后的今天，避免写死的日期过期后被顺延 */
   const yearlyDate = shift(365);
   const created = await req('POST', '/subscriptions', { form: {
     _csrf: csrf, name: 'Adobe 全家桶', icon: '🎨', plan: '摄影计划', amount: '888.00', currency: 'CNY',
     cycle: 'yearly', cycle_n: '1', anchor_month: '11', anchor_day: '20', next_charge_at: yearlyDate,
-    status: 'active', reminder_days: '5', auto_renew: '1', note: '年付比月付便宜',
+    status: 'active', reminder_days: '5', auto_renew: '1', account_id: httpAccountId, note: '年付比月付便宜',
   } });
   check('新建年付订阅', created.status === 302, `HTTP ${created.status}`);
   r = await req('GET', '/subscriptions');
@@ -341,7 +343,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   await req('POST', '/subscriptions', { form: {
     _csrf: csrfOf(r.text), name: 'Spotify', icon: '🎵', amount: '15.00', currency: 'CNY',
     cycle: 'monthly', cycle_n: '1', anchor_day: '8', status: 'trial',
-    trial_ends_on: shift(1), reminder_days: '3', auto_renew: '1',
+    trial_ends_on: shift(1), reminder_days: '3', auto_renew: '1', account_id: httpAccountId,
   } });
   r = await req('GET', '/subscriptions');
   check('试用中的订阅单独分组展示', r.text.includes('试用中（1）'), '期望「试用中（1）」分组标题');
@@ -375,7 +377,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   await req('POST', '/subscriptions', { form: {
     _csrf: csrfOf(r.text), name: '美元云服务', icon: '☁️', amount: '9.99', currency: 'USD',
     cycle: 'monthly', cycle_n: '1', anchor_day: '15', next_charge_at: shift(30),
-    status: 'active', reminder_days: '3', auto_renew: '1',
+    status: 'active', reminder_days: '3', auto_renew: '1', account_id: httpAccountId,
   } });
   r = await req('GET', '/subscriptions');
   // 从卡片自带的删除表单里取 id：名字前面可能夹着新建成功的提示文案，不能直接往后找

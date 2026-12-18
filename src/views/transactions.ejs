@@ -126,7 +126,6 @@
   <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">
       <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
-      <button class="btn btn-sm btn-danger" name="action" value="delete" type="submit">删除</button>
       <select name="category_id" style="width:auto">
         <option value="">改分类为…</option>
         <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
@@ -141,6 +140,8 @@
         <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
       </select>
       <button class="btn btn-sm btn-primary" name="action" value="reimburse" type="submit">报销入账</button>
+      <%# 删除放最后：在输入框里按回车会触发表单的第一个提交按钮，放第一位就等于「回车即删除」 %>
+      <button class="btn btn-sm btn-danger" name="action" value="delete" type="submit">删除</button>
     </div>
   </div>
 </form>

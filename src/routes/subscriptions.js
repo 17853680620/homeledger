@@ -111,6 +111,12 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
   const d = readForm(req.body, req.session.userId, ledgerId);
   if (!d.name) { res.flash('error', '请填写订阅名称'); return res.redirect('/subscriptions'); }
   if (!d.amount_cents) { res.flash('error', '请填写每期扣费金额'); return res.redirect('/subscriptions'); }
+  // 开了自动续费就必须有扣费账户：自动扣费绕过内核直接写表，没账户会生成「无账户流水」——
+  // 钱进了收支报表，任何账户余额都不动，而且不报错
+  if (d.auto_renew && !d.account_id) {
+    res.flash('error', '开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+    return res.redirect('/subscriptions');
+  }
   run(
     `INSERT INTO subscriptions (ledger_id, name, icon, plan, vendor_url, amount_cents, currency, cycle, cycle_n,
       anchor_month, anchor_day, account_id, category_id, auto_renew, trial_ends_on, next_charge_at,
@@ -134,6 +140,10 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
   if (!old) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
   const d = readForm(req.body, req.session.userId, ledgerId);
   if (!d.name || !d.amount_cents) { res.flash('error', '名称与金额不能为空'); return res.redirect(`/subscriptions/${id}/edit`); }
+  if (d.auto_renew && !d.account_id) {
+    res.flash('error', '开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+    return res.redirect(`/subscriptions/${id}/edit`);
+  }
   run(
     `UPDATE subscriptions SET name=?, icon=?, plan=?, vendor_url=?, amount_cents=?, currency=?, cycle=?, cycle_n=?,
       anchor_month=?, anchor_day=?, account_id=?, category_id=?, auto_renew=?, trial_ends_on=?, next_charge_at=?,
