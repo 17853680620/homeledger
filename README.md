@@ -2,7 +2,7 @@
 
 **自托管的家庭记账系统**：网页手动记账 + AI 截图/文本自动记账 + 开放 API 对接聊天机器人，所有账目数据都留在你自己的 NAS / 服务器上。
 
-- **全类型记账**：支出 / 收入 / 转账 / 借贷 / 投资 / 报销 / 退款等 14 种交易类型、10 种账户、209 个内置分类，支持多币种与 AA 分账
+- **全类型记账**：支出 / 收入 / 转账 / 借贷 / 投资 / 报销 / 退款等 14 种交易类型、15 种账户、239 个内置分类，支持多币种与 AA 分账
 - **AI 自动记账**：发一张账单截图或说一句话，自动识别分类、账户、金额后入库，账单原图随记录存档；未配置模型时内置规则引擎兜底，纯离线可用
 - **家庭共享**：多账本、邀请码加入、四档成员角色、报表按成员拆分
 - **理财规划**：预算、周期账单、订阅扣费、借贷台账、储蓄目标，到期与超支自动提醒
@@ -91,9 +91,9 @@ ADMIN_PASSWORD=你的强密码
 
 - **14 种交易类型**：支出 / 收入 / 转账 / 借出 / 借入 / 还款（收/付）/ 报销 / 退款 / 手续费 / 利息 / 投资买入 / 投资卖出 等
   - 转账、借贷、投资买卖 **不计入收支统计**，只影响账户余额，统计口径更准确
-- **10 种账户类型**：现金 / 储蓄卡 / 信用卡 / 虚拟账户（支付宝、微信）/ 储值卡、预付 / 投资账户 / 应收款 / 应付款 / 贷款、负债 / 其他
+- **15 种账户类型**：现金 / 储蓄卡 / 信用卡 / 消费信贷（花呗、白条、月付）/ 虚拟账户（支付宝、微信）/ 货币基金（余额宝、零钱通）/ 数字人民币 / 储值卡、预付 / 投资账户 / 社保公积金 / 实物资产（房、车、贵金属）/ 应收款 / 应付款 / 贷款、负债 / 其他
   - 信用卡支持额度、账单日、还款日
-- **209 个内置分类**（支出 176 + 收入 33），两级树形；内置分类（系统级）不能修改、删除或归档，自建分类可增删改（已被记录引用的只能归档，不能硬删）
+- **239 个内置分类**（支出 193 + 收入 46），两级树形；内置分类（系统级）不能修改、删除或归档，自建分类可增删改（已被记录引用的只能归档，不能硬删）
 - **标签**、**商家**、**备注**、**附件凭证**
 - **AA 分账**：一笔消费拆给多个成员，各自承担份额
 - **多币种**：原币金额 + 汇率 + 折算本位币金额
@@ -230,8 +230,19 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/open/ping` | 连通测试，返回账本与用户 |
-| `POST /api/open/transactions` | 直接记一笔（支持中文类型、按名称解析分类/账户、缺账户自动创建）；非本位币须同时传 `rate`（实际汇率，不能为 1），否则 400 |
+| `POST /api/open/transactions` | 直接记一笔（支持中文类型、按名称解析分类/账户、缺账户自动创建）；非本位币须同时传 `rate`（实际汇率，不能为 1），否则 400；可带 `Idempotency-Key` 头防重试重复记账 |
+| `POST /api/open/transactions/batch` | 一次记多笔（最多 200 笔），逐笔返回成功（下标 + id）与失败（下标 + 原因），整批共用一个幂等键 |
+| `GET /api/open/transactions` | 按日期区间 / 类型 / 账户 / 分类 / 关键词查，可翻页（`limit` ≤ 200） |
+| `GET /api/open/transactions/:id` | 单笔详情 |
+| `PATCH /api/open/transactions/:id` | 改单笔：只覆盖传了的字段 |
+| `DELETE /api/open/transactions/:id` | 软删（网页端「回收站」可恢复） |
 | `POST /api/open/ai/bill` | 截图 / 文字识别记账；`confirm:false` 返回草稿，`confirm:true` 直接入库 |
+| `POST /api/open/import` | 账单文件导入（支付宝 / 微信 CSV 或 xlsx、通用 CSV）：先预览（笔数、金额范围、前几笔、没写付款账户的行），带 `token` 再确认入库 |
+| `GET` / `POST` / `PATCH` `/api/open/accounts` | 账户：列表 / 新建 / 改（PATCH 语义）；另有 `POST /accounts/:id/adjust`（余额调整）与 `POST /accounts/:id/archive`（停用 / 恢复） |
+| `GET` / `POST` `/api/open/budgets`、`/recurring`、`/subscriptions`、`/goals` | 预算 / 周期账单 / 订阅 / 储蓄目标的查询与创建；另有 `POST /goals/:id/deposit` |
+| `GET /api/open/debts`、`POST /debts/:id/settle` | 借贷台账查询与收还款核销 |
+| `POST /api/open/attachments` | 给已有流水挂一张账单截图（dataURL，单张 ≤ 8MB） |
+| `GET /api/open/changes?cursor=` | 变更轮询：游标时间之后有变动的流水（含被软删的） |
 | `GET /api/open/transactions/recent?limit=10` | 最近记账（每笔含 `images`：已关联的账单截图） |
 | `GET /api/open/attachments/:id` | 取回某张账单截图（需令牌） |
 
@@ -249,7 +260,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`（留档但一直没有关联到交易的图片 90 天后清理）
 - 网页端「AI 截图记账 → 识别历史」和「设置旁的『账单截图』」页面可查看全部存档，交易列表有 📎 标记、编辑页可直接看图
 
-安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**写操作**（`POST /transactions`、`POST /ai/bill`）记入审计日志，三个 GET 接口不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本、账号被禁用或修改密码后，令牌立即失效。令牌等于写账权限，请勿泄露。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**；单次识别（`POST /ai/bill`，含 MCP 的 `recognize_bill`）最多入库 **50 笔**，超限报错、请分批调用。
+安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**所有写操作**都记入审计日志（记一笔、批量、改、删、建账户、导入、挂图……），纯查询不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本、账号被禁用或修改密码后，令牌立即失效。令牌等于写账权限，请勿泄露；只需要查账的助手请签发**只读令牌**（设置页签发时选「只读」，写请求一律 403）。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**；单次识别（`POST /ai/bill`，含 MCP 的 `recognize_bill`）最多入库 **50 笔**，超限报错、请分批调用。
 
 ### MCP：让 AI 助手直接调用记账工具
 
@@ -258,22 +269,31 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - **端点**：`POST https://<家账簿地址>/api/open/mcp`（Streamable HTTP，无状态：每个请求独立处理，不依赖 session id；`GET` / `DELETE` 按无状态约定返回 405）
 - **鉴权**：`Authorization: Bearer <令牌>`，与上面的开放 API 是同一套令牌（在「设置 → 开放 API」中生成），只认令牌、不认 Cookie
 
-| 工具 | 用途 |
+共 29 个工具，按用途分组：
+
+| 分组 | 工具 |
 | --- | --- |
-| `ping` | 连通性检查，返回当前账本名与用户名 |
-| `record_transaction` | 记一笔（支出 / 收入 / 转账；金额单位是元；非本位币必须带 `rate`） |
-| `recognize_bill` | 识别账单文字 / 截图：先 `confirm=false` 出草稿，用户确认后 `confirm=true` 入库 |
-| `list_recent_transactions` | 最近 N 笔流水（1–50，默认 10） |
-| `list_accounts` | 账户名与余额 |
-| `list_categories` | 分类路径（支出 / 收入） |
+| 记账 | `record_transaction`（单笔，支持幂等键与 `auto_create_account`）、`record_transactions`（一次最多 200 笔，逐笔返回结果） |
+| 识别与导入 | `recognize_bill`（文字 / 截图 → 草稿 → 确认）、`import_bill`（账单文件 → 预览 → 确认） |
+| 查账 | `list_transactions`（筛选 + 分页）、`list_recent_transactions`、`get_transaction`、`list_changes`（变更轮询）、`list_accounts`、`list_categories`、`list_budgets`、`list_recurring`、`list_subscriptions`、`list_goals`、`list_debts` |
+| 改账 | `update_transaction`、`delete_transaction`（软删）、`update_account`、`adjust_account_balance`、`archive_account`、`deposit_goal`、`settle_debt` |
+| 新建 | `create_account`、`create_budget`、`create_recurring`、`create_subscription`、`create_goal` |
+| 附件 | `attach_image`（给已有流水挂账单截图） |
+| 连通性 | `ping` |
 
-工具只有只读与只增两类，不提供删除、修改、导出。
+几条约定：
 
-工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。
+- **会自动入账的东西默认不自动**：助手建的周期账单默认「仅提醒」、订阅默认不自动扣费——建错一条会每月自动记错账，要自动入账必须显式打开并给账户。
+- **储蓄目标默认只改进度**、不生成流水；借贷核销超额会被拒（不静默截断）。
+- **变更轮询用闭区间时间游标**：同一秒内的改动可能重复出现（宁可重复也不漏），调用方按「重新同步这几笔」处理。
+- 每个工具都带 annotations（只读 / 可能改数据 / 是否幂等），模型调用前就能判断。
+- 失败一律结构化：`code`（`invalid_request` / `not_found` / `account_not_found` / `idempotency_conflict`）+ `retryable`。
 
-**导入微信 / 支付宝账单**：账单文件由助手自行解析后逐笔调用 `record_transaction` 录入（助手要能读取附件；逐笔录入较慢，大账单建议分批并先核对）。
+工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。只读令牌只看得到只读工具（`list_*` / `get_*` / `ping`）。
 
-**启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌。
+**导入微信 / 支付宝账单**：直接把文件作为 dataURL 传给 `import_bill`（先预览、用户确认后带 token 入库）；也可以由助手自己解析后调 `record_transactions` 批量录入。
+
+**启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌（签发时可选「只读」——这种令牌只能查账，写请求一律 403）。
 
 **给 Octop 的填法**（添加自定义 MCP 连接器）：
 
@@ -350,6 +370,9 @@ homeledger/
 │   │   ├── xlsx.js         # 极简 xlsx 读取（微信账单实际是 Excel）
 │   │   ├── import-preview.js # 账单导入预览拼装（网页端预览用）
 │   │   ├── mcp-tools.js    # MCP 工具目录与勾选解析
+│   │   ├── accounts.js     # 账户读写核心（网页端与开放 API 共用）
+│   │   ├── planning.js     # 预算 / 周期账单 / 借贷 / 储蓄目标的写入核心
+│   │   ├── import-flow.js  # 账单导入的「预览 → 确认」流程（网页端与开放 API 共用）
 │   │   ├── charts.js       # 服务端 SVG 图表引擎
 │   │   ├── scheduler.js    # 周期账单、订阅扣费、预算预警、到期提醒
 │   │   ├── about.js        # 关于页数据（仓库地址、版本日志）
