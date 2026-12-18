@@ -11,6 +11,25 @@
   const money = (cents) => '¥' + (Math.abs(Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  /* ------------------------------ 浮层栈 ------------------------------ */
+  // 灯箱 / AI 面板 / 侧栏抽屉这类盖在页面上的东西：安卓返回键应该先关它们，而不是直接后退离开页面。
+  // pushOverlay(close) 返回一个注销函数，浮层自己关闭时调用它把栈里的条目摘掉。
+  const overlayStack = [];
+  function pushOverlay(close) {
+    overlayStack.push(close);
+    return () => {
+      const i = overlayStack.indexOf(close);
+      if (i >= 0) overlayStack.splice(i, 1);
+    };
+  }
+  function closeTopOverlay() {
+    const top = overlayStack.pop();
+    if (!top) return false;
+    try { top(); } catch (e) { /* 关闭失败不该拦住返回键 */ }
+    return true;
+  }
+  window.hlPushOverlay = pushOverlay;
+
   /* ------------------------------ Toast ------------------------------ */
   function toast(message, type) {
     let box = $('#toast-box');
@@ -158,6 +177,7 @@
     const thumbs = $('#ai-thumbs');
     const state = { images: [] }; // {dataUrl, name}
     let lastScanIds = [];
+    let scanning = false;
 
     function renderThumbs() {
       thumbs.innerHTML = state.images.map((img, i) =>
@@ -168,7 +188,8 @@
         renderThumbs();
       }));
       const btn = $('#ai-scan-btn');
-      if (btn) btn.disabled = state.images.length === 0 && !($('#ai-text') || {}).value.trim();
+      // 识别过程中不重新启用：否则中途增删图片或打字就会把按钮点亮，发出第二次请求
+      if (btn) btn.disabled = scanning || (state.images.length === 0 && !($('#ai-text') || {}).value.trim());
     }
 
     async function addFiles(files) {
@@ -213,6 +234,7 @@
       scanBtn.addEventListener('click', async () => {
         const text = (textEl && textEl.value.trim()) || '';
         if (!state.images.length && !text) return toast('请上传截图或输入账单文字', 'warn');
+        scanning = true;
         scanBtn.disabled = true;
         const oldLabel = scanBtn.textContent;
         scanBtn.textContent = '识别中…';
@@ -225,8 +247,10 @@
         } catch (e) {
           resultBox.innerHTML = '<div class="flash error">识别失败：' + esc(e.message) + '</div>';
         } finally {
-          scanBtn.disabled = false;
+          scanning = false;
           scanBtn.textContent = oldLabel;
+          // 识别期间输入可能已经变了：按钮状态按当前输入重算，而不是一律点亮
+          renderThumbs();
         }
       });
     }
@@ -317,14 +341,21 @@
       const confirmForm = $('#ai-confirm-form');
       confirmForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const items = $$('.draft', resultBox).map((card) => {
+        // kept 与 items 一一对应：服务端返回的 failed_indexes 是相对 items 的下标，
+        // 部分失败时据此把已入库的草稿从页面上摘掉，只留失败的让用户改了重试
+        const kept = [];
+        const items = [];
+        $$('.draft', resultBox).forEach((card) => {
           const type = $('.d-type', card).value;
           // 金额框是普通文本框，用户会粘「1,500」这种带千分位的值：
           // parseFloat('1,500') 只取到 1，入库就少记 1499 元
           const amtRaw = String($('.d-amount', card).value || '').replace(/[^\d.-]/g, '');
-          return {
+          const amountCents = Math.round(parseFloat(amtRaw || '0') * 100);
+          if (!(amountCents > 0)) return;
+          kept.push(card);
+          items.push({
             type,
-            amount_cents: Math.round(parseFloat(amtRaw || '0') * 100),
+            amount_cents: amountCents,
             // 带上识别出的币种：不带就等于按本位币入账，外币账单会被静默记成本位币金额
             currency: (data.items[Number(card.dataset.i)] || {}).currency,
             txn_date: $('.d-date', card).value,
@@ -334,16 +365,32 @@
             to_account_id: type === 'transfer' ? ($('.d-to-account', card).value || null) : null,
             note: $('.d-note', card).value,
             merchant: $('.d-note', card).value,
-          };
-        }).filter((it) => it.amount_cents > 0);
+          });
+        });
         if (!items.length) return toast('请至少保留一笔有效金额', 'warn');
         const saveBtn = $('#ai-save');
+        const hint = $('#ai-save-hint');
+        if (hint) hint.textContent = '';
         saveBtn.disabled = true;
         saveBtn.textContent = '保存中…';
         const res = await postJson('/api/ai/confirm', { items, image_ids: lastScanIds, source: 'ai_screenshot' });
         if (res.ok) {
-          toast('已保存 ' + res.created + ' 笔' + (res.errors && res.errors.length ? '，' + res.errors.length + ' 笔失败' : ''), 'success');
-          if (res.errors && res.errors.length) $('#ai-save-hint').textContent = res.errors.join('；');
+          const failedIdx = new Set(res.failed_indexes || []);
+          const failed = kept.filter((c, i) => failedIdx.has(i));
+          kept.filter((c, i) => !failedIdx.has(i)).forEach((c) => c.remove());
+          if (failed.length) {
+            // 部分失败：不能跳转——原来 0.8 秒后跳走，失败原因只在页面上闪一下就没了
+            toast('已保存 ' + res.created + ' 笔，' + failed.length + ' 笔没入库', 'warn');
+            const warn = document.createElement('div');
+            warn.className = 'flash warn mt12';
+            warn.textContent = '下面 ' + failed.length + ' 笔没有入库（已入库的草稿已从页面移除）：' + (res.errors || []).join('；');
+            const row = saveBtn.closest('.row');
+            if (row && row.parentNode) row.parentNode.insertBefore(warn, row);
+            saveBtn.disabled = false;
+            saveBtn.textContent = '重试 ' + failed.length + ' 笔';
+            return;
+          }
+          toast('已保存 ' + res.created + ' 笔', 'success');
           setTimeout(() => { window.location.href = '/transactions'; }, 800);
         } else {
           toast('保存失败：' + (res.error || (res.errors || []).join('；')), 'error');
@@ -497,6 +544,10 @@
 
       html += '<div class="card">';
       html += '<div class="card-head"><h2>将导入的明细</h2></div>';
+      if (res.guessedAccountCount) {
+        html += '<div class="flash warn">其中 <b>' + res.guessedAccountCount + '</b> 笔账单没写收/付款方式，' +
+          '账户是从说明文字里猜的（标了「猜的」）：导入后请到明细里核对，猜错的改一下账户即可。</div>';
+      }
       html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th>类型</th><th class="num">金额</th><th>商家/说明</th><th>建议分类</th><th>账户</th></tr></thead><tbody>';
       res.sample.slice(0, 60).forEach((r) => {
         html += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
@@ -504,7 +555,9 @@
           '<td class="num amount ' + (r.type === 'income' ? 'income' : 'expense') + '">' + money(r.amount_cents) + '</td>' +
           '<td>' + esc(r.merchant || r.note || '—') + '</td>' +
           '<td class="small muted">' + esc(r.guess_category || '—') + '</td>' +
-          '<td class="small muted">' + esc(r.guess_account || '—') + '</td></tr>';
+          '<td class="small muted">' + esc(r.guess_account || '—') +
+            (r.guess_account_guessed ? ' <span class="chip warn" title="账单没写收/付款方式，这个账户是从说明文字里猜的">猜的</span>' : '') +
+            '</td></tr>';
       });
       html += '</tbody></table></div>';
       if (res.count > 60) html += '<p class="small muted mt8">仅预览前 60 条，导入时会包含全部 ' + res.count + ' 条。</p>';
@@ -532,6 +585,8 @@
         });
         if (r.ok) {
           toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条，失败 ' + r.failed + ' 条', r.failed ? 'warn' : 'success');
+          // 付款账户是猜的行照样入库了，但用户得知道有这些行需要核对
+          if (r.guessedAccounts) toast(r.guessedAccounts + ' 笔的付款账户是猜的，请到明细里核对', 'warn');
           // 有行没入库时把明细留在页面上：只报条数的话，用户没法照着去账单详情里查真实付款方式
           if (r.failedRows && r.failedRows.length) {
             btn.textContent = '已导入';
@@ -540,7 +595,8 @@
               '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
             return;
           }
-          setTimeout(() => { window.location.href = '/transactions'; }, 900);
+          // 有「猜的账户」提示时多留一会儿再跳转，否则提示一闪就没了
+          setTimeout(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
         } else {
           toast('导入失败：' + r.error, 'error');
           btn.disabled = false; btn.textContent = '重试导入';
@@ -726,13 +782,32 @@
     if (!imgs.length) return;
     imgs.forEach((img) => img.addEventListener('click', () => {
       const mask = document.createElement('div');
-      mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:300;display:grid;place-items:center;cursor:zoom-out;padding:20px';
+      mask.setAttribute('role', 'dialog');
+      mask.setAttribute('aria-modal', 'true');
+      mask.setAttribute('aria-label', '图片预览');
+      mask.tabIndex = -1;
+      mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:300;display:grid;place-items:center;cursor:zoom-out;padding:20px;outline:none';
       const big = document.createElement('img');
       big.src = img.dataset.zoom || img.src;
+      big.alt = img.alt || '';
       big.style.cssText = 'max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)';
       mask.appendChild(big);
-      mask.addEventListener('click', () => mask.remove());
+      // 打开期间锁住背景滚动、按 Esc 关闭；原来只能点一下关，键盘用户与手机返回键都关不掉
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      let unregister = null;
+      const close = () => {
+        mask.remove();
+        document.body.style.overflow = prevOverflow;
+        document.removeEventListener('keydown', onKey);
+        if (unregister) unregister();
+      };
+      unregister = pushOverlay(close);
+      mask.addEventListener('click', close);
+      document.addEventListener('keydown', onKey);
       document.body.appendChild(mask);
+      mask.focus();
     }));
   }
 
@@ -767,13 +842,16 @@
   /* ============================ 一键复制 ============================ */
   function initCopy() {
     $$('[data-copy]').forEach((btn) => {
+      // 原文案只记一次：连点两下时第二次会把「已复制 ✓」当原文案记下来，按钮就永远停在「已复制 ✓」
+      const label = btn.textContent;
+      let timer = null;
       btn.addEventListener('click', async () => {
         // 相对路径按当前站点补全：邀请链接这类要发给别人，不能只复制 /join/xxx
         const text = new URL(btn.dataset.copy, location.origin).href;
-        const label = btn.textContent;
         const done = () => {
           btn.textContent = '已复制 ✓';
-          setTimeout(() => { btn.textContent = label; }, 1600);
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => { btn.textContent = label; timer = null; }, 1600);
         };
         try {
           if (navigator.clipboard && window.isSecureContext) {
@@ -882,13 +960,23 @@
     if (!btn) return;
     const sidebar = $('#sidebar');
     const backdrop = $('#navBackdrop');
+    const main = document.querySelector('main.main');
     // 与 CSS 的断点保持一致（app.css 的 @media (max-width: 820px)）
     const narrow = window.matchMedia('(max-width: 820px)');
+    let unregister = null;
     // 收起时整块 inert：侧栏只是被移出屏幕，不处理的话键盘 Tab 会先落进一串看不见的链接
     const sync = () => {
       const open = document.body.classList.contains('nav-open');
       if (sidebar) sidebar.inert = narrow.matches && !open;
-      document.body.style.overflow = open ? 'hidden' : '';
+      // 打开时反过来把主区（开关按钮除外）设为 inert：否则 Tab 会从侧栏末尾跳进被遮住的正文
+      const lock = narrow.matches && open;
+      if (main) {
+        $$('.topbar > *', main).forEach((el) => { if (el !== btn) el.inert = lock; });
+        const content = $('.content', main);
+        if (content) content.inert = lock;
+      }
+      // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
+      document.body.style.overflow = lock ? 'hidden' : '';
       btn.setAttribute('aria-expanded', String(open));
       btn.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
     };
@@ -896,9 +984,12 @@
       document.body.classList.toggle('nav-open', open);
       sync();
       if (open) {
+        // 进浮层栈：安卓返回键先关抽屉，而不是后退离开页面
+        unregister = pushOverlay(() => set(false));
         const first = sidebar && $('.nav-item', sidebar);
         if (first) first.focus();
       } else {
+        if (unregister) { unregister(); unregister = null; }
         btn.focus();
       }
     };
@@ -918,6 +1009,8 @@
     const app = cap && cap.Plugins && cap.Plugins.App;
     if (!app || typeof app.addListener !== 'function') return;
     app.addListener('backButton', (ev) => {
+      // 先关浮层：抽屉 / 灯箱 / AI 面板开着时，返回键不该直接后退离开页面
+      if (closeTopOverlay()) return;
       if (ev && ev.canGoBack) { window.history.back(); return; }
       if (typeof app.minimizeApp === 'function') app.minimizeApp();
       else if (typeof app.exitApp === 'function') app.exitApp();

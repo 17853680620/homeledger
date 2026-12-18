@@ -184,6 +184,9 @@ app.use((req, res, next) => {
   res.locals.assetV = {
     css: APP_VERSION + '-' + assetStamp('css/app.css'),
     js: APP_VERSION + '-' + assetStamp('js/app.js'),
+    // assistant.js 也要带版本参数：静态资源有 7 天缓存，不带的话改完助手脚本后
+    // 浏览器与 APK 的 WebView 会继续跑旧版（转账草稿缺转入账户这类修复要等缓存过期才生效）
+    assistant: APP_VERSION + '-' + assetStamp('js/assistant.js'),
   };
   res.locals.helpers = util;
   res.locals.charts = charts;

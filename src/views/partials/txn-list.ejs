@@ -1,13 +1,19 @@
 <%
   // 交易列表渲染（按日期分组）
   // 需要：groups（txn.groupByDate 的结果）
+  // 可选：bulk（显示批量勾选框）、emptyHint（空列表时的提示，缺省是「还没有记录」）
   var showCheckbox = typeof bulk !== 'undefined' && bulk;
+  var emptyHint = typeof emptyHint !== 'undefined' ? emptyHint : '';
 %>
 <% if (!groups || !groups.length) { %>
   <div class="empty">
     <span class="big">🗒️</span>
-    还没有记录
-    <div class="small mt8">点右上角「＋ 记一笔」开始，或上传账单截图让 AI 帮你记</div>
+    <% if (emptyHint) { %>
+      <%= emptyHint %>
+    <% } else { %>
+      还没有记录
+      <div class="small mt8">点右上角「＋ 记一笔」开始，或上传账单截图让 AI 帮你记</div>
+    <% } %>
   </div>
 <% } else { %>
   <% groups.forEach(function(g){ %>

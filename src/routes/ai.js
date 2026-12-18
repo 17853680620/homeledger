@@ -119,7 +119,12 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   const linked = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: created });
 
   auth.audit(req, 'ai.confirm', { ledgerId, detail: `入库 ${created.length} 笔，失败 ${errors.length}` });
-  res.json({ ok: created.length > 0, created: created.length, ids: created, linked, errors, redirect: errors.length ? null : '/transactions' });
+  // failed_indexes 相对请求里的 items 顺序：页面据此把已入库的草稿摘掉，只留失败的让用户改了重试
+  res.json({
+    ok: created.length > 0, created: created.length, ids: created, linked, errors,
+    failed_indexes: batch.errors.map((e) => e.index),
+    redirect: errors.length ? null : '/transactions',
+  });
 });
 
 /* ------------------------------ 文本快速识别 ------------------------------ */
@@ -180,6 +185,10 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         account_id: accountId,
         category_path: categories.find((c) => Number(c.id) === Number(it.category_id))?.path || (it.category_name || '未分类'),
         account_name_resolved: accountList.find((a) => Number(a.id) === Number(accountId))?.name || '',
+        // 转账要把两端都显示出来，否则用户核对时看不到「钱搬到哪去」
+        to_account_name_resolved: it.to_account_id
+          ? accountList.find((a) => Number(a.id) === Number(it.to_account_id))?.name || ''
+          : '',
       };
     });
 

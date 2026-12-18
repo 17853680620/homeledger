@@ -105,7 +105,8 @@ function decorate(t) {
 /* -------------------------------- 查询构建 -------------------------------- */
 
 function buildWhere(ledgerId, f = {}) {
-  const where = ['t.ledger_id = ?', 't.deleted_at IS NULL'];
+  // 默认只看未删除的；回收站显式传 deleted:'only' 才看已软删的（其他调用方不受影响）
+  const where = ['t.ledger_id = ?', f.deleted === 'only' ? 't.deleted_at IS NOT NULL' : 't.deleted_at IS NULL'];
   const params = [ledgerId];
 
   if (f.types && f.types.length) {
@@ -166,6 +167,8 @@ function listTransactions(ledgerId, f = {}) {
     date_asc: 't.txn_date ASC, t.id ASC',
     amount_desc: 't.amount_base_cents DESC',
     amount_asc: 't.amount_base_cents ASC',
+    // 回收站：最近删的排前面
+    deleted_desc: 't.deleted_at DESC, t.id DESC',
   };
   const order = sortMap[f.sort] || sortMap.date_desc;
   const rows = all(
@@ -272,13 +275,15 @@ function normalizeMerchant(type, merchant) {
   return m ? m.slice(0, 60) : null;
 }
 
-/** AA 分摊校验：每笔必须是正整数，合计不能超过这笔的金额（负数与超额都必须拦下） */
+/** AA 分摊校验：每笔必须是正整数、必须有成员名，合计不能超过这笔的金额（负数与超额都必须拦下） */
 function assertSplits(amountCents, splits) {
   if (!Array.isArray(splits) || !splits.length) return;
   let total = 0;
   for (const s of splits) {
     const share = Number(s && s.share_cents);
     if (!Number.isInteger(share) || share <= 0) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');
+    // 只填了金额没填成员：原来会静默存成「成员」，界面上看不出这笔是谁的
+    if (!String((s && s.member_name) || '').trim()) throw new Error('AA 分摊需要填写成员名称');
     total += share;
   }
   if (total > amountCents) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');

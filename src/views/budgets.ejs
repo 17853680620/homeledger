@@ -75,39 +75,43 @@
           <form method="post" action="/budgets/<%= b.id %>">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <div class="row wrap" style="gap:10px">
-              <div class="field" style="flex:2;min-width:130px"><label for="f-name-1">名称</label><input type="text" name="name" value="<%= b.name %>" id="f-name-1"></div>
-              <div class="field" style="flex:1;min-width:110px"><label for="f-amount-1">金额</label><input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= (b.amount_cents/100).toFixed(2) %>" id="f-amount-1"></div>
-              <div class="field" style="flex:1;min-width:110px"><label for="f-period-1">周期</label><select name="period" id="f-period-1">
+              <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= b.id %>">名称</label><input type="text" name="name" value="<%= b.name %>" id="f-name-<%= b.id %>"></div>
+              <div class="field" style="flex:1;min-width:110px"><label for="f-amount-<%= b.id %>">金额</label><input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= (b.amount_cents/100).toFixed(2) %>" id="f-amount-<%= b.id %>"></div>
+              <div class="field" style="flex:1;min-width:110px"><label for="f-period-<%= b.id %>">周期</label><select name="period" id="f-period-<%= b.id %>">
                 <% [['monthly','每月'],['yearly','每年'],['weekly','每周'],['custom','自定义']].forEach(function(p){ %>
                   <option value="<%= p[0] %>" <%= b.period === p[0] ? 'selected' : '' %>><%= p[1] %></option>
                 <% }); %>
               </select></div>
-              <div class="field" style="flex:1;min-width:110px"><label for="f-alert_pct-1">预警线 %</label><input type="number" name="alert_pct" min="10" max="100" value="<%= b.alert_pct %>" id="f-alert_pct-1"></div>
+              <div class="field" style="flex:1;min-width:110px"><label for="f-alert_pct-<%= b.id %>">预警线 %</label><input type="number" name="alert_pct" min="10" max="100" value="<%= b.alert_pct %>" id="f-alert_pct-<%= b.id %>"></div>
             </div>
             <div class="row wrap" style="gap:10px">
-              <div class="field" style="flex:1;min-width:120px"><label for="f-scope-1">范围</label><select name="scope" id="f-scope-1">
+              <div class="field" style="flex:1;min-width:120px"><label for="f-scope-<%= b.id %>">范围</label><select name="scope" id="f-scope-<%= b.id %>">
                 <option value="overall" <%= b.scope === 'overall' ? 'selected' : '' %>>总预算</option>
                 <option value="category" <%= b.scope === 'category' ? 'selected' : '' %>>按分类</option>
                 <option value="account" <%= b.scope === 'account' ? 'selected' : '' %>>按账户</option>
               </select></div>
-              <div class="field" style="flex:2;min-width:140px"><label for="f-category_id-1">分类</label><select name="category_id" id="f-category_id-1">
+              <div class="field" style="flex:2;min-width:140px"><label for="f-category_id-<%= b.id %>">分类</label><select name="category_id" id="f-category_id-<%= b.id %>">
                 <option value="">—</option>
                 <% if (b.category_id && !form.expenseCats.some(function(c){ return c.parent_id && Number(c.id) === Number(b.category_id); })) { %>
                   <option value="<%= b.category_id %>" selected><%= b.category_name || '原分类' %>（当前值）</option>
                 <% } %>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= Number(b.category_id) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option><% } }); %>
               </select></div>
-              <div class="field" style="flex:2;min-width:140px"><label for="f-account_id-1">账户</label><select name="account_id" id="f-account_id-1">
+              <div class="field" style="flex:2;min-width:140px"><label for="f-account_id-<%= b.id %>">账户</label><select name="account_id" id="f-account_id-<%= b.id %>">
                 <option value="">—</option>
                 <% if (b.account_id && !form.accounts.some(function(a){ return Number(a.id) === Number(b.account_id); })) { %>
                   <option value="<%= b.account_id %>" selected><%= b.account_name || '原账户' %>（当前值）</option>
                 <% } %>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= Number(b.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% }); %>
               </select></div>
-              <div class="field" style="flex:1;min-width:100px"><label for="f-is_active">状态</label><select name="is_active" id="f-is_active">
+              <div class="field" style="flex:1;min-width:100px"><label for="f-is_active-<%= b.id %>">状态</label><select name="is_active" id="f-is_active-<%= b.id %>">
                 <option value="1" <%= b.is_active ? 'selected' : '' %>>启用</option>
                 <option value="" <%= !b.is_active ? 'selected' : '' %>>停用</option>
               </select></div>
+            </div>
+            <div class="row wrap hidden b-custom-range" style="gap:10px">
+              <div class="field" style="flex:1;min-width:120px"><label for="f-start-<%= b.id %>">开始日期</label><input type="date" name="start_date" value="<%= b.start_date || '' %>" id="f-start-<%= b.id %>"></div>
+              <div class="field" style="flex:1;min-width:120px"><label for="f-end-<%= b.id %>">结束日期</label><input type="date" name="end_date" value="<%= b.end_date || '' %>" id="f-end-<%= b.id %>"></div>
             </div>
             <button class="btn btn-sm btn-primary" type="submit">保存</button>
           </form>
@@ -172,6 +176,16 @@
             <input type="number" name="alert_pct" min="10" max="100" value="80" id="f-alert_pct-2">
           </div>
         </div>
+        <div class="row wrap hidden b-custom-range" style="gap:10px">
+          <div class="field" style="flex:1;min-width:120px">
+            <label for="b-start">开始日期</label>
+            <input type="date" name="start_date" id="b-start">
+          </div>
+          <div class="field" style="flex:1;min-width:120px">
+            <label for="b-end">结束日期</label>
+            <input type="date" name="end_date" id="b-end">
+          </div>
+        </div>
         <div class="field">
           <label for="f-trigger_type">统计对象</label>
           <select name="trigger_type" id="f-trigger_type">
@@ -196,6 +210,14 @@
     document.getElementById('b-acc').classList.toggle('hidden', sel.value !== 'account');
   }
   if (sel) { sel.addEventListener('change', toggle); toggle(); }
+  // 「自定义区间」只有选了才显示起止日期：以前这个选项没有任何日期输入，
+  // 选了就静默退化成按月滚动，标签却写着「自定义周期」
+  Array.prototype.forEach.call(document.querySelectorAll('select[name="period"]'), function(ps){
+    var box = ps.closest('form') ? ps.closest('form').querySelector('.b-custom-range') : null;
+    if (!box) return;
+    var sync = function(){ box.classList.toggle('hidden', ps.value !== 'custom'); };
+    ps.addEventListener('change', sync); sync();
+  });
   document.querySelectorAll('.budget-edit').forEach(function(a){
     a.addEventListener('click', function(e){
       e.preventDefault();

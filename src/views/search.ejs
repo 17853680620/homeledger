@@ -69,7 +69,7 @@
     <span class="muted small">找到 <b><%= result.total %></b> 笔 · 支出 <b class="amount expense"><%= helpers.fmtAmount(result.sum.expense) %></b> · 收入 <b class="amount income"><%= helpers.fmtAmount(result.sum.income) %></b></span>
   </div>
   <div class="card">
-    <%- include('partials/txn-list', { groups: groups, bulk: false }) %>
+    <%- include('partials/txn-list', { groups: groups, bulk: false, emptyHint: '没有找到匹配的记录，换个关键词或放宽条件试试' }) %>
   </div>
   <% if (result.pages > 1) { %>
     <div class="pager">

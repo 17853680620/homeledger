@@ -43,18 +43,18 @@
         <form method="post" action="/ledgers/<%= l.id %>">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
           <div class="row wrap" style="gap:10px">
-            <div class="field" style="flex:2;min-width:130px"><label for="f-name-1">名称</label><input type="text" name="name" value="<%= l.name %>" id="f-name-1"></div>
-            <div class="field" style="flex:1;min-width:80px"><label for="f-icon-1">图标</label><input type="text" name="icon" value="<%= l.icon %>" id="f-icon-1"></div>
-            <div class="field" style="flex:1;min-width:110px"><label for="f-kind-1">用途</label><select name="kind" id="f-kind-1">
+            <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= l.id %>">名称</label><input type="text" name="name" value="<%= l.name %>" id="f-name-<%= l.id %>"></div>
+            <div class="field" style="flex:1;min-width:80px"><label for="f-icon-<%= l.id %>">图标</label><input type="text" name="icon" value="<%= l.icon %>" id="f-icon-<%= l.id %>"></div>
+            <div class="field" style="flex:1;min-width:110px"><label for="f-kind-<%= l.id %>">用途</label><select name="kind" id="f-kind-<%= l.id %>">
               <% [['personal','个人'],['family','家庭'],['business','经营'],['travel','旅行'],['project','项目']].forEach(function(k){ %>
                 <option value="<%= k[0] %>" <%= l.kind === k[0] ? 'selected' : '' %>><%= k[1] %></option>
               <% }); %>
             </select></div>
-            <div class="field" style="flex:1;min-width:90px"><label for="f-currency-1">币种</label><select name="currency" id="f-currency-1">
+            <div class="field" style="flex:1;min-width:90px"><label for="f-currency-<%= l.id %>">币种</label><select name="currency" id="f-currency-<%= l.id %>">
               <% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= l.currency === c ? 'selected' : '' %>><%= c %></option><% }); %>
             </select></div>
           </div>
-          <div class="field"><label for="f-note-1">备注</label><input type="text" name="note" value="<%= l.note || '' %>" id="f-note-1"></div>
+          <div class="field"><label for="f-note-<%= l.id %>">备注</label><input type="text" name="note" value="<%= l.note || '' %>" id="f-note-<%= l.id %>"></div>
           <button class="btn btn-sm btn-primary" type="submit">保存</button>
         </form>
         <% if (l.role === 'owner') { %>

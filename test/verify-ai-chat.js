@@ -115,7 +115,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   // 本地今天（不能用 toISOString：那是 UTC 日期，凌晨 0-8 点会比本地慢一天，断言必挂）
   const localToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   check('相对日期解析为昨天', lunch && lunch.txn_date && lunch.txn_date < localToday(), lunch && lunch.txn_date);
-  check('草稿阶段没有生成流水', (await req('GET', '/transactions?source=ai_chat', { cookie })).text.includes('还没有记录'));
+  // 带筛选条件时列表的空态文案是「没有符合筛选条件的记录」（原来一律显示「还没有记录」，看不出是筛选没命中）
+  check('草稿阶段没有生成流水', (await req('GET', '/transactions?source=ai_chat', { cookie })).text.includes('没有符合筛选条件的记录'));
 
   /* --- 用户确认后才入账 --- */
   const confirmed = await req('POST', '/api/ai/confirm', { cookie, json: { items: chat.json.items, source: 'ai_chat' } });

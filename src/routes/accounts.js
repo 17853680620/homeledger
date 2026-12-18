@@ -61,8 +61,10 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
   const name = String(req.body.name || '').trim();
   if (!name) { res.flash('error', '请填写账户名称'); return res.redirect('/accounts'); }
   const type = ACCOUNT_TYPE_MAP[req.body.type] ? req.body.type : 'cash';
-  // 初始余额允许为负（信用卡欠款），但必须是有限的安全整数；额度必须为正
-  const initial = u.safeCents(req.body.initial_balance) ?? 0;
+  // 初始余额允许为负（信用卡欠款），但必须是能解析的数字：写法非法不能静默当 0；额度必须为正
+  const rawInitial = String(req.body.initial_balance ?? '').trim();
+  const initial = rawInitial ? u.strictCents(rawInitial) : 0;
+  if (initial === null) { res.flash('error', '初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
   const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
   if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
   const info = run(
@@ -91,8 +93,11 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
   const id = Number(req.params.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  const initial = req.body.initial_balance !== undefined ? u.safeCents(req.body.initial_balance) : Number(acc.initial_cents);
-  if (initial === null) { res.flash('error', '初始余额无效'); return res.redirect('/accounts'); }
+  // 编辑表单总会带上这个字段：留空 = 0；填了但写法非法必须报错——原来 safeCents 把非法写法当 0，
+  // 改个账户名就把初始余额清零，recalcBalances 之后账面余额跟着变
+  const rawInitial = req.body.initial_balance === undefined ? null : String(req.body.initial_balance).trim();
+  const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
+  if (initial === null) { res.flash('error', '初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
   const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
   if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
   // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
@@ -174,8 +179,9 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
   const id = Number(req.params.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  const actual = u.safeCents(req.body.actual_balance);
-  if (actual === null) { res.flash('error', '实际余额无效'); return res.redirect('/accounts'); }
+  // 写法非法或留空都不能当成 0：原来 safeCents 把「1.2.3」和空串当 0，等于一键把账户余额清零
+  const actual = u.strictCents(req.body.actual_balance);
+  if (actual === null) { res.flash('error', '实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
   // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
   const delta = actual - Number(acc.balance_cents);
   if (delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }

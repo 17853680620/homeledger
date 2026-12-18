@@ -7,8 +7,6 @@ const util = require('../lib/util');
 
 const router = express.Router();
 
-const USERNAME_RE = /^[A-Za-z0-9_.@-]{3,32}$/;
-
 /** 登录页是否显示「注册」入口：站点关闭自助注册时别给一个点了只会报错的死链 */
 function registerOpen() {
   return String(getSetting('site.allow_register', 'false')) === 'true';
@@ -95,7 +93,7 @@ router.post('/register', (req, res) => {
   const email = String(req.body.email || '').trim() || null;
   const fail = (error) => res.status(400).render('register', { title: '注册', layout: 'layout-blank', error, form: { username, display_name: displayName, email } });
 
-  if (!USERNAME_RE.test(username)) return fail('用户名需 3–32 位，仅支持字母、数字、下划线、点、@ 和短横线。');
+  if (!auth.USERNAME_RE.test(username)) return fail(auth.USERNAME_RULE);
   if (password.length < 6) return fail('密码至少 6 位。');
   if (password !== password2) return fail('两次输入的密码不一致。');
   if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
@@ -134,7 +132,7 @@ router.post('/setup', (req, res) => {
   const siteName = String(req.body.site_name || '').trim();
   const fail = (error) => res.status(400).render('setup', { title: '初始化', layout: 'layout-blank', error, form: { username, display_name: displayName, site_name: siteName } });
 
-  if (!USERNAME_RE.test(username)) return fail('用户名需 3–32 位，仅支持字母、数字、下划线、点、@ 和短横线。');
+  if (!auth.USERNAME_RE.test(username)) return fail(auth.USERNAME_RULE);
   if (password.length < 8) return fail('管理员密码至少 8 位，建议包含字母与数字。');
   if (password !== password2) return fail('两次输入的密码不一致。');
 

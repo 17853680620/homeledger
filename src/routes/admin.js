@@ -95,6 +95,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // 只传设置页用到的那几项：allSettings() 里含明文 ai.api_key，不该进任何用户的模板
     settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
       .map((k) => [k, getSetting(k, '')])),
+    // 有流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰
+    hasTxns: Number(get('SELECT COUNT(*) AS c FROM transactions')?.c || 0) > 0,
     isAdmin,
     newToken,
     admin: adminData,
@@ -194,10 +196,10 @@ router.post('/settings/profile', auth.requireLogin, (req, res) => {
   const color = /^#[0-9a-fA-F]{6}$/.test(req.body.avatar_color || '') ? req.body.avatar_color : res.locals.user.avatar_color;
   if (!displayName) { res.flash('error', '昵称不能为空'); return res.redirect('/settings'); }
 
-  // 用户名：2-24 位，字母/数字/下划线/中划线/点，全站唯一
+  // 用户名：与注册 / 初始化同一套规则（原来这里是 2-24 位且不允许 @，注册能用的名字改名时会被拒）
   if (username !== res.locals.user.username) {
-    if (!/^[A-Za-z0-9_\-.]{2,24}$/.test(username)) {
-      res.flash('error', '用户名需为 2-24 位字母、数字或 _ - . 组合');
+    if (!auth.USERNAME_RE.test(username)) {
+      res.flash('error', auth.USERNAME_RULE);
       return res.redirect('/settings');
     }
     const dup = get('SELECT id FROM users WHERE username = ? AND id != ?', username, req.session.userId);
@@ -324,7 +326,21 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
 
 router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
   if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
-  if (req.body['site.currency']) setSetting('site.currency', String(req.body['site.currency']).slice(0, 8));
+  const nextCur = String(req.body['site.currency'] || '').trim().toUpperCase();
+  if (nextCur) {
+    if (!/^[A-Z]{3,5}$/.test(nextCur)) {
+      res.flash('error', '本位币只能是 3–5 位字母的币种代码');
+      return res.redirect('/settings#site');
+    }
+    // 本位币一旦有流水就不能改：历史 amount_base_cents 是按当时的本位币折算的，改设置不会重算，
+    // 报表与净资产会整体错一个汇率，而且没有任何提示
+    const curCur = String(getSetting('site.currency', 'CNY')).toUpperCase();
+    if (nextCur !== curCur && Number(get('SELECT COUNT(*) AS c FROM transactions')?.c || 0) > 0) {
+      res.flash('error', `已有流水，不能再改本位币（当前 ${curCur}）：历史金额是按当时的本位币折算的，改了报表会整体错一个汇率`);
+      return res.redirect('/settings#site');
+    }
+    setSetting('site.currency', nextCur);
+  }
   const allowRegister = !!req.body['site.allow_register'];
   const maxFail = Math.min(50, Math.max(3, Number(req.body['security.login_max_fail']) || 10));
   setSetting('site.allow_register', allowRegister ? 'true' : 'false');
@@ -578,7 +594,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
 
     // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
     const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-    const { sample, neutralSample, noAccount, noAccountCount, stat } = buildImportPreview(ledgerId, parsed);
+    const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat } = buildImportPreview(ledgerId, parsed);
 
     res.json({
       ok: true, token,
@@ -592,7 +608,7 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (
       accounts,
       neutralCount: (parsed.neutralRecords || []).length,
       neutralSample,
-      noAccount, noAccountCount,
+      noAccount, noAccountCount, guessedAccountCount,
       sample, stat,
     });
   } catch (e) {

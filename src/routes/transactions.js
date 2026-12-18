@@ -16,8 +16,12 @@ function readForm(body) {
   const names = [].concat(body.split_name || []);
   const amounts = [].concat(body.split_amount || []);
   names.forEach((n, i) => {
-    const amt = u.parseAmountToCents(amounts[i]);
-    if (n && amt) splits.push({ member_name: String(n).slice(0, 30), share_cents: amt });
+    const name = String(n || '').trim();
+    const raw = String(amounts[i] ?? '').trim();
+    if (!name && !raw) return; // 整行留空：用户多留的一行空行，忽略
+    // 填了一半（只有名字或只有金额）或金额写法非法：不能静默丢掉这一行，
+    // 照原样交给内核的 assertSplits 报错，表单会把用户填的值带回来让他改
+    splits.push({ member_name: name.slice(0, 30), share_cents: u.parseAmountToCents(raw) });
   });
   return {
     type: body.type || 'expense',
@@ -73,6 +77,19 @@ router.get('/', auth.requireLogin, (req, res) => {
     f, result, groups: txn.groupByDate(result.rows), form,
     totalPages: result.pages,
   });
+});
+
+/* --------------------------------- 回收站 --------------------------------- */
+
+router.get('/trash', auth.requireLogin, (req, res) => {
+  const ledger = res.locals.ledger;
+  if (!ledger) return res.redirect('/');
+  const ledgerId = Number(ledger.id);
+  // 删除是软删，但界面上原来没有恢复入口：删错一笔只能去改数据库
+  const result = txn.listTransactions(ledgerId, {
+    deleted: 'only', sort: 'deleted_desc', page: Number(req.query.page) || 1, pageSize: 40,
+  });
+  res.render('trash', { title: '回收站', activeNav: 'transactions', result });
 });
 
 /* --------------------------------- 记一笔 --------------------------------- */

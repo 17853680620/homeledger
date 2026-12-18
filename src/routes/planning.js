@@ -72,20 +72,35 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
   const amount = u.positiveCents(req.body.amount);
   if (!name || !amount) { res.flash('error', '请填写预算名称与金额（金额须大于 0）'); return res.redirect('/budgets'); }
   const scope = ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : 'overall';
+  // 只接受本账本（或系统内置）的分类与账户
+  const categoryId = scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null;
+  const accountId = scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null;
+  // 选了「按分类 / 按账户」却没选具体对象：预算会静默变成总预算（已用金额按全部支出算），到点按总支出报警
+  if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
+    res.flash('error', scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
+    return res.redirect('/budgets');
+  }
+  const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : 'monthly';
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.start_date || '')) ? req.body.start_date : null;
+  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.end_date || '')) ? req.body.end_date : null;
+  // 「自定义区间」没有起止日就会退化成按月滚动，标签却写着「自定义周期」：要么填全，要么别选
+  if (period === 'custom' && (!startDate || !endDate)) {
+    res.flash('error', '选了「自定义区间」就要填开始和结束日期');
+    return res.redirect('/budgets');
+  }
   run(
     `INSERT INTO budgets (ledger_id, name, scope, category_id, account_id, period, amount_cents, currency,
       trigger_type, rollover, alert_pct, start_date, end_date, is_active, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
     ledgerId, name.slice(0, 30), scope,
-    // 只接受本账本（或系统内置）的分类与账户
-    scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null,
-    scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null,
-    ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : 'monthly',
+    categoryId,
+    accountId,
+    period,
     amount, req.body.currency || 'CNY',
     req.body.trigger_type === 'income' ? 'income' : 'expense',
     req.body.rollover ? 1 : 0,
     clampAlertPct(req.body.alert_pct),
-    req.body.start_date || null, req.body.end_date || null, nowStr()
+    startDate, endDate, nowStr()
   );
   auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: name });
   res.flash('success', `预算「${name}」已创建`);
@@ -100,22 +115,37 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
   // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
   const amount = req.body.amount ? u.positiveCents(req.body.amount) : Number(b.amount_cents);
   if (!amount) { res.flash('error', '预算金额须大于 0'); return res.redirect('/budgets'); }
+  const scope = ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : b.scope;
+  const categoryId = scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null;
+  const accountId = scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null;
+  // 同创建：选了「按分类 / 按账户」却没选具体对象，预算会静默变成总预算
+  if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
+    res.flash('error', scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
+    return res.redirect('/budgets');
+  }
+  const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period;
+  const startDate = req.body.start_date === undefined ? b.start_date : (req.body.start_date || null);
+  const endDate = req.body.end_date === undefined ? b.end_date : (req.body.end_date || null);
+  if (period === 'custom' && (!startDate || !endDate)) {
+    res.flash('error', '选了「自定义区间」就要填开始和结束日期');
+    return res.redirect('/budgets');
+  }
   run(
     `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
       rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=?`,
     String(req.body.name || b.name).slice(0, 30),
-    ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : b.scope,
-    txn.pickCategory(ledgerId, req.body.category_id),
-    txn.pickAccount(ledgerId, req.body.account_id),
-    ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period,
+    scope,
+    categoryId,
+    accountId,
+    period,
     amount,
-    // 编辑表单不提交 trigger_type / rollover / 起止日期：缺失时保留原值，
-    // 否则一次普通编辑就把收入型预算改成支出型、滚存与自定义区间静默清空
+    // 编辑表单不提交 trigger_type / rollover：缺失时保留原值，
+    // 否则一次普通编辑就把收入型预算改成支出型、滚存静默清空
     req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
     req.body.rollover === undefined ? Number(b.rollover) : (req.body.rollover ? 1 : 0),
     clampAlertPct(req.body.alert_pct, Number(b.alert_pct)),
-    req.body.start_date === undefined ? b.start_date : (req.body.start_date || null),
-    req.body.end_date === undefined ? b.end_date : (req.body.end_date || null),
+    startDate,
+    endDate,
     req.body.is_active ? 1 : 0, id
   );
   res.flash('success', '预算已更新');
@@ -411,8 +441,10 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const name = String(req.body.name || '').trim();
   const target = u.positiveCents(req.body.target_amount);
   if (!name || !target) { res.flash('error', '请填写目标名称与目标金额（金额须大于 0）'); return res.redirect('/goals'); }
-  // 已存金额允许留空（=0），但不能是负数或超大值
-  const saved = Math.max(0, u.safeCents(req.body.saved_amount) ?? 0);
+  // 已存金额允许留空（=0），但填了就得是能解析的非负数字：写法非法不能静默当 0
+  const rawSaved = String(req.body.saved_amount ?? '').trim();
+  const saved = rawSaved ? u.strictCents(rawSaved) : 0;
+  if (saved === null || saved < 0) { res.flash('error', '已存金额格式不对：请填不小于 0 的数字'); return res.redirect('/goals'); }
   run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     ledgerId, name.slice(0, 30), req.body.icon || '🎯', target, saved,
@@ -430,9 +462,14 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
   // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义
   const delta = u.safeCents(req.body.amount);
   if (!delta) { res.flash('error', '请填写金额（取出请填负数）'); return res.redirect('/goals'); }
-  const saved = Math.max(0, Number(g.saved_cents) + delta);
-  const status = saved >= Number(g.target_cents) ? 'done' : 'active';
-  run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
+  const current = Number(g.saved_cents);
+  // 取出不能超过已存：原来直接 Math.max(0, …) 夹住，超出的部分被静默吞掉，
+  // 勾了「生成流水」时还会按全额记一笔支出，进度和流水就对不上了
+  if (delta < 0 && -delta > current) {
+    res.flash('error', `取出金额不能超过已存金额（当前已存 ${u.money(current)}）`);
+    return res.redirect('/goals');
+  }
+  // 先建流水再建进度：反过来建流水失败时进度已经改了，用户只看到一句报错，两边对不上
   if (req.body.create_txn) {
     try {
       txn.createTransaction(ledgerId, req.session.userId, {
@@ -449,7 +486,11 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
       return res.redirect('/goals');
     }
   }
-  if (status === 'done') {
+  const saved = current + delta;
+  const status = saved >= Number(g.target_cents) ? 'done' : 'active';
+  run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
+  // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」
+  if (status === 'done' && g.status !== 'done') {
     for (const uid of auth.ledgerWriterIds(ledgerId)) {
       auth.notify(uid, { kind: 'success', ledgerId, title: `🎉 储蓄目标达成：${g.name}`, link: '/goals' });
     }

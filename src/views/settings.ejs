@@ -28,8 +28,9 @@
         </div>
         <div style="flex:1">
           <div class="field"><label for="f-display_name">昵称</label><input type="text" name="display_name" value="<%= user.display_name %>" required id="f-display_name"></div>
-          <div class="field"><label for="f-username">用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required pattern="[A-Za-z0-9_\-.]{2,24}" title="2-24 位字母、数字或 _ - ." id="f-username">
-            <div class="help">2-24 位，字母 / 数字 / _ - . ；修改后需用新用户名重新登录</div></div>
+          <%# 不加 pattern：规则在服务端只在「用户名确实改了」时才校验，加了的话老用户只改昵称也会被浏览器拦下 %>
+          <div class="field"><label for="f-username">用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required id="f-username">
+            <div class="help">3-32 位，字母 / 数字 / _ - . @ ；修改后需用新用户名重新登录</div></div>
           <div class="field"><label for="f-email">邮箱（可选）</label><input type="email" name="email" value="<%= user.email || '' %>" id="f-email"></div>
           <div class="field"><label for="f-avatar_color">头像颜色（无自传头像时显示）</label><input type="color" name="avatar_color" value="<%= user.avatar_color %>" id="f-avatar_color"></div>
         </div>
@@ -300,8 +301,14 @@
     if (exampleUrl) exampleUrl.textContent = endpoint;
 
     function copy(text, btn) {
-      var label = btn.textContent;
-      function done() { btn.textContent = '已复制 ✓'; setTimeout(function () { btn.textContent = label; }, 2000); }
+      // 原文案只记一次：连点两下时第二次会把「已复制 ✓」当原文案记下来，按钮就永远停在「已复制 ✓」
+      if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+      var label = btn.dataset.label;
+      function done() {
+        btn.textContent = '已复制 ✓';
+        if (btn._copyTimer) clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(function () { btn.textContent = label; btn._copyTimer = null; }, 2000);
+      }
       function fallback() {
         var ta = document.createElement('textarea');
         ta.value = text;
@@ -343,11 +350,12 @@
       </div>
       <div class="field" style="flex:1;min-width:120px">
         <label for="f-site.currency">本位币</label>
-        <select name="site.currency" id="f-site.currency">
+        <select name="site.currency" id="f-site.currency" <%= hasTxns ? 'disabled' : '' %>>
           <% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %>
             <option value="<%= c %>" <%= settings['site.currency'] === c ? 'selected' : '' %>><%= c %></option>
           <% }); %>
         </select>
+        <div class="help">已有流水后不可更改：历史金额按当时的本位币折算，改了报表会整体错一个汇率</div>
       </div>
       <div class="field" style="flex:1;min-width:140px">
         <label for="f-security.login_max_fail">登录失败上限（次）</label>

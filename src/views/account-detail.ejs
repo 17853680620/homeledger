@@ -17,9 +17,10 @@
   </div>
   <% } else { %>
   <div class="stat">
-    <div class="label">本月笔数</div>
+    <%# 原来写的是「本月笔数」，但值是筛选结果总数：不设区间时是全部流水，标题与数字对不上 %>
+    <div class="label">流水笔数</div>
     <div class="value"><%= result.total %></div>
-    <div class="delta">筛选结果</div>
+    <div class="delta"><%= f.from || f.to ? '筛选结果' : '全部流水' %></div>
   </div>
   <% } %>
   <div class="stat">
@@ -50,7 +51,7 @@
     <h2>账户流水</h2>
     <span class="muted small">共 <%= result.total %> 笔</span>
   </div>
-  <%- include('partials/txn-list', { groups: groups, bulk: false }) %>
+  <%- include('partials/txn-list', { groups: groups, bulk: false, emptyHint: (f.from || f.to) ? '所选区间内没有流水' : '这个账户还没有流水' }) %>
 </div>
 
 <% if (result.pages > 1) { %>

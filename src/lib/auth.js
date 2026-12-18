@@ -4,6 +4,12 @@ const crypto = require('node:crypto');
 const session = require('express-session');
 const { all, get, run, nowStr } = require('../db');
 
+/* -------------------------------- 用户名规则 -------------------------------- */
+
+/** 注册、初始化、改名三处共用同一套规则，否则注册能用的名字在设置页改不回来 */
+const USERNAME_RE = /^[A-Za-z0-9_.@-]{3,32}$/;
+const USERNAME_RULE = '用户名需 3–32 位，仅支持字母、数字、下划线、点、@ 和短横线。';
+
 /* -------------------------------- 密码哈希 --------------------------------- */
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
@@ -326,6 +332,7 @@ function revokeUserTokens(userId, { ledgerId = null } = {}) {
 
 module.exports = {
   hashPassword, verifyPassword,
+  USERNAME_RE, USERNAME_RULE,
   SqliteSessionStore,
   audit, context, requireLogin, requireAdmin,
   membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,

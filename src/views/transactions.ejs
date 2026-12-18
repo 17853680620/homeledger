@@ -11,6 +11,13 @@
   };
   var monthNow = new Date();
   var curMonth = monthNow.getFullYear() + '-' + String(monthNow.getMonth() + 1).padStart(2, '0');
+  // 标签页跳转过来时筛选项只存在于 URL 里，页面得自己把名字找出来显示
+  var tagFilterName = '';
+  if (f.tagId) {
+    var hit = (form.tags || []).filter(function(t){ return Number(t.id) === Number(f.tagId); })[0];
+    tagFilterName = hit ? hit.name : ('#' + f.tagId);
+  }
+  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId);
 %>
 
 <div class="card tight mb16">
@@ -40,6 +47,11 @@
     <input type="hidden" name="kind" value="<%= f.kind %>">
     <input type="hidden" name="source" value="<%= f.source %>">
     <input type="hidden" name="reimbursable" value="<%= f.reimbursable %>">
+    <input type="hidden" name="tag_id" value="<%= f.tagId || '' %>">
+    <% if (f.tagId) { %>
+      <%# 标签筛选是 URL 带进来的，页面上原本没有任何提示，用户会以为看到的是全部流水 %>
+      <div class="field"><a class="chip primary" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选">🏷️ <%= tagFilterName %> ✕</a></div>
+    <% } %>
     <div class="field" style="flex:1;min-width:150px">
       <input type="search" name="q" value="<%= f.keyword %>" placeholder="搜索备注 / 商家 / 分类 / 金额">
     </div>
@@ -81,7 +93,7 @@
       <option value="amount_asc" <%= f.sort === 'amount_asc' ? 'selected' : '' %>>金额从小到大</option>
     </select></div>
     <div class="field"><button class="btn btn-primary" type="submit">筛选</button></div>
-    <% if (f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable) { %>
+    <% if (hasFilter) { %>
       <div class="field"><a class="btn btn-ghost" href="/transactions">清空</a></div>
     <% } %>
   </form>
@@ -94,7 +106,8 @@
     <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(result.sum.income) %></b></span>
     <span class="small">结余 <b class="amount <%= (result.sum.income - result.sum.expense) >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(result.sum.income - result.sum.expense) %></b></span>
   </div>
-  <div class="row">
+  <div class="row" style="gap:8px">
+    <a class="btn btn-sm btn-ghost" href="/transactions/trash">🗑️ 回收站</a>
     <a class="btn btn-sm" href="/export">📤 导出</a>
   </div>
 </div>
@@ -107,7 +120,7 @@
       <label class="check"><input type="checkbox" id="bulk-all"> 全选本页</label>
       <span class="muted tiny">勾选后可用下方批量操作</span>
     </div>
-    <%- include('partials/txn-list', { groups: groups, bulk: true }) %>
+    <%- include('partials/txn-list', { groups: groups, bulk: true, emptyHint: hasFilter ? '没有符合筛选条件的记录' : '' }) %>
   </div>
 
   <% if (result.pages > 1) { %>

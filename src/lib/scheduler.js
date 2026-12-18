@@ -230,7 +230,14 @@ function budgetPeriodRange(b, ref = new Date()) {
       const s = b.start_date || `${month}-01`;
       const e = b.end_date || `${month}-31`;
       const inverted = b.start_date && b.end_date && s > e;
-      return { start: inverted ? e : s, end: inverted ? s : e, label: '自定义周期', key: `${b.start_date}_${b.end_date}` };
+      // 没填起止日的「自定义」（老数据）实际就是按月滚动：去重键必须带上月份，
+      // 否则恒为 null_null，历史上只会预警一次，之后各月都不再提醒
+      const hasRange = !!(b.start_date && b.end_date);
+      return {
+        start: inverted ? e : s, end: inverted ? s : e,
+        label: hasRange ? '自定义周期' : month,
+        key: hasRange ? `${b.start_date}_${b.end_date}` : month,
+      };
     }
     case 'monthly':
     default:

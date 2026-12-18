@@ -15,7 +15,7 @@
  */
 const crypto = require('node:crypto');
 const {
-  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, localDate,
+  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, forceSetting, localDate,
 } = require('./lib/harness');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -183,9 +183,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     !!fxRow && Number(fxRow.amount_cents) === 1000 && Number(fxRow.amount_base_cents) === 7150
     && Number(fxRow.rate) === 7.15 && fxRow.currency === 'USD', JSON.stringify(fxRow));
   // 本位币不是 CNY 的站点：不传币种就是本位币，不能被外币门禁拦下
-  await admin.post('/settings/site', { 'site.currency': 'USD', 'site.allow_register': '1' });
+  // （此时已有流水，设置页会拒绝改本位币，所以直接写库构造这个状态）
+  forceSetting('site.currency', 'USD');
   const usdBase = await api.postJson('/api/open/transactions', { type: 'expense', amount: 10, account: '现金', note: '本位币站点不传币种' }, auth(bobToken));
-  await admin.post('/settings/site', { 'site.currency': 'CNY', 'site.allow_register': '1' });
+  forceSetting('site.currency', 'CNY');
   const usdRow = usdBase.json && usdBase.json.id
     ? one(db, 'SELECT currency, rate, amount_base_cents FROM transactions WHERE id = ?', usdBase.json.id)
     : null;
@@ -399,8 +400,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   let dumped = null;
   try { dumped = JSON.parse(expJson.text); } catch { /* 非 JSON */ }
   check('导出 JSON 写审计', expJson.status === 200 && !!dumped && Array.isArray(dumped.transactions) && auditCount('export.json') >= 1, `HTTP ${expJson.status}`);
-  // 本套件前面改过站点币种（USD → CNY）：那两次保存都应留下审计
-  check('改站点设置写审计', auditCount('settings.site') >= 2, `审计 ${auditCount('settings.site')} 条`);
+  // 本位币那一段现在直接写库构造状态（已有流水时设置页会拒绝改币种），这里单独存一次站点设置来验审计
+  await admin.post('/settings/site', { 'site.currency': 'CNY', 'site.allow_register': '1' });
+  check('改站点设置写审计', auditCount('settings.site') >= 1, `审计 ${auditCount('settings.site')} 条`);
 
   // 非管理员看不到服务器绝对路径（自助注册开着时任何登录用户都能打开关于页）
   const dirName = String(process.env.DATA_DIR || '').split(/[\\/]/).pop();

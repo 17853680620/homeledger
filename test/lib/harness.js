@@ -135,6 +135,19 @@ function openDb() {
 const one = (db, sql, ...params) => db.prepare(sql).get(...params);
 const many = (db, sql, ...params) => db.prepare(sql).all(...params);
 
+/**
+ * 直接改一条站点设置——唯一允许测试写库的入口，只用于构造「HTTP 接口已经拒绝」的状态。
+ * 例：已有流水时设置页会拒绝改本位币，但「不传币种按本位币入账」这条内核行为仍然要验。
+ */
+function forceSetting(key, value) {
+  if (!DATA_DIR) throw new Error('缺少 DATA_DIR：请通过 run-all.js 运行');
+  const w = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
+  try {
+    w.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(String(key), String(value));
+  } finally { w.close(); }
+}
+
 /** 递归列出 uploads 目录下的全部文件 */
 function uploadFiles(dir = path.join(DATA_DIR || '.', 'uploads')) {
   const out = [];
@@ -154,4 +167,4 @@ function localDate(offsetDays = 0) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-module.exports = { BASE, DATA_DIR, requireAdminPassword, check, summary, csrfOf, encodeForm, makeClient, openDb, one, many, uploadFiles, localDate };
+module.exports = { BASE, DATA_DIR, requireAdminPassword, check, summary, csrfOf, encodeForm, makeClient, openDb, one, many, forceSetting, uploadFiles, localDate };

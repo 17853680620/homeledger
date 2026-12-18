@@ -98,7 +98,8 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   r = await req('POST', '/settings/profile', { cookie, form: { _csrf: csrf2, display_name: '管理员', username: 'a b!', email: '' } });
   check('非法用户名被拒并回跳', r.status === 302, `HTTP ${r.status}`);
   r = await req('GET', '/settings', { cookie });
-  check('拒绝提示出现', r.text.includes('2-24 位字母、数字'));
+  // 规则与注册页共用一套（3–32 位，允许 @）
+  check('拒绝提示出现', r.text.includes('仅支持字母、数字、下划线'));
   // 合法修改成功
   r = await req('GET', '/settings', { cookie });
   csrf2 = csrfOf(r.text);

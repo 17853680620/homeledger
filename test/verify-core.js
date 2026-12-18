@@ -21,7 +21,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const {
-  requireAdminPassword, check, summary, makeClient, openDb, one, many, uploadFiles, localDate, DATA_DIR,
+  requireAdminPassword, check, summary, makeClient, openDb, one, many, forceSetting, uploadFiles, localDate, DATA_DIR,
 } = require('./lib/harness');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -601,12 +601,17 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     'site.allow_register': one(db, "SELECT value AS v FROM settings WHERE key = 'site.allow_register'").v,
     'security.login_max_fail': one(db, "SELECT value AS v FROM settings WHERE key = 'security.login_max_fail'").v,
   });
-  await admin.post('/settings/site', { 'site.currency': 'USD', ...siteSettings() });
+  // 已有流水时设置页必须拒绝改本位币（历史折算不会重算）；先验这条守卫，再直接写库构造「本位币不是 CNY」的站点
+  const blocked = await admin.post('/settings/site', { 'site.currency': 'USD', ...siteSettings() });
+  check('已有流水时拒绝改本位币',
+    one(db, "SELECT value AS v FROM settings WHERE key = 'site.currency'").v === 'CNY' && /不能再改本位币/.test(blocked.text),
+    `HTTP ${blocked.status}`);
+  forceSetting('site.currency', 'USD');
   const usdTxn = await createTxn({ type: 'expense', amount: '10.00', note: '本位币站点不传币种' });
   const usdRow = usdTxn.json && usdTxn.json.id
     ? one(db, 'SELECT currency, rate, amount_base_cents FROM transactions WHERE id = ?', usdTxn.json.id)
     : null;
-  await admin.post('/settings/site', { 'site.currency': 'CNY', ...siteSettings() });
+  forceSetting('site.currency', 'CNY');
   check('站点本位币为 USD 时网页不传币种按 USD 入账（不被外币门禁拦下）',
     usdTxn.status === 200 && !!usdRow && usdRow.currency === 'USD' && Number(usdRow.rate) === 1 && Number(usdRow.amount_base_cents) === 1000,
     `HTTP ${usdTxn.status} ${JSON.stringify(usdRow)}`);

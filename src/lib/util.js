@@ -43,15 +43,34 @@ function compactMoney(cents, code = 'CNY') {
   return money(cents, code);
 }
 
-/** "12.5" / "¥12.50" / "1,234" / "12.50元" → 分；写法非法时返回 0，交给上层报错 */
-function parseAmountToCents(input) {
-  if (input === null || input === undefined) return 0;
+/** 剥掉排版符号后按数字结构校验：合法返回清洗后的字符串，非法返回 null */
+function cleanAmount(input) {
+  if (input === null || input === undefined) return null;
   // 只剥掉已知的排版符号：不能把「1e5」里的 e 一起删掉（那会变成 15 元且不报错）
   const cleaned = String(input).replace(/[\s,，¥￥$€£元圆块]/g, '');
-  if (!/^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) return 0;
+  return /^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned) ? cleaned : null;
+}
+
+/** "12.5" / "¥12.50" / "1,234" / "12.50元" → 分；写法非法时返回 0，交给上层报错 */
+function parseAmountToCents(input) {
+  const cleaned = cleanAmount(input);
+  if (cleaned === null) return 0;
   const v = Number(cleaned);
   if (!Number.isFinite(v)) return 0;
   return Math.round(v * 100);
+}
+
+/**
+ * 严格版金额解析：写法非法（"1.2.3"、纯符号、字母）或超出安全整数范围都返回 null。
+ * parseAmountToCents 把非法写法当 0，在「0 是合法值」的字段上（初始余额、实际余额、已存金额）
+ * 会把用户的错输入静默变成 0——改个账户名就把初始余额清零，账面余额跟着变。
+ * @returns {number|null}
+ */
+function strictCents(input) {
+  const cleaned = cleanAmount(input);
+  if (cleaned === null) return null;
+  const n = Math.round(Number(cleaned) * 100);
+  return Number.isSafeInteger(n) ? n : null;
 }
 
 /**
@@ -324,7 +343,7 @@ function avatarUrl(u) {
 }
 
 module.exports = {
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, safeCents, positiveCents,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,

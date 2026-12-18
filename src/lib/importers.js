@@ -427,7 +427,7 @@ function importRecords({
       });
     }
   };
-  let imported = 0, skipped = 0, failed = 0, accountFailed = 0;
+  let imported = 0, skipped = 0, failed = 0, accountFailed = 0, guessedAccounts = 0;
   const list = includeNeutral ? records.concat(neutralRecords) : records.slice();
   // 账单币种无法从 CSV 得知，一律按本位币记
   const currency = txn.baseCurrency();
@@ -442,9 +442,11 @@ function importRecords({
     'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
     ledgerId, 'import'
   )) {
-    let orderNo = null;
-    try { orderNo = t.ai_json ? JSON.parse(t.ai_json).order_no : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, orderNo, t.type));
+    let meta = null;
+    try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
+    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type));
+    // 导入时把原始指纹存进了 ai_json：用户事后改过金额 / 商家 / 日期也能对上，不会把同一行再导一遍
+    if (meta && meta.import_fp) dupSet.add(String(meta.import_fp));
   }
 
   tx(() => {
@@ -497,6 +499,8 @@ function importRecords({
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
           if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); continue; }
+          // 账单没写收/付款方式、账户是从文字里猜的：照样入库（不能丢行），但要计数并留痕，让用户能核对
+          if (rec.account_guessed) guessedAccounts++;
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
           if (rec.category_hint) categoryId = resolveCategoryId(ledgerId, rec.category_hint, kind);
@@ -512,7 +516,9 @@ function importRecords({
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           ledgerId, rec.type, rec.amount_cents, currency, 1, rec.amount_cents,
           accountId, toAccountId, categoryId, userId, rec.txn_date, rec.note, rec.merchant,
-          'cleared', 'import', JSON.stringify({ source, order_no: rec.order_no, neutral: !!rec.neutral }),
+          'cleared', 'import', JSON.stringify({
+            source, order_no: rec.order_no, neutral: !!rec.neutral, import_fp: fp, account_guessed: !!rec.account_guessed,
+          }),
           nowStr(), nowStr()
         );
         dupSet.add(fp);
@@ -530,13 +536,14 @@ function importRecords({
   const messages = [];
   if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
   if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
+  if (guessedAccounts) messages.push(`${guessedAccounts} 条的付款账户是从说明文字里猜的，请核对`);
   const job = run(
     `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
     messages.length ? messages.join('；') : null, nowStr()
   );
-  return { imported, skipped, failed, createdAccounts, failedRows, jobId: job.lastInsertRowid };
+  return { imported, skipped, failed, createdAccounts, failedRows, guessedAccounts, jobId: job.lastInsertRowid };
 }
 
 /* --------------------------------- 导出 ---------------------------------- */

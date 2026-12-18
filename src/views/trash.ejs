@@ -1,0 +1,90 @@
+<%
+  // 回收站：列出已软删的流水，可单笔或批量恢复（恢复走内核，余额与借贷台账会一起重算）
+  var backTo = '/transactions/trash' + (result.page > 1 ? '?page=' + result.page : '');
+%>
+
+<div class="row between mb12">
+  <div class="muted small">共 <b><%= result.total %></b> 笔已删除的记录 · 恢复后会重新计入余额、报表与借贷台账</div>
+  <a class="btn btn-sm" href="/transactions">← 返回账单明细</a>
+</div>
+
+<% if (!result.rows.length) { %>
+  <div class="card">
+    <div class="empty">
+      <span class="big">🗑️</span>
+      回收站是空的
+      <div class="small mt8">删除的记录会先放到这里，可以随时恢复</div>
+    </div>
+  </div>
+<% } else { %>
+  <%# 批量表单只放隐藏域：列表行里既有勾选框又有单笔「恢复」表单，嵌套表单在 HTML 里不合法 %>
+  <form id="trash-bulk" method="post" action="/transactions/bulk">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <input type="hidden" name="action" value="restore">
+    <input type="hidden" name="back" value="<%= backTo %>">
+  </form>
+
+  <div class="card">
+    <div class="row mb12" style="gap:10px">
+      <label class="check"><input type="checkbox" id="trash-all"> 全选本页</label>
+      <button class="btn btn-sm btn-primary" type="submit" form="trash-bulk" id="trash-restore">恢复所选</button>
+      <span class="muted tiny">勾选后点「恢复所选」，或直接点每行右侧的「恢复」</span>
+    </div>
+
+    <% result.rows.forEach(function(t){ %>
+      <div class="txn">
+        <input type="checkbox" class="trash-item" name="ids" value="<%= t.id %>" form="trash-bulk">
+        <div class="txn-ico" style="background:var(--card-2)"><%= t.type_icon %></div>
+        <div class="txn-main">
+          <div class="txn-title">
+            <span><%= t.type === 'transfer' ? '转账' : (t.category_path || '未分类') %></span>
+            <% if (t.merchant || t.note) { %><span class="note"><%= t.merchant || t.note %></span><% } %>
+          </div>
+          <div class="txn-sub">
+            <span><%= t.txn_date %></span>
+            <span>·</span>
+            <span><%= t.account_name || '未指定账户' %><%= t.to_account_name ? ' → ' + t.to_account_name : '' %></span>
+            <span>·</span>
+            <span>删除于 <%= helpers.fmtDateTime(t.deleted_at) %></span>
+          </div>
+        </div>
+        <div class="txn-amt amount"><%= helpers.money(t.amount_cents, t.currency) %></div>
+        <%# 恢复是这里唯一的主操作：不能沿用列表页「悬停才出现」的写法 %>
+        <div class="txn-act" style="opacity:1">
+          <form method="post" action="/transactions/bulk">
+            <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <input type="hidden" name="ids" value="<%= t.id %>">
+            <input type="hidden" name="action" value="restore">
+            <input type="hidden" name="back" value="<%= backTo %>">
+            <button class="btn btn-sm btn-ghost" type="submit">恢复</button>
+          </form>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+
+  <% if (result.pages > 1) { %>
+    <div class="pager">
+      <% if (result.page > 1) { %><a href="/transactions/trash?page=<%= result.page - 1 %>">上一页</a><% } %>
+      <span class="cur"><%= result.page %> / <%= result.pages %></span>
+      <% if (result.page < result.pages) { %><a href="/transactions/trash?page=<%= result.page + 1 %>">下一页</a><% } %>
+    </div>
+  <% } %>
+<% } %>
+
+<script>
+(function(){
+  var all = document.getElementById('trash-all');
+  if (!all) return;
+  var items = Array.prototype.slice.call(document.querySelectorAll('.trash-item'));
+  var btn = document.getElementById('trash-restore');
+  function sync(){
+    var n = items.filter(function(c){ return c.checked; }).length;
+    all.checked = n > 0 && n === items.length;
+    if (btn) btn.textContent = n ? '恢复所选 ' + n + ' 笔' : '恢复所选';
+  }
+  all.addEventListener('change', function(){ items.forEach(function(c){ c.checked = all.checked; }); sync(); });
+  items.forEach(function(c){ c.addEventListener('change', sync); });
+  sync();
+})();
+</script>

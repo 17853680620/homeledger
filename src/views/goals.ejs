@@ -35,11 +35,11 @@
         </div>
 
         <div class="row mt12" style="gap:8px;flex-wrap:wrap">
-          <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px" data-confirm="确认存入？勾选「生成流水」时会同时记一笔流水。">
+          <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px" data-confirm="确认更新进度？勾选「生成流水」时会同时记一笔流水（取出请填负数）。">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <input type="text" name="amount" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" required placeholder="存入金额" style="width:110px">
+            <input type="text" name="amount" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" required placeholder="存入金额，取出填负数" style="width:150px">
             <label class="check tiny"><input type="checkbox" name="create_txn" value="1" checked> 生成流水</label>
-            <button class="btn btn-sm btn-primary" type="submit">存入</button>
+            <button class="btn btn-sm btn-primary" type="submit">更新进度</button>
           </form>
           <form method="post" action="/goals/<%= g.id %>/delete" data-confirm="删除储蓄目标「<%= g.name %>」？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">

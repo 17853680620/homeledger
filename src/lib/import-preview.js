@@ -11,7 +11,7 @@ const importer = require('./importers');
 /**
  * @param {number} ledgerId 账本 id：建议分类按该账本的分类解析
  * @param {object} parsed parseBill 的返回值（已确认没有 error）
- * @returns {{sample: object[], neutralSample: object[], noAccount: object[], noAccountCount: number, stat: {income:number, expense:number, transfer:number, minDate:?string, maxDate:?string}}}
+ * @returns {{sample: object[], neutralSample: object[], noAccount: object[], noAccountCount: number, guessedAccountCount: number, stat: {income:number, expense:number, transfer:number, minDate:?string, maxDate:?string}}}
  */
 function buildImportPreview(ledgerId, parsed) {
   const cats = fd.flatCategories(ledgerId);
@@ -37,6 +37,8 @@ function buildImportPreview(ledgerId, parsed) {
       type_label: TXN_TYPE_MAP[r.type]?.label || r.type,
       guess_category: guessCat(r),
       guess_account: r.account_hint || '—',
+      // 账单没写收/付款方式、账户是从说明文字里猜出来的：页面要标出来，不能当真实账户展示
+      guess_account_guessed: !!r.account_guessed,
     };
     if (!r.neutral) return base;
     // 两端账户按账单语义推（与 importers.js 的 importRecords 同一份 neutralSides），
@@ -81,8 +83,14 @@ function buildImportPreview(ledgerId, parsed) {
 
   // 账单里没写付款账户的行：预览里先列出来，用户可以照着订单号去 App 的账单详情里查真实付款方式
   const noAccountAll = parsed.records.filter((r) => !r.account_hint);
+  // 付款账户是猜的行：导入时照样入库（不能丢行），但要告诉用户有多少笔需要核对
+  const guessedAccountCount = parsed.records.filter((r) => r.account_guessed).length;
 
-  return { sample, neutralSample, stat, noAccount: noAccountAll.slice(0, 200), noAccountCount: noAccountAll.length };
+  return {
+    sample, neutralSample, stat,
+    noAccount: noAccountAll.slice(0, 200), noAccountCount: noAccountAll.length,
+    guessedAccountCount,
+  };
 }
 
 module.exports = { buildImportPreview };

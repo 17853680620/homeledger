@@ -27,15 +27,19 @@
   }
 
   /* ------------------------------ 开合 ------------------------------ */
+  let unregisterOverlay = null;
   function open() {
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;
     textEl.focus();
+    // 进浮层栈：安卓返回键先关面板，而不是后退离开页面（app.js 没加载时没有这个函数，退化成普通关闭）
+    if (typeof window.hlPushOverlay === 'function') unregisterOverlay = window.hlPushOverlay(close);
   }
   function close() {
     panel.classList.add('hidden');
     fab.classList.remove('hidden');
+    if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
   fab.addEventListener('click', open);
   $('aiClose').addEventListener('click', close);
@@ -52,6 +56,8 @@
     textEl.style.height = Math.min(textEl.scrollHeight, 110) + 'px';
   });
   textEl.addEventListener('keydown', (e) => {
+    // 中文输入法组字时按回车是「上屏」而不是发送：不排除的话半句拼音就被发出去了
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   });
   sendBtn.addEventListener('click', send);
@@ -59,6 +65,11 @@
   fileEl.addEventListener('change', async () => {
     for (const f of Array.from(fileEl.files || [])) {
       if (pendingImages.length >= 6) break;
+      // 手机直接选原图十几 MB：不在这里拦的话会撞服务端 body 上限，只回一句笼统的「识别失败」
+      if (f.size > 8 * 1024 * 1024) {
+        addBubble('bot error', `图片「${esc(f.name)}」超过 8MB，请压缩或换一张`);
+        continue;
+      }
       const dataUrl = await readImage(f);
       if (dataUrl) pendingImages.push({ dataUrl, name: f.name });
     }
@@ -128,13 +139,17 @@
       h += '<div>';
       for (const it of data.items) {
         const income = it.type === 'income';
-        const title = it.merchant || it.note || (income ? '一笔收入' : '一笔支出');
-        const sub = [it.category_path || '未分类', it.account_name_resolved, it.txn_date]
-          .filter(Boolean).map(esc).join(' · ');
+        const transfer = it.type === 'transfer';
+        const title = it.merchant || it.note || (income ? '一笔收入' : transfer ? '一笔转账' : '一笔支出');
+        // 转账不挂分类，显示两端账户；没识别出转入账户时明说，别让用户以为点「确认记入」就能记上
+        const flow = transfer
+          ? [it.account_name_resolved, it.to_account_name_resolved || '（未识别转入账户）'].filter(Boolean).join(' → ')
+          : [it.category_path || '未分类', it.account_name_resolved].filter(Boolean).join(' · ');
+        const sub = [flow, it.txn_date].filter(Boolean).map(esc).join(' · ');
         h += '<div class="ai-record">'
-          + `<span class="ico">${income ? '💰' : '💸'}</span>`
+          + `<span class="ico">${income ? '💰' : transfer ? '🔄' : '💸'}</span>`
           + `<div class="m"><b>${esc(title)}</b><span>${sub}</span></div>`
-          + `<span class="amt ${income ? 'income' : 'expense'}">${income ? '+' : '−'}${fmtCents(it.amount_cents)}</span>`
+          + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents)}</span>`
           + '</div>';
       }
       h += '</div>';
@@ -164,10 +179,13 @@
     return items.map((it) => ({
       type: it.type || 'expense',
       amount_cents: Number(it.amount_cents) || 0,
-      currency: it.currency || 'CNY',
+      // 不传币种：服务端按本位币兜底。写死 CNY 的话，本位币不是 CNY 的站点会被外币门禁整批拦下
+      currency: it.currency || undefined,
       txn_date: it.txn_date,
       category_id: it.category_id || null,
       account_id: it.account_id || null,
+      // 转账必须带上转入账户：漏了的话确认时内核直接拒，用户只能取消
+      to_account_id: it.to_account_id || null,
       note: it.note || '',
       merchant: it.merchant || '',
     }));
