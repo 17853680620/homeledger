@@ -46,7 +46,7 @@ const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catc
 /** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
 const READ_ONLY_TOOLS = new Set([
   'ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories',
-  'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts',
+  'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts', 'list_changes',
 ]);
 
 module.exports = ({
@@ -56,6 +56,7 @@ module.exports = ({
   runOpenImport,
   listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
   listOpenGoals, createOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
+  attachOpenImage, listOpenChanges,
 }) => {
   const router = express.Router();
 
@@ -532,6 +533,30 @@ module.exports = ({
         date: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
       }),
     }, async (args) => runTool(() => settleOpenDebt(req, args.id, args)));
+
+    server.registerTool('attach_image', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: '给已有流水挂一张账单截图（小票、发票照片）：image 传 dataURL（data:image/jpeg;base64,xxx），单张不超过 8MB。报销、对账时用。',
+      inputSchema: z.object({
+        txn_id: z.number().int().positive('txn_id 必须是正整数'),
+        image: z.string().describe('图片 dataURL'),
+        file_name: z.string().optional().describe('文件名（留痕用）'),
+      }),
+    }, async (args) => runTool(() => attachOpenImage(req, args)));
+
+    server.registerTool('list_changes', {
+      annotations: { readOnlyHint: true },
+      description: [
+        '变更轮询：看「游标之后有哪些流水变了」——新增 / 修改 / 删除都算。',
+        '第一次调用不带 cursor，返回最近的 200 条并给一个 cursor；之后把 cursor 原样传回来，就只返回这个时间之后有变动的流水。',
+        '游标是闭区间：同一秒内的改动可能重复出现（宁可重复也不漏），按「重新同步这几笔」处理即可。',
+        '没有推送时用它感知用户的改动；has_more=true 表示还有更多，拿 cursor 再调一次。',
+      ].join(''),
+      inputSchema: z.object({
+        cursor: z.string().optional().describe('上次返回的游标（updated_at 时间戳），缺省给最近的 200 条'),
+      }),
+    }, async (args) => runTool(() => listOpenChanges(ledgerId, args.cursor)));
 
     server.registerTool('list_categories', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据

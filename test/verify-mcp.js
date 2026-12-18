@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_goals', 'create_goal', 'deposit_goal', 'list_debts', 'settle_debt', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_goals', 'create_goal', 'deposit_goal', 'list_debts', 'settle_debt', 'attach_image', 'list_changes', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -332,7 +332,7 @@ async function callTool(token, name, args) {
   const roTools = (await rpc(roToken, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
   check('只读令牌的 MCP 只看得到只读工具',
     roTools.length > 0 && !roTools.includes('record_transaction') && !roTools.includes('delete_transaction')
-      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories', 'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts'].includes(n)),
+      && roTools.every((n) => ['ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories', 'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts', 'list_changes'].includes(n)),
     roTools.join(', ') || '（空）');
   const roCall = await callTool(roToken, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: roNote });
   check('只读令牌调用写工具被拒且没入库',
@@ -496,6 +496,35 @@ async function callTool(token, name, args) {
     !settled.isError && settled.data?.amount === 400 && settled.data?.balance === 600, settled.text.slice(0, 200));
   const overSettle = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '99999' });
   check('settle_debt：超过未结余额被拒', overSettle.isError && /超过未结余额/.test(overSettle.text), overSettle.text.slice(0, 160));
+
+  /* --------------------------- 附件 / 变更轮询 --------------------------- */
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA60e6kgAAAABJRU5ErkJggg==';
+  const targetTxn = await callTool(token, 'record_transaction', { type: 'expense', amount: 3.5, account: '现金', note: 'MCP 挂图' });
+  const attached = await callTool(token, 'attach_image', { txn_id: targetTxn.data?.id, image: tinyPng, file_name: 'receipt.png' });
+  const attRow = one(db, 'SELECT txn_id, mime FROM attachments WHERE id = ?', attached.data?.id);
+  check('attach_image：图片落盘并挂到流水上',
+    !attached.isError && !!attached.data?.id && Number(attRow?.txn_id) === Number(targetTxn.data?.id) && attRow?.mime === 'image/png',
+    attached.text.slice(0, 160));
+  const badImage = await callTool(token, 'attach_image', { txn_id: targetTxn.data?.id, image: 'data:text/plain;base64,aGk=' });
+  check('attach_image：非图片被拒', badImage.isError && /图片/.test(badImage.text), badImage.text.slice(0, 160));
+
+  const firstChanges = await callTool(token, 'list_changes', {});
+  const cursor = firstChanges.data?.cursor;
+  check('list_changes：首次调用给出改动与游标',
+    !firstChanges.isError && Array.isArray(firstChanges.data?.changes) && !!cursor
+      && firstChanges.data.changes.some((c) => Number(c.id) === Number(targetTxn.data?.id) && c.deleted === false),
+    firstChanges.text.slice(0, 200));
+  await callTool(token, 'update_transaction', { id: targetTxn.data?.id, amount: 4.5 });
+  const secondChanges = await callTool(token, 'list_changes', { cursor });
+  check('list_changes：带游标只返回之后的改动（更新）',
+    !secondChanges.isError && (secondChanges.data?.changes || []).some((c) => Number(c.id) === Number(targetTxn.data?.id) && c.amount === 4.5)
+      && !!secondChanges.data?.cursor,
+    secondChanges.text.slice(0, 200));
+  await callTool(token, 'delete_transaction', { id: targetTxn.data?.id });
+  const thirdChanges = await callTool(token, 'list_changes', { cursor: secondChanges.data?.cursor });
+  check('list_changes：删除也出现在变更里',
+    !thirdChanges.isError && (thirdChanges.data?.changes || []).some((c) => Number(c.id) === Number(targetTxn.data?.id) && c.deleted === true),
+    thirdChanges.text.slice(0, 200));
 
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {

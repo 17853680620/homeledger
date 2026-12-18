@@ -37,6 +37,8 @@ const MCP_TOOLS = [
   { name: 'deposit_goal', label: '储蓄目标存入 / 取出' },
   { name: 'list_debts', label: '查看借贷台账' },
   { name: 'settle_debt', label: '收 / 还款核销' },
+  { name: 'attach_image', label: '给已有流水挂账单截图' },
+  { name: 'list_changes', label: '变更轮询（看游标之后改了哪些流水）' },
   { name: 'list_categories', label: '查看全部分类' },
 ];
 

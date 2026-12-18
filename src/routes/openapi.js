@@ -163,6 +163,7 @@ router.use('/mcp', bigJson, require('./mcp')({
   runOpenImport,
   listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
   listOpenGoals, createOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
+  attachOpenImage, listOpenChanges,
 }));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
@@ -1339,6 +1340,98 @@ router.post('/debts/:id(d+)/settle', (req, res) => {
   } catch (e) {
     sendApiError(res, e);
   }
+});
+
+/* --------------------------- 附件 / 变更轮询 --------------------------- */
+
+/** 给已有流水挂一张账单截图：图片先落盘再关联，流水必须属于本账本 */
+function attachOpenImage(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const txnId = Number(body.txn_id || body.id);
+  if (!txnId) throw apiErr('invalid_request', 400, 'txn_id 必填');
+  if (!txn.getTransaction(txnId, ledgerId)) throw apiErr('not_found', 404, '记录不存在');
+  let saved;
+  try {
+    saved = att.saveDataUrlImage({
+      dataUrl: body.image || body.data_url || body.dataUrl,
+      ledgerId, userId,
+      name: body.file_name || body.name,
+    });
+  } catch (e) {
+    // 解析层已经拦了格式 / 类型 / 8MB / 伪装成图片的非图片
+    throw apiErr('invalid_request', 400, e.message);
+  }
+  att.linkImagesToTxns({ ledgerId, imageIds: [saved.id], txnIds: [txnId] });
+  auth.audit(req, 'attachment.attach', {
+    ledgerId, entity: 'transaction', entityId: txnId,
+    detail: `开放API·${req.openAuth.tokenName} 挂图 ${saved.id}`,
+  });
+  return { id: saved.id, txn_id: txnId, size: saved.size, mime: saved.mime, path: att.signedUrl(saved.rel) };
+}
+
+const CHANGE_COLUMNS = `
+  SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source,
+         t.created_at, t.updated_at, t.deleted_at,
+         c.name AS category_name, a.name AS account_name, ta.name AS to_account_name
+  FROM transactions t
+  LEFT JOIN categories c ON c.id = t.category_id
+  LEFT JOIN accounts a ON a.id = t.account_id
+  LEFT JOIN accounts ta ON ta.id = t.to_account_id`;
+
+/**
+ * 变更轮询：返回游标时间之后有变动的流水（含被软删的），智能体据此知道「用户刚改了什么」。
+ * 游标是 updated_at 时间戳，闭区间：同一秒里刚发生的改动（哪怕就是游标那一行自己被改）下次仍会被看到——
+ * 宁可重复也不漏。调用方按「重新同步这几笔」处理即可（重复同步是幂等的）。
+ * 第一次调用没有游标时给最近的 200 条，游标落在最新那条上。
+ */
+function listOpenChanges(ledgerId, cursor) {
+  const m = String(cursor || '').trim().match(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/);
+  let rows;
+  if (m) {
+    rows = all(
+      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? AND t.updated_at >= ? ORDER BY t.updated_at ASC, t.id ASC LIMIT 200`,
+      ledgerId, m[0].replace('T', ' ')
+    );
+  } else {
+    rows = all(
+      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 200`,
+      ledgerId
+    ).reverse();
+  }
+  const changes = rows.map((t) => ({
+    id: Number(t.id),
+    // action 只是提示：created_at 与 updated_at 同一秒时算「新建」，同秒内的修改会被标成新建——以 deleted 与行内容为准
+    action: t.deleted_at ? 'deleted' : (t.created_at === t.updated_at ? 'created' : 'updated'),
+    deleted: !!t.deleted_at,
+    type: t.type,
+    amount: Number(t.amount_cents) / 100,
+    currency: t.currency,
+    date: t.txn_date,
+    merchant: t.merchant || null,
+    note: t.note || null,
+    category: t.category_name || null,
+    account: t.account_name || null,
+    to_account: t.to_account_name || null,
+    updated_at: t.updated_at,
+  }));
+  const last = rows[rows.length - 1];
+  // 没有可给的游标时退一秒：这一秒里刚写的改动下次仍会被看到（宁可重复一次也不漏）
+  const next = last
+    ? last.updated_at
+    : (m ? m[0].replace('T', ' ') : nowStr(new Date(Date.now() - 1000)));
+  return { changes, cursor: next, truncated: rows.length >= 200 };
+}
+
+router.post('/attachments', bigJson, (req, res) => {
+  try {
+    res.json({ ok: true, ...attachOpenImage(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.get('/changes', (req, res) => {
+  res.json({ ok: true, ...listOpenChanges(req.openAuth.ledgerId, req.query.cursor) });
 });
 
 /** 取回某张账单截图（需令牌）。网页端的 /uploads/<路径> 需要登录或带签名 */
