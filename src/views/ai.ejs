@@ -61,6 +61,8 @@
       </div>
       <div class="row">
         <input type="text" id="ai-quick-text" placeholder="午饭 35 支付宝" style="flex:1">
+        <%# 语音按钮默认隐藏：只有浏览器支持 Web Speech 时才由 app.js 显示出来（壳内 WebView 不一定有） %>
+        <button class="btn" id="ai-voice-btn" type="button" hidden title="说一句话记账">🎤 说一句</button>
         <button class="btn btn-primary" id="ai-text-quick" type="button">解析</button>
       </div>
       <div class="notice small mt12">

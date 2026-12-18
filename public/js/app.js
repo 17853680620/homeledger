@@ -431,6 +431,54 @@
       });
     }
 
+    // 语音输入（Web Speech）：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持；
+    // 壳内 WebView（APK / iOS 壳）不一定暴露这个 API，所以按钮默认 hidden，检测到支持才显示。
+    // 识别结果只填进输入框并触发解析——解析只出草稿 / 预填表单，不会直接入库。
+    const voiceBtn = $('#ai-voice-btn');
+    const quickInput = $('#ai-quick-text');
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (voiceBtn && quickInput && quickBtn && SpeechRec) {
+      voiceBtn.hidden = false;
+      let rec = null;
+      let listening = false;
+      let failed = false;
+      const setIdle = () => { listening = false; voiceBtn.textContent = '🎤 说一句'; };
+      voiceBtn.addEventListener('click', () => {
+        // 再点一次 = 手动停止：onend 里照常解析已经说出的内容
+        if (listening) { try { rec.stop(); } catch (e) { setIdle(); } return; }
+        rec = new SpeechRec();
+        rec.lang = 'zh-CN';
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        failed = false;
+        listening = true;
+        voiceBtn.textContent = '⏹ 正在听…';
+        rec.onresult = (ev) => {
+          let text = '';
+          for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+          quickInput.value = text;
+        };
+        rec.onerror = (ev) => {
+          failed = true;
+          const why = {
+            'not-allowed': '需要麦克风权限才能语音记账',
+            'service-not-allowed': '需要麦克风权限才能语音记账',
+            'no-speech': '没听清，请再说一次',
+            network: '语音识别需要联网',
+            'audio-capture': '没找到可用的麦克风',
+          }[ev.error];
+          toast(why || ('语音识别失败：' + (ev.error || '未知错误')), 'warn');
+        };
+        rec.onend = () => {
+          const wasListening = listening;
+          setIdle();
+          // 出错时不动，免得把半截内容送出去
+          if (wasListening && !failed && quickInput.value.trim()) quickBtn.click();
+        };
+        try { rec.start(); } catch (e) { setIdle(); toast('无法启动语音识别', 'error'); }
+      });
+    }
+
     renderThumbs();
   }
 

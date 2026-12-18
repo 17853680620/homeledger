@@ -126,6 +126,17 @@ ok('mcp.js 注册的工具与 MCP_TOOLS 一一对应',
     && MCP_TOOLS.every((t) => t.name && t.label),
   `注册 ${registeredTools.length} 个 / 目录 ${ALL_TOOL_NAMES.length} 个`);
 
+// 12) 语音输入：按钮必须默认 hidden、由能力检测显示（壳内 WebView 不一定有 Web Speech，
+//     留一个点了没反应的按钮比没有更糟）；iPhone「添加到主屏幕」的全屏 meta 两套布局都要有
+const aiView = fs.readFileSync(path.join(ROOT, 'src', 'views', 'ai.ejs'), 'utf8');
+const layoutMainSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout.ejs'), 'utf8');
+const layoutBlankSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'layout-blank.ejs'), 'utf8');
+ok('语音按钮默认隐藏 + 由 Web Speech 能力检测显示',
+  /id="ai-voice-btn"[^>]*hidden/.test(aiView)
+    && appSrc.includes('webkitSpeechRecognition') && appSrc.includes('voiceBtn.hidden = false'));
+ok('两套布局都带 iPhone 全屏 meta（apple-mobile-web-app-capable）',
+  layoutMainSrc.includes('name="apple-mobile-web-app-capable"') && layoutBlankSrc.includes('name="apple-mobile-web-app-capable"'));
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

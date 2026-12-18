@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="csrf" content="<%= csrf %>">
 <meta name="theme-color" content="#4f7cff">
+<%# iPhone「添加到主屏幕」后全屏运行（登录 / 注册页也要一致，否则从桌面图标进来会带浏览器地址栏） %>
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="家账簿">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title><%= title ? title + ' · ' + siteName : siteName %></title>
 <link rel="stylesheet" href="/static/css/app.css?v=<%= typeof assetV !== 'undefined' ? assetV.css : '' %>">
 <link rel="manifest" href="/static/manifest.webmanifest">
