@@ -160,15 +160,18 @@ function runDueRecurring(today = todayStr()) {
     if (!items.length) { advanceRule(rule); continue; }
     // 明细没选账户（老规则是在「账户可留空」时建的）：不能生成无账户流水——
     // 钱会进收支、预算和报表，但任何账户余额都不动，而且不报错。
+    // 转账明细缺转入账户、或两端是同一个账户，同样不能入账。
     // 不推进执行日：用户补上账户后下次轮询照常入账；同一执行日只提醒一次
-    if (items.some((p) => !p.account_id)) {
+    const broken = items.find((p) => !p.account_id
+      || (p.type === 'transfer' && (!p.to_account_id || Number(p.to_account_id) === Number(p.account_id))));
+    if (broken) {
       const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}`;
       if (!alreadyNotified(dedupeKey)) {
         for (const uid of ledgerWriterIds(rule.ledger_id)) {
           notify(uid, {
             kind: 'recurring', ledgerId: rule.ledger_id,
-            title: `周期账单「${rule.name}」没选账户，未自动记账`,
-            body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选一个账户 |${dedupeKey}`,
+            title: `周期账单「${rule.name}」没选好账户，未自动记账`,
+            body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选好账户（转账要选转出与转入两端） |${dedupeKey}`,
             link: '/recurring',
           });
         }

@@ -137,6 +137,47 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const catchNotif = await admin.get('/notifications');
   check('补扣通知的正文不显示去重键', !/\|recurring:catchup:/.test(catchNotif.text));
 
+  /* ------------------------------ 周期账单：转账明细 / 每几期 / 快选 ------------------------------ */
+  const recPage = await admin.get('/recurring');
+  check('周期账单页有快选、「每几期」与转入账户',
+    recPage.text.includes('rec-preset') && recPage.text.includes('name="interval_n"') && recPage.text.includes('name="item_to_account_id"'));
+  // 转账明细：两端账户都要选，且不能是同一个（同一个账户的转账等于凭空记一笔）
+  await admin.post('/recurring', {
+    name: '转账缺转入', item_type: 'transfer', item_amount: '500', item_account_id: accId,
+    frequency: 'monthly', next_run_at: today, auto_post: '1',
+  });
+  check('转账明细缺转入账户被拒', !one(db, "SELECT id FROM recurring_rules WHERE name = '转账缺转入'"));
+  await admin.post('/recurring', {
+    name: '转账同账户', item_type: 'transfer', item_amount: '500', item_account_id: accId, item_to_account_id: accId,
+    frequency: 'monthly', next_run_at: today, auto_post: '1',
+  });
+  check('转账两端是同一账户被拒', !one(db, "SELECT id FROM recurring_rules WHERE name = '转账同账户'"));
+  // 合法的转账规则：自动记账后转出减、转入加，且不挂分类
+  const secondAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? AND id != ? ORDER BY id LIMIT 1', ledgerId, accId).id);
+  const fromBefore = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', accId).b);
+  const toBefore = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', secondAcc).b);
+  await admin.post('/recurring', {
+    name: '自动转账', item_type: 'transfer', item_amount: '200', item_account_id: accId, item_to_account_id: secondAcc,
+    frequency: 'monthly', next_run_at: today, auto_post: '1',
+  });
+  await admin.post('/admin/run-scheduler', {});
+  const tRow = one(db, "SELECT type, account_id, to_account_id, category_id FROM transactions WHERE source = 'recurring' AND note LIKE '%自动转账%' ORDER BY id DESC LIMIT 1");
+  check('转账明细自动入账：两端一减一加、不挂分类',
+    !!tRow && tRow.type === 'transfer' && Number(tRow.account_id) === accId && Number(tRow.to_account_id) === secondAcc && tRow.category_id === null
+    && Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', accId).b) === fromBefore - 20000
+    && Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', secondAcc).b) === toBefore + 20000,
+    JSON.stringify({ row: tRow, from: [fromBefore, Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', accId).b)], to: [toBefore, Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', secondAcc).b)] }));
+  // 每几期：interval_n = 2 时执行日一次推两个月
+  await admin.post('/recurring', {
+    name: '每两月', item_type: 'expense', item_amount: '10', item_account_id: accId,
+    frequency: 'monthly', interval_n: '2', next_run_at: today, auto_post: '1',
+  });
+  const biId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '每两月'").id);
+  await admin.post('/admin/run-scheduler', {});
+  const biNext = one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', biId).n;
+  const monthDiff = (a, b) => (Number(a.slice(0, 4)) - Number(b.slice(0, 4))) * 12 + Number(a.slice(5, 7)) - Number(b.slice(5, 7));
+  check('「每几期」生效（每 2 个月）', monthDiff(biNext, today) === 2, `${today} → ${biNext}`);
+
   /* ------------------------------ 报表「全部」 ------------------------------ */
   const oldDate = localDate(-70);
   await createTxn({ type: 'expense', amount: '88.00', txn_date: oldDate, note: '两个月前' });

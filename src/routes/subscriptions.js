@@ -12,20 +12,65 @@ const txn = require('../lib/txn');
 
 const router = express.Router();
 
-/** 常用订阅服务快选（点一下自动带出名称/图标/计费周期） */
-const PRESETS = [
-  { name: 'Netflix', icon: '🎬', cycle: 'monthly' },
-  { name: 'Spotify', icon: '🎵', cycle: 'monthly' },
-  { name: 'YouTube Premium', icon: '▶️', cycle: 'monthly' },
-  { name: 'iCloud+', icon: '☁️', cycle: 'monthly' },
-  { name: '百度网盘', icon: '🗂️', cycle: 'yearly' },
-  { name: '爱奇艺', icon: '📺', cycle: 'monthly' },
-  { name: '腾讯视频', icon: '📺', cycle: 'monthly' },
-  { name: 'ChatGPT Plus', icon: '🤖', cycle: 'monthly' },
-  { name: 'Adobe 全家桶', icon: '🎨', cycle: 'yearly' },
-  { name: 'Notion', icon: '📝', cycle: 'monthly' },
-  { name: '1Password', icon: '🔐', cycle: 'yearly' },
-  { name: '域名 / 服务器', icon: '🌐', cycle: 'yearly' },
+/**
+ * 常用订阅服务快选（点一下自动带出名称 / 图标 / 计费周期）。
+ * 按类别分组：40 多个按钮一长串排下来不好找；不在列表里的服务直接手填名称即可。
+ */
+const PRESET_GROUPS = [
+  { title: '视频影音', items: [
+    { name: '爱奇艺', icon: '📺', cycle: 'monthly' },
+    { name: '腾讯视频', icon: '📺', cycle: 'monthly' },
+    { name: '优酷', icon: '📺', cycle: 'monthly' },
+    { name: '芒果TV', icon: '📺', cycle: 'monthly' },
+    { name: 'B站大会员', icon: '📺', cycle: 'monthly' },
+    { name: 'Netflix', icon: '🎬', cycle: 'monthly' },
+    { name: 'YouTube Premium', icon: '▶️', cycle: 'monthly' },
+    { name: 'Disney+', icon: '🎬', cycle: 'monthly' },
+    { name: 'Spotify', icon: '🎵', cycle: 'monthly' },
+    { name: '网易云音乐', icon: '🎵', cycle: 'monthly' },
+    { name: 'QQ音乐', icon: '🎵', cycle: 'monthly' },
+    { name: 'Apple Music', icon: '🎵', cycle: 'monthly' },
+  ] },
+  { title: '云盘与办公', items: [
+    { name: 'iCloud+', icon: '☁️', cycle: 'monthly' },
+    { name: '百度网盘', icon: '🗂️', cycle: 'yearly' },
+    { name: '阿里云盘', icon: '☁️', cycle: 'monthly' },
+    { name: 'Google One', icon: '☁️', cycle: 'monthly' },
+    { name: 'Dropbox', icon: '☁️', cycle: 'monthly' },
+    { name: '1Password', icon: '🔐', cycle: 'yearly' },
+    { name: 'Notion', icon: '📝', cycle: 'monthly' },
+    { name: 'WPS 会员', icon: '📄', cycle: 'yearly' },
+    { name: 'Office 365', icon: '📄', cycle: 'yearly' },
+    { name: 'Adobe 全家桶', icon: '🎨', cycle: 'yearly' },
+  ] },
+  { title: 'AI 工具', items: [
+    { name: 'ChatGPT Plus', icon: '🤖', cycle: 'monthly' },
+    { name: 'Claude Pro', icon: '🤖', cycle: 'monthly' },
+    { name: 'Gemini Advanced', icon: '🤖', cycle: 'monthly' },
+    { name: 'GitHub Copilot', icon: '🤖', cycle: 'monthly' },
+    { name: 'Midjourney', icon: '🎨', cycle: 'monthly' },
+    { name: '通义千问', icon: '🤖', cycle: 'monthly' },
+  ] },
+  { title: '游戏', items: [
+    { name: 'PlayStation Plus', icon: '🎮', cycle: 'monthly' },
+    { name: 'Xbox Game Pass', icon: '🎮', cycle: 'monthly' },
+    { name: 'Nintendo Switch Online', icon: '🎮', cycle: 'yearly' },
+  ] },
+  { title: '生活会员', items: [
+    { name: '京东 PLUS', icon: '🛒', cycle: 'yearly' },
+    { name: '淘宝 88VIP', icon: '🛒', cycle: 'yearly' },
+    { name: '美团神会员', icon: '🛵', cycle: 'monthly' },
+    { name: '饿了么会员', icon: '🛵', cycle: 'monthly' },
+    { name: 'Keep 会员', icon: '🏃', cycle: 'monthly' },
+    { name: '喜马拉雅', icon: '🎧', cycle: 'monthly' },
+    { name: '得到', icon: '📚', cycle: 'yearly' },
+    { name: '知乎盐选', icon: '📚', cycle: 'monthly' },
+    { name: 'Apple One', icon: '🍎', cycle: 'monthly' },
+  ] },
+  { title: '网站与服务器', items: [
+    { name: '域名 / 服务器', icon: '🌐', cycle: 'yearly' },
+    { name: '云服务器', icon: '🖥️', cycle: 'monthly' },
+  ] },
 ];
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -82,7 +127,7 @@ router.get('/subscriptions', auth.requireLogin, (req, res) => {
   const sums = subs.overview(ledgerId);
   res.render('subscriptions', {
     title: '订阅扣费', activeNav: 'subscriptions',
-    sums, presets: PRESETS, today: todayStr(),
+    sums, presetGroups: PRESET_GROUPS, today: todayStr(),
     form: fd.txFormData(ledgerId, req.session.userId),
     edit: null,
   });
@@ -97,7 +142,7 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
   const sums = subs.overview(ledgerId);
   res.render('subscriptions', {
     title: '编辑订阅', activeNav: 'subscriptions',
-    sums, presets: PRESETS, today: todayStr(),
+    sums, presetGroups: PRESET_GROUPS, today: todayStr(),
     form: fd.txFormData(ledgerId, req.session.userId),
     edit: subs.decorate(row),
     history: subs.chargesOf(ledgerId, row.id),

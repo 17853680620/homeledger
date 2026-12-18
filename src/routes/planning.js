@@ -167,6 +167,29 @@ router.post('/budgets/:id/toggle', auth.requireLogin, auth.requireLedgerWrite, (
 
 /* -------------------------------- 周期账单 -------------------------------- */
 
+/**
+ * 周期账单快选：点一下带出名称 / 频率 / 第一项的类型与分类。
+ * 分类按路径在本账本里解析（解析不到就留空让用户自己选），账户必须由用户选——自动记账没有账户会生成无账户流水。
+ */
+const RECURRING_PRESETS = [
+  { name: '房租', icon: '🏠', frequency: 'monthly', type: 'expense', category: '居住/房租' },
+  { name: '房贷', icon: '🏦', frequency: 'monthly', type: 'expense', category: '居住/房贷' },
+  { name: '物业费', icon: '🏢', frequency: 'monthly', type: 'expense', category: '居住/物业费' },
+  { name: '水费', icon: '🚰', frequency: 'monthly', type: 'expense', category: '居住/水费' },
+  { name: '电费', icon: '💡', frequency: 'monthly', type: 'expense', category: '居住/电费' },
+  { name: '燃气费', icon: '🔥', frequency: 'monthly', type: 'expense', category: '居住/燃气费' },
+  { name: '宽带费', icon: '📶', frequency: 'monthly', type: 'expense', category: '居住/宽带费' },
+  { name: '手机话费', icon: '📱', frequency: 'monthly', type: 'expense', category: '通讯/手机话费' },
+  { name: '家政保洁', icon: '🧹', frequency: 'monthly', type: 'expense', category: '居住/家政保洁' },
+  { name: '健身卡', icon: '🏋️', frequency: 'monthly', type: 'expense', category: '运动健身/健身卡' },
+  { name: '学费 / 培训费', icon: '🎓', frequency: 'monthly', type: 'expense', category: '教育/学费' },
+  { name: '车险', icon: '🛡️', frequency: 'yearly', type: 'expense', category: '保险/车险' },
+  { name: '保险费', icon: '🛡️', frequency: 'yearly', type: 'expense', category: '保险/重疾险' },
+  { name: '工资', icon: '💰', frequency: 'monthly', type: 'income', category: '职业收入/工资' },
+  { name: '养老金', icon: '🧓', frequency: 'monthly', type: 'income', category: '社会保障/养老金' },
+  { name: '零花钱', icon: '👛', frequency: 'monthly', type: 'expense', category: '其他支出/其他' },
+];
+
 router.get('/recurring', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
@@ -190,12 +213,18 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
         ...i,
         category_path: cats.find((c) => Number(c.id) === Number(i.category_id))?.path || '未分类',
         account_name: accs.find((a) => Number(a.id) === Number(i.account_id))?.name || '—',
+        to_account_name: i.to_account_id ? (accs.find((a) => Number(a.id) === Number(i.to_account_id))?.name || '—') : '',
         type_label: require('../db').TXN_TYPE_MAP[i.type]?.label || i.type,
       })),
     };
   });
+  const allCats = fd.flatCategories(ledgerId);
+  const presets = RECURRING_PRESETS.map((p) => ({
+    ...p,
+    category_id: allCats.find((c) => c.path === p.category)?.id || '',
+  }));
   res.render('recurring', {
-    title: '周期账单', activeNav: 'recurring', rules,
+    title: '周期账单', activeNav: 'recurring', rules, presets,
     form: fd.txFormData(ledgerId, req.session.userId), today: todayStr(),
   });
 });
@@ -208,17 +237,21 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const amounts = [].concat(req.body.item_amount || []);
   const cats = [].concat(req.body.item_category_id || []);
   const accs = [].concat(req.body.item_account_id || []);
+  const toAccs = [].concat(req.body.item_to_account_id || []);
   const notes = [].concat(req.body.item_note || []);
   const items = [];
   types.forEach((t, i) => {
     // 明细金额必须为正：负数会原样存进 payload，到期自动记账时被内核取绝对值，方向就反了
     const amt = u.positiveCents(amounts[i]);
     if (!amt) return;
+    const type = ['expense', 'income', 'transfer'].includes(t) ? t : 'expense';
     items.push({
-      type: t === 'income' ? 'income' : 'expense', amount_cents: amt,
+      type, amount_cents: amt,
       // 只接受本账本（或系统内置）的账户与分类，避免规则挂到别的账本的数据上
-      category_id: txn.pickCategory(ledgerId, cats[i]),
+      // 转账不挂分类：内核同样这么要求，而自动记账是直接写表的，得自己守住
+      category_id: type === 'transfer' ? null : txn.pickCategory(ledgerId, cats[i]),
       account_id: txn.pickAccount(ledgerId, accs[i]),
+      to_account_id: type === 'transfer' ? txn.pickAccount(ledgerId, toAccs[i]) : null,
       note: String(notes[i] || name).slice(0, 200),
       // 表单没有币种选择：明细默认就是本位币
       currency: txn.baseCurrency(),
@@ -226,9 +259,14 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   });
   if (!items.length) { res.flash('error', '请至少填写一项金额'); return res.redirect('/recurring'); }
   // 每项明细必须有账户：自动记账是绕过内核直接写表的，没选账户就会生成「无账户流水」——
-  // 钱进了收支、预算和报表，任何账户余额却一分不动，而且不报错
-  if (items.some((it) => !it.account_id)) {
-    res.flash('error', '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
+  // 钱进了收支、预算和报表，任何账户余额却一分不动，而且不报错。
+  // 转账还要有转入账户且两端不能是同一个账户（同一个账户的转账等于凭空记一笔）
+  const badItem = items.find((it) => !it.account_id
+    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+  if (badItem) {
+    res.flash('error', badItem.type === 'transfer'
+      ? '转账明细要同时选转出与转入账户，且不能是同一个账户'
+      : '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
     return res.redirect('/recurring');
   }
 
@@ -275,9 +313,14 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   try { payload = JSON.parse(r.payload); } catch { payload = null; }
   const items = sch.ruleItems(payload);
   if (!items.length) { res.flash('error', '这条规则没有可记账的明细，请删除后重新创建'); return res.redirect('/recurring'); }
-  // 老规则可能是在「账户可留空」时建的：没账户的明细不能入账（会生成无账户流水，余额一分不动）
-  if (items.some((it) => !it.account_id)) {
-    res.flash('error', '这条规则有明细没选账户，无法记账：请删除后重新创建并选上账户');
+  // 老规则可能是在「账户可留空」时建的：没账户的明细不能入账（会生成无账户流水，余额一分不动）；
+  // 转账明细缺转入账户或两端相同同样不能入账
+  const broken = items.find((it) => !it.account_id
+    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+  if (broken) {
+    res.flash('error', broken.type === 'transfer'
+      ? '这条规则有转账明细缺转入账户（或两端是同一个账户），无法记账：请删除后重新创建'
+      : '这条规则有明细没选账户，无法记账：请删除后重新创建并选上账户');
     return res.redirect('/recurring');
   }
   const done = sch.postRuleNow(r, items, req.session.userId);

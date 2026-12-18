@@ -30,7 +30,7 @@
         <div class="mt12">
           <% r.itemLabels.forEach(function(i){ %>
             <div class="row between small" style="padding:4px 0;border-bottom:1px dashed var(--border)">
-              <span><%= i.type_label %> · <%= i.category_path %> · <%= i.account_name %></span>
+              <span><%= i.type_label %> · <%= i.type === 'transfer' ? (i.account_name + ' → ' + (i.to_account_name || '—')) : (i.category_path + ' · ' + i.account_name) %></span>
               <span class="amount"><%= helpers.fmtAmount(i.amount_cents) %></span>
             </div>
           <% }); %>
@@ -60,6 +60,14 @@
       <form method="post" action="/recurring" id="rec-form">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="field">
+          <label>常用账单快选（点一下带出名称 / 频率 / 分类，账户要自己选）</label>
+          <div class="row wrap" style="gap:6px">
+            <% presets.forEach(function(p){ %>
+              <button type="button" class="chip rec-preset" data-name="<%= p.name %>" data-frequency="<%= p.frequency %>" data-type="<%= p.type %>" data-category-id="<%= p.category_id %>"><%= p.icon %> <%= p.name %></button>
+            <% }); %>
+          </div>
+        </div>
+        <div class="field">
           <label for="f-name">名称</label>
           <input type="text" name="name" placeholder="例如：房租" required id="f-name">
         </div>
@@ -71,15 +79,21 @@
               <select name="item_type" style="flex:0 0 84px">
                 <option value="expense">支出</option>
                 <option value="income">收入</option>
+                <option value="transfer">转账</option>
               </select>
               <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" required placeholder="金额" style="flex:0 0 88px">
-              <select name="item_category_id" style="flex:1;min-width:110px">
+              <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">支·<%= c.path %></option><% } }); %>
                 <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">收·<%= c.path %></option><% } }); %>
               </select>
               <select name="item_account_id" style="flex:1;min-width:96px">
                 <option value="">账户…</option>
+                <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
+              </select>
+              <%# 转账才需要转入账户：选「转账」时由脚本显示，选其他类型时隐藏且服务端不采用 %>
+              <select name="item_to_account_id" class="rec-to hidden" style="flex:1;min-width:96px">
+                <option value="">转入账户…</option>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
               </select>
             </div>
@@ -97,11 +111,16 @@
               <option value="daily">每天</option>
             </select>
           </div>
+          <div class="field" style="flex:0 0 84px">
+            <label for="f-interval_n">每几期</label>
+            <input type="number" name="interval_n" min="1" max="365" value="1" id="f-interval_n">
+          </div>
           <div class="field" style="flex:1;min-width:100px">
             <label for="f-next_run_at">下次执行日</label>
             <input type="date" name="next_run_at" value="<%= today %>" id="f-next_run_at">
           </div>
         </div>
+        <div class="help">「每几期」填 2 就是每两个月 / 每两周一次；每月几号按「下次执行日」里的日期算。</div>
         <div class="row">
           <label class="check"><input type="checkbox" name="auto_post" value="1" checked> 到期自动记账</label>
         </div>
@@ -113,13 +132,45 @@
 
 <script>
 (function(){
+  var form = document.getElementById('rec-form');
   var wrap = document.getElementById('rec-items');
+  // 转账要选两端账户、不挂分类；其余类型不需要转入账户
+  function syncRow(row) {
+    var type = row.querySelector('[name=item_type]').value;
+    var to = row.querySelector('.rec-to');
+    var cat = row.querySelector('.rec-cat');
+    if (to) to.classList.toggle('hidden', type !== 'transfer');
+    if (cat) cat.classList.toggle('hidden', type === 'transfer');
+  }
+  wrap.addEventListener('change', function (e) {
+    var row = e.target.closest && e.target.closest('.rec-item');
+    if (row && e.target.name === 'item_type') syncRow(row);
+  });
+  wrap.querySelectorAll('.rec-item').forEach(syncRow);
+
   document.getElementById('rec-add').addEventListener('click', function(){
     var first = wrap.querySelector('.rec-item');
     var clone = first.cloneNode(true);
     // 追加的行保持可选：服务端本来就跳过没填金额的行，留着 required 会逼用户填个假金额（反而多建一条明细）
     clone.querySelectorAll('input').forEach(function(i){ i.value = ''; i.removeAttribute('required'); });
     wrap.appendChild(clone);
+    syncRow(clone);
+  });
+
+  // 常用账单快选：带出名称 / 频率 / 第一项的类型与分类，账户留给用户选
+  document.querySelectorAll('.rec-preset').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      form.querySelector('[name=name]').value = btn.dataset.name || '';
+      form.querySelector('[name=frequency]').value = btn.dataset.frequency || 'monthly';
+      var row = wrap.querySelector('.rec-item');
+      if (row) {
+        row.querySelector('[name=item_type]').value = btn.dataset.type || 'expense';
+        if (btn.dataset.categoryId) row.querySelector('[name=item_category_id]').value = btn.dataset.categoryId;
+        syncRow(row);
+      }
+      var amount = form.querySelector('[name=item_amount]');
+      if (amount) amount.focus();
+    });
   });
 })();
 </script>

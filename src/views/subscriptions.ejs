@@ -145,12 +145,16 @@
 
       <% if (!isEdit) { %>
         <div class="field">
-          <label>常用服务快选</label>
-          <div class="row wrap" style="gap:6px">
-            <% presets.forEach(function(p, i){ %>
-              <button type="button" class="chip sub-preset" data-name="<%= p.name %>" data-icon="<%= p.icon %>" data-cycle="<%= p.cycle %>"><%= p.icon %> <%= p.name %></button>
-            <% }); %>
-          </div>
+          <label>常用服务快选（点一下带出名称 / 图标 / 周期）</label>
+          <% presetGroups.forEach(function(g){ %>
+            <div class="tiny muted mt8"><%= g.title %></div>
+            <div class="row wrap" style="gap:6px">
+              <% g.items.forEach(function(p){ %>
+                <button type="button" class="chip sub-preset" data-name="<%= p.name %>" data-icon="<%= p.icon %>" data-cycle="<%= p.cycle %>"><%= p.icon %> <%= p.name %></button>
+              <% }); %>
+            </div>
+          <% }); %>
+          <div class="help mt8">不在列表里的服务，直接在下面手填名称即可。</div>
         </div>
       <% } %>
 
