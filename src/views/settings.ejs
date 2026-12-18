@@ -3,7 +3,7 @@
   <a href="#ai">AI 记账</a>
   <a href="#api">开放 API</a>
   <a href="#mcp">MCP 接入</a>
-  <% if (isAdmin) { %><a href="#site">站点设置</a><a href="#admin">系统管理</a><% } %>
+  <% if (isAdmin) { %><a href="#notify">通知推送</a><a href="#site">站点设置</a><a href="#admin">系统管理</a><% } %>
   <a href="#env">运行信息</a>
 </div>
 
@@ -353,6 +353,195 @@
 </div>
 
 <% if (isAdmin) { %>
+<div class="card" id="notify" data-tab="notify">
+  <div class="card-head">
+    <h2>🔔 通知推送（账单小结）</h2>
+    <span class="chip <%= notify.ready ? 'income' : '' %>"><%= notify.ready ? '已启用' : '未启用' %></span>
+  </div>
+  <div class="notice small mb12">
+    按周 / 月 / 季 / 年把上一期的账单小结推到邮箱、飞书群机器人或任意 Webhook。
+    数字全部由你的账本算出；勾了「AI 小结」会让已配置的模型在末尾写两句点评——没配模型就只发模板，并在消息里注明。
+    渠道默认全关，没配好时只在站内通知里留一条。飞书机器人只做消息透传，内容里不会带账号、卡号。
+  </div>
+
+  <form method="post" action="/settings/notify">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:1;min-width:200px">
+        <label for="notify-ledger">汇总哪个账本</label>
+        <select name="notify.ledger_id" id="notify-ledger">
+          <% notify.ledgers.forEach(function (l) { %>
+            <option value="<%= l.id %>" <%= Number(l.id) === Number(notify.cfg.ledgerId) ? 'selected' : '' %>><%= l.name %></option>
+          <% }); %>
+        </select>
+      </div>
+      <div class="field" style="flex:0 0 150px">
+        <label for="notify-time">发送时间</label>
+        <input type="time" name="notify.time" id="notify-time" value="<%= notify.cfg.time %>">
+      </div>
+      <div class="field" style="flex:0 0 160px;justify-content:flex-end">
+        <label class="check"><input type="checkbox" name="notify.llm" value="1" <%= notify.cfg.llm ? 'checked' : '' %>> 附上 AI 小结</label>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>发送周期（各自独立开关；到点后由后台任务发出）</label>
+      <div class="row wrap" style="gap:14px;align-items:center">
+        <label class="check"><input type="checkbox" name="notify.weekly.enabled" value="1" <%= notify.cfg.freq.weekly.enabled ? 'checked' : '' %>> 周报</label>
+        <select name="notify.weekly.weekday" aria-label="周报发送日" style="max-width:120px">
+          <% ['周一','周二','周三','周四','周五','周六','周日'].forEach(function (w, i) { %>
+            <option value="<%= i + 1 %>" <%= notify.cfg.freq.weekly.weekday === i + 1 ? 'selected' : '' %>><%= w %></option>
+          <% }); %>
+        </select>
+        <label class="check"><input type="checkbox" name="notify.monthly.enabled" value="1" <%= notify.cfg.freq.monthly.enabled ? 'checked' : '' %>> 月报</label>
+        <select name="notify.monthly.day" aria-label="月报发送日" style="max-width:120px">
+          <% for (let d = 1; d <= 28; d++) { %><option value="<%= d %>" <%= notify.cfg.freq.monthly.day === d ? 'selected' : '' %>><%= d %> 号</option><% } %>
+        </select>
+        <label class="check"><input type="checkbox" name="notify.quarterly.enabled" value="1" <%= notify.cfg.freq.quarterly.enabled ? 'checked' : '' %>> 季报</label>
+        <select name="notify.quarterly.day" aria-label="季报发送日" style="max-width:150px">
+          <% for (let d = 1; d <= 28; d++) { %><option value="<%= d %>" <%= notify.cfg.freq.quarterly.day === d ? 'selected' : '' %>>每季度首月 <%= d %> 号</option><% } %>
+        </select>
+        <label class="check"><input type="checkbox" name="notify.yearly.enabled" value="1" <%= notify.cfg.freq.yearly.enabled ? 'checked' : '' %>> 年报</label>
+        <select name="notify.yearly.month" aria-label="年报发送月" style="max-width:110px">
+          <% for (let m = 1; m <= 12; m++) { %><option value="<%= m %>" <%= notify.cfg.freq.yearly.month === m ? 'selected' : '' %>><%= m %> 月</option><% } %>
+        </select>
+        <select name="notify.yearly.day" aria-label="年报发送日" style="max-width:110px">
+          <% for (let d = 1; d <= 28; d++) { %><option value="<%= d %>" <%= notify.cfg.freq.yearly.day === d ? 'selected' : '' %>><%= d %> 号</option><% } %>
+        </select>
+      </div>
+      <div class="help">周报覆盖上一个完整周（周一到周日），月报 / 季报 / 年报覆盖上一个自然月 / 季度 / 年。28 号封顶，避免 2 月没有 29、30 号。</div>
+    </div>
+
+    <div class="divider"></div>
+    <h3 class="mb8">邮箱（SMTP）</h3>
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:0 0 120px;justify-content:flex-end">
+        <label class="check"><input type="checkbox" name="notify.email.enabled" value="1" <%= notify.cfg.email.enabled ? 'checked' : '' %>> 启用</label>
+      </div>
+      <div class="field" style="flex:2;min-width:200px">
+        <label for="notify-email-host">服务器</label>
+        <input type="text" name="notify.email.host" id="notify-email-host" value="<%= notify.cfg.email.host %>" placeholder="smtp.qq.com" autocomplete="off">
+      </div>
+      <div class="field" style="flex:0 0 110px">
+        <label for="notify-email-port">端口</label>
+        <input type="number" name="notify.email.port" id="notify-email-port" value="<%= notify.cfg.email.port %>" min="1" max="65535">
+      </div>
+      <div class="field" style="flex:0 0 150px;justify-content:flex-end">
+        <label class="check"><input type="checkbox" name="notify.email.secure" value="1" <%= notify.cfg.email.secure ? 'checked' : '' %>> SSL（465 勾选）</label>
+      </div>
+    </div>
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:1;min-width:200px">
+        <label for="notify-email-user">发件邮箱</label>
+        <input type="text" name="notify.email.user" id="notify-email-user" value="<%= notify.cfg.email.user %>" placeholder="xxx@qq.com" autocomplete="off">
+      </div>
+      <div class="field" style="flex:1;min-width:200px">
+        <label for="notify-email-pass">授权码</label>
+        <input type="password" name="notify.email.pass" id="notify-email-pass" value="" autocomplete="new-password"
+               placeholder="<%= notify.has.emailPass ? '已保存 —— 留空保持不变' : '邮箱的 SMTP 授权码（不是登录密码）' %>">
+        <% if (notify.has.emailPass) { %>
+          <label class="check mt8"><input type="checkbox" name="clear_email_pass" value="1"> 清除已保存的授权码</label>
+        <% } %>
+      </div>
+      <div class="field" style="flex:0 0 160px">
+        <label for="notify-email-from">发件显示名</label>
+        <input type="text" name="notify.email.from_name" id="notify-email-from" value="<%= notify.cfg.email.fromName %>" maxlength="30">
+      </div>
+    </div>
+    <div class="field">
+      <label for="notify-email-to">收件人（多个用逗号分隔，最多 10 个）</label>
+      <input type="text" name="notify.email.to" id="notify-email-to" value="<%= notify.cfg.email.to %>" placeholder="xxx@qq.com, yyy@163.com" autocomplete="off">
+      <div class="help">家宽 IP 直发基本进垃圾箱，请填邮箱服务商的 SMTP（QQ 邮箱是 smtp.qq.com:465 + 授权码）。</div>
+    </div>
+
+    <div class="divider"></div>
+    <h3 class="mb8">飞书群机器人</h3>
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:0 0 120px;justify-content:flex-end">
+        <label class="check"><input type="checkbox" name="notify.feishu.enabled" value="1" <%= notify.cfg.feishu.enabled ? 'checked' : '' %>> 启用</label>
+      </div>
+      <div class="field" style="flex:2;min-width:240px">
+        <label for="notify-feishu-webhook">Webhook 地址</label>
+        <input type="text" name="notify.feishu.webhook" id="notify-feishu-webhook" value="" autocomplete="off"
+               placeholder="<%= notify.has.feishuWebhook ? '已保存 —— 留空保持不变' : 'https://open.feishu.cn/open-apis/bot/v2/hook/…' %>">
+        <% if (notify.has.feishuWebhook) { %>
+          <label class="check mt8"><input type="checkbox" name="clear_feishu_webhook" value="1"> 清除已保存的地址</label>
+        <% } %>
+      </div>
+      <div class="field" style="flex:1;min-width:200px">
+        <label for="notify-feishu-secret">加签密钥（机器人没开加签可留空）</label>
+        <input type="password" name="notify.feishu.secret" id="notify-feishu-secret" value="" autocomplete="new-password"
+               placeholder="<%= notify.has.feishuSecret ? '已保存 —— 留空保持不变' : '选填' %>">
+        <% if (notify.has.feishuSecret) { %>
+          <label class="check mt8"><input type="checkbox" name="clear_feishu_secret" value="1"> 清除已保存的密钥</label>
+        <% } %>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <h3 class="mb8">通用 Webhook</h3>
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:0 0 120px;justify-content:flex-end">
+        <label class="check"><input type="checkbox" name="notify.webhook.enabled" value="1" <%= notify.cfg.webhook.enabled ? 'checked' : '' %>> 启用</label>
+      </div>
+      <div class="field" style="flex:2;min-width:260px">
+        <label for="notify-webhook-url">地址（POST JSON {title, body, type}）</label>
+        <input type="text" name="notify.webhook.url" id="notify-webhook-url" value="" autocomplete="off"
+               placeholder="<%= notify.has.webhookUrl ? '已保存 —— 留空保持不变' : 'https://…（指向 apprise-api 的 /notify/<tag> 就能用它的 100+ 渠道）' %>">
+        <% if (notify.has.webhookUrl) { %>
+          <label class="check mt8"><input type="checkbox" name="clear_webhook_url" value="1"> 清除已保存的地址</label>
+        <% } %>
+      </div>
+    </div>
+
+    <button class="btn btn-primary" type="submit">保存通知设置</button>
+  </form>
+
+  <div class="divider"></div>
+  <div class="row wrap" style="gap:8px;align-items:center">
+    <span class="muted small">发一条测试：</span>
+    <% notify.channels.forEach(function (c) { %>
+      <form method="post" action="/settings/notify/test" style="display:inline">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <input type="hidden" name="channel" value="<%= c.key %>">
+        <button class="btn btn-sm" type="submit"><%= c.label %></button>
+      </form>
+    <% }); %>
+  </div>
+  <div class="row wrap mt8" style="gap:8px;align-items:center">
+    <span class="muted small">立即发一期 / 预览：</span>
+    <% notify.freqs.forEach(function (f) { %>
+      <form method="post" action="/settings/notify/send" style="display:inline">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <input type="hidden" name="freq" value="<%= f.key %>">
+        <button class="btn btn-sm" type="submit">发<%= f.label %></button>
+      </form>
+      <a class="btn btn-sm btn-ghost" href="/settings/notify/preview?freq=<%= f.key %>">预览<%= f.label %></a>
+    <% }); %>
+  </div>
+
+  <% if (notify.runs.length) { %>
+    <div class="divider"></div>
+    <h3 class="mb8">最近发送记录</h3>
+    <div class="scroll-x">
+      <table class="table responsive">
+        <thead><tr><th>周期</th><th>期号</th><th>结果</th><th>尝试</th><th>时间</th></tr></thead>
+        <tbody>
+          <% notify.runs.forEach(function (r) { %>
+            <tr>
+              <td><%= notify.freqLabel[r.freq] || r.freq %></td>
+              <td class="mono"><%= r.period_key %></td>
+              <td><%= ({ sent: '全部成功', partial: '部分成功', failed: '全部失败', inapp: '仅站内通知' })[r.status] || r.status %></td>
+              <td><%= r.attempts %></td>
+              <td class="small muted"><%= r.created_at %></td>
+            </tr>
+          <% }); %>
+        </tbody>
+      </table>
+    </div>
+  <% } %>
+</div>
+
 <div class="card" id="site" data-tab="site">
   <div class="card-head"><h2>站点与安全设置</h2></div>
   <form method="post" action="/settings/site">

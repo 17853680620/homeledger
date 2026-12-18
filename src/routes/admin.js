@@ -18,6 +18,8 @@ const u = require('../lib/util');
 const attachments = require('../lib/attachments');
 const { aiLimit } = require('../lib/ratelimit');
 const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools } = require('../lib/mcp-tools');
+const notifyCfg = require('../lib/notify/config');
+const notifyChannels = require('../lib/notify');
 
 const router = express.Router();
 
@@ -82,6 +84,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     },
     mcpToolCatalog: MCP_TOOLS,
     mcpTokens: apiTokens.filter((t) => String(t.name || '').startsWith(MCP_TOKEN_PREFIX)),
+    // 通知推送（仅管理员）：配置已脱敏（密钥不回填），外加账本、渠道目录与最近发送记录
+    notify: isAdmin ? notifyViewData() : null,
     envInfo: {
       node: process.version,
       platform: process.platform,
@@ -97,6 +101,24 @@ router.get('/settings', auth.requireLogin, (req, res) => {
 
 function safeSize(p) {
   try { return fs.statSync(p).size; } catch { return 0; }
+}
+
+/** 设置页「通知推送」要用的数据：配置已脱敏（密钥不回填，只说存没存过） */
+function notifyViewData() {
+  const cfg = notifyCfg.getNotifyConfig();
+  const view = notifyCfg.viewConfig(cfg);
+  const channelReady = notifyChannels.CHANNELS.some((ch) => notifyChannels.isReady(cfg, ch.key));
+  return {
+    cfg: view,
+    has: view.has,
+    // 「已启用」= 至少一个渠道配好了，且至少开了一个周期
+    ready: channelReady && notifyCfg.FREQS.some((f) => cfg.freq[f].enabled),
+    ledgers: all('SELECT id, name FROM ledgers ORDER BY id'),
+    channels: notifyChannels.listChannels(),
+    freqs: notifyCfg.FREQS.map((f) => ({ key: f, label: notifyCfg.FREQ_LABEL[f] })),
+    freqLabel: notifyCfg.FREQ_LABEL,
+    runs: all('SELECT freq, period_key, status, attempts, created_at FROM digest_runs ORDER BY id DESC LIMIT 10'),
+  };
 }
 
 /* --------------------------- 开放 API 令牌管理 ---------------------------- */

@@ -29,6 +29,7 @@ const SUITES = [
   'verify-ai-attachments.js',
   'verify-model-list.js',
   'verify-subscriptions.js',
+  'verify-notify.js',
   'verify-ratelimit.js',
   'verify-config.js',
 ];

@@ -17,6 +17,7 @@ const auth = require('./src/lib/auth');
 const util = require('./src/lib/util');
 const charts = require('./src/lib/charts');
 const scheduler = require('./src/lib/scheduler');
+const notifyRunner = require('./src/lib/notify/runner');
 const attachments = require('./src/lib/attachments');
 
 const PORT = Number(process.env.PORT || 5111);
@@ -268,6 +269,7 @@ app.use('/', require('./src/routes/subscriptions'));
 app.use('/', require('./src/routes/ai'));
 app.use('/', require('./src/routes/reports'));
 app.use('/', require('./src/routes/admin'));
+app.use('/', require('./src/routes/notify'));
 app.use('/', require('./src/routes/about'));
 
 /* --------------------------------- 错误处理 -------------------------------- */
@@ -308,7 +310,8 @@ const server = app.listen(PORT, HOST, () => {
   console.log('');
 });
 
-scheduler.initScheduler();
+// 账单小结挂在同一个调度上（每 30 分钟检查一次是否到点）；它要发网络请求，是异步的，失败只记日志
+scheduler.initScheduler({ extra: [() => notifyRunner.runDueDigests()] });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {

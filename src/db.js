@@ -356,6 +356,20 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
 
+-- 账单小结的发送记录：同一期只发一次（手动重发覆盖同一行）；全部渠道失败时允许重试，最多 3 次
+CREATE TABLE IF NOT EXISTS digest_runs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  freq       TEXT NOT NULL,
+  period_key TEXT NOT NULL,
+  ledger_id  INTEGER NOT NULL,
+  status     TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 1,
+  detail     TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (freq, period_key, ledger_id)
+);
+CREATE INDEX IF NOT EXISTS idx_digest_created ON digest_runs(created_at);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER,

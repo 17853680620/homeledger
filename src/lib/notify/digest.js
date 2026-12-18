@@ -1,0 +1,88 @@
+'use strict';
+/**
+ * 账单小结的数据：汇总上一期的收支 / 分类 / 预算 / 即将到期 / 储蓄目标 / 净资产。
+ * 只读数据库，不发消息；「期」怎么算在 period.js，渲染在 render.js，发送在 runner.js。
+ */
+const { all, get } = require('../../db');
+const txn = require('../txn');
+const sch = require('../scheduler');
+const { fmtDate, periodRange, prevRange, periodLabel, isDue } = require('./period');
+
+/** 小结频率与预算周期一致时才比额度，否则拿月度额度去比一个季度就是误导 */
+const BUDGET_PERIOD = { weekly: 'weekly', monthly: 'monthly', yearly: 'yearly' };
+
+function budgetsFor(ledgerId, freq, range) {
+  const period = BUDGET_PERIOD[freq];
+  if (!period) return [];
+  return all('SELECT * FROM budgets WHERE ledger_id = ? AND is_active = 1 AND period = ? ORDER BY id', ledgerId, period)
+    .map((b) => {
+      const amount = Number(b.amount_cents);
+      const used = sch.budgetUsedInRange(b, range.start, range.end);
+      return { name: b.name, amount, used, pct: amount ? Math.round((used / amount) * 100) : 0 };
+    });
+}
+
+function biggestExpense(ledgerId, range) {
+  const row = get(
+    `SELECT t.txn_date, t.merchant, t.note, t.amount_base_cents AS amount, c.name AS category
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+      WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
+        AND t.type IN (${txn.EXPENSE_TYPES.map(() => '?').join(',')})
+      ORDER BY t.amount_base_cents DESC LIMIT 1`,
+    ledgerId, range.start, range.end, ...txn.EXPENSE_TYPES
+  );
+  return row ? { ...row, amount: Number(row.amount) } : null;
+}
+
+/**
+ * 汇总一期账单。
+ * @param {number} ledgerId
+ * @param {'weekly'|'monthly'|'quarterly'|'yearly'} freq
+ * @param {Date} [ref] 以哪天为「现在」
+ */
+function buildDigest(ledgerId, freq, ref = new Date()) {
+  const ledger = get('SELECT id, name FROM ledgers WHERE id = ?', ledgerId);
+  if (!ledger) throw new Error('账本不存在');
+  const range = periodRange(freq, ref);
+  const prev = prevRange(freq, range);
+  const today = fmtDate(ref);
+  const horizon = fmtDate(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 14));
+  const goals = all(
+    "SELECT name, icon, target_cents, saved_cents FROM goals WHERE ledger_id = ? AND status = 'active' ORDER BY id LIMIT 6",
+    ledgerId
+  ).map((g) => {
+    const target = Number(g.target_cents);
+    const saved = Number(g.saved_cents);
+    return { name: g.name, icon: g.icon, target, saved, pct: target ? Math.round((saved / target) * 100) : 0 };
+  });
+  return {
+    freq,
+    key: range.key,
+    start: range.start,
+    end: range.end,
+    label: periodLabel(freq, range),
+    ledger: { id: Number(ledger.id), name: ledger.name },
+    currency: txn.baseCurrency(),
+    summary: txn.summary(ledgerId, range.start, range.end),
+    prev: { ...prev, ...txn.summary(ledgerId, prev.start, prev.end) },
+    expenseTop: txn.categoryBreakdown(ledgerId, range.start, range.end, 'expense').slice(0, 5),
+    incomeTop: txn.categoryBreakdown(ledgerId, range.start, range.end, 'income').slice(0, 3),
+    biggest: biggestExpense(ledgerId, range),
+    budgets: budgetsFor(ledgerId, freq, range),
+    recurring: all(
+      `SELECT name, next_run_at FROM recurring_rules
+        WHERE ledger_id = ? AND is_active = 1 AND next_run_at BETWEEN ? AND ? ORDER BY next_run_at LIMIT 8`,
+      ledgerId, today, horizon
+    ),
+    subscriptions: all(
+      `SELECT name, plan, next_charge_at, amount_cents, currency FROM subscriptions
+        WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at BETWEEN ? AND ?
+        ORDER BY next_charge_at LIMIT 8`,
+      ledgerId, today, horizon
+    ),
+    goals,
+    accounts: txn.accountOverview(ledgerId),
+  };
+}
+
+module.exports = { buildDigest, periodRange, prevRange, periodLabel, isDue, fmtDate };

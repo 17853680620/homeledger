@@ -1,0 +1,17 @@
+<div class="card">
+  <div class="card-head">
+    <h2>账单小结预览 · <%= freqLabel %></h2>
+    <a class="btn btn-sm btn-ghost" href="/settings#notify">← 返回设置</a>
+  </div>
+  <div class="notice small mb12">
+    这是模板渲染的结果，<b>不含 AI 小结</b>；真正发送时会在末尾附上模型写的点评。
+    数字全部来自你的账本，模型不参与计算。
+  </div>
+  <div class="row wrap mb12" style="gap:6px">
+    <% freqs.forEach(function (f) { %>
+      <a class="btn btn-sm <%= f.key === freq ? 'btn-primary' : '' %>" href="/settings/notify/preview?freq=<%= f.key %>"><%= f.label %></a>
+    <% }); %>
+  </div>
+  <h3 class="small muted mb8"><%= digestTitle %></h3>
+  <pre style="white-space:pre-wrap;word-break:break-word;background:var(--card-2);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:13px;line-height:1.8;margin:0"><%= text %></pre>
+</div>

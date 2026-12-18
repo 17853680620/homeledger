@@ -390,6 +390,12 @@ function cleanup() {
 
 /* --------------------------------- 调度入口 -------------------------------- */
 
+/**
+ * 装配根注入的附加任务（目前是账单小结）。放这里而不是在 scheduler 里 require，
+ * 是因为小结要反过来用 scheduler 的预算区间函数，直接 require 会成环。
+ */
+let extraJobs = [];
+
 function runDaily() {
   const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 } };
   try { r.recurring = runDueRecurring(); } catch (e) { console.error('[scheduler] 周期账单失败:', e.message); }
@@ -398,10 +404,21 @@ function runDaily() {
   try { r.debts = checkDebts(); } catch (e) { console.error('[scheduler] 借贷检查失败:', e.message); }
   try { r.goals = checkGoals(); } catch (e) { console.error('[scheduler] 目标检查失败:', e.message); }
   try { cleanup(); } catch { /* ignore */ }
+  // 附加任务是异步的（要发网络请求）：不 await，失败只记日志，不拖住主调度
+  for (const job of extraJobs) {
+    try {
+      const out = job();
+      if (out && typeof out.then === 'function') out.catch((e) => console.error('[scheduler] 附加任务失败:', e.message));
+    } catch (e) { console.error('[scheduler] 附加任务失败:', e.message); }
+  }
   return r;
 }
 
-function initScheduler() {
+/**
+ * @param {{extra?: Array<() => unknown>}} [opts] extra：每次调度额外跑的任务（由 server.js 装配）
+ */
+function initScheduler(opts = {}) {
+  extraJobs = Array.isArray(opts.extra) ? opts.extra : [];
   // 启动时先跑一次（补上次停机期间漏掉的周期账单与订阅扣费）
   setTimeout(() => {
     const r = runDaily();

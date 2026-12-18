@@ -1,0 +1,100 @@
+'use strict';
+/** 通知推送：保存设置、发测试、立即发送一期、预览。全部只给管理员（会往外部发消息）。 */
+const express = require('express');
+const auth = require('../lib/auth');
+const cfgLib = require('../lib/notify/config');
+const channels = require('../lib/notify');
+const digest = require('../lib/notify/digest');
+const render = require('../lib/notify/render');
+const runner = require('../lib/notify/runner');
+
+const router = express.Router();
+const admin = [auth.requireLogin, auth.requireAdmin];
+
+const pickFreq = (raw) => (cfgLib.FREQS.includes(raw) ? raw : null);
+
+/** 渠道结果 → 一句人话（给 flash 与审计用；渠道错误里不含地址与凭据） */
+function describe(results) {
+  if (!results.length) return '没有可用的渠道（先启用并填好至少一个）';
+  return results.map((r) => {
+    const label = (channels.getChannel(r.channel) || {}).label || r.channel;
+    return `${label}：${r.ok ? '成功' : `失败（${r.error}）`}`;
+  }).join('；');
+}
+
+router.post('/settings/notify', admin, (req, res) => {
+  try {
+    cfgLib.saveNotifyConfig(req.body || {});
+    auth.audit(req, 'settings.notify', { detail: '通知推送设置' });
+    res.flash('success', '通知设置已保存');
+  } catch (e) {
+    res.flash('error', e.message);
+  }
+  res.redirect('/settings#notify');
+});
+
+const TEST_TEXT = '这是一条测试消息：说明通知渠道已经配好，账单小结会按设定的时间发到这里。';
+
+router.post('/settings/notify/test', admin, async (req, res) => {
+  const only = String((req.body || {}).channel || '').trim();
+  if (only && !channels.getChannel(only)) {
+    res.flash('error', '未知渠道');
+    return res.redirect('/settings#notify');
+  }
+  const cfg = cfgLib.getNotifyConfig();
+  const msg = {
+    title: '📊 家账簿 · 通知测试',
+    text: TEST_TEXT,
+    html: `<div style="font-family:sans-serif;padding:16px"><h2>📊 家账簿 · 通知测试</h2><p>${TEST_TEXT}</p></div>`,
+    feishuPost: [[{ tag: 'text', text: TEST_TEXT }]],
+  };
+  // 指定渠道 = 单独测它（不管开关）；不指定 = 只测已启用的
+  const results = await channels.dispatch(cfg, msg, only ? { only, force: true } : {});
+  auth.audit(req, 'notify.test', { detail: describe(results) });
+  res.flash(results.length && results.every((r) => r.ok) ? 'success' : 'error', `测试发送：${describe(results)}`);
+  res.redirect('/settings#notify');
+});
+
+router.post('/settings/notify/send', admin, async (req, res) => {
+  const freq = pickFreq(String((req.body || {}).freq || '').trim());
+  if (!freq) {
+    res.flash('error', '未知的小结周期');
+    return res.redirect('/settings#notify');
+  }
+  const cfg = cfgLib.getNotifyConfig();
+  const ledgerId = cfgLib.resolveLedgerId(cfg);
+  if (!ledgerId) {
+    res.flash('error', '没有可汇总的账本');
+    return res.redirect('/settings#notify');
+  }
+  try {
+    const r = await runner.sendDigest({ freq, ledgerId, cfg });
+    auth.audit(req, 'notify.send', { ledgerId, detail: `${cfgLib.FREQ_LABEL[freq]} ${r.key}：${describe(r.results)}` });
+    res.flash(r.status === 'failed' ? 'error' : 'success', `${cfgLib.FREQ_LABEL[freq]}（${r.label}）已发送：${describe(r.results)}`);
+  } catch (e) {
+    res.flash('error', `发送失败：${e.message}`);
+  }
+  res.redirect('/settings#notify');
+});
+
+router.get('/settings/notify/preview', admin, (req, res) => {
+  const freq = pickFreq(String(req.query.freq || '').trim()) || 'monthly';
+  const cfg = cfgLib.getNotifyConfig();
+  const ledgerId = cfgLib.resolveLedgerId(cfg);
+  if (!ledgerId) {
+    res.flash('error', '没有可汇总的账本');
+    return res.redirect('/settings#notify');
+  }
+  const data = digest.buildDigest(ledgerId, freq);
+  const msg = render.renderDigest(data, null);
+  res.render('notify-preview', {
+    title: '账单小结预览', activeNav: 'settings',
+    freq,
+    freqLabel: cfgLib.FREQ_LABEL[freq],
+    freqs: cfgLib.FREQS.map((f) => ({ key: f, label: cfgLib.FREQ_LABEL[f] })),
+    digestTitle: msg.title,
+    text: msg.text,
+  });
+});
+
+module.exports = router;
