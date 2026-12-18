@@ -53,7 +53,7 @@ function createBudget(ledgerId, body = {}) {
     period,
     amount, body.currency || 'CNY',
     body.trigger_type === 'income' ? 'income' : 'expense',
-    body.rollover ? 1 : 0,
+    u.isTrue(body.rollover) ? 1 : 0,
     clampAlertPct(body.alert_pct),
     startDate, endDate, nowStr()
   );
@@ -77,10 +77,17 @@ function createRecurring(ledgerId, body = {}, userId) {
   const toAccs = [].concat(body.item_to_account_id || []);
   const notes = [].concat(body.item_note || []);
   const items = [];
+  // 整行留空 = 网页表单多留的一行空行，忽略；填了别的东西但金额非法 → 报错，
+  // 不能静默丢掉（规则少一项照样创建，智能体从返回值里看不出来）
+  const blank = (i) => [amounts[i], accs[i], cats[i], toAccs[i], notes[i]]
+    .every((v) => !String(v ?? '').trim());
   types.forEach((t, i) => {
     // 明细金额必须为正：负数会原样存进 payload，到期自动记账时被内核取绝对值，方向就反了
     const amt = u.positiveCents(amounts[i]);
-    if (!amt) return;
+    if (!amt) {
+      if (blank(i)) return;
+      throw new Error(`第 ${i + 1} 项明细的金额无效（必须是大于 0 的数字）`);
+    }
     const type = ['expense', 'income', 'transfer'].includes(t) ? t : 'expense';
     items.push({
       type, amount_cents: amt,

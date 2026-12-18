@@ -357,7 +357,7 @@ function buildOpenTransaction(ledgerId, body, createdAccounts) {
       note: body.note || '',
       merchant: body.merchant || '',
       tags: body.tags || '',
-      is_reimbursable: body.is_reimbursable ? 1 : 0,
+      is_reimbursable: u.isTrue(body.is_reimbursable) ? 1 : 0,
       source: 'api_open',
       ai_json: body.raw ? JSON.stringify(body.raw).slice(0, 4000) : null,
     },
@@ -411,7 +411,10 @@ function createOpenTransactions(req, body) {
     const errors = [];
     items.forEach((it, index) => {
       try {
-        list.push(buildOpenTransaction(ledgerId, it || {}, createdAccounts).data);
+        // 顶层的 auto_create_account 要下发到每一笔：只把它当单笔字段的话，智能体关掉的闸门在批量里形同虚设
+        const one = { ...(it || {}) };
+        if (one.auto_create_account === undefined) one.auto_create_account = body.auto_create_account;
+        list.push(buildOpenTransaction(ledgerId, one, createdAccounts).data);
         indexes.push(index);
       } catch (e) {
         errors.push({ index, message: e.message });
@@ -700,7 +703,7 @@ function runOpenImport(req, body) {
     r = importFlow.commitImport({
       ledgerId, userId, token,
       includeNeutral: body.include_neutral === true || body.include_neutral === 'true',
-      autoCreateAccount: body.auto_create_account !== false,
+      autoCreateAccount: body.auto_create_account === undefined ? true : u.isTrue(body.auto_create_account),
       defaultAccountId: defId,
     });
   } catch (e) {
@@ -937,7 +940,7 @@ function accountErr(e) {
   return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
 }
 
-function createOpenAccount(req, body) {
+function createOpenAccountOnce(req, body) {
   const { ledgerId } = req.openAuth;
   let created;
   try {
@@ -950,7 +953,7 @@ function createOpenAccount(req, body) {
 }
 
 /** 改账户：PATCH 语义，没传的字段保持原值（网页表单是另一套语义，见 lib/accounts.js） */
-function updateOpenAccount(req, id, body) {
+function updateOpenAccountOnce(req, id, body) {
   const { ledgerId } = req.openAuth;
   try {
     acc.updateAccount(ledgerId, id, body, { patch: true });
@@ -962,7 +965,7 @@ function updateOpenAccount(req, id, body) {
 }
 
 /** 余额调整：账面余额对齐到实际值，差额记一笔「余额调整」流水（可审计、不进收支） */
-function adjustOpenAccountBalance(req, id, body) {
+function adjustOpenAccountBalanceOnce(req, id, body) {
   const { ledgerId, userId } = req.openAuth;
   let r;
   try {
@@ -976,7 +979,7 @@ function adjustOpenAccountBalance(req, id, body) {
   return { adjusted: r.delta !== 0, delta: r.delta / 100, account: accountRow(ledgerId, id) };
 }
 
-function archiveOpenAccount(req, id, archived) {
+function archiveOpenAccountOnce(req, id, archived) {
   const { ledgerId } = req.openAuth;
   try {
     acc.setArchived(ledgerId, id, archived);
@@ -1018,7 +1021,7 @@ router.post('/accounts/:id(\\d+)/adjust', (req, res) => {
 router.post('/accounts/:id(\\d+)/archive', (req, res) => {
   try {
     const archived = !(req.body || {}).restore;
-    res.json({ ok: true, account: archiveOpenAccount(req, Number(req.params.id), archived) });
+    res.json({ ok: true, account: archiveOpenAccount(req, Number(req.params.id), archived, req.body || {}) });
   } catch (e) {
     sendApiError(res, e);
   }
@@ -1030,8 +1033,12 @@ router.post('/accounts/:id(\\d+)/archive', (req, res) => {
 function idOfCategory(ledgerId, name) {
   return name ? (resolveCategory(ledgerId, name, null)?.id ?? null) : null;
 }
+/** 名字 → id：智能体手上只有名字；解析不到必须报错——静默返回 null 会让核销 / 存入悄悄改用台账或目标上记的账户 */
 function idOfAccount(ledgerId, name) {
-  return name ? resolveAccount(ledgerId, name, { autoCreate: false }) : null;
+  if (!name) return null;
+  const id = resolveAccount(ledgerId, name, { autoCreate: false });
+  if (!id) throw apiErr('account_not_found', 404, `账户「${name}」不存在（先用 list_accounts 查）`);
+  return id;
 }
 
 function listOpenBudgets(ledgerId) {
@@ -1062,14 +1069,17 @@ function listOpenBudgets(ledgerId) {
   });
 }
 
-function createOpenBudget(req, body) {
+function createOpenBudgetOnce(req, body) {
   const { ledgerId } = req.openAuth;
+  // 名字解析放在 try 外面：账户名不存在抛的 account_not_found 不能被 catch 改写成 invalid_request
+  const categoryId = body.category ? idOfCategory(ledgerId, body.category) : body.category_id;
+  const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
   let created;
   try {
     created = planningLib.createBudget(ledgerId, {
       ...body,
-      category_id: body.category ? idOfCategory(ledgerId, body.category) : body.category_id,
-      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+      category_id: categoryId,
+      account_id: accountId,
       currency: body.currency || txn.baseCurrency(),
     });
   } catch (e) {
@@ -1108,7 +1118,7 @@ function listOpenRecurring(ledgerId) {
 }
 
 /** 建周期账单：智能体给的是名字，核心要的是 id；默认「仅提醒」，自动入账要显式开 */
-function createOpenRecurring(req, body) {
+function createOpenRecurringOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const items = Array.isArray(body.items) ? body.items : [];
   if (!items.length) throw apiErr('invalid_request', 400, 'items 至少要有一项明细');
@@ -1155,7 +1165,7 @@ function listOpenSubscriptions(ledgerId) {
 }
 
 /** 建订阅：默认不自动扣费——智能体建错一条会每月自动记错账，要自动扣费得显式打开并给账户 */
-function createOpenSubscription(req, body) {
+function createOpenSubscriptionOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const built = {
     ...body,
@@ -1241,14 +1251,13 @@ function listOpenGoals(ledgerId) {
   });
 }
 
-function createOpenGoal(req, body) {
+function createOpenGoalOnce(req, body) {
   const { ledgerId } = req.openAuth;
+  // 账户名解析放在 try 外面：它自己抛的 account_not_found 不能被 catch 改写成 invalid_request
+  const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
   let created;
   try {
-    created = planningLib.createGoal(ledgerId, {
-      ...body,
-      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
-    });
+    created = planningLib.createGoal(ledgerId, { ...body, account_id: accountId });
   } catch (e) {
     throw apiErr('invalid_request', 400, e.message);
   }
@@ -1257,13 +1266,13 @@ function createOpenGoal(req, body) {
 }
 
 /** 存入 / 取出：默认只改进度不生成流水（两套口径容易对不上），要流水得显式传 create_txn */
-function depositOpenGoal(req, id, body) {
+function depositOpenGoalOnce(req, id, body) {
   const { ledgerId, userId } = req.openAuth;
+  const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
   let r;
   try {
     r = planningLib.depositGoal(ledgerId, id, {
-      ...body,
-      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
+      ...body, account_id: accountId,
       create_txn: body.create_txn === true || body.create_txn === 'true',
     }, userId);
   } catch (e) {
@@ -1294,14 +1303,13 @@ function listOpenDebts(ledgerId) {
 }
 
 /** 收 / 还款核销：留空 amount = 按未结余额全额核销；超额与非法金额都会被拒 */
-function settleOpenDebt(req, id, body) {
+function settleOpenDebtOnce(req, id, body) {
   const { ledgerId, userId } = req.openAuth;
+  // 账户名解析放在 try 外面：它自己抛的 account_not_found 不能被下面的 catch 改写成 invalid_request
+  const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
   let r;
   try {
-    r = planningLib.settleDebt(ledgerId, id, {
-      ...body,
-      account_id: body.account ? idOfAccount(ledgerId, body.account) : body.account_id,
-    }, userId);
+    r = planningLib.settleDebt(ledgerId, id, { ...body, account_id: accountId }, userId);
   } catch (e) {
     const notFound = e.message === '台账不存在';
     throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
@@ -1322,7 +1330,7 @@ router.post('/goals', (req, res) => {
   }
 });
 
-router.post('/goals/:id(d+)/deposit', (req, res) => {
+router.post('/goals/:id(\\d+)/deposit', (req, res) => {
   try {
     res.json({ ok: true, ...depositOpenGoal(req, Number(req.params.id), req.body || {}) });
   } catch (e) {
@@ -1334,7 +1342,7 @@ router.get('/debts', (req, res) => {
   res.json({ ok: true, debts: listOpenDebts(req.openAuth.ledgerId) });
 });
 
-router.post('/debts/:id(d+)/settle', (req, res) => {
+router.post('/debts/:id(\\d+)/settle', (req, res) => {
   try {
     res.json({ ok: true, ...settleOpenDebt(req, Number(req.params.id), req.body || {}) });
   } catch (e) {
@@ -1345,7 +1353,7 @@ router.post('/debts/:id(d+)/settle', (req, res) => {
 /* --------------------------- 附件 / 变更轮询 --------------------------- */
 
 /** 给已有流水挂一张账单截图：图片先落盘再关联，流水必须属于本账本 */
-function attachOpenImage(req, body) {
+function attachOpenImageOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const txnId = Number(body.txn_id || body.id);
   if (!txnId) throw apiErr('invalid_request', 400, 'txn_id 必填');
@@ -1434,6 +1442,25 @@ router.get('/changes', (req, res) => {
   res.json({ ok: true, ...listOpenChanges(req.openAuth.ledgerId, req.query.cursor) });
 });
 
+
+/** 带幂等键就幂等执行（超时重试不会重复写），不带就照常执行 */
+function idempotent(req, body, produce) {
+  const key = idempotencyKeyOf(req, body || {});
+  return key ? withIdempotency(req, key, body || {}, produce) : produce();
+}
+
+// 写操作统一走幂等入口：智能体超时重试时带上同一个键，同一次操作只生效一次
+function createOpenAccount(req, body) { return idempotent(req, body, () => createOpenAccountOnce(req, body)); }
+function updateOpenAccount(req, id, body) { return idempotent(req, body, () => updateOpenAccountOnce(req, id, body)); }
+function adjustOpenAccountBalance(req, id, body) { return idempotent(req, body, () => adjustOpenAccountBalanceOnce(req, id, body)); }
+function archiveOpenAccount(req, id, archived, body) { return idempotent(req, body, () => archiveOpenAccountOnce(req, id, archived)); }
+function createOpenBudget(req, body) { return idempotent(req, body, () => createOpenBudgetOnce(req, body)); }
+function createOpenRecurring(req, body) { return idempotent(req, body, () => createOpenRecurringOnce(req, body)); }
+function createOpenSubscription(req, body) { return idempotent(req, body, () => createOpenSubscriptionOnce(req, body)); }
+function createOpenGoal(req, body) { return idempotent(req, body, () => createOpenGoalOnce(req, body)); }
+function depositOpenGoal(req, id, body) { return idempotent(req, body, () => depositOpenGoalOnce(req, id, body)); }
+function settleOpenDebt(req, id, body) { return idempotent(req, body, () => settleOpenDebtOnce(req, id, body)); }
+function attachOpenImage(req, body) { return idempotent(req, body, () => attachOpenImageOnce(req, body)); }
 /** 取回某张账单截图（需令牌）。网页端的 /uploads/<路径> 需要登录或带签名 */
 router.get('/attachments/:id', (req, res) => {
   const { ledgerId } = req.openAuth;

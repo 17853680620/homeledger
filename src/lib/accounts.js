@@ -41,7 +41,7 @@ function createAccount(ledgerId, body = {}) {
     body.institution ? String(body.institution).slice(0, 40) : null,
     body.card_no ? String(body.card_no).slice(-4) : null,
     body.note ? String(body.note).slice(0, 200) : null,
-    body.include_in_net === undefined ? 1 : (body.include_in_net ? 1 : 0),
+    body.include_in_net === undefined ? 1 : (u.isTrue(body.include_in_net) ? 1 : 0),
     Number(body.sort_order) || 50, nowStr()
   );
   return { id: Number(info.lastInsertRowid), name };
@@ -79,7 +79,7 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
     ? (body.due_day ? clampDay(body.due_day) : null)
     : (patch ? acc.due_day : null);
   const includeInNet = body.include_in_net !== undefined
-    ? (body.include_in_net ? 1 : 0)
+    ? (u.isTrue(body.include_in_net) ? 1 : 0)
     : (patch ? acc.include_in_net : 0);
   const name = String(body.name || acc.name).slice(0, 30);
   run(

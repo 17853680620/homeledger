@@ -497,6 +497,48 @@ async function callTool(token, name, args) {
   const overSettle = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '99999' });
   check('settle_debt：超过未结余额被拒', overSettle.isError && /超过未结余额/.test(overSettle.text), overSettle.text.slice(0, 160));
 
+  /* --------------------------- 审计修复的回归 --------------------------- */
+  // 核销 / 存入现在有幂等保护：超时重试不会重复核销
+  const settleKey = 'settle-idem-' + Date.now();
+  const s1 = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '100', account: '现金', idempotency_key: settleKey });
+  const s2 = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '100', account: '现金', idempotency_key: settleKey });
+  check('settle_debt 带幂等键重试：只核销一次',
+    !s1.isError && !s2.isError && s2.data?.replayed === true && s2.data?.balance === s1.data?.balance,
+    `${s1.data?.balance} / ${s2.data?.balance} replayed=${s2.data?.replayed}`);
+  const goal2 = await callTool(token, 'create_goal', { name: 'MCP 目标2', target_amount: '100', target_date: '2027-01-01' });
+  check('create_goal 的 target_date 现在能传真实日期', !goal2.isError && !!goal2.data?.id, goal2.text.slice(0, 160));
+  const badAccSettle = await callTool(token, 'settle_debt', { id: myDebt?.id, amount: '1', account: '没有这个账户' });
+  check('settle_debt 账户名不存在：报错而不是悄悄换成台账上的账户',
+    badAccSettle.isError && badAccSettle.data?.code === 'account_not_found', badAccSettle.text.slice(0, 160));
+  const noCreate = await callTool(token, 'record_transactions', {
+    auto_create_account: false,
+    items: [{ type: 'expense', amount: 1, account: '批量不该建的账户', note: 'MCP 批量不建户' }],
+  });
+  check('批量记账 auto_create_account=false：账户不存在的那笔失败、不建账户',
+    !noCreate.isError && noCreate.data?.created === 0 && noCreate.data?.errors?.length === 1
+      && !one(db, "SELECT id FROM accounts WHERE name = '批量不该建的账户'"),
+    noCreate.text.slice(0, 200));
+  const badRecAmount = await callTool(token, 'create_recurring', { name: '金额非法', items: [{ type: 'expense', amount: '-5', account: '现金' }] });
+  check('create_recurring 明细金额非法：报错而不是静默丢项', badRecAmount.isError && /金额无效/.test(badRecAmount.text), badRecAmount.text.slice(0, 160));
+  const restDeposit = await fetch(new URL(`/api/open/goals/${goal.data?.id}/deposit`, BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ amount: '10' }),
+  });
+  const restDepositJson = await restDeposit.json().catch(() => ({}));
+  check('REST 存储蓄目标路由可达（id 正则已修）',
+    restDeposit.status === 200 && restDepositJson.ok === true && restDepositJson.saved === 1510,
+    `HTTP ${restDeposit.status} ${JSON.stringify(restDepositJson).slice(0, 140)}`);
+  const restAcc = await fetch(new URL('/api/open/accounts', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: 'MCP 字符串false', type: 'other', include_in_net: 'false' }),
+  });
+  const restAccJson = await restAcc.json().catch(() => ({}));
+  check('REST 传字符串 "false" 不再被当成真（不计入净资产）',
+    restAcc.status === 200 && restAccJson.account?.include_in_net === false,
+    `HTTP ${restAcc.status} ${JSON.stringify(restAccJson).slice(0, 140)}`);
+
   /* --------------------------- 附件 / 变更轮询 --------------------------- */
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA60e6kgAAAABJRU5ErkJggg==';
   const targetTxn = await callTool(token, 'record_transaction', { type: 'expense', amount: 3.5, account: '现金', note: 'MCP 挂图' });

@@ -365,16 +365,20 @@ function createTransaction(ledgerId, userId, d) {
 function createTransactions(ledgerId, userId, list) {
   const ids = [];
   const errors = [];
-  (list || []).forEach((d, index) => {
-    try {
-      ids.push(insertTransaction(ledgerId, userId, d));
-    } catch (e) {
-      errors.push({ index, message: e.message });
-    }
+  // 整批放进一个事务：插入与余额 / 台账重算要么都成、要么都不成。
+  // 原来逐笔各自提交，重算抛错时流水已经落库，而调用方（幂等键还没记）按「可重试」再来一遍就是整批翻倍
+  return tx(() => {
+    (list || []).forEach((d, index) => {
+      try {
+        ids.push(insertTransaction(ledgerId, userId, d));
+      } catch (e) {
+        errors.push({ index, message: e.message });
+      }
+    });
+    recalcBalances(ledgerId);
+    syncDebts(ledgerId);
+    return { ids, errors };
   });
-  recalcBalances(ledgerId);
-  syncDebts(ledgerId);
-  return { ids, errors };
 }
 
 function updateTransaction(id, ledgerId, d) {

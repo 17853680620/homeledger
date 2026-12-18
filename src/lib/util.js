@@ -51,6 +51,14 @@ function cleanAmount(input) {
   return /^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned) ? cleaned : null;
 }
 
+/**
+ * 布尔归一化：只认 true / 'true' / 1 / '1'。
+ * 不能直接用 if (v)——REST 传字符串 "false" 会被当成真（代付卡被算进净资产、导入照样自动建户）。
+ */
+function isTrue(v) {
+  return v === true || v === 'true' || v === 1 || v === '1';
+}
+
 /** "12.5" / "¥12.50" / "1,234" / "12.50元" → 分；写法非法时返回 0，交给上层报错 */
 function parseAmountToCents(input) {
   const cleaned = cleanAmount(input);
@@ -375,7 +383,7 @@ function avatarUrl(u) {
 }
 
 module.exports = {
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,

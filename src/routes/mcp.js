@@ -75,7 +75,16 @@ module.exports = ({
     const server = {
       registerTool: (name, config, handler) => {
         if (readOnly && !READ_ONLY_TOOLS.has(name)) return;
-        if (allowed.has(name)) mcp.registerTool(name, config, handler);
+        if (!allowed.has(name)) return;
+        // 写工具统一补一个幂等键字段：逐个 schema 手写容易漏，漏一个就有一个工具重试会重复写
+        // （已经自己声明过的两个记账工具保留它们更具体的说明）
+        if (!READ_ONLY_TOOLS.has(name) && config.inputSchema && config.inputSchema.shape
+          && !config.inputSchema.shape.idempotency_key) {
+          config.inputSchema = config.inputSchema.extend({
+            idempotency_key: z.string().max(128).optional().describe('幂等键：超时重试时传同一个值，同一次操作只生效一次'),
+          });
+        }
+        mcp.registerTool(name, config, handler);
       },
     };
 
@@ -378,7 +387,7 @@ module.exports = ({
         note: z.string().optional(),
       }),
     }, async (args) => runTool(() => adjustOpenAccountBalance(req, args.id, {
-      actual_balance: args.actual_balance, adjust_date: args.date, note: args.note,
+      ...args, actual_balance: args.actual_balance, adjust_date: args.date, note: args.note,
     })));
 
     server.registerTool('archive_account', {
@@ -388,7 +397,7 @@ module.exports = ({
         id: z.number().int().positive('id 必须是正整数'),
         restore: z.boolean().default(false).describe('true = 恢复已停用的账户'),
       }),
-    }, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore)));
+    }, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore, args)));
 
     server.registerTool('list_budgets', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
@@ -492,7 +501,7 @@ module.exports = ({
         name: z.string().min(1, '目标名称不能为空'),
         target_amount: z.string().describe('目标金额（元）'),
         saved_amount: z.string().optional().describe('已存金额（元），缺省 0'),
-        target_date: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+        target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
         account: z.string().optional().describe('关联账户名（生成流水时用）'),
         icon: z.string().optional(),
         note: z.string().optional(),
@@ -530,7 +539,7 @@ module.exports = ({
         id: z.number().int().positive('id 必须是正整数'),
         amount: z.string().optional().describe('核销金额（元）；留空 = 全额'),
         account: z.string().optional().describe('钱进 / 出哪个账户（账户名），缺省用台账上记的账户'),
-        date: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
       }),
     }, async (args) => runTool(() => settleOpenDebt(req, args.id, args)));
 
