@@ -19,6 +19,12 @@ const PREVIEW_CACHE_MAX = 50;
 const PREVIEW_PER_USER = 3;
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/**
+ * 单次导入的行数上限。20MB 的 CSV 能装二十多万行，全塞进一个事务里会把 SQLite 锁住很久，
+ * 预览缓存也要跟着占几十 MB 内存。实测两份全年账单合计 7106 行，20000 行留了近 3 倍余量；
+ * 真超了就是文件跨了太多年份，按时间拆开再导即可。
+ */
+const MAX_IMPORT_ROWS = 20000;
 
 function cachePreview(token, value) {
   const mine = [...previewCache.entries()].filter(([, v]) => v.userId === value.userId);
@@ -51,6 +57,11 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
   if (buf.length > MAX_FILE_BYTES) throw new Error('文件请小于 20MB');
   const parsed = importer.parseBill(buf);
   if (parsed.error) throw new Error(parsed.error);
+  // 行数闸门放在缓存之前：超限的预览既不该占内存，也不该让用户走到「确认导入」才被拒
+  const rowCount = parsed.records.length + (parsed.neutralRecords || []).length;
+  if (rowCount > MAX_IMPORT_ROWS) {
+    throw new Error(`一次最多导入 ${MAX_IMPORT_ROWS} 行（这个文件解析出 ${rowCount} 行），请按时间范围拆成多个文件再导入`);
+  }
 
   const token = u.uid(24);
   cachePreview(token, {

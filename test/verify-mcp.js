@@ -19,8 +19,10 @@
  *   · 成员在网页上被降为只读后，令牌被一并吊销，record_transaction 返回 401
  *   · GET / DELETE 按无状态约定不是 200
  *   · 批量请求与 subscriptions/listen 一律 400 拒绝（前者能绕限流，后者会占住长连接）
- *   · 大请求体只在鉴权之后解析：无令牌 31MB → 401，带令牌超过 64MB → 413
+ *   · 大请求体只在鉴权之后解析：无令牌 31MB → 401，带令牌超过 64MB → 413；整个 /api/open 都如此，普通端点上限 1MB
  *   · recognize_bill 单次最多 50 笔；currency 必须是合法币种代码；改 MCP 设置写审计
+ *   · 上限：周期账单最多 100 项明细（MCP schema 与 REST 内核各拦一道）；导入文件最多 20000 行
+ *   · 变更轮询盲区：批量打标签 / 回收站恢复 / 报销 之后 updated_at 必须变，list_changes 才看得到
  */
 const crypto = require('node:crypto');
 const {
@@ -731,6 +733,99 @@ async function callTool(token, name, args) {
   await admin.post(`/members/${memberRow}`, { role: 'viewer', nickname: '' });
   const revoked = await callTool(bobToken, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: deniedNote });
   check('网页降为只读后令牌被吊销，record_transaction 401', revoked.status === 401 && deniedCount() === 0, `HTTP ${revoked.status}`);
+
+  /* ------------------- 审计第二批：包体 / 条数上限 / 变更轮询盲区 ------------------- */
+  // 整个 /api/open 都在鉴权之后才读包体：无令牌的 31MB 请求不能先被全局 30MB 解析器读进来
+  let noAuthBigOther = 'fetch 失败';
+  try {
+    const r = await fetch(new URL('/api/open/transactions', BASE), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.alloc(31 * 1024 * 1024, 0x20),
+    });
+    noAuthBigOther = r.status;
+    await r.text();
+  } catch (e) { noAuthBigOther = `fetch 失败：${e.message}`; }
+  check('无令牌的大请求体在解析前就被拒（/transactions 401）', noAuthBigOther === 401, String(noAuthBigOther));
+  // 带令牌但超过普通端点的 1MB 上限：413（不是 500，也不是先写进库）
+  const bigOther = await fetch(new URL('/api/open/transactions', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ type: 'expense', amount: 1, account: '现金', note: 'x'.repeat(2 * 1024 * 1024) }),
+  });
+  const bigOtherBody = await bigOther.json().catch(() => null);
+  check('带令牌超过 1MB → 413', bigOther.status === 413, `HTTP ${bigOther.status} ${JSON.stringify(bigOtherBody)}`);
+
+  // 周期账单明细上限：MCP schema 与内核各拦一道，库里不能多出规则
+  const manyItems = Array.from({ length: 101 }, (_, i) => ({ type: 'expense', amount: '1.00', account: '现金', note: `项${i}` }));
+  const tooManyItems = await callTool(token, 'create_recurring', { name: '超限周期账单', items: manyItems });
+  check('create_recurring 超过 100 项明细被拒',
+    (tooManyItems.isError || !!tooManyItems.body?.error) && /100/.test(tooManyItems.text || JSON.stringify(tooManyItems.body?.error || '')),
+    tooManyItems.text.slice(0, 160));
+  const restTooMany = await fetch(new URL('/api/open/recurring', BASE), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: '超限周期账单', items: manyItems }),
+  });
+  const restTooManyBody = await restTooMany.json().catch(() => null);
+  check('REST /recurring 超过 100 项明细 → 400',
+    restTooMany.status === 400 && /100/.test(String(restTooManyBody?.error || '')),
+    `HTTP ${restTooMany.status} ${JSON.stringify(restTooManyBody)}`);
+  check('超限的周期账单没有落库', count('SELECT COUNT(*) AS c FROM recurring_rules WHERE name = ?', '超限周期账单') === 0);
+
+  // 导入行数上限：超过 20000 行的文件在预览阶段就被拒，不缓存也不入库
+  const bigRows = ['日期,收/支,金额,交易对方,状态'];
+  for (let i = 0; i < 20001; i++) bigRows.push(`2026-07-01,支出,1.00,批量商家${i},支付成功`);
+  const bigCsv = 'data:text/csv;base64,' + Buffer.from(bigRows.join('\n'), 'utf8').toString('base64');
+  const tooManyRows = await callTool(token, 'import_bill', { file: bigCsv, file_name: '超限.csv' });
+  check('import_bill 超过 20000 行被拒', tooManyRows.isError && /20000/.test(tooManyRows.text), tooManyRows.text.slice(0, 160));
+  check('超限文件没有产生流水', count('SELECT COUNT(*) AS c FROM transactions WHERE merchant LIKE ?', '批量商家%') === 0);
+
+  // 变更轮询盲区：打标签 / 恢复 / 报销 这些不经过编辑表单的改动也必须动 updated_at，
+  // 否则智能体按游标轮询永远看不到。游标取「改动前 updated_at + 1 秒」：没有 bump 就一定看不到
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cursorAfter = (ts, sec = 1) => {
+    const [d, t] = String(ts).split(' ');
+    const [y, mo, da] = d.split('-').map(Number);
+    const [h, mi, s] = t.split(':').map(Number);
+    const dt = new Date(y, mo - 1, da, h, mi, s + sec);
+    const p = (x) => String(x).padStart(2, '0');
+    return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())} ${p(dt.getHours())}:${p(dt.getMinutes())}:${p(dt.getSeconds())}`;
+  };
+  const updatedAt = (id) => one(db, 'SELECT updated_at AS u FROM transactions WHERE id = ?', id).u;
+  const changedSince = async (cursor, id) => {
+    const r = await callTool(token, 'list_changes', { cursor });
+    return !r.isError && Array.isArray(r.data?.changes) && r.data.changes.some((c) => Number(c.id) === Number(id));
+  };
+
+  const tagTxn = await callTool(token, 'record_transaction', { type: 'expense', amount: 3, account: '现金', note: '盲区·标签' });
+  const tagId = tagTxn.data?.id;
+  const tagBefore = updatedAt(tagId);
+  const tagCursor = cursorAfter(tagBefore);
+  await sleep(1100);
+  await admin.post('/transactions/bulk', { ids: [tagId], action: 'tag', tag: '盲区标签' });
+  check('批量打标签后 updated_at 变了', updatedAt(tagId) > tagBefore, `${tagBefore} → ${updatedAt(tagId)}`);
+  check('list_changes 能看到「刚打的标签」这笔', await changedSince(tagCursor, tagId));
+
+  const restTxn = await callTool(token, 'record_transaction', { type: 'expense', amount: 4, account: '现金', note: '盲区·恢复' });
+  const restId = restTxn.data?.id;
+  await admin.post(`/transactions/${restId}/delete`, { _json: '1' });
+  const restBefore = updatedAt(restId);
+  const restCursor = cursorAfter(restBefore);
+  await sleep(1100);
+  await admin.post('/transactions/bulk', { ids: [restId], action: 'restore' });
+  check('从回收站恢复后 updated_at 变了', updatedAt(restId) > restBefore, `${restBefore} → ${updatedAt(restId)}`);
+  check('list_changes 能看到「刚恢复」的这笔', await changedSince(restCursor, restId));
+
+  const reimbTxn = await callTool(token, 'record_transaction', { type: 'expense', amount: 5, account: '现金', note: '盲区·报销' });
+  const reimbId = reimbTxn.data?.id;
+  const reimbBefore = updatedAt(reimbId);
+  const reimbCursor = cursorAfter(reimbBefore);
+  await sleep(1100);
+  const cashId = Number(one(db, 'SELECT id AS i FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, '现金').i);
+  await admin.post('/transactions/bulk', { ids: [reimbId], action: 'reimburse', account_id: cashId });
+  check('报销后原支出的 updated_at 变了', updatedAt(reimbId) > reimbBefore, `${reimbBefore} → ${updatedAt(reimbId)}`);
+  check('list_changes 能看到「刚被报销」的这笔', await changedSince(reimbCursor, reimbId));
 
   process.exit(summary(TITLE));
 })().catch((e) => {

@@ -10,7 +10,7 @@ const att = require('../lib/attachments');
 const { aiLimit } = require('../lib/ratelimit');
 
 const router = express.Router();
-// 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 BIG_BODY_PATHS）
+// 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
 const bigJson = express.json({ limit: '64mb' });
 
 /* --------------------------------- 页面 ---------------------------------- */

@@ -230,6 +230,7 @@ module.exports = ({
         '不带 token 直接 confirm=true 会被拒绝：用户没核对过的内容不能入库。',
         'include_neutral=true 才会导入「不计收支」的转账 / 提现 / 还款行；',
         'default_account 填账户名：账单里没写付款账户的行落到它上面，不填这些行就不入库（会在 failed_rows 里带订单号列出来）。',
+        '单个文件不超过 20MB、20000 行：超了会被拒绝，请让用户按时间范围拆成几个文件分批导。',
       ].join(''),
       inputSchema: z.object({
         file: z.string().optional().describe('账单文件内容：dataURL（data:text/csv;base64,xxx）'),
@@ -435,7 +436,7 @@ module.exports = ({
     server.registerTool('create_recurring', {
       annotations: { readOnlyHint: false, destructiveHint: false },
       description: [
-        '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account。',
+        '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account；最多 100 项。',
         'frequency：daily / weekly / monthly / yearly；interval_n 是「每几期」（2 = 每两个月）。',
         'auto_post 缺省 false（只提醒）：自动记账建错一条会每月自动记错账，要自动入账必须显式传 true，且每项明细都要有账户。',
       ].join(''),
@@ -452,7 +453,7 @@ module.exports = ({
           account: z.string().describe('账户名'),
           to_account: z.string().optional().describe('转入账户名；转账必填'),
           note: z.string().optional(),
-        })).min(1, '至少一项明细'),
+        })).min(1, '至少一项明细').max(100, '一个周期账单最多 100 项明细'),
       }),
     }, async (args) => runTool(() => createOpenRecurring(req, args)));
 
@@ -558,12 +559,13 @@ module.exports = ({
       annotations: { readOnlyHint: true },
       description: [
         '变更轮询：看「游标之后有哪些流水变了」——新增 / 修改 / 删除都算。',
-        '第一次调用不带 cursor，返回最近的 200 条并给一个 cursor；之后把 cursor 原样传回来，就只返回这个时间之后有变动的流水。',
+        '第一次调用不带 cursor，返回最近的 2000 条并给一个 cursor；之后把 cursor 原样传回来，就只返回这个时间之后有变动的流水。',
         '游标是闭区间：同一秒内的改动可能重复出现（宁可重复也不漏），按「重新同步这几笔」处理即可。',
-        '没有推送时用它感知用户的改动；has_more=true 表示还有更多，拿 cursor 再调一次。',
+        '没有推送时用它感知用户的改动；truncated=true 表示变动超过 2000 笔（常见于刚导完账单），',
+        '这时别拿 cursor 硬翻——改用 list_transactions 全量重新同步一次，再从新的 cursor 继续轮询。',
       ].join(''),
       inputSchema: z.object({
-        cursor: z.string().optional().describe('上次返回的游标（updated_at 时间戳），缺省给最近的 200 条'),
+        cursor: z.string().optional().describe('上次返回的游标（updated_at 时间戳），缺省给最近的 2000 条'),
       }),
     }, async (args) => runTool(() => listOpenChanges(ledgerId, args.cursor)));
 
@@ -584,7 +586,7 @@ module.exports = ({
   }
 
   // 无状态：每个请求新建一套 handler 与 server，GET / DELETE 由 SDK 的无状态约定回 405。
-  // express.json 已解析过请求体（上限 64MB，见 server.js），直接把 req.body 交给 SDK，不再读流
+  // express.json 已解析过请求体（上限 64MB，见 openapi.js 的 bigJson），直接把 req.body 交给 SDK，不再读流
   router.all('/', async (req, res) => {
     // 总开关关闭：端点像不存在一样（仍挂在令牌鉴权之后，没令牌先 401）。先拦下再创建 server，不注册任何工具
     if (!isMcpEnabled()) {

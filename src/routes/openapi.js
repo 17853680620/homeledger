@@ -151,8 +151,13 @@ router.use(rateLimit.middleware({
   message: '请求过于频繁，请稍后重试',
 }));
 
-// 账单截图请求体最大约 64MB：只在令牌鉴权与限流之后才解析（原因见 server.js 的 BIG_BODY_PATHS）
+// 开放 API 的请求体一律在令牌鉴权与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）：
+// 账单截图 / 账单文件 / MCP 这四个端点最大约 64MB，各自按 64MB 解析；
+// 其余端点按 1MB 解析——批量记账最多 200 笔，远小于这个数
 const bigJson = express.json({ limit: '64mb' });
+const openJson = express.json({ limit: '1mb' });
+const BIG_OPEN_PATHS = /^\/(?:mcp|ai\/bill|import|attachments)\/?$/i;
+router.use((req, res, next) => (BIG_OPEN_PATHS.test(req.path) ? next() : openJson(req, res, next)));
 
 // MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
 // 共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
@@ -1386,23 +1391,28 @@ const CHANGE_COLUMNS = `
   LEFT JOIN accounts a ON a.id = t.account_id
   LEFT JOIN accounts ta ON ta.id = t.to_account_id`;
 
+/** 单次最多返回的变动条数：批量导入（几千行同一秒写完）之后，200 条根本翻不完 */
+const CHANGES_LIMIT = 2000;
+
 /**
  * 变更轮询：返回游标时间之后有变动的流水（含被软删的），智能体据此知道「用户刚改了什么」。
  * 游标是 updated_at 时间戳，闭区间：同一秒里刚发生的改动（哪怕就是游标那一行自己被改）下次仍会被看到——
  * 宁可重复也不漏。调用方按「重新同步这几笔」处理即可（重复同步是幂等的）。
- * 第一次调用没有游标时给最近的 200 条，游标落在最新那条上。
+ * 第一次调用没有游标时给最近的 CHANGES_LIMIT 条，游标落在最新那条上。
+ * truncated=true 时别再拿游标硬翻：闭区间 + 同一秒几千行（导入）会让游标原地打转，
+ * 这时该用 list_transactions 全量重新同步一次，再从新的 cursor 继续轮询。
  */
 function listOpenChanges(ledgerId, cursor) {
   const m = String(cursor || '').trim().match(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/);
   let rows;
   if (m) {
     rows = all(
-      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? AND t.updated_at >= ? ORDER BY t.updated_at ASC, t.id ASC LIMIT 200`,
+      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? AND t.updated_at >= ? ORDER BY t.updated_at ASC, t.id ASC LIMIT ${CHANGES_LIMIT}`,
       ledgerId, m[0].replace('T', ' ')
     );
   } else {
     rows = all(
-      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 200`,
+      `${CHANGE_COLUMNS} WHERE t.ledger_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT ${CHANGES_LIMIT}`,
       ledgerId
     ).reverse();
   }
@@ -1427,7 +1437,15 @@ function listOpenChanges(ledgerId, cursor) {
   const next = last
     ? last.updated_at
     : (m ? m[0].replace('T', ' ') : nowStr(new Date(Date.now() - 1000)));
-  return { changes, cursor: next, truncated: rows.length >= 200 };
+  const truncated = rows.length >= CHANGES_LIMIT;
+  return {
+    changes,
+    cursor: next,
+    truncated,
+    ...(truncated
+      ? { hint: `这次变动超过 ${CHANGES_LIMIT} 笔，游标可能停在同一秒里推不动：请用 list_transactions 全量重新同步一次，再从返回的 cursor 继续轮询` }
+      : {}),
+  };
 }
 
 router.post('/attachments', bigJson, (req, res) => {

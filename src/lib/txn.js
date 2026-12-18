@@ -454,8 +454,9 @@ function markDeleted(id, ledgerId) {
   if (!t || t.deleted_at) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
   // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
+  // 相关支出的报销状态变了也要动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔又回到待报销」
   if (t.type === 'reimburse') {
-    run('UPDATE transactions SET reimbursed_at = NULL WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL', ledgerId, id);
+    run('UPDATE transactions SET reimbursed_at = NULL, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL', nowStr(), ledgerId, id);
   }
   // 核销手工台账的还款流水被删：台账余额加回去
   adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
@@ -496,12 +497,13 @@ function restoreTransactions(ids, ledgerId) {
       const id = Number(raw);
       const t = get('SELECT id, type, related_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
       if (!t) continue;
-      run('UPDATE transactions SET deleted_at = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
+      // 恢复也要动 updated_at：否则变更轮询看不到「已删除 → 又回来了」
+      run('UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), id, ledgerId);
       if (t.type === 'reimburse') {
         run(
-          `UPDATE transactions SET reimbursed_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
+          `UPDATE transactions SET reimbursed_at = ?, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
              AND reimbursed_at IS NULL AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
-          nowStr(), ledgerId, id, ...EXPENSE_TYPES
+          nowStr(), nowStr(), ledgerId, id, ...EXPENSE_TYPES
         );
       }
       // 恢复的是核销手工台账的还款流水：台账余额要再减回去（删的时候加回去过）
@@ -535,7 +537,7 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
       source: 'manual',
     });
     for (const r of rows) {
-      run('UPDATE transactions SET reimbursed_at = ?, related_id = ? WHERE id = ?', nowStr(), txnId, r.id);
+      run('UPDATE transactions SET reimbursed_at = ?, related_id = ?, updated_at = ? WHERE id = ?', nowStr(), txnId, nowStr(), r.id);
     }
     return { txnId, total, count: rows.length };
   });
@@ -551,16 +553,20 @@ function applyTags(txnId, ledgerId, tagsInput, replace = false) {
     .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 8);
-  if (replace) run('DELETE FROM transaction_tags WHERE transaction_id = ?', txnId);
-  if (!names.length) return;
+  let changed = false;
+  if (replace) changed = run('DELETE FROM transaction_tags WHERE transaction_id = ?', txnId).changes > 0;
   for (const name of names) {
     let tag = get('SELECT * FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name);
     if (!tag) {
       const info = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, colorFromName(name));
       tag = { id: info.lastInsertRowid };
     }
-    try { run('INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?,?)', txnId, tag.id); } catch { /* ignore */ }
+    try {
+      if (run('INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?,?)', txnId, tag.id).changes > 0) changed = true;
+    } catch { /* ignore */ }
   }
+  // 标签真的变了才动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔刚被打上标签」
+  if (changed) run('UPDATE transactions SET updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), txnId, ledgerId);
 }
 
 function colorFromName(name) {
@@ -590,7 +596,8 @@ function saveSplits(ledgerId, txnId, groupId, splits) {
       gid, txnId, ledgerId, s.user_id || null, String(s.member_name || '成员').slice(0, 30), Number(s.share_cents), nowStr()
     );
   }
-  run('UPDATE transactions SET group_id = ? WHERE id = ?', gid, txnId);
+  // 分账明细变了要动 updated_at：变更轮询按它找改动，漏了智能体就看不到「这笔刚被重新分摊」
+  run('UPDATE transactions SET group_id = ?, updated_at = ? WHERE id = ?', gid, nowStr(), txnId);
   return gid;
 }
 

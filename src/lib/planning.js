@@ -62,6 +62,9 @@ function createBudget(ledgerId, body = {}) {
 
 /* -------------------------------- 周期账单 -------------------------------- */
 
+/** 一个周期账单最多的明细条数：到期自动记账会按明细条数一次性写流水，不能没有上限 */
+const MAX_RECURRING_ITEMS = 100;
+
 /**
  * 新建周期账单。明细里的账户 / 分类只接受本账本的；每项明细必须有账户，
  * 转账还要有转入账户且两端不能是同一个（自动记账是直接写表的，得自己守住）。
@@ -76,6 +79,9 @@ function createRecurring(ledgerId, body = {}, userId) {
   const accs = [].concat(body.item_account_id || []);
   const toAccs = [].concat(body.item_to_account_id || []);
   const notes = [].concat(body.item_note || []);
+  if (types.length > MAX_RECURRING_ITEMS) {
+    throw new Error(`一个周期账单最多 ${MAX_RECURRING_ITEMS} 项明细（这次传了 ${types.length} 项）`);
+  }
   const items = [];
   // 整行留空 = 网页表单多留的一行空行，忽略；填了别的东西但金额非法 → 报错，
   // 不能静默丢掉（规则少一项照样创建，智能体从返回值里看不出来）

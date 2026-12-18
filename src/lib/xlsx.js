@@ -13,8 +13,14 @@ const zlib = require('node:zlib');
 const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 
-/** 解出 ZIP 里全部条目（走中央目录，条目大小总是准的） */
-function unzip(buf) {
+// 解压闸门：ZIP 的压缩比可以做到上千倍，一个几 MB 的 xlsx 能解出几十 GB 把进程撑爆。
+// 真实账单（一年的微信流水）解压后也就几 MB，32MB/条目、64MB/合计绰绰有余。
+const MAX_ENTRIES = 500;
+const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+
+/** 读中央目录，只取元信息不解压（条目大小总是准的） */
+function readDirectory(buf) {
   let eocd = -1;
   const min = Math.max(0, buf.length - 65557);
   for (let i = buf.length - 22; i >= min; i--) {
@@ -22,30 +28,50 @@ function unzip(buf) {
   }
   if (eocd < 0) throw new Error('不是有效的 xlsx（找不到 ZIP 结尾目录）');
   const count = buf.readUInt16LE(eocd + 10);
+  if (count > MAX_ENTRIES) throw new Error(`xlsx 条目过多（${count} 个），请确认文件没坏`);
   let p = buf.readUInt32LE(eocd + 16);
-  const out = {};
+  const list = [];
   for (let n = 0; n < count && p + 46 <= buf.length; n++) {
     if (buf.readUInt32LE(p) !== CEN_SIG) break;
     const method = buf.readUInt16LE(p + 10);
     const compSize = buf.readUInt32LE(p + 20);
+    const uncompSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOffset = buf.readUInt32LE(p + 42);
     const name = buf.slice(p + 46, p + 46 + nameLen).toString('utf8');
-    if (compSize === 0xffffffff || localOffset === 0xffffffff) throw new Error('xlsx 过大（ZIP64 不支持）');
-    const lNameLen = buf.readUInt16LE(localOffset + 26);
-    const lExtraLen = buf.readUInt16LE(localOffset + 28);
-    const start = localOffset + 30 + lNameLen + lExtraLen;
-    const raw = buf.slice(start, start + compSize);
-    try {
-      out[name] = method === 8 ? zlib.inflateRawSync(raw) : raw;
-    } catch (e) {
-      throw new Error(`xlsx 条目解压失败：${name}`);
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error('xlsx 过大（ZIP64 不支持）');
     }
+    list.push({ name, method, compSize, uncompSize, localOffset });
     p += 46 + nameLen + extraLen + commentLen;
   }
-  return out;
+  return list;
+}
+
+/**
+ * 解出单个条目。中央目录里声明的解压后大小先过一道闸（便宜），
+ * inflateRawSync 的 maxOutputLength 再兜一层（声明值可以撒谎）。
+ * 只支持「不压缩」与 deflate：其它方式原来会原样当文本用，悄悄读出乱码。
+ */
+function inflate(buf, entry) {
+  if (entry.uncompSize > MAX_ENTRY_BYTES) {
+    throw new Error(`xlsx 条目过大（${entry.name}，解压后 ${Math.round(entry.uncompSize / 1048576)}MB，上限 ${MAX_ENTRY_BYTES / 1048576}MB）`);
+  }
+  if (entry.localOffset + 30 > buf.length) throw new Error('xlsx 已损坏（条目偏移越界）');
+  const lNameLen = buf.readUInt16LE(entry.localOffset + 26);
+  const lExtraLen = buf.readUInt16LE(entry.localOffset + 28);
+  const start = entry.localOffset + 30 + lNameLen + lExtraLen;
+  if (start + entry.compSize > buf.length) throw new Error('xlsx 已损坏（条目数据越界）');
+  const raw = buf.slice(start, start + entry.compSize);
+  if (entry.method === 0) return raw;
+  if (entry.method !== 8) throw new Error(`xlsx 条目用了不支持的压缩方式：${entry.name}`);
+  try {
+    return zlib.inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES });
+  } catch (e) {
+    throw new Error(`xlsx 条目解压失败或超过 ${MAX_ENTRY_BYTES / 1048576}MB 上限：${entry.name}`);
+  }
 }
 
 function decodeXml(s) {
@@ -131,11 +157,22 @@ function isXlsx(buffer) {
  * @returns {string[][]} 行数组，每行是按列对齐的文本
  */
 function readFirstSheet(buffer) {
-  const entries = unzip(buffer);
-  const sheetName = entries['xl/worksheets/sheet1.xml']
+  const dir = readDirectory(buffer);
+  const byName = new Map(dir.map((e) => [e.name, e]));
+  const sheetName = byName.has('xl/worksheets/sheet1.xml')
     ? 'xl/worksheets/sheet1.xml'
-    : Object.keys(entries).filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()[0];
+    : dir.map((e) => e.name).filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()[0];
   if (!sheetName) throw new Error('xlsx 里找不到工作表');
+  // 只解真正要用的两个条目：样式、图片、其余工作表一概不解
+  const entries = {};
+  let total = 0;
+  for (const name of [sheetName, 'xl/sharedStrings.xml']) {
+    if (!byName.has(name)) continue;
+    const data = inflate(buffer, byName.get(name));
+    total += data.length;
+    if (total > MAX_TOTAL_BYTES) throw new Error(`xlsx 解压后超过 ${MAX_TOTAL_BYTES / 1048576}MB 上限，请拆成多个文件再导入`);
+    entries[name] = data;
+  }
   const shared = entries['xl/sharedStrings.xml'] ? parseSharedStrings(entries['xl/sharedStrings.xml'].toString('utf8')) : [];
   return parseSheet(entries[sheetName].toString('utf8'), shared);
 }

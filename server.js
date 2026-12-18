@@ -113,13 +113,17 @@ app.set('trust proxy', parseTrustProxy(TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
-// 截图接口要收 base64 图片（最多 6 张 × 8MB ≈ 64MB），但这么大的请求体只对已通过鉴权的请求解析：
+// 截图 / 账单接口要收 base64 图片（最多 6 张 × 8MB ≈ 64MB），但这么大的请求体只对已通过鉴权的请求解析：
 // 挂在全局的话，不带令牌 / 未登录的请求也会被完整读入并解析之后才被拒，而限流在鉴权之后，拦不住
-// （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。这几个路径在各自路由里鉴权之后按 64MB 上限自己解析
-const BIG_BODY_PATHS = /^\/api\/(?:ai\/(?:scan|chat)|open\/(?:ai\/bill|mcp))\/?$/i;
-app.use(express.urlencoded({ extended: false, limit: '30mb' }));
+// （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。这些路径在各自路由里鉴权之后按 64MB 上限自己解析。
+// 整个 /api/open 都算在内：开放 API 只认 Bearer 令牌，鉴权前读包体等于把解析器开放给匿名调用方，
+// 而 /api/open 下除四个大包体端点外的路由只需要 1MB（批量记账最多 200 笔）。
+const SKIP_GLOBAL_BODY = /^\/api\/(?:ai\/(?:scan|chat)|open(?:\/.*)?)\/?$/i;
+const skipGlobalBody = (req) => SKIP_GLOBAL_BODY.test(req.path);
+const urlencodedParser = express.urlencoded({ extended: false, limit: '30mb' });
 const jsonParser = express.json({ limit: '30mb' });
-app.use((req, res, next) => (BIG_BODY_PATHS.test(req.path) ? next() : jsonParser(req, res, next)));
+app.use((req, res, next) => (skipGlobalBody(req) ? next() : urlencodedParser(req, res, next)));
+app.use((req, res, next) => (skipGlobalBody(req) ? next() : jsonParser(req, res, next)));
 
 // 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
 // 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持
