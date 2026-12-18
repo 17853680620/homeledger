@@ -1,19 +1,14 @@
 'use strict';
 /** 账户 / 分类 / 标签管理 */
 const express = require('express');
-const { all, get, run, nowStr, todayStr, ACCOUNT_TYPE_MAP, txnEffects } = require('../db');
+const { all, get, run, todayStr, ACCOUNT_TYPE_MAP, txnEffects } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
+const acc = require('../lib/accounts');
 
 const router = express.Router();
-
-/** 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去 */
-function clampDay(value) {
-  const n = Math.round(Number(value));
-  return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;
-}
 
 /**
  * 按名字推断出的类型与当前类型不一致的账户（只看在用的）。
@@ -104,85 +99,38 @@ router.post('/accounts/fix-types', auth.requireLogin, auth.requireLedgerWrite, (
 
 router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const name = String(req.body.name || '').trim();
-  if (!name) { res.flash('error', '请填写账户名称'); return res.redirect('/accounts'); }
-  const type = ACCOUNT_TYPE_MAP[req.body.type] ? req.body.type : 'cash';
-  // 初始余额允许为负（信用卡欠款），但必须是能解析的数字：写法非法不能静默当 0；额度必须为正
-  const rawInitial = String(req.body.initial_balance ?? '').trim();
-  const initial = rawInitial ? u.strictCents(rawInitial) : 0;
-  if (initial === null) { res.flash('error', '初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
-  const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
-  if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
-  const info = run(
-    `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
-      bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, name.slice(0, 30), type, u.safeIcon(req.body.icon, ACCOUNT_TYPE_MAP[type].icon),
-    String(req.body.currency || 'CNY').toUpperCase().slice(0, 8),
-    initial, initial,
-    creditLimit,
-    req.body.bill_day ? clampDay(req.body.bill_day) : null,
-    req.body.due_day ? clampDay(req.body.due_day) : null,
-    req.body.institution ? String(req.body.institution).slice(0, 40) : null,
-    req.body.card_no ? String(req.body.card_no).slice(-4) : null,
-    req.body.note ? String(req.body.note).slice(0, 200) : null,
-    req.body.include_in_net === undefined ? 1 : (req.body.include_in_net ? 1 : 0),
-    Number(req.body.sort_order) || 50, nowStr()
-  );
-  auth.audit(req, 'account.create', { entity: 'account', entityId: info.lastInsertRowid, ledgerId });
-  res.flash('success', `账户「${name}」已创建`);
+  try {
+    const created = acc.createAccount(ledgerId, req.body);
+    auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId });
+    res.flash('success', `账户「${created.name}」已创建`);
+  } catch (e) {
+    res.flash('error', e.message);
+  }
   res.redirect('/accounts');
 });
 
 router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  // 编辑表单总会带上这个字段：留空 = 0；填了但写法非法必须报错——原来 safeCents 把非法写法当 0，
-  // 改个账户名就把初始余额清零，recalcBalances 之后账面余额跟着变
-  const rawInitial = req.body.initial_balance === undefined ? null : String(req.body.initial_balance).trim();
-  const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
-  if (initial === null) { res.flash('error', '初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
-  const creditLimit = req.body.credit_limit ? u.positiveCents(req.body.credit_limit) : null;
-  if (req.body.credit_limit && !creditLimit) { res.flash('error', '信用额度须大于 0'); return res.redirect('/accounts'); }
-  // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
-  const keepOrSet = (field, max) => (req.body[field] !== undefined ? (req.body[field] ? String(req.body[field]).slice(0, max) : null) : acc[field]);
-  const cardNo = req.body.card_no !== undefined
-    ? (req.body.card_no ? String(req.body.card_no).slice(-4) : null)
-    : acc.card_no;
-  run(
-    `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
-      institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
-    String(req.body.name || acc.name).slice(0, 30),
-    ACCOUNT_TYPE_MAP[req.body.type] ? req.body.type : acc.type,
-    u.safeIcon(req.body.icon, acc.icon),
-    String(req.body.currency || acc.currency).toUpperCase().slice(0, 8),
-    initial,
-    creditLimit,
-    req.body.bill_day ? clampDay(req.body.bill_day) : null,
-    req.body.due_day ? clampDay(req.body.due_day) : null,
-    keepOrSet('institution', 40),
-    cardNo,
-    keepOrSet('note', 200),
-    req.body.include_in_net ? 1 : 0,
-    Number(req.body.sort_order) || acc.sort_order,
-    id
-  );
-  require('../db').recalcBalances(ledgerId);
-  auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId });
-  res.flash('success', '账户已更新');
+  try {
+    // 网页表单语义：表单总会带上额度 / 账单日 / 还款日 / 计入净资产，留空或没勾就是清掉
+    acc.updateAccount(ledgerId, id, req.body);
+    auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId });
+    res.flash('success', '账户已更新');
+  } catch (e) {
+    res.flash('error', e.message);
+  }
   res.redirect('/accounts');
 });
 
 router.post('/accounts/:id/archive', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (acc) {
-    run('UPDATE accounts SET is_archived = ? WHERE id = ?', acc.is_archived ? 0 : 1, id);
-    res.flash('success', acc.is_archived ? '账户已恢复' : '账户已停用（历史记录保留）');
-  }
+  const row = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!row) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
+  const next = row.is_archived ? 0 : 1;
+  acc.setArchived(ledgerId, id, !!next);
+  res.flash('success', next ? '账户已停用（历史记录保留）' : '账户已恢复');
   res.redirect('/accounts');
 });
 
@@ -223,30 +171,15 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
 router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!acc) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  // 写法非法或留空都不能当成 0：原来 safeCents 把「1.2.3」和空串当 0，等于一键把账户余额清零
-  const actual = u.strictCents(req.body.actual_balance);
-  if (actual === null) { res.flash('error', '实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）'); return res.redirect('/accounts'); }
-  // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
-  const delta = actual - Number(acc.balance_cents);
-  if (delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }
   try {
-    txn.createTransaction(ledgerId, req.session.userId, {
-      type: 'adjust',
-      amount_cents: delta,
-      account_id: id,
-      txn_date: req.body.adjust_date || todayStr(),
-      note: `余额调整：${u.fmtAmount(acc.balance_cents)} → ${u.fmtAmount(actual)}${req.body.note ? ' · ' + req.body.note : ''}`,
-      source: 'manual',
-    });
+    const r = acc.adjustBalance(ledgerId, id, req.body, req.session.userId);
+    if (r.delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }
+    auth.audit(req, 'account.adjust', { entity: 'account', entityId: id, ledgerId, detail: String(r.delta) });
+    res.flash('success', `已调整 ${u.signedMoney(r.delta)}，账面余额已对齐`);
   } catch (e) {
     // 内核会先校验再写入（金额越界、日期无效）：把原因说给用户听，不要让页面 500
     res.flash('error', e.message);
-    return res.redirect('/accounts');
   }
-  auth.audit(req, 'account.adjust', { entity: 'account', entityId: id, ledgerId, detail: String(delta) });
-  res.flash('success', `已调整 ${u.signedMoney(delta)}，账面余额已对齐`);
   res.redirect('/accounts');
 });
 

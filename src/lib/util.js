@@ -303,6 +303,7 @@ const AUDIT_ACTIONS = {
   'account.delete': '删除账户',
   'account.adjust': '调整账户余额',
   'account.type_fix': '按名称纠正账户类型',
+  'account.archive': '停用 / 恢复账户',
   'category.create': '新增分类',
   'txn.create': '记一笔账',
   'txn.update': '修改账目',

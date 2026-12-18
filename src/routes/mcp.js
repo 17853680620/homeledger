@@ -49,8 +49,9 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 
 module.exports = ({
-  createOpenTransaction, runOpenAiBill, recentOpenTransactions,
+  createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
+  listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
 }) => {
   const router = express.Router();
 
@@ -114,6 +115,34 @@ module.exports = ({
         auto_create_account: z.boolean().default(true).describe('false 时账户名不存在直接报错，不自动建账户'),
       }),
     }, async (args) => runTool(() => createOpenTransaction(req, args)));
+
+    server.registerTool('record_transactions', {
+      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '一次记多笔（最多 200 笔）：自己解析了账单、或者一次识别出好几笔时用它，比逐笔调 record_transaction 快得多。',
+        'items 里每一项的字段与 record_transaction 相同（金额单位是元，日期 YYYY-MM-DD）。',
+        '逐笔返回结果：items 是成功的（下标 + 流水 id），errors 是失败的（下标 + 原因），一笔失败不影响其他笔。',
+        '整批共用一个 idempotency_key：超时重试时整批回放，不会只补记一半。',
+        'auto_create_account=false 时，批里任何一笔的账户名不存在都会让那一笔失败（其余照常）。',
+      ].join(''),
+      inputSchema: z.object({
+        items: z.array(z.object({
+          type: z.string().optional().describe('expense / income / transfer（也可传中文），缺省支出'),
+          amount: z.number().positive('金额必须大于 0，单位是元'),
+          category: z.string().optional(),
+          account: z.string().optional(),
+          to_account: z.string().optional().describe('转入账户名；转账必填'),
+          merchant: z.string().optional(),
+          note: z.string().optional(),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+          currency: z.string().optional(),
+          rate: z.number().positive('汇率必须是正数').optional(),
+        })).min(1, '至少一笔').max(200, '一次最多 200 笔'),
+        idempotency_key: z.string().max(128).optional().describe('整批共用的幂等键'),
+        auto_create_account: z.boolean().default(true).describe('false 时账户名不存在的那一笔失败，不自动建账户'),
+      }),
+    }, async (args) => runTool(() => createOpenTransactions(req, args)));
 
     server.registerTool('recognize_bill', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
@@ -256,13 +285,83 @@ module.exports = ({
     server.registerTool('list_accounts', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
       annotations: { readOnlyHint: true },
-      description: '列出当前账本的全部账户及余额（余额单位：元）。记账前用它确认账户名。只读。',
+      description: '列出当前账本的全部在用账户：名称、类型、图标、余额与期初余额（单位：元）、币种、是否计入净资产。记账前用它确认账户名。只读。',
       inputSchema: z.object({}),
-    }, async () => toolResult(fd.accounts(ledgerId).map((a) => ({
-      name: a.name,
-      balance: yuan(a.balance_cents),
-      currency: a.currency,
-    }))));
+    }, async () => runTool(() => listOpenAccounts(ledgerId)));
+
+    server.registerTool('create_account', {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      description: [
+        '新建账户。name 必填；type 用 list_accounts 里看到的类型（cash / debit / credit / consumer_credit / virtual / money_market / ecny / prepaid / investment / social_security / real_asset / receivable / payable / loan / other），缺省 cash。',
+        'initial_balance 是期初余额（单位：元，可为负）；credit_limit 是信用卡额度；include_in_net=false 表示不计入净资产（代付卡用）。',
+        '成功返回账户详情。账户名重复不会报错——同名账户会并存，建之前先用 list_accounts 确认。',
+      ].join(''),
+      inputSchema: z.object({
+        name: z.string().min(1, '账户名不能为空'),
+        type: z.string().optional().describe('账户类型 key，缺省 cash'),
+        icon: z.string().optional(),
+        currency: z.string().optional().describe('币种代码，缺省 CNY'),
+        initial_balance: z.string().optional().describe('期初余额（元），可为负'),
+        credit_limit: z.string().optional().describe('信用额度（元），信用卡用'),
+        bill_day: z.number().int().min(1).max(31).optional(),
+        due_day: z.number().int().min(1).max(31).optional(),
+        institution: z.string().optional(),
+        card_no: z.string().optional().describe('卡号（只留后 4 位）'),
+        note: z.string().optional(),
+        include_in_net: z.boolean().optional().describe('是否计入净资产，缺省 true'),
+      }),
+    }, async (args) => runTool(() => createOpenAccount(req, args)));
+
+    server.registerTool('update_account', {
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      description: [
+        '改账户：只覆盖传了的字段，没传的保持原值（与网页端表单不同，这里是 PATCH 语义）。',
+        'type / icon / name / credit_limit / bill_day / due_day / include_in_net / note 都能改；',
+        '改 initial_balance（期初余额）会重算账面余额——只想对齐实际余额请用 adjust_account_balance，它会留一笔「余额调整」流水。',
+        '账户 id 先用 list_accounts 查。',
+      ].join(''),
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        name: z.string().optional(),
+        type: z.string().optional(),
+        icon: z.string().optional(),
+        currency: z.string().optional(),
+        initial_balance: z.string().optional().describe('期初余额（元），可为负'),
+        credit_limit: z.string().optional().describe('信用额度（元）；传空串表示清掉'),
+        bill_day: z.number().int().min(1).max(31).optional(),
+        due_day: z.number().int().min(1).max(31).optional(),
+        institution: z.string().optional(),
+        card_no: z.string().optional(),
+        note: z.string().optional(),
+        include_in_net: z.boolean().optional(),
+      }),
+    }, async (args) => runTool(() => updateOpenAccount(req, args.id, args)));
+
+    server.registerTool('adjust_account_balance', {
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      description: [
+        '把账户的账面余额对齐到实际值：差额记一笔「余额调整」流水（可审计，不进收支统计）。',
+        '对账发现余额不对时用它；不要用它来「改余额」——那应该补记漏掉的流水。',
+        '余额本来就一致时返回 adjusted=false，什么都不记。',
+      ].join(''),
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        actual_balance: z.string().describe('实际余额（元），可为负'),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('调整日期，缺省今天'),
+        note: z.string().optional(),
+      }),
+    }, async (args) => runTool(() => adjustOpenAccountBalance(req, args.id, {
+      actual_balance: args.actual_balance, adjust_date: args.date, note: args.note,
+    })));
+
+    server.registerTool('archive_account', {
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      description: '停用账户（历史记录保留，不再出现在记账下拉里）；传 restore=true 恢复。停用不是删除，流水与余额都还在。',
+      inputSchema: z.object({
+        id: z.number().int().positive('id 必须是正整数'),
+        restore: z.boolean().default(false).describe('true = 恢复已停用的账户'),
+      }),
+    }, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore)));
 
     server.registerTool('list_categories', {
       // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据

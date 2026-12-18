@@ -12,6 +12,7 @@ const ai = require('../lib/ai');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
+const acc = require('../lib/accounts');
 const rateLimit = require('../lib/ratelimit');
 const u = require('../lib/util');
 const { MIME_EXT } = att;
@@ -152,8 +153,9 @@ const bigJson = express.json({ limit: '64mb' });
 // MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
 // 共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
 router.use('/mcp', bigJson, require('./mcp')({
-  createOpenTransaction, runOpenAiBill, recentOpenTransactions,
+  createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
+  listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
 }));
 // MCP 的请求体解析错误回 JSON-RPC 错误（调用方是 SDK，不是浏览器）；其他错误照常上抛
 router.use('/mcp', (err, req, res, next) => {
@@ -299,12 +301,15 @@ function withIdempotency(req, key, body, produce) {
 
 /* -------------------------------- 记一笔 --------------------------------- */
 
+/** 一次批量最多 200 笔：再多的分批调用（导入器那种几千行的走 import_bill，不走这里） */
+const MAX_BATCH = 200;
+
 /**
- * 记一笔（REST 与 MCP 共用）：按名称解析分类 / 账户（账户不存在自动创建），外币门禁交给内核。
- * 成功返回 { id, category_resolved, accounts_created }；失败抛错，消息就是给调用方的说明
+ * 把一条外部请求解析成内核入参；失败抛错（消息给调用方看）。
+ * createdAccounts 收集本次自动创建的账户名。
+ * @returns {{data: object, category: object|null}}
  */
-function createOpenTransactionOnce(req, body) {
-  const { ledgerId, userId } = req.openAuth;
+function buildOpenTransaction(ledgerId, body, createdAccounts) {
   // 不传 = 支出；传了但不在别名表里必须报错——原来兜底成 expense，
   // 外部工具传「退款」「报销」这类没见过的词会被静默记成一笔支出
   const rawType = String(body.type ?? '').trim();
@@ -323,7 +328,6 @@ function createOpenTransactionOnce(req, body) {
   // 预检必须留在解析 / 创建账户之前，否则失败的请求会留下自动创建的账户
   const currency = txn.assertCurrencyRate(curRaw, rate);
 
-  const createdAccounts = [];
   const isTransfer = ['transfer', 'invest_buy', 'invest_sell'].includes(type);
   const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
   const category = resolveCategory(ledgerId, body.category, kind);
@@ -331,26 +335,40 @@ function createOpenTransactionOnce(req, body) {
   const strict = body.auto_create_account === false || body.auto_create_account === 'false';
   const accOpts = { created: createdAccounts, autoCreate: !strict, mustExist: strict };
 
-  const txnId = txn.createTransaction(ledgerId, userId, {
-    type,
-    amount_cents: amountCents,
-    currency,
-    rate,
-    account_id: resolveAccount(ledgerId, body.account || body.account_name, accOpts),
-    to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, accOpts) : null,
-    category_id: category ? Number(category.id) : null,
-    txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
-    note: body.note || '',
-    merchant: body.merchant || '',
-    tags: body.tags || '',
-    is_reimbursable: body.is_reimbursable ? 1 : 0,
-    source: 'api_open',
-    ai_json: body.raw ? JSON.stringify(body.raw).slice(0, 4000) : null,
-  });
+  return {
+    category,
+    data: {
+      type,
+      amount_cents: amountCents,
+      currency,
+      rate,
+      account_id: resolveAccount(ledgerId, body.account || body.account_name, accOpts),
+      to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, accOpts) : null,
+      category_id: category ? Number(category.id) : null,
+      txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
+      note: body.note || '',
+      merchant: body.merchant || '',
+      tags: body.tags || '',
+      is_reimbursable: body.is_reimbursable ? 1 : 0,
+      source: 'api_open',
+      ai_json: body.raw ? JSON.stringify(body.raw).slice(0, 4000) : null,
+    },
+  };
+}
+
+/**
+ * 记一笔（REST 与 MCP 共用）：按名称解析分类 / 账户（账户不存在自动创建），外币门禁交给内核。
+ * 成功返回 { id, category_resolved, accounts_created }；失败抛错，消息就是给调用方的说明
+ */
+function createOpenTransactionOnce(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const createdAccounts = [];
+  const { data, category } = buildOpenTransaction(ledgerId, body, createdAccounts);
+  const txnId = txn.createTransaction(ledgerId, userId, data);
 
   auth.audit(req, 'api.txn.create', {
     ledgerId, entity: 'transaction', entityId: txnId,
-    detail: `开放API·${req.openAuth.tokenName} 记 ${type} ¥${(amountCents / 100).toFixed(2)}`,
+    detail: `开放API·${req.openAuth.tokenName} 记 ${data.type} ¥${(data.amount_cents / 100).toFixed(2)}`,
   });
   return {
     id: txnId,
@@ -365,9 +383,59 @@ function createOpenTransaction(req, body) {
   return key ? withIdempotency(req, key, body, () => createOpenTransactionOnce(req, body)) : createOpenTransactionOnce(req, body);
 }
 
+/**
+ * 批量记多笔（REST 与 MCP 共用）：一次调用、只做一次整账重算，逐笔返回成功与失败。
+ * 整批共用一个幂等键：超时重试时整批回放，不会只补记一半。
+ * @returns {{created: number, items: Array<{index: number, id: number}>, errors: Array<{index: number, message: string}>}}
+ */
+function createOpenTransactions(req, body) {
+  const { ledgerId, userId } = req.openAuth;
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) throw apiErr('invalid_request', 400, 'items 不能为空数组');
+  if (items.length > MAX_BATCH) {
+    throw apiErr('invalid_request', 400, `一次最多 ${MAX_BATCH} 笔（本次 ${items.length} 笔），请分批调用`);
+  }
+  const key = idempotencyKeyOf(req, body);
+  const produce = () => {
+    const createdAccounts = [];
+    const list = [];
+    const indexes = []; // list[i] 对应请求里的第 indexes[i] 笔
+    const errors = [];
+    items.forEach((it, index) => {
+      try {
+        list.push(buildOpenTransaction(ledgerId, it || {}, createdAccounts).data);
+        indexes.push(index);
+      } catch (e) {
+        errors.push({ index, message: e.message });
+      }
+    });
+    const batch = txn.createTransactions(ledgerId, userId, list);
+    // 内核的 errors 下标是相对 list 的，映射回请求里的下标
+    const failedInList = new Set(batch.errors.map((e) => e.index));
+    for (const e of batch.errors) errors.push({ index: indexes[e.index], message: e.message });
+    const okInList = indexes.map((_, i) => i).filter((i) => !failedInList.has(i));
+    const created = batch.ids.map((id, i) => ({ index: indexes[okInList[i]], id }));
+    errors.sort((a, b) => a.index - b.index);
+    auth.audit(req, 'api.txn.batch', {
+      ledgerId,
+      detail: `开放API·${req.openAuth.tokenName} 批量记 ${created.length} 笔，失败 ${errors.length}`,
+    });
+    return { created: created.length, items: created, errors, accounts_created: createdAccounts };
+  };
+  return key ? withIdempotency(req, key, body, produce) : produce();
+}
+
 router.post('/transactions', (req, res) => {
   try {
     res.json({ ok: true, ...createOpenTransaction(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.post('/transactions/batch', (req, res) => {
+  try {
+    res.json({ ok: true, ...createOpenTransactions(req, req.body || {}) });
   } catch (e) {
     sendApiError(res, e);
   }
@@ -726,6 +794,129 @@ router.patch('/transactions/:id(\\d+)', (req, res) => {
 router.delete('/transactions/:id(\\d+)', (req, res) => {
   try {
     res.json({ ok: true, ...deleteOpenTransaction(req, Number(req.params.id)) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+/* ------------------------------- 账户管理 -------------------------------- */
+
+/** 账户的对外形状：金额用元，带类型与图标 */
+function openAccountShape(a) {
+  return {
+    id: Number(a.id),
+    name: a.name,
+    type: a.type,
+    type_label: ACCOUNT_TYPE_MAP[a.type]?.label || a.type,
+    icon: a.icon,
+    currency: a.currency,
+    balance: Number(a.balance_cents) / 100,
+    initial_balance: Number(a.initial_cents) / 100,
+    credit_limit: a.credit_limit != null ? Number(a.credit_limit) / 100 : null,
+    include_in_net: !!a.include_in_net,
+    is_archived: !!a.is_archived,
+  };
+}
+
+/** 在用账户列表（REST 与 MCP 共用） */
+function listOpenAccounts(ledgerId) {
+  return fd.accounts(ledgerId).map(openAccountShape);
+}
+
+function accountRow(ledgerId, id) {
+  const row = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!row) throw apiErr('not_found', 404, '账户不存在');
+  return openAccountShape(row);
+}
+
+/** 核心抛的错转成带状态码的 API 错误：账户不存在是 404，其余是参数问题 */
+function accountErr(e) {
+  const notFound = e.message === '账户不存在';
+  return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+}
+
+function createOpenAccount(req, body) {
+  const { ledgerId } = req.openAuth;
+  let created;
+  try {
+    created = acc.createAccount(ledgerId, body);
+  } catch (e) {
+    throw accountErr(e);
+  }
+  auth.audit(req, 'account.create', { ledgerId, entity: 'account', entityId: created.id, detail: `开放API·${req.openAuth.tokenName}` });
+  return accountRow(ledgerId, created.id);
+}
+
+/** 改账户：PATCH 语义，没传的字段保持原值（网页表单是另一套语义，见 lib/accounts.js） */
+function updateOpenAccount(req, id, body) {
+  const { ledgerId } = req.openAuth;
+  try {
+    acc.updateAccount(ledgerId, id, body, { patch: true });
+  } catch (e) {
+    throw accountErr(e);
+  }
+  auth.audit(req, 'account.update', { ledgerId, entity: 'account', entityId: id, detail: `开放API·${req.openAuth.tokenName}` });
+  return accountRow(ledgerId, id);
+}
+
+/** 余额调整：账面余额对齐到实际值，差额记一笔「余额调整」流水（可审计、不进收支） */
+function adjustOpenAccountBalance(req, id, body) {
+  const { ledgerId, userId } = req.openAuth;
+  let r;
+  try {
+    r = acc.adjustBalance(ledgerId, id, body, userId);
+  } catch (e) {
+    throw accountErr(e);
+  }
+  if (r.delta !== 0) {
+    auth.audit(req, 'account.adjust', { ledgerId, entity: 'account', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.delta}` });
+  }
+  return { adjusted: r.delta !== 0, delta: r.delta / 100, account: accountRow(ledgerId, id) };
+}
+
+function archiveOpenAccount(req, id, archived) {
+  const { ledgerId } = req.openAuth;
+  try {
+    acc.setArchived(ledgerId, id, archived);
+  } catch (e) {
+    throw accountErr(e);
+  }
+  auth.audit(req, 'account.archive', { ledgerId, entity: 'account', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${archived ? '停用' : '恢复'}` });
+  return accountRow(ledgerId, id);
+}
+
+router.get('/accounts', (req, res) => {
+  res.json({ ok: true, accounts: listOpenAccounts(req.openAuth.ledgerId) });
+});
+
+router.post('/accounts', (req, res) => {
+  try {
+    res.json({ ok: true, account: createOpenAccount(req, req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.patch('/accounts/:id(\\d+)', (req, res) => {
+  try {
+    res.json({ ok: true, account: updateOpenAccount(req, Number(req.params.id), req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.post('/accounts/:id(\\d+)/adjust', (req, res) => {
+  try {
+    res.json({ ok: true, ...adjustOpenAccountBalance(req, Number(req.params.id), req.body || {}) });
+  } catch (e) {
+    sendApiError(res, e);
+  }
+});
+
+router.post('/accounts/:id(\\d+)/archive', (req, res) => {
+  try {
+    const archived = !(req.body || {}).restore;
+    res.json({ ok: true, account: archiveOpenAccount(req, Number(req.params.id), archived) });
   } catch (e) {
     sendApiError(res, e);
   }

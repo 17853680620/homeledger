@@ -1,0 +1,140 @@
+'use strict';
+/**
+ * 账户读写的核心逻辑：网页端路由（routes/accounts.js）与开放 API / MCP（routes/openapi.js）共用，
+ * 校验与写入只此一份——两边各写一套规则的话，迟早一边改了另一边没改。
+ * 失败一律抛错，消息就是给调用方看的说明。
+ */
+const { get, run, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
+const u = require('./util');
+const txn = require('./txn');
+
+/** 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去 */
+function clampDay(value) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;
+}
+
+/**
+ * 新建账户。
+ * @returns {{id: number, name: string}}
+ */
+function createAccount(ledgerId, body = {}) {
+  const name = String(body.name || '').trim();
+  if (!name) throw new Error('请填写账户名称');
+  const type = ACCOUNT_TYPE_MAP[body.type] ? body.type : 'cash';
+  // 初始余额允许为负（信用卡欠款），但必须是能解析的数字：写法非法不能静默当 0；额度必须为正
+  const rawInitial = String(body.initial_balance ?? '').trim();
+  const initial = rawInitial ? u.strictCents(rawInitial) : 0;
+  if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  const creditLimit = body.credit_limit ? u.positiveCents(body.credit_limit) : null;
+  if (body.credit_limit && !creditLimit) throw new Error('信用额度须大于 0');
+  const info = run(
+    `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
+      bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ledgerId, name.slice(0, 30), type, u.safeIcon(body.icon, ACCOUNT_TYPE_MAP[type].icon),
+    String(body.currency || 'CNY').toUpperCase().slice(0, 8),
+    initial, initial,
+    creditLimit,
+    body.bill_day ? clampDay(body.bill_day) : null,
+    body.due_day ? clampDay(body.due_day) : null,
+    body.institution ? String(body.institution).slice(0, 40) : null,
+    body.card_no ? String(body.card_no).slice(-4) : null,
+    body.note ? String(body.note).slice(0, 200) : null,
+    body.include_in_net === undefined ? 1 : (body.include_in_net ? 1 : 0),
+    Number(body.sort_order) || 50, nowStr()
+  );
+  return { id: Number(info.lastInsertRowid), name };
+}
+
+/**
+ * 改账户。
+ * @param {object} [o]
+ * @param {boolean} [o.patch] true = 没传的字段保持原值（开放 API / MCP 的 PATCH 语义）；
+ *   false = 网页表单语义：表单总会带上 credit_limit / bill_day / due_day / include_in_net，
+ *   留空或没勾就是清掉——不能改成「没传就保留」，否则用户取消勾选「计入净资产」会失效
+ * @returns {{id: number, name: string}}
+ */
+function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
+  const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!acc) throw new Error('账户不存在');
+  // 编辑表单总会带上初始余额：留空 = 0；填了但写法非法必须报错——原来 safeCents 把非法写法当 0，
+  // 改个账户名就把初始余额清零，recalcBalances 之后账面余额跟着变
+  const rawInitial = body.initial_balance === undefined ? null : String(body.initial_balance).trim();
+  const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
+  if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  const creditLimit = body.credit_limit !== undefined
+    ? (body.credit_limit ? u.positiveCents(body.credit_limit) : null)
+    : (patch ? acc.credit_limit : null);
+  if (body.credit_limit && !creditLimit) throw new Error('信用额度须大于 0');
+  // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
+  const keepOrSet = (field, max) => (body[field] !== undefined ? (body[field] ? String(body[field]).slice(0, max) : null) : acc[field]);
+  const cardNo = body.card_no !== undefined
+    ? (body.card_no ? String(body.card_no).slice(-4) : null)
+    : acc.card_no;
+  const billDay = body.bill_day !== undefined
+    ? (body.bill_day ? clampDay(body.bill_day) : null)
+    : (patch ? acc.bill_day : null);
+  const dueDay = body.due_day !== undefined
+    ? (body.due_day ? clampDay(body.due_day) : null)
+    : (patch ? acc.due_day : null);
+  const includeInNet = body.include_in_net !== undefined
+    ? (body.include_in_net ? 1 : 0)
+    : (patch ? acc.include_in_net : 0);
+  const name = String(body.name || acc.name).slice(0, 30);
+  run(
+    `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
+      institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
+    name,
+    ACCOUNT_TYPE_MAP[body.type] ? body.type : acc.type,
+    u.safeIcon(body.icon, acc.icon),
+    String(body.currency || acc.currency).toUpperCase().slice(0, 8),
+    initial,
+    creditLimit,
+    billDay,
+    dueDay,
+    keepOrSet('institution', 40),
+    cardNo,
+    keepOrSet('note', 200),
+    includeInNet,
+    Number(body.sort_order) || acc.sort_order,
+    id
+  );
+  // 初始余额变了，账面余额要跟着重算
+  recalcBalances(ledgerId);
+  return { id, name };
+}
+
+/**
+ * 余额调整：把账面余额对齐到实际值，差额记一笔「余额调整」流水（可审计、不进收支统计）。
+ * @returns {{delta: number, actual: number}} delta 为 0 表示余额本来就一致，什么都没记
+ */
+function adjustBalance(ledgerId, id, body = {}, userId) {
+  const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!acc) throw new Error('账户不存在');
+  // 写法非法或留空都不能当成 0：原来 safeCents 把「1.2.3」和空串当 0，等于一键把账户余额清零
+  const actual = u.strictCents(body.actual_balance);
+  if (actual === null) throw new Error('实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
+  const delta = actual - Number(acc.balance_cents);
+  if (delta === 0) return { delta: 0, actual };
+  txn.createTransaction(ledgerId, userId, {
+    type: 'adjust',
+    amount_cents: delta,
+    account_id: id,
+    txn_date: body.adjust_date || todayStr(),
+    note: `余额调整：${u.fmtAmount(acc.balance_cents)} → ${u.fmtAmount(actual)}${body.note ? ' · ' + body.note : ''}`,
+    source: 'manual',
+  });
+  return { delta, actual };
+}
+
+/** 停用 / 恢复账户（历史记录保留） */
+function setArchived(ledgerId, id, archived) {
+  const acc = get('SELECT id FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!acc) throw new Error('账户不存在');
+  run('UPDATE accounts SET is_archived = ? WHERE id = ? AND ledger_id = ?', archived ? 1 : 0, id, ledgerId);
+  return { id: Number(id), is_archived: archived ? 1 : 0 };
+}
+
+module.exports = { clampDay, createAccount, updateAccount, adjustBalance, setArchived };

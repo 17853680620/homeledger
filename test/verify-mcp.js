@@ -30,7 +30,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'recognize_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -338,6 +338,72 @@ async function callTool(token, name, args) {
   check('只读令牌调用写工具被拒且没入库',
     (!!roCall.body?.error || roCall.isError) && roCount() === 0,
     `HTTP ${roCall.status} ${JSON.stringify(roCall.body?.error || roCall.text).slice(0, 160)}`);
+
+  /* --------------------------- 批量记账 --------------------------- */
+  const multiNote = 'MCP 批量记账';
+  const multiCount = () => count('SELECT COUNT(*) AS c FROM transactions WHERE note LIKE ?', multiNote + '%');
+  const multiRes = await callTool(token, 'record_transactions', {
+    idempotency_key: 'mcp-batch-' + Date.now(),
+    items: [
+      { type: 'expense', amount: 10, account: '现金', note: multiNote + 'A', date: localDate() },
+      { type: 'expense', amount: 20, account: '现金', note: multiNote + 'B', date: '2026-13-45' },
+      { type: 'income', amount: 30, account: '现金', note: multiNote + 'C', date: localDate() },
+    ],
+  });
+  check('批量记账：2 笔成功、非法日期那笔失败且下标对得上',
+    !multiRes.isError && multiRes.data?.created === 2 && multiRes.data?.items?.length === 2
+      && multiRes.data?.errors?.length === 1 && multiRes.data.errors[0].index === 1
+      && multiCount() === 2,
+    multiRes.text.slice(0, 220));
+  const replayKey = 'mcp-batch-replay-' + Date.now();
+  const multiReplay = await callTool(token, 'record_transactions', {
+    idempotency_key: replayKey,
+    items: [{ type: 'expense', amount: 11, account: '现金', note: multiNote + 'D', date: localDate() }],
+  });
+  const multiAgain = await callTool(token, 'record_transactions', {
+    idempotency_key: replayKey,
+    items: [{ type: 'expense', amount: 11, account: '现金', note: multiNote + 'D', date: localDate() }],
+  });
+  check('批量记账带幂等键重试：原样回放、不重复入库',
+    !multiReplay.isError && !multiAgain.isError && multiAgain.data?.replayed === true && multiCount() === 3,
+    `replayed=${multiAgain.data?.replayed} 共 ${multiCount()} 笔`);
+  const tooMany = await callTool(token, 'record_transactions', {
+    items: Array.from({ length: 201 }, (_, i) => ({ type: 'expense', amount: 1, account: '现金', note: multiNote + 'X' + i })),
+  });
+  check('一次超过 200 笔被拒且一笔都没入库',
+    tooMany.isError && /最多 200 笔/.test(tooMany.text) && multiCount() === 3, tooMany.text.slice(0, 160));
+
+  /* --------------------------- 账户管理 --------------------------- */
+  const createdAcc = await callTool(token, 'create_account', {
+    name: 'MCP 新账户', type: 'credit', icon: '💳', initial_balance: '-500', credit_limit: '20000', bill_day: 5,
+  });
+  const accId = createdAcc.data?.id;
+  check('create_account：建出账户并返回详情',
+    !createdAcc.isError && !!accId && createdAcc.data?.type === 'credit' && createdAcc.data?.balance === -500
+      && createdAcc.data?.credit_limit === 20000,
+    createdAcc.text.slice(0, 200));
+  // PATCH 语义：只改名称，额度 / 账单日 / 期初余额都得保持原值
+  const patched = await callTool(token, 'update_account', { id: accId, name: 'MCP 改名账户' });
+  check('update_account：只覆盖传了的字段',
+    !patched.isError && patched.data?.name === 'MCP 改名账户' && patched.data?.credit_limit === 20000
+      && patched.data?.initial_balance === -500 && patched.data?.type === 'credit',
+    patched.text.slice(0, 200));
+  const adjusted = await callTool(token, 'adjust_account_balance', { id: accId, actual_balance: '-300', note: 'MCP 对账' });
+  const adjRow = one(db, "SELECT COUNT(*) AS c FROM transactions WHERE type = 'adjust' AND account_id = ?", accId);
+  check('adjust_account_balance：账面余额对齐并留一笔调整流水',
+    !adjusted.isError && adjusted.data?.adjusted === true && adjusted.data?.delta === 200
+      && adjusted.data?.account?.balance === -300 && Number(adjRow.c) === 1,
+    adjusted.text.slice(0, 200));
+  const noop = await callTool(token, 'adjust_account_balance', { id: accId, actual_balance: '-300' });
+  check('余额本来就一致时什么都不记', !noop.isError && noop.data?.adjusted === false, noop.text.slice(0, 160));
+  const archived = await callTool(token, 'archive_account', { id: accId });
+  const listedAfterArchive = await callTool(token, 'list_accounts', {});
+  check('archive_account：停用后不在账户列表里',
+    !archived.isError && archived.data?.is_archived === true
+      && !(listedAfterArchive.data || []).some((a) => Number(a.id) === Number(accId)),
+    archived.text.slice(0, 160));
+  const accRestored = await callTool(token, 'archive_account', { id: accId, restore: true });
+  check('archive_account restore=true：恢复', !accRestored.isError && accRestored.data?.is_archived === false, accRestored.text.slice(0, 160));
 
   /* ------------------------------- 无状态约定 ------------------------------- */
   for (const method of ['GET', 'DELETE']) {
