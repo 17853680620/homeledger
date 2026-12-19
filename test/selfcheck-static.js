@@ -144,6 +144,15 @@ ok('AI 助手面板的语音按钮默认隐藏 + 复用 window.hlSpeech',
     && assistantSrc.includes('window.hlSpeech') && assistantSrc.includes('voiceBtn.hidden = false')
     && appSrc.includes('window.hlSpeech = createSpeechInput'));
 
+// 13) 按住说话：三个引擎都要能被取消（否则上滑取消后录音还在上传）、助手面板用手势而不是 click、
+//     实时文字靠录音期间把「已录的整段」上传转写，浮层与取消态样式都要在
+ok('按住说话：手势 + 浮层 + 上滑取消 + 实时出字',
+  appSrc.includes('onLevel') && appSrc.includes('cancel() {')
+    && appSrc.includes('ASR_LIVE_MS') && appSrc.includes('liveUpload')
+    && assistantSrc.includes("addEventListener('pointerdown'") && assistantSrc.includes("addEventListener('pointerup'")
+    && assistantSrc.includes('vo-mask') && assistantSrc.includes('setCancelling')
+    && cssSrc.includes('.vo-panel') && cssSrc.includes('.vo-mask.vo-cancel'));
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -58,7 +58,7 @@
     panel.classList.add('hidden');
     fab.classList.remove('hidden');
     // 面板收起了就别让麦克风继续开着
-    if (speech && speech.listening) speech.stop();
+    if (voiceUi.recording) cancelTalk();
     if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
   if (!inline) {
@@ -115,33 +115,187 @@
     if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
   });
 
-  /* --------------------------- 语音输入 --------------------------- */
+  /* --------------------------- 语音输入（按住说话） --------------------------- */
   // 与 /ai 页共用 app.js 的 window.hlSpeech（app.js 没加载或浏览器不支持时保持隐藏）。
   // 识别结果只填进输入框、不自动发送：语音可能听错金额，让用户看一眼再点 ➤
   // （开了「识别后自动入库」时发送即入账，更该留这一步）。
+  const HOLD_MIN_MS = 400;   // 按住不足这么久算「轻点」：进入持续录音，再点一下结束
+  const CANCEL_DY = 70;      // 手指上滑超过这么多像素进入取消区
+  const MAX_TALK_MS = 60000; // 保险：浏览器语音引擎自己不会停，到点由界面收工
+  const voiceUi = createVoiceUi();
+  let downAt = 0;
+  let downY = 0;
+  let cancelling = false;
+  let maxTimer = 0;
+
   if (voiceBtn && typeof window.hlSpeech === 'function') {
     speech = window.hlSpeech({
-      onStateChange: (on) => {
-        voiceBtn.textContent = on ? '⏹' : '🎤';
-        voiceBtn.title = on ? '正在听…点一下停止' : '语音输入';
+      onResult: (text) => voiceUi.setLiveText(text),
+      onLevel: (lv) => voiceUi.setLevel(lv),
+      onError: (code) => voiceUi.fail(window.hlSpeechError ? window.hlSpeechError(code) : '语音识别失败'),
+      onEnd: (info) => {
+        if (!info || info.cancelled) return; // 上滑取消：什么都不做
+        if (info.failed) return;             // 失败已经由 onError 提示过
+        voiceUi.done(info.text || voiceUi.liveText);
       },
-      onResult: (text) => {
-        textEl.value = text;
-        textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
-      },
-      onError: (code) => addBubble('bot error', esc(window.hlSpeechError ? window.hlSpeechError(code) : '语音识别失败')),
-      onEnd: () => textEl.focus(),
-      // 前面的引擎（浏览器 / 系统语音）都不可用、自动换成录音上传识别时，先说清楚怎么用
-      onEngine: (name, index) => {
-        if (name === 'asr' && index > 0) {
-          addBubble('bot', '系统语音不可用，已改成<b>录音识别</b>：说完点一下 ⏹，我把录音转成文字。');
-        }
-      },
+      onEngine: (name, index) => voiceUi.setEngine(name, index),
     });
     if (speech) {
       voiceBtn.hidden = false;
-      voiceBtn.addEventListener('click', () => (speech.listening ? speech.stop() : speech.start()));
+      voiceBtn.title = '按住说话';
+      voiceBtn.addEventListener('pointerdown', onPointerDown);
+      voiceBtn.addEventListener('pointermove', onPointerMove);
+      voiceBtn.addEventListener('pointerup', onPointerUp);
+      voiceBtn.addEventListener('pointercancel', () => { if (voiceUi.recording) cancelTalk(); });
+      // 长按别弹系统菜单：安卓 WebView 会弹「复制 / 保存」那类菜单，把按住打断
+      voiceBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+      // 键盘回车 / 空格触发的是 click（detail 为 0）：按「点一下开始、再点一下结束」处理
+      voiceBtn.addEventListener('click', (e) => {
+        if (e.detail !== 0) return; // 鼠标 / 触摸的点击已经由 pointer 事件处理
+        if (voiceUi.recording) stopTalk();
+        else if (voiceUi.state === 'idle') startTalk(true);
+      });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && voiceUi.recording) cancelTalk(); });
+      // 切后台就别让麦克风一直开着
+      document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
     }
+  }
+
+  function startTalk(tap) {
+    cancelling = false;
+    voiceUi.open(tap);
+    clearTimeout(maxTimer);
+    maxTimer = setTimeout(() => { if (voiceUi.recording) stopTalk(); }, MAX_TALK_MS);
+    speech.start();
+  }
+  function stopTalk() {
+    clearTimeout(maxTimer);
+    voiceUi.setTranscribing();
+    speech.stop();
+  }
+  function cancelTalk() {
+    clearTimeout(maxTimer);
+    speech.cancel();
+    voiceUi.close();
+  }
+  function onPointerDown(e) {
+    if (e.button > 0) return;
+    e.preventDefault();
+    if (voiceUi.state === 'transcribing') return; // 正在转写，别再开一次
+    downAt = Date.now();
+    downY = e.clientY;
+    cancelling = false;
+    try { voiceBtn.setPointerCapture(e.pointerId); } catch (err) { /* 老 WebView 没有指针捕获，照常用 */ }
+    // 持续录音中再按一下是「结束」手势：松手时再决定是结束还是上滑取消
+    if (voiceUi.state === 'idle') startTalk(false);
+  }
+  function onPointerMove(e) {
+    if (!voiceUi.recording) return;
+    const c = downY - e.clientY > CANCEL_DY;
+    if (c !== cancelling) { cancelling = c; voiceUi.setCancelling(c); }
+  }
+  function onPointerUp() {
+    if (!voiceUi.recording) return;
+    if (cancelling) { cancelTalk(); return; }
+    if (voiceUi.state === 'tap') { stopTalk(); return; }                       // 持续录音中再点一下 = 结束
+    if (Date.now() - downAt < HOLD_MIN_MS) { voiceUi.setTapMode(); return; }   // 轻点 → 持续录音
+    stopTalk();
+  }
+
+  /**
+   * 按住说话的浮层：实时文字 + 波形 + 计时 + 取消态。
+   * DOM 由脚本创建（不改视图），状态机：idle → recording →（轻点）tap → transcribing → idle
+   */
+  function createVoiceUi() {
+    const mask = document.createElement('div');
+    mask.className = 'vo-mask hidden';
+    mask.innerHTML = ''
+      + '<div class="vo-panel" role="status" aria-live="polite">'
+      + '<div class="vo-text"><span class="vo-live"></span><i class="vo-caret"></i></div>'
+      + '<div class="vo-wave">' + '<i></i>'.repeat(16) + '</div>'
+      + '<div class="vo-meta"><span class="vo-time">00:00</span><span class="vo-engine"></span></div>'
+      + '<div class="vo-hint"></div>'
+      + '</div>';
+    document.body.appendChild(mask);
+    const liveEl = mask.querySelector('.vo-live');
+    const bars = Array.from(mask.querySelectorAll('.vo-wave i'));
+    const timeEl = mask.querySelector('.vo-time');
+    const engineEl = mask.querySelector('.vo-engine');
+    const hintEl = mask.querySelector('.vo-hint');
+    return {
+      state: 'idle',
+      liveText: '',
+      level: 0,
+      levelAt: 0,
+      startedAt: 0,
+      raf: 0,
+      timer: 0,
+      get recording() { return this.state === 'recording' || this.state === 'tap'; },
+      open(tap) {
+        this.state = tap ? 'tap' : 'recording';
+        this.liveText = '';
+        this.level = 0;
+        this.levelAt = 0;
+        this.startedAt = Date.now();
+        liveEl.textContent = '';
+        engineEl.textContent = '';
+        mask.classList.remove('hidden', 'vo-cancel');
+        this.setHint();
+        this.tick();
+        this.timer = setInterval(() => this.tick(), 250);
+        const loop = () => { this.draw(); this.raf = requestAnimationFrame(loop); };
+        this.raf = requestAnimationFrame(loop);
+        voiceBtn.classList.add('vo-active');
+        voiceBtn.textContent = '⏹';
+      },
+      close() {
+        this.state = 'idle';
+        if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+        if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+        mask.classList.add('hidden');
+        mask.classList.remove('vo-cancel');
+        voiceBtn.classList.remove('vo-active');
+        voiceBtn.textContent = '🎤';
+      },
+      setLiveText(text) { this.liveText = String(text || ''); liveEl.textContent = this.liveText; },
+      setLevel(lv) { this.level = lv; this.levelAt = Date.now(); },
+      setEngine(name, index) {
+        engineEl.textContent = name === 'asr'
+          ? (index > 0 ? '系统语音不可用 · 录音识别' : '录音识别')
+          : (name === 'native' ? '系统语音识别' : '浏览器语音识别');
+      },
+      setTapMode() { this.state = 'tap'; this.setHint(); },
+      setCancelling(on) { mask.classList.toggle('vo-cancel', !!on); this.setHint(); },
+      setTranscribing() { this.state = 'transcribing'; this.setHint(); },
+      setHint() {
+        if (this.state === 'transcribing') { hintEl.textContent = '正在转写…'; return; }
+        if (mask.classList.contains('vo-cancel')) { hintEl.textContent = '松开取消'; return; }
+        hintEl.textContent = this.state === 'tap' ? '点一下结束 · 上滑取消' : '上滑取消 · 松开结束';
+      },
+      tick() {
+        const s = Math.floor((Date.now() - this.startedAt) / 1000);
+        timeEl.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      },
+      /** 波形：有音量就跟着音量跳，没有（浏览器语音引擎拿不到音量）就做个「在听」的起伏 */
+      draw() {
+        const t = Date.now();
+        const hasLevel = t - this.levelAt < 400;
+        bars.forEach((b, i) => {
+          const wave = Math.abs(Math.sin(i * 0.7 + t / 140));
+          const h = hasLevel ? 8 + this.level * 34 * (0.35 + 0.65 * wave) : 8 + 6 * wave;
+          b.style.height = Math.round(h) + 'px';
+        });
+      },
+      fail(msg) { this.close(); addBubble('bot error', esc(msg)); },
+      done(text) {
+        this.close();
+        const t = String(text || '').trim();
+        if (!t) { addBubble('bot error', esc('没听清，请再说一次')); return; }
+        textEl.value = t;
+        textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
+        textEl.focus();
+      },
+    };
   }
 
   function readImage(file) {

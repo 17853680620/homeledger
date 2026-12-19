@@ -106,6 +106,7 @@
     let rec = null;
     let listening = false;
     let failed = false;
+    let lastText = ''; // 最近一次识别到的文本，结束时连同 onEnd 一起交给调用方
     let primed = false; // 壳里用 getUserMedia 预热过 WebView 的麦克风权限没有
     const inShell = !!(window.Capacitor && window.Capacitor.Plugins);
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
@@ -127,9 +128,11 @@
       rec.interimResults = true;
       rec.maxAlternatives = 1;
       failed = false;
+      lastText = '';
       rec.onresult = (ev) => {
         let text = '';
         for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+        lastText = text;
         if (cb.onResult) cb.onResult(text);
       };
       rec.onerror = (ev) => {
@@ -149,7 +152,7 @@
         }
         report(code);
       };
-      rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed }); };
+      rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); };
       setState(true);
       try { rec.start(); } catch (e) { setState(false); if (cb.onError) cb.onError('start-failed'); }
     };
@@ -158,8 +161,15 @@
       start,
       stop() {
         if (!rec) return;
-        // 再点一次 = 手动停止：onend 里照常回调，调用方决定要不要继续处理已说出的内容
-        try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed }); }
+        // 手动停止：onend 里照常回调，调用方决定要不要继续处理已说出的内容
+        try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); }
+      },
+      // 上滑取消：已经识别到的内容直接丢弃，不往调用方送
+      cancel() {
+        if (!rec) return;
+        failed = true;
+        lastText = '';
+        try { rec.abort(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed: true, text: '', cancelled: true }); }
       },
     };
   }
@@ -179,6 +189,7 @@
     let done = false;
     let sawStart = false;
     let sawResult = false;
+    let lastText = ''; // 最近一次拿到的识别文本，结束时连同 onEnd 一起交给调用方
     let watchdog = null;
     let handles = [];
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
@@ -188,12 +199,12 @@
       handles = [];
     };
     // 收工只走这里：stop()、看门狗、事件都调它，done 保证只收一次
-    const finish = (wasFailed) => {
+    const finish = (wasFailed, cancelled) => {
       if (done) return;
       done = true;
       cleanup();
       setState(false);
-      if (cb.onEnd) cb.onEnd({ failed: wasFailed });
+      if (cb.onEnd) cb.onEnd({ failed: wasFailed, text: wasFailed ? '' : lastText, cancelled: !!cancelled });
     };
     // 通知插件停止，但不等它的 Promise：用户实测过这个 Promise 一直不 settle，等它界面就永远停在「正在听…」
     const stopPlugin = () => { Promise.resolve(plugin.stop()).catch(() => {}); };
@@ -206,6 +217,7 @@
         done = false;
         sawStart = false;
         sawResult = false;
+        lastText = '';
         const finalMode = preferFinalResults;
         try {
           const av = await plugin.available();
@@ -226,6 +238,7 @@
             const text = (data && data.matches && data.matches[0]) || '';
             if (text) {
               sawResult = true;
+              lastText = text;
               if (cb.onResult) cb.onResult(text);
             }
           }));
@@ -248,6 +261,7 @@
           const text = (res && res.matches && res.matches[0]) || '';
           if (text) {
             sawResult = true;
+            lastText = text;
             if (cb.onResult) cb.onResult(text);
           }
           if (finalMode) {
@@ -269,6 +283,12 @@
         finish(failed);
         stopPlugin();
       },
+      // 上滑取消：已经识别到的内容直接丢弃
+      cancel() {
+        if (!listening && !starting) return;
+        finish(true, true);
+        stopPlugin();
+      },
     };
   }
 
@@ -276,7 +296,10 @@
   // 前面的引擎都不可用时的兜底：浏览器录音 → 自己封 WAV → POST /api/ai/asr → 文本。
   // 用 WAV（而不是 MediaRecorder 的 webm/opus）是因为模型服务支持的容器里它最通用，
   // 也不依赖各家 WebView 的编码器支持。
-  const ASR_MAX_MS = 20000;
+  const ASR_MAX_MS = 60000;        // 最长按住 60 秒，到点自动结束并转写
+  const ASR_LIVE_FIRST_MS = 1200;  // 第一次实时上传早点做，别让用户按下去干等两秒
+  const ASR_LIVE_MS = 2000;        // 之后每隔多久把「已录的整段」上传转写一次（边说边出字）
+  const ASR_LIVE_MAX_MS = 15000;   // 只在开头这段时长内做实时上传：再往后每多一次都是整段重算，不划算
 
   function concatFloat32(chunks) {
     let total = 0;
@@ -341,9 +364,15 @@
     let chunks = [];
     let recording = false;
     let autoStop = null;
+    let liveTimer = null;
+    let liveBusy = false;   // 同一时刻只允许一个实时上传在途
+    let liveOff = false;    // 实时上传失败过一次就整段不再试（省钱，也别刷限流）
+    let cancelled = false;  // 用户上滑取消：丢弃录音，不再上传
+    let lastLevelAt = 0;
     const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
       if (autoStop) { clearTimeout(autoStop); autoStop = null; }
+      if (liveTimer) { clearInterval(liveTimer); clearTimeout(liveTimer); liveTimer = null; }
       try { if (proc) proc.disconnect(); } catch (e) { /* 已断开 */ }
       try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* 已停止 */ }
       try { if (ctx) ctx.close(); } catch (e) { /* 已关闭 */ }
@@ -351,13 +380,35 @@
       stream = null;
       ctx = null;
     };
-    const finish = async () => {
+    /** 把目前录到的整段音频转写一次，只用于「边说边出字」；失败不影响本次录音 */
+    const liveUpload = async () => {
+      if (liveBusy || liveOff || cancelled || !recording || !chunks.length) return;
+      liveBusy = true;
+      try {
+        const rate = ctx ? ctx.sampleRate : 16000;
+        const all = concatFloat32(chunks);
+        const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
+        const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
+        if (cancelled || !recording) return;
+        if (!res || !res.ok) { liveOff = true; return; }
+        const text = String(res.text || '').trim();
+        if (text && cb.onResult) cb.onResult(text);
+      } catch (e) {
+        liveOff = true;
+      } finally {
+        liveBusy = false;
+      }
+    };
+
+    /** final=false 表示用户上滑取消：录音直接丢弃，不上传也不报错 */
+    const finish = async (final) => {
       const rate = ctx ? ctx.sampleRate : 16000;
       const all = concatFloat32(chunks);
       chunks = [];
       cleanup();
       setState(false);
-      const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true }); };
+      const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true, text: '' }); };
+      if (!final) { if (cb.onEnd) cb.onEnd({ failed: true, text: '', cancelled: true }); return; }
       if (!all.length) return fail('no-speech');
       try {
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
@@ -366,7 +417,7 @@
         const text = String(res.text || '').trim();
         if (!text) return fail('no-speech');
         if (cb.onResult) cb.onResult(text);
-        if (cb.onEnd) cb.onEnd({ failed: false });
+        if (cb.onEnd) cb.onEnd({ failed: false, text });
       } catch (e) {
         fail('asr:' + ((e && e.message) || '语音识别失败'));
       }
@@ -375,39 +426,66 @@
       get listening() { return recording; },
       async start() {
         if (recording) return;
+        cancelled = false;
+        liveOff = false;
+        liveBusy = false;
+        lastLevelAt = 0;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');
           return;
         }
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          // 等待授权期间用户可能已经松手取消了：这时候别再开录音
+          if (cancelled) { stream.getTracks().forEach((t) => t.stop()); stream = null; return; }
           const AC = window.AudioContext || window.webkitAudioContext;
           ctx = new AC();
+          // 没有用户手势直接建的 AudioContext 可能是 suspended，suspended 时 onaudioprocess 不触发
+          if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) { /* 有的 WebView 不给 resume，照常录 */ } }
           const source = ctx.createMediaStreamSource(stream);
           proc = ctx.createScriptProcessor(4096, 1, 1);
           chunks = [];
-          proc.onaudioprocess = (ev) => { chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+          proc.onaudioprocess = (ev) => {
+            const data = ev.inputBuffer.getChannelData(0);
+            chunks.push(new Float32Array(data));
+            // 音量给浮层画波形用：每秒算十几次就够，别每个缓冲都算
+            const now = Date.now();
+            if (cb.onLevel && now - lastLevelAt > 90) {
+              lastLevelAt = now;
+              let sum = 0;
+              for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+              cb.onLevel(Math.min(1, Math.sqrt(sum / Math.max(1, data.length)) * 4));
+            }
+          };
           source.connect(proc);
           proc.connect(ctx.destination);
           setState(true);
-          autoStop = setTimeout(() => { if (recording) finish(); }, ASR_MAX_MS);
+          const startedAt = Date.now();
+          liveTimer = setTimeout(() => {
+            liveUpload();
+            liveTimer = setInterval(() => { if (Date.now() - startedAt <= ASR_LIVE_MAX_MS) liveUpload(); }, ASR_LIVE_MS);
+          }, ASR_LIVE_FIRST_MS);
+          autoStop = setTimeout(() => { if (recording) finish(true); }, ASR_MAX_MS);
         } catch (e) {
           cleanup();
           setState(false);
           if (cb.onError) cb.onError('not-allowed');
         }
       },
-      stop() { if (recording) finish(); },
+      stop() { if (recording) finish(true); },
+      // 上滑取消：录音直接丢弃，不上传
+      cancel() { cancelled = true; if (recording) finish(false); },
     };
   }
 
   /**
    * 统一的语音输入：按顺序试「浏览器 Web Speech → 壳里的原生插件 → 录音上传识别」，
-   * 前一个失败就自动换下一个——用户只点一次；全部失败才把最后一个的错误报出去。
+   * 前一个失败就自动换下一个——用户只按一次；全部失败才把最后一个的错误报出去。
    * 用户实测：这台手机的系统语音服务对原生插件直接报错，WebView 的 Web Speech 也被拒，
    * 所以最后一定要留「录音上传」这条不依赖系统语音服务的路。
-   * @param {object} [cb] onStateChange / onResult / onError / onEnd / onEngine(name)
-   * @returns {{listening:boolean, start:()=>void, stop:()=>void}}
+   * @param {object} [cb] onStateChange(on) / onResult(text，识别过程中会多次刷新) /
+   *   onLevel(0..1，录音引擎才有) / onError(code) / onEnd({failed,text,cancelled}) / onEngine(name,index)
+   * @returns {{listening:boolean, start:()=>void, stop:()=>void, cancel:()=>void}}
    */
   function createSpeechInput(cb = {}) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -421,11 +499,14 @@
     const impls = [];
     let active = null;
     let chained = false;
+    let cancelled = false;
     const wrap = (i) => ({
       onStateChange: (on) => { if ((i === last || !chained) && cb.onStateChange) cb.onStateChange(on); },
-      onResult: (t) => { if (cb.onResult) cb.onResult(t); },
+      onResult: (t) => { if (!cancelled && cb.onResult) cb.onResult(t); },
+      onLevel: (lv) => { if (!cancelled && cb.onLevel) cb.onLevel(lv); },
       onEnd: (info) => { if ((i === last || !chained) && cb.onEnd) cb.onEnd(info); },
       onError: (code) => {
+        if (cancelled) return;
         if (i < last) {
           // 换下一个引擎接着试；前一个后续的 onend 不再往上传
           chained = true;
@@ -440,12 +521,18 @@
     return {
       get listening() { return !!(active && active.listening); },
       start() {
+        cancelled = false;
         chained = false;
         active = impls[0] || (impls[0] = factories[0].make(wrap(0)));
         if (cb.onEngine) cb.onEngine(factories[0].name, 0);
         active.start();
       },
       stop() { if (active) active.stop(); },
+      /** 上滑取消：丢弃当前录音，也不再接力到下一个引擎 */
+      cancel() {
+        cancelled = true;
+        if (active && active.cancel) active.cancel();
+      },
     };
   }
   window.hlSpeech = createSpeechInput;
