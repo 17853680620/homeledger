@@ -180,13 +180,15 @@
   </div>
   <div id="aiThumbs" class="ai-thumbs hidden"></div>
   <footer class="ai-inputbar">
+    <%# 语音 / 键盘切换默认隐藏：只有浏览器支持语音时才由 assistant.js 显示出来 %>
+    <button id="aiMode" class="ai-icon-btn" type="button" title="语音输入" hidden>🎙️</button>
     <button id="aiAttach" class="ai-icon-btn" type="button" title="添加截图">📎</button>
     <%# 拍照按钮不做触屏限定：有的安卓 WebView 不上报 (hover: none)，限定了手机上反而看不到；
         桌面上它和 📎 一样是打开文件选择器，无害 %>
     <button id="aiCamera" class="ai-icon-btn" type="button" title="拍照">📷</button>
-    <%# 语音按钮默认隐藏：只有浏览器支持 Web Speech 时才由 assistant.js 显示出来 %>
-    <button id="aiVoice" class="ai-icon-btn" type="button" title="语音输入" hidden>🎤</button>
     <textarea id="aiText" rows="1" placeholder="例如：午饭 35 元，打车 26.5"></textarea>
+    <%# 语音模式：整条「按住 说话」大按钮（微信式），与输入框互斥显示 %>
+    <button id="aiTalk" class="ai-talk" type="button" hidden>按住 说话</button>
     <button id="aiSend" class="ai-send" type="button" title="发送">➤</button>
     <input id="aiFile" type="file" accept="image/*" multiple hidden>
     <input id="aiCameraFile" type="file" accept="image/*" capture="environment" hidden>

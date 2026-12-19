@@ -14,7 +14,8 @@
   const sendBtn = $('aiSend');
   const attachBtn = $('aiAttach');
   const cameraBtn = $('aiCamera');
-  const voiceBtn = $('aiVoice');
+  const modeBtn = $('aiMode');
+  const talkBtn = $('aiTalk');
   const fileEl = $('aiFile');
   const cameraEl = $('aiCameraFile');
   const thumbsEl = $('aiThumbs');
@@ -124,12 +125,13 @@
   const MAX_TALK_MS = 60000; // 保险：浏览器语音引擎自己不会停，到点由界面收工
   const voiceUi = createVoiceUi();
   let pressing = false;      // 手指是否还按着（松手 / 被系统打断时置 false）
+  let voiceMode = false;     // 输入栏当前是键盘模式还是语音模式
   let downAt = 0;
   let downY = 0;
   let cancelling = false;
   let maxTimer = 0;
 
-  if (voiceBtn && typeof window.hlSpeech === 'function') {
+  if (modeBtn && talkBtn && typeof window.hlSpeech === 'function') {
     speech = window.hlSpeech({
       onResult: (text) => voiceUi.setLiveText(text),
       onLevel: (lv) => voiceUi.setLevel(lv),
@@ -142,18 +144,18 @@
       onEngine: (name, index) => voiceUi.setEngine(name, index),
     });
     if (speech) {
-      voiceBtn.hidden = false;
-      voiceBtn.title = '按住说话';
-      voiceBtn.addEventListener('pointerdown', onPointerDown);
+      modeBtn.hidden = false;
+      modeBtn.addEventListener('click', () => setVoiceMode(!voiceMode));
+      talkBtn.addEventListener('pointerdown', onPointerDown);
       // 长按别弹系统菜单：安卓 WebView 会弹「复制 / 保存」那类菜单，把按住打断
-      voiceBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+      talkBtn.addEventListener('contextmenu', (e) => e.preventDefault());
       // 移动与松手必须挂在 window 上：浮层弹出来会盖住按钮，手指在浮层上松开时按钮收不到事件，
       // 结果就是「松手了还在录」，一直录到 60 秒上限（用户真机踩过）
       window.addEventListener('pointermove', onPointerMove, { capture: true, passive: true });
       ['pointerup', 'touchend', 'mouseup'].forEach((t) => window.addEventListener(t, onRelease, { capture: true, passive: true }));
       ['pointercancel', 'touchcancel'].forEach((t) => window.addEventListener(t, onInterrupt, { capture: true, passive: true }));
       // 键盘回车 / 空格触发的是 click（detail 为 0）：键盘没法「按住」，按「点一下开始、再点一下结束」处理
-      voiceBtn.addEventListener('click', (e) => {
+      talkBtn.addEventListener('click', (e) => {
         if (e.detail !== 0) return; // 鼠标 / 触摸的点击已经由 pointer 事件处理
         if (voiceUi.state === 'recording') stopTalk();
         else if (voiceUi.state === 'transcribing') cancelTalk();
@@ -165,6 +167,17 @@
       // 切后台就别让麦克风一直开着
       document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
     }
+  }
+
+  /** 微信式输入栏：键盘模式是输入框，语音模式整条换成「按住 说话」大按钮 */
+  function setVoiceMode(on) {
+    if (on && voiceUi.recording) cancelTalk();
+    voiceMode = on;
+    talkBtn.hidden = !on;
+    textEl.hidden = on;
+    modeBtn.textContent = on ? '⌨️' : '🎙️';
+    modeBtn.title = on ? '键盘输入' : '语音输入';
+    if (!on) textEl.focus();
   }
 
   function startTalk() {
@@ -266,8 +279,8 @@
         this.timer = setInterval(() => this.tick(), 250);
         const loop = () => { this.draw(); this.raf = requestAnimationFrame(loop); };
         this.raf = requestAnimationFrame(loop);
-        voiceBtn.classList.add('vo-active');
-        voiceBtn.textContent = '⏹';
+        talkBtn.classList.add('vo-active');
+        talkBtn.textContent = '松开 结束';
       },
       close() {
         this.state = 'idle';
@@ -275,8 +288,8 @@
         if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
         mask.classList.add('hidden');
         mask.classList.remove('vo-cancel');
-        voiceBtn.classList.remove('vo-active');
-        voiceBtn.textContent = '🎤';
+        talkBtn.classList.remove('vo-active');
+        talkBtn.textContent = '按住 说话';
       },
       setLiveText(text) { this.liveText = String(text || ''); liveEl.textContent = this.liveText; },
       setLevel(lv) { this.level = lv; this.levelAt = Date.now(); },
@@ -320,7 +333,8 @@
         if (!t) { addBubble('bot error', esc('没听清，请再说一次')); return; }
         textEl.value = t;
         textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
-        textEl.focus();
+        // 识别完自动切回键盘模式：金额要核对，得让用户看见刚识别出的文字
+        setVoiceMode(false);
       },
     };
   }

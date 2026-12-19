@@ -137,11 +137,13 @@ ok('语音输入统一走 window.hlSpeech + hidden 属性真的隐藏',
     && /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(cssSrc));
 ok('两套布局都带 iPhone 全屏 meta（apple-mobile-web-app-capable）',
   layoutMainSrc.includes('name="apple-mobile-web-app-capable"') && layoutBlankSrc.includes('name="apple-mobile-web-app-capable"'));
-// AI 助手面板的语音按钮：同样默认隐藏，并复用 app.js 里的 window.hlSpeech（两处各写一遍容易状态不一致）
+// AI 助手面板的语音入口：微信式——左侧切换图标 + 整条「按住 说话」大按钮，默认隐藏，
+// 并复用 app.js 里的 window.hlSpeech（两处各写一遍容易状态不一致）
 const assistantSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'assistant.js'), 'utf8');
-ok('AI 助手面板的语音按钮默认隐藏 + 复用 window.hlSpeech',
-  /id="aiVoice"[^>]*hidden/.test(layoutMainSrc)
-    && assistantSrc.includes('window.hlSpeech') && assistantSrc.includes('voiceBtn.hidden = false')
+ok('AI 助手面板的语音入口默认隐藏 + 复用 window.hlSpeech',
+  /id="aiMode"[^>]*hidden/.test(layoutMainSrc) && /id="aiTalk"[^>]*hidden/.test(layoutMainSrc)
+    && assistantSrc.includes('window.hlSpeech') && assistantSrc.includes('modeBtn.hidden = false')
+    && assistantSrc.includes('setVoiceMode')
     && appSrc.includes('window.hlSpeech = createSpeechInput'));
 
 // 13) 按住说话：三个引擎都要能被取消（否则上滑取消后录音还在上传）、助手面板用手势而不是 click、
