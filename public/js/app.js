@@ -59,8 +59,9 @@
   }
 
   /* ---------------------------- 语音输入 ---------------------------- */
-  // 浏览器原生 Web Speech：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持；
-  // 壳内 WebView 不一定暴露这个 API（没有就返回 null，调用方据此隐藏按钮）。
+  // 浏览器原生 Web Speech：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持。
+  // 壳里（Capacitor）优先用原生语音识别插件：WebView 的 Web Speech 在 Android 11+ 常因「包可见性」
+  // 拿不到系统识别服务（麦克风权限给了也报 not-allowed），原生插件走系统 SpeechRecognizer，不受这条限制。
   // /ai 页与 AI 助手面板共用这一份，避免两处各写一遍、出错时状态不一致。
   const SPEECH_ERRORS = {
     'no-speech': '没听清，请再说一次',
@@ -69,21 +70,26 @@
   };
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
-    + '如果权限列表里没有「麦克风」，说明装的是还没申请麦克风权限的旧版：先卸载旧版再装新版即可——应用里没有本地数据，卸载不会丢账本。';
+    + '如果权限列表里没有「麦克风」，说明装的是旧版应用：先卸载旧版再装新版——应用里没有本地数据，卸载不会丢账本。';
   const WEB_MIC_HINT = '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」';
+  const inShell = () => !!(window.Capacitor && window.Capacitor.Plugins);
   function speechErrorText(code) {
-    if (code === 'not-allowed' || code === 'service-not-allowed') {
-      return window.Capacitor && window.Capacitor.Plugins ? SHELL_MIC_HINT : WEB_MIC_HINT;
+    if (code === 'not-allowed') return inShell() ? SHELL_MIC_HINT : WEB_MIC_HINT;
+    if (code === 'service-not-allowed') {
+      return inShell()
+        ? '这台手机的系统语音识别服务不可用：请确认没有停用系统语音服务，或换用浏览器打开'
+        : '浏览器不允许语音识别，请换用 Chrome / Edge / Safari';
     }
     return SPEECH_ERRORS[code] || ('语音识别失败：' + (code || '未知错误'));
   }
 
   /**
+   * 浏览器 Web Speech 实现。
    * @param {{onStateChange?:(listening:boolean)=>void, onResult?:(text:string)=>void,
-   *          onError?:(code:string)=>void, onEnd?:(info:{failed:boolean})=>void}} [cb]
+   *          onError?:(code:string)=>void, onEnd?:(info:{failed:boolean})=>void}} cb
    * @returns {{listening:boolean, start:()=>void, stop:()=>void}|null} 不支持时返回 null
    */
-  function createSpeechInput(cb = {}) {
+  function createWebSpeechInput(cb) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return null;
     let rec = null;
@@ -120,6 +126,83 @@
         try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed }); }
       },
     };
+  }
+
+  /**
+   * 壳里的原生实现（@capacitor-community/speech-recognition）：回调接口与 Web Speech 版一致。
+   * 原生不可用时退回 Web Speech（fallback）。
+   */
+  function createNativeSpeechInput(plugin, cb, fallback) {
+    let listening = false;
+    let starting = false;
+    let failed = false;
+    let handles = [];
+    const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
+    const cleanup = () => {
+      handles.forEach((h) => { try { h.remove(); } catch (e) { /* 已移除 */ } });
+      handles = [];
+    };
+    return {
+      get listening() { return listening; },
+      async start() {
+        if (listening || starting) return;
+        starting = true;
+        failed = false;
+        try {
+          const av = await plugin.available();
+          if (!av || !av.available) {
+            if (fallback) return fallback.start();
+            if (cb.onError) cb.onError('service-not-allowed');
+            return;
+          }
+          const perm = await plugin.checkPermissions();
+          if (!perm || perm.speechRecognition !== 'granted') {
+            const asked = await plugin.requestPermissions();
+            if (!asked || asked.speechRecognition !== 'granted') {
+              if (cb.onError) cb.onError('not-allowed');
+              return;
+            }
+          }
+          handles.push(await plugin.addListener('partialResults', (data) => {
+            const text = (data && data.matches && data.matches[0]) || '';
+            if (text && cb.onResult) cb.onResult(text);
+          }));
+          handles.push(await plugin.addListener('listeningState', (data) => {
+            if (data && data.status === 'stopped') {
+              setState(false);
+              cleanup();
+              if (cb.onEnd) cb.onEnd({ failed });
+            }
+          }));
+          setState(true);
+          const res = await plugin.start({ language: 'zh-CN', partialResults: true, popup: false, maxResults: 1 });
+          // 开了 partialResults 时 start() 通常不带结果，结果走事件；这里兜一层
+          if (res && res.matches && res.matches[0] && cb.onResult) cb.onResult(res.matches[0]);
+        } catch (e) {
+          failed = true;
+          setState(false);
+          cleanup();
+          if (cb.onError) cb.onError((e && e.message) || 'start-failed');
+        } finally {
+          starting = false;
+        }
+      },
+      async stop() {
+        if (!listening) return;
+        try { await plugin.stop(); } catch (e) { setState(false); cleanup(); if (cb.onEnd) cb.onEnd({ failed }); }
+      },
+    };
+  }
+
+  /**
+   * 统一的语音输入：壳里优先原生插件，浏览器用 Web Speech；都不支持时返回 null（调用方隐藏按钮）。
+   * @param {object} [cb] onStateChange / onResult / onError / onEnd
+   */
+  function createSpeechInput(cb = {}) {
+    const web = createWebSpeechInput(cb);
+    const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition;
+    if (plugin) return createNativeSpeechInput(plugin, cb, web);
+    return web;
   }
   window.hlSpeech = createSpeechInput;
   window.hlSpeechError = speechErrorText;
