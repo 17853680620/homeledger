@@ -69,7 +69,7 @@
     'audio-capture': '没找到可用的麦克风',
     // 下面两个是原生插件看门狗报的：系统语音服务没启动 / 启动了但一直不返回内容
     'no-start': '系统语音识别没有启动：这台手机的系统语音服务可能不可用',
-    'no-result': '12 秒内没有收到任何识别结果：请确认麦克风没被别的应用占用，再试一次',
+    'no-result': '12 秒内没有收到任何识别结果：再点一次 🎤 会自动换一种识别方式（说完再出结果）',
   };
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
@@ -131,6 +131,10 @@
     };
   }
 
+  // 壳里原生识别「实时出字」失败过（用户实测：识别已启动，但 12 秒没有任何结果）就换成「说完再出结果」。
+  // 不少国产 ROM 的识别器不发 onPartialResults，插件在 partialResults 模式下就什么都不给。
+  let preferFinalResults = false;
+
   /**
    * 壳里的原生实现（@capacitor-community/speech-recognition）：回调接口与 Web Speech 版一致。
    * 原生不可用时退回 Web Speech（fallback）。
@@ -150,7 +154,7 @@
       handles.forEach((h) => { try { h.remove(); } catch (e) { /* 已移除 */ } });
       handles = [];
     };
-    // 收工只走这里：stop() 与事件都调它，done 保证只收一次（有的 ROM 不发 listeningState，不能只等事件）
+    // 收工只走这里：stop()、看门狗、事件都调它，done 保证只收一次
     const finish = (wasFailed) => {
       if (done) return;
       done = true;
@@ -158,6 +162,8 @@
       setState(false);
       if (cb.onEnd) cb.onEnd({ failed: wasFailed });
     };
+    // 通知插件停止，但不等它的 Promise：用户实测过这个 Promise 一直不 settle，等它界面就永远停在「正在听…」
+    const stopPlugin = () => { Promise.resolve(plugin.stop()).catch(() => {}); };
     return {
       get listening() { return listening; },
       async start() {
@@ -167,6 +173,7 @@
         done = false;
         sawStart = false;
         sawResult = false;
+        const finalMode = preferFinalResults;
         try {
           const av = await plugin.available();
           if (!av || !av.available) {
@@ -195,20 +202,28 @@
             if (data.status === 'stopped') finish(failed);
           }));
           setState(true);
-          const res = await plugin.start({ language: 'zh-CN', partialResults: true, popup: false, maxResults: 1 });
-          // 开了 partialResults 时 start() 通常不带结果，结果走事件；这里兜一层
-          if (res && res.matches && res.matches[0]) {
-            sawResult = true;
-            if (cb.onResult) cb.onResult(res.matches[0]);
-          }
-          // 看门狗：系统语音服务一声不吭时不能一直卡在「正在听…」（用户实测过这种卡死）
+          // 看门狗：系统语音服务一声不吭时不能一直卡在「正在听…」
           watchdog = setTimeout(() => {
             if (sawResult) return; // 有结果就等它自己说完
             failed = true;
+            if (!finalMode) preferFinalResults = true; // 下次换成「说完再出结果」
             if (cb.onError) cb.onError(sawStart ? 'no-result' : 'no-start');
-            Promise.resolve(plugin.stop()).catch(() => {}).then(() => finish(true));
-          }, 12000);
+            finish(true);
+            stopPlugin();
+          }, finalMode ? 20000 : 12000);
+          const res = await plugin.start({ language: 'zh-CN', partialResults: !finalMode, popup: false, maxResults: 1 });
+          const text = (res && res.matches && res.matches[0]) || '';
+          if (text) {
+            sawResult = true;
+            if (cb.onResult) cb.onResult(text);
+          }
+          if (finalMode) {
+            // 「说完再出结果」：识别自然结束才走到这里
+            if (!text) { failed = true; if (cb.onError) cb.onError('no-speech'); }
+            finish(failed);
+          }
         } catch (e) {
+          if (done) return; // 已经收工（比如用户先点了停止），不再重复报错
           failed = true;
           if (cb.onError) cb.onError((e && e.message) || 'start-failed');
           finish(true);
@@ -216,10 +231,10 @@
           starting = false;
         }
       },
-      async stop() {
+      stop() {
         if (!listening) return;
-        try { await plugin.stop(); } catch (e) { /* 已经停了 */ }
         finish(failed);
+        stopPlugin();
       },
     };
   }
