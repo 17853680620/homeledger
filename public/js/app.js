@@ -300,6 +300,7 @@
   const ASR_LIVE_FIRST_MS = 1200;  // 第一次实时上传早点做，别让用户按下去干等两秒
   const ASR_LIVE_MS = 2000;        // 之后每隔多久把「已录的整段」上传转写一次（边说边出字）
   const ASR_LIVE_MAX_MS = 15000;   // 只在开头这段时长内做实时上传：再往后每多一次都是整段重算，不划算
+  const ASR_SILENCE_RMS = 0.008;   // 整段平均音量低于这个值就当没说话：模型对着静音会「幻听」出字
 
   function concatFloat32(chunks) {
     let total = 0;
@@ -380,6 +381,14 @@
       stream = null;
       ctx = null;
     };
+    /** 整段平均音量：几乎无声就别上传（模型对着静音会「幻听」出字） */
+    const isSilent = (samples) => {
+      if (!samples.length) return true;
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+      return Math.sqrt(sum / samples.length) < ASR_SILENCE_RMS;
+    };
+
     /** 把目前录到的整段音频转写一次，只用于「边说边出字」；失败不影响本次录音 */
     const liveUpload = async () => {
       if (liveBusy || liveOff || cancelled || !recording || !chunks.length) return;
@@ -387,6 +396,7 @@
       try {
         const rate = ctx ? ctx.sampleRate : 16000;
         const all = concatFloat32(chunks);
+        if (isSilent(all)) return;
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
         if (cancelled || !recording) return;
@@ -408,17 +418,20 @@
       cleanup();
       setState(false);
       const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true, text: '' }); };
-      if (!final) { if (cb.onEnd) cb.onEnd({ failed: true, text: '', cancelled: true }); return; }
-      if (!all.length) return fail('no-speech');
+      const drop = () => { if (cb.onEnd) cb.onEnd({ failed: true, text: '', cancelled: true }); };
+      if (!final) return drop();
+      if (!all.length || isSilent(all)) return fail('no-speech');
       try {
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
+        if (cancelled) return drop(); // 转写期间用户又点了取消
         if (!res || !res.ok) return fail('asr:' + ((res && res.error) || '语音识别失败'));
         const text = String(res.text || '').trim();
         if (!text) return fail('no-speech');
         if (cb.onResult) cb.onResult(text);
         if (cb.onEnd) cb.onEnd({ failed: false, text });
       } catch (e) {
+        if (cancelled) return drop();
         fail('asr:' + ((e && e.message) || '语音识别失败'));
       }
     };

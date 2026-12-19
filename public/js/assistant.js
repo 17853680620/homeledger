@@ -119,10 +119,11 @@
   // 与 /ai 页共用 app.js 的 window.hlSpeech（app.js 没加载或浏览器不支持时保持隐藏）。
   // 识别结果只填进输入框、不自动发送：语音可能听错金额，让用户看一眼再点 ➤
   // （开了「识别后自动入库」时发送即入账，更该留这一步）。
-  const HOLD_MIN_MS = 400;   // 按住不足这么久算「轻点」：进入持续录音，再点一下结束
+  const HOLD_MIN_MS = 400;   // 按住不足这么久算误触：直接取消并提示「按住说话」
   const CANCEL_DY = 70;      // 手指上滑超过这么多像素进入取消区
   const MAX_TALK_MS = 60000; // 保险：浏览器语音引擎自己不会停，到点由界面收工
   const voiceUi = createVoiceUi();
+  let pressing = false;      // 手指是否还按着（松手 / 被系统打断时置 false）
   let downAt = 0;
   let downY = 0;
   let cancelling = false;
@@ -134,7 +135,7 @@
       onLevel: (lv) => voiceUi.setLevel(lv),
       onError: (code) => voiceUi.fail(window.hlSpeechError ? window.hlSpeechError(code) : '语音识别失败'),
       onEnd: (info) => {
-        if (!info || info.cancelled) return; // 上滑取消：什么都不做
+        if (!info || info.cancelled) return; // 取消：什么都不做
         if (info.failed) return;             // 失败已经由 onError 提示过
         voiceUi.done(info.text || voiceUi.liveText);
       },
@@ -144,67 +145,86 @@
       voiceBtn.hidden = false;
       voiceBtn.title = '按住说话';
       voiceBtn.addEventListener('pointerdown', onPointerDown);
-      voiceBtn.addEventListener('pointermove', onPointerMove);
-      voiceBtn.addEventListener('pointerup', onPointerUp);
-      voiceBtn.addEventListener('pointercancel', () => { if (voiceUi.recording) cancelTalk(); });
       // 长按别弹系统菜单：安卓 WebView 会弹「复制 / 保存」那类菜单，把按住打断
       voiceBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-      // 键盘回车 / 空格触发的是 click（detail 为 0）：按「点一下开始、再点一下结束」处理
+      // 移动与松手必须挂在 window 上：浮层弹出来会盖住按钮，手指在浮层上松开时按钮收不到事件，
+      // 结果就是「松手了还在录」，一直录到 60 秒上限（用户真机踩过）
+      window.addEventListener('pointermove', onPointerMove, { capture: true, passive: true });
+      ['pointerup', 'touchend', 'mouseup'].forEach((t) => window.addEventListener(t, onRelease, { capture: true, passive: true }));
+      ['pointercancel', 'touchcancel'].forEach((t) => window.addEventListener(t, onInterrupt, { capture: true, passive: true }));
+      // 键盘回车 / 空格触发的是 click（detail 为 0）：键盘没法「按住」，按「点一下开始、再点一下结束」处理
       voiceBtn.addEventListener('click', (e) => {
         if (e.detail !== 0) return; // 鼠标 / 触摸的点击已经由 pointer 事件处理
-        if (voiceUi.recording) stopTalk();
-        else if (voiceUi.state === 'idle') startTalk(true);
+        if (voiceUi.state === 'recording') stopTalk();
+        else if (voiceUi.state === 'transcribing') cancelTalk();
+        else if (voiceUi.state === 'idle') startTalk();
       });
+      // 转写期间点浮层任意处 = 取消（长录音转写要等几秒，得给个退出口）
+      voiceUi.mask.addEventListener('click', () => { if (voiceUi.state === 'transcribing') cancelTalk(); });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && voiceUi.recording) cancelTalk(); });
       // 切后台就别让麦克风一直开着
       document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
     }
   }
 
-  function startTalk(tap) {
+  function startTalk() {
     cancelling = false;
-    voiceUi.open(tap);
+    pressing = true;
+    voiceUi.open();
     clearTimeout(maxTimer);
-    maxTimer = setTimeout(() => { if (voiceUi.recording) stopTalk(); }, MAX_TALK_MS);
+    maxTimer = setTimeout(() => { if (voiceUi.state === 'recording') stopTalk(); }, MAX_TALK_MS);
     speech.start();
   }
   function stopTalk() {
     clearTimeout(maxTimer);
+    pressing = false;
     voiceUi.setTranscribing();
     speech.stop();
   }
-  function cancelTalk() {
+  function cancelTalk(hint) {
     clearTimeout(maxTimer);
+    pressing = false;
     speech.cancel();
     voiceUi.close();
+    if (hint) addBubble('bot', esc(hint));
+  }
+  /** 取事件里的纵坐标：指针 / 触摸 / 鼠标三种形态都兼容 */
+  function pointY(e) {
+    if (e.touches && e.touches.length) return e.touches[0].clientY;
+    if (e.changedTouches && e.changedTouches.length) return e.changedTouches[0].clientY;
+    return typeof e.clientY === 'number' ? e.clientY : downY;
   }
   function onPointerDown(e) {
     if (e.button > 0) return;
     e.preventDefault();
-    if (voiceUi.state === 'transcribing') return; // 正在转写，别再开一次
+    if (voiceUi.state !== 'idle') return; // 录音中 / 转写中：这次按下不算开始
     downAt = Date.now();
-    downY = e.clientY;
-    cancelling = false;
-    try { voiceBtn.setPointerCapture(e.pointerId); } catch (err) { /* 老 WebView 没有指针捕获，照常用 */ }
-    // 持续录音中再按一下是「结束」手势：松手时再决定是结束还是上滑取消
-    if (voiceUi.state === 'idle') startTalk(false);
+    downY = pointY(e);
+    startTalk();
   }
   function onPointerMove(e) {
-    if (!voiceUi.recording) return;
-    const c = downY - e.clientY > CANCEL_DY;
+    if (!pressing || voiceUi.state !== 'recording') return;
+    const c = downY - pointY(e) > CANCEL_DY;
     if (c !== cancelling) { cancelling = c; voiceUi.setCancelling(c); }
   }
-  function onPointerUp() {
-    if (!voiceUi.recording) return;
+  function onRelease() {
+    if (!pressing) return;
+    pressing = false;
+    if (voiceUi.state !== 'recording') return; // 已经收工（超时自动结束等）
     if (cancelling) { cancelTalk(); return; }
-    if (voiceUi.state === 'tap') { stopTalk(); return; }                       // 持续录音中再点一下 = 结束
-    if (Date.now() - downAt < HOLD_MIN_MS) { voiceUi.setTapMode(); return; }   // 轻点 → 持续录音
+    if (Date.now() - downAt < HOLD_MIN_MS) { cancelTalk('按住说话，说完松开'); return; }
     stopTalk();
+  }
+  function onInterrupt() {
+    // 系统把手势接管了（滚动、弹窗之类）：当取消处理，别让麦克风一直开着
+    if (!pressing) return;
+    pressing = false;
+    if (voiceUi.state === 'recording') cancelTalk();
   }
 
   /**
    * 按住说话的浮层：实时文字 + 波形 + 计时 + 取消态。
-   * DOM 由脚本创建（不改视图），状态机：idle → recording →（轻点）tap → transcribing → idle
+   * DOM 由脚本创建（不改视图），状态机：idle → recording → transcribing → idle
    */
   function createVoiceUi() {
     const mask = document.createElement('div');
@@ -223,6 +243,7 @@
     const engineEl = mask.querySelector('.vo-engine');
     const hintEl = mask.querySelector('.vo-hint');
     return {
+      mask,
       state: 'idle',
       liveText: '',
       level: 0,
@@ -230,9 +251,9 @@
       startedAt: 0,
       raf: 0,
       timer: 0,
-      get recording() { return this.state === 'recording' || this.state === 'tap'; },
-      open(tap) {
-        this.state = tap ? 'tap' : 'recording';
+      get recording() { return this.state === 'recording'; },
+      open() {
+        this.state = 'recording';
         this.liveText = '';
         this.level = 0;
         this.levelAt = 0;
@@ -264,13 +285,19 @@
           ? (index > 0 ? '系统语音不可用 · 录音识别' : '录音识别')
           : (name === 'native' ? '系统语音识别' : '浏览器语音识别');
       },
-      setTapMode() { this.state = 'tap'; this.setHint(); },
       setCancelling(on) { mask.classList.toggle('vo-cancel', !!on); this.setHint(); },
-      setTranscribing() { this.state = 'transcribing'; this.setHint(); },
+      /** 录音结束、开始转写：计时停在录音时长上、波形静止，别让人以为还在录 */
+      setTranscribing() {
+        this.state = 'transcribing';
+        if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+        if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+        bars.forEach((b) => { b.style.height = '8px'; });
+        this.setHint();
+      },
       setHint() {
-        if (this.state === 'transcribing') { hintEl.textContent = '正在转写…'; return; }
+        if (this.state === 'transcribing') { hintEl.textContent = '正在转写…（点一下取消）'; return; }
         if (mask.classList.contains('vo-cancel')) { hintEl.textContent = '松开取消'; return; }
-        hintEl.textContent = this.state === 'tap' ? '点一下结束 · 上滑取消' : '上滑取消 · 松开结束';
+        hintEl.textContent = '上滑取消 · 松开结束';
       },
       tick() {
         const s = Math.floor((Date.now() - this.startedAt) / 1000);

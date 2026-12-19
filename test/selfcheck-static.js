@@ -149,7 +149,10 @@ ok('AI 助手面板的语音按钮默认隐藏 + 复用 window.hlSpeech',
 ok('按住说话：手势 + 浮层 + 上滑取消 + 实时出字',
   appSrc.includes('onLevel') && appSrc.includes('cancel() {')
     && appSrc.includes('ASR_LIVE_MS') && appSrc.includes('liveUpload')
-    && assistantSrc.includes("addEventListener('pointerdown'") && assistantSrc.includes("addEventListener('pointerup'")
+    && assistantSrc.includes("addEventListener('pointerdown'")
+    // 松手 / 打断必须挂在 window 上：浮层会盖住按钮，只听按钮的话「松手了还在录」
+    && assistantSrc.includes("'pointerup', 'touchend', 'mouseup'")
+    && assistantSrc.includes("'pointercancel', 'touchcancel'")
     && assistantSrc.includes('vo-mask') && assistantSrc.includes('setCancelling')
     && cssSrc.includes('.vo-panel') && cssSrc.includes('.vo-mask.vo-cancel'));
 
