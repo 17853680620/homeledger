@@ -67,6 +67,9 @@
     'no-speech': '没听清，请再说一次',
     network: '语音识别需要联网',
     'audio-capture': '没找到可用的麦克风',
+    // 下面两个是原生插件看门狗报的：系统语音服务没启动 / 启动了但一直不返回内容
+    'no-start': '系统语音识别没有启动：这台手机的系统语音服务可能不可用',
+    'no-result': '12 秒内没有收到任何识别结果：请确认麦克风没被别的应用占用，再试一次',
   };
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
@@ -136,11 +139,24 @@
     let listening = false;
     let starting = false;
     let failed = false;
+    let done = false;
+    let sawStart = false;
+    let sawResult = false;
+    let watchdog = null;
     let handles = [];
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
+      if (watchdog) { clearTimeout(watchdog); watchdog = null; }
       handles.forEach((h) => { try { h.remove(); } catch (e) { /* 已移除 */ } });
       handles = [];
+    };
+    // 收工只走这里：stop() 与事件都调它，done 保证只收一次（有的 ROM 不发 listeningState，不能只等事件）
+    const finish = (wasFailed) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      setState(false);
+      if (cb.onEnd) cb.onEnd({ failed: wasFailed });
     };
     return {
       get listening() { return listening; },
@@ -148,6 +164,9 @@
         if (listening || starting) return;
         starting = true;
         failed = false;
+        done = false;
+        sawStart = false;
+        sawResult = false;
         try {
           const av = await plugin.available();
           if (!av || !av.available) {
@@ -165,31 +184,42 @@
           }
           handles.push(await plugin.addListener('partialResults', (data) => {
             const text = (data && data.matches && data.matches[0]) || '';
-            if (text && cb.onResult) cb.onResult(text);
+            if (text) {
+              sawResult = true;
+              if (cb.onResult) cb.onResult(text);
+            }
           }));
           handles.push(await plugin.addListener('listeningState', (data) => {
-            if (data && data.status === 'stopped') {
-              setState(false);
-              cleanup();
-              if (cb.onEnd) cb.onEnd({ failed });
-            }
+            if (!data) return;
+            if (data.status === 'started') { sawStart = true; return; }
+            if (data.status === 'stopped') finish(failed);
           }));
           setState(true);
           const res = await plugin.start({ language: 'zh-CN', partialResults: true, popup: false, maxResults: 1 });
           // 开了 partialResults 时 start() 通常不带结果，结果走事件；这里兜一层
-          if (res && res.matches && res.matches[0] && cb.onResult) cb.onResult(res.matches[0]);
+          if (res && res.matches && res.matches[0]) {
+            sawResult = true;
+            if (cb.onResult) cb.onResult(res.matches[0]);
+          }
+          // 看门狗：系统语音服务一声不吭时不能一直卡在「正在听…」（用户实测过这种卡死）
+          watchdog = setTimeout(() => {
+            if (sawResult) return; // 有结果就等它自己说完
+            failed = true;
+            if (cb.onError) cb.onError(sawStart ? 'no-result' : 'no-start');
+            Promise.resolve(plugin.stop()).catch(() => {}).then(() => finish(true));
+          }, 12000);
         } catch (e) {
           failed = true;
-          setState(false);
-          cleanup();
           if (cb.onError) cb.onError((e && e.message) || 'start-failed');
+          finish(true);
         } finally {
           starting = false;
         }
       },
       async stop() {
         if (!listening) return;
-        try { await plugin.stop(); } catch (e) { setState(false); cleanup(); if (cb.onEnd) cb.onEnd({ failed }); }
+        try { await plugin.stop(); } catch (e) { /* 已经停了 */ }
+        finish(failed);
       },
     };
   }
