@@ -70,6 +70,8 @@
     // 下面两个是原生插件看门狗报的：系统语音服务没启动 / 启动了但一直不返回内容
     'no-start': '系统语音识别没有启动：这台手机的系统语音服务可能不可用',
     'no-result': '12 秒内没有收到任何识别结果：再点一次 🎤 会自动换一种识别方式（说完再出结果）',
+    // 浏览器里麦克风权限已经给了、仍然 not-allowed：内核没带语音识别服务
+    'no-speech-service': '这个浏览器已经允许麦克风，但它的内核不带语音识别服务（国产浏览器常见）：请换 Chrome / Edge / Safari，或用 App',
   };
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
@@ -118,7 +120,16 @@
           // 出错立刻收工：不能等 onend（有的环境不触发，按钮会一直卡在「正在听…」）
           failed = true;
           setState(false);
-          if (cb.onError) cb.onError((ev && ev.error) || 'unknown');
+          const code = (ev && ev.error) || 'unknown';
+          // not-allowed 不一定是没给权限：站点权限里「录音」已经是允许、还报这个错的，
+          // 多半是这个浏览器内核没带语音识别服务（国产浏览器常见）。先查一下权限再决定提示哪句
+          if (code === 'not-allowed' && navigator.permissions && navigator.permissions.query) {
+            navigator.permissions.query({ name: 'microphone' }).then((st) => {
+              if (cb.onError) cb.onError(st && st.state === 'granted' ? 'no-speech-service' : code);
+            }).catch(() => { if (cb.onError) cb.onError(code); });
+            return;
+          }
+          if (cb.onError) cb.onError(code);
         };
         rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed }); };
         setState(true);
