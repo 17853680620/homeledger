@@ -77,7 +77,9 @@
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
     + '如果权限列表里没有「麦克风」，说明装的是旧版应用：先卸载旧版再装新版——应用里没有本地数据，卸载不会丢账本。';
   const WEB_MIC_HINT = '需要麦克风权限：点地址栏左侧的站点信息 / 盾牌图标 → 权限 → 麦克风 → 允许；'
-    + '找不到就在浏览器设置里找「网站权限 / 麦克风」。部分手机浏览器不给网页语音权限，那种情况请用 App。';
+    + '找不到就在浏览器设置里找「网站权限 / 麦克风」。'
+    + '如果系统弹「请关闭来自其他应用的所有气泡或叠加层」，先关掉屏幕上的悬浮窗（悬浮球、距离提醒、弹窗）再点重试。'
+    + '部分手机浏览器不给网页语音权限，那种情况请用 App。';
   const inShell = () => !!(window.Capacitor && window.Capacitor.Plugins);
   function speechErrorText(code) {
     const c = String(code || '');
@@ -516,6 +518,19 @@
       const st = await navigator.permissions.query({ name: 'microphone' });
       lines.push('浏览器麦克风权限：' + st.state);
     } catch (e) { lines.push('浏览器麦克风权限：查不到（' + e.message + '）'); }
+    // 「录音上传」这条路的前提：浏览器能不能真的拿到麦克风（真开一次再立刻关掉）。
+    // 权限是 prompt 时这里会弹授权框；系统有悬浮窗时会弹「请关闭气泡或叠加层」并失败
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mic.getTracks().forEach((t) => t.stop());
+        lines.push('浏览器录音（getUserMedia）：可用');
+      } catch (e) {
+        lines.push('浏览器录音（getUserMedia）：失败 ' + ((e && e.name) || '') + ' ' + ((e && e.message) || ''));
+      }
+    } else {
+      lines.push('浏览器录音（getUserMedia）：这个浏览器不支持');
+    }
     lines.push('UA：' + navigator.userAgent);
     // 服务端语音转文字：发 1 秒静音试一次（能看出接口通不通、模型名对不对）
     try {
