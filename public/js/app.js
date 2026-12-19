@@ -264,6 +264,54 @@
   window.hlSpeech = createSpeechInput;
   window.hlSpeechError = speechErrorText;
 
+  /**
+   * 语音自检：把「这台设备上语音到底卡在哪一步」原样打出来（设置 → 运行信息里点按钮触发）。
+   * 会真的占用麦克风约 3 秒。输出是纯文本，方便用户截图发回。
+   * @returns {Promise<string>}
+   */
+  async function speechDiag() {
+    const lines = [];
+    const cap = window.Capacitor && window.Capacitor.Plugins;
+    lines.push('壳：' + (cap ? '是' : '否（浏览器）'));
+    if (cap && cap.App && typeof cap.App.getInfo === 'function') {
+      try { const info = await cap.App.getInfo(); lines.push(`App 版本：${info.version}（build ${info.build}）`); } catch (e) { lines.push('App 版本：取不到（' + e.message + '）'); }
+    }
+    const plugin = cap && cap.SpeechRecognition;
+    lines.push('原生语音插件：' + (plugin ? '有' : '没有'));
+    if (plugin) {
+      for (const [name, fn] of [['available', () => plugin.available()], ['checkPermissions', () => plugin.checkPermissions()]]) {
+        try { lines.push(`${name}：${JSON.stringify(await fn())}`); } catch (e) { lines.push(`${name} 抛错：${e.message}`); }
+      }
+      // 真跑一次：3 秒内看 start() 返回什么、收到哪些事件
+      const events = [];
+      const handles = [];
+      try {
+        handles.push(await plugin.addListener('partialResults', (d) => events.push('partial:' + JSON.stringify(d).slice(0, 80))));
+        handles.push(await plugin.addListener('listeningState', (d) => events.push('state:' + JSON.stringify(d))));
+        const started = await Promise.race([
+          plugin.start({ language: 'zh-CN', partialResults: false, popup: false, maxResults: 1 })
+            .then((r) => 'start 返回 ' + JSON.stringify(r))
+            .catch((e) => 'start 抛错 ' + (e && e.message)),
+          new Promise((r) => setTimeout(() => r('start 3 秒内没返回'), 3000)),
+        ]);
+        lines.push(started);
+      } catch (e) {
+        lines.push('识别抛错：' + (e && e.message));
+      }
+      lines.push('收到的事件：' + (events.join(' | ') || '（一个都没有）'));
+      try { Promise.resolve(plugin.stop()).catch(() => {}); } catch (e) { /* 不管 */ }
+      handles.forEach((h) => { try { h.remove(); } catch (e) { /* 不管 */ } });
+    }
+    lines.push('Web Speech：' + (window.SpeechRecognition ? 'SpeechRecognition ' : '') + (window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : '') || '（没有）');
+    try {
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      lines.push('浏览器麦克风权限：' + st.state);
+    } catch (e) { lines.push('浏览器麦克风权限：查不到（' + e.message + '）'); }
+    lines.push('UA：' + navigator.userAgent);
+    return lines.join('\n');
+  }
+  window.hlSpeechDiag = speechDiag;
+
   async function postJson(url, body, timeoutMs = 90000) {
     // 断网 / 超时 / 被拦截时 fetch 会 reject：调用方统一按 r.ok 分支，
     // 没有这层兜底的话按钮会永远停在「导入中…」「保存中…」，用户只能刷新页面

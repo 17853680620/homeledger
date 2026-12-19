@@ -696,18 +696,42 @@
       <div class="kv"><span class="k">备份方式</span><span class="v">复制 data 目录即可（<a href="/export">导出备份</a><%= isAdmin ? ' 或 <a href="/backup/db">下载数据库备份</a>' : '' %>）</span></div>
       <%# 壳里显示 App 版本：排查「手机端功能能不能用」时第一眼要看的就是这个 %>
       <div class="kv"><span class="k">客户端</span><span class="v mono" id="envClient">浏览器</span></div>
+      <%# 语音自检：把「卡在哪一步」原样打出来，远程排查手机端语音只能靠它 %>
+      <div class="kv"><span class="k">语音自检</span><span class="v"><button class="btn btn-sm" type="button" id="speechDiagBtn">跑一次自检</button></span></div>
     </div>
   </div>
+  <pre id="speechDiagOut" class="hidden" style="white-space:pre-wrap;word-break:break-all;background:var(--card-2);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;line-height:1.7;margin:12px 0 0"></pre>
 </div>
 
 <script>
 (function () {
-  var el = document.getElementById('envClient');
-  var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-  if (!el || !cap || typeof cap.getInfo !== 'function') return;
-  cap.getInfo().then(function (info) {
-    el.textContent = 'App 壳 v' + (info.version || '?') + '（build ' + (info.build || '?') + '）';
-  }).catch(function () { /* 拿不到就保持「浏览器」 */ });
+  // app.js 是 defer 加载的，这里等 DOMContentLoaded 之后再接事件，否则 window.hlSpeechDiag 还没定义
+  function init() {
+    var el = document.getElementById('envClient');
+    var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (el && cap && typeof cap.getInfo === 'function') {
+      cap.getInfo().then(function (info) {
+        el.textContent = 'App 壳 v' + (info.version || '?') + '（build ' + (info.build || '?') + '）';
+      }).catch(function () { /* 拿不到就保持「浏览器」 */ });
+    }
+    var btn = document.getElementById('speechDiagBtn');
+    var out = document.getElementById('speechDiagOut');
+    if (!btn || !out) return;
+    btn.addEventListener('click', function () {
+      out.classList.remove('hidden');
+      if (typeof window.hlSpeechDiag !== 'function') {
+        out.textContent = '自检功能还没加载出来，请刷新页面重试';
+        return;
+      }
+      btn.disabled = true;
+      out.textContent = '自检中…（会占用麦克风约 3 秒）';
+      window.hlSpeechDiag().then(function (t) { out.textContent = t; })
+        .catch(function (e) { out.textContent = '自检失败：' + ((e && e.message) || e); })
+        .then(function () { btn.disabled = false; });
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 
