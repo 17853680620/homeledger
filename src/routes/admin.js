@@ -20,6 +20,7 @@ const { aiLimit } = require('../lib/ratelimit');
 const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools } = require('../lib/mcp-tools');
 const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
+const asrLib = require('../lib/asr');
 
 const router = express.Router();
 
@@ -86,6 +87,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     mcpTokens: apiTokens.filter((t) => String(t.name || '').startsWith(MCP_TOKEN_PREFIX)),
     // 通知推送（仅管理员）：配置已脱敏（密钥不回填），外加账本、渠道目录与最近发送记录
     notify: isAdmin ? notifyViewData() : null,
+    // 语音转文字：只给开关、模型名与「能不能用」，Key 不进模板
+    asr: { enabled: asrLib.getAsrConfig().enabled, model: asrLib.getAsrConfig().model, ready: asrLib.isReady() },
     envInfo: {
       node: process.version,
       platform: process.platform,
@@ -317,6 +320,9 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   setSetting('ai.vision', req.body['ai.vision'] ? 'true' : 'false');
   setSetting('ai.auto_save', req.body['ai.auto_save'] ? 'true' : 'false');
   setSetting('ai.timeout_ms', String(Math.min(600000, Math.max(5000, Number(req.body['ai.timeout_ms']) || 90000))));
+  // 语音转文字：同一个接口与 Key，只多一个模型名
+  setSetting('ai.asr_enabled', req.body['ai.asr_enabled'] ? 'true' : 'false');
+  setSetting('ai.asr_model', String(req.body['ai.asr_model'] || '').trim().slice(0, 60) || 'asr-1.0');
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');

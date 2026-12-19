@@ -131,6 +131,12 @@
       },
       onError: (code) => addBubble('bot error', esc(window.hlSpeechError ? window.hlSpeechError(code) : '语音识别失败')),
       onEnd: () => textEl.focus(),
+      // 前面的引擎（浏览器 / 系统语音）都不可用、自动换成录音上传识别时，先说清楚怎么用
+      onEngine: (name, index) => {
+        if (name === 'asr' && index > 0) {
+          addBubble('bot', '系统语音不可用，已改成<b>录音识别</b>：说完点一下 ⏹，我把录音转成文字。');
+        }
+      },
     });
     if (speech) {
       voiceBtn.hidden = false;

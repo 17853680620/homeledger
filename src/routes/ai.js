@@ -4,6 +4,7 @@ const express = require('express');
 const { all, get, run, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
+const asr = require('../lib/asr');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
@@ -170,6 +171,22 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       warnings: result.warnings || [],
       images: saved,
     });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+/* ------------------------------ 语音转文字 ------------------------------ */
+
+/**
+ * 录音 → 文本：App 里系统语音不可用时的兜底（浏览器录音后上传到这里）。
+ * 复用 AI 配置的接口地址与 Key（MiniMax 是 /speech_to_text），不新增凭据。
+ */
+router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
+  const body = req.body || {};
+  try {
+    const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh' });
+    res.json({ ok: true, text });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }

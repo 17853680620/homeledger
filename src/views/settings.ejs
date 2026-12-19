@@ -126,6 +126,15 @@
         <input type="number" name="ai.timeout_ms" value="<%= cfg.timeoutMs %>" id="f-ai.timeout_ms">
         <div class="help">本地小模型推理较慢，可设为 180000</div>
       </div>
+      <div class="field" style="max-width:300px">
+        <label for="f-ai.asr_model">语音转文字模型</label>
+        <input type="text" name="ai.asr_model" value="<%= asr.model %>" id="f-ai.asr_model" placeholder="asr-1.0" autocomplete="off">
+        <div class="help">录音转文字用同一个接口与 Key（MiniMax 是 <span class="mono">/speech_to_text</span> + <span class="mono">asr-1.0</span>）：App 里系统语音不可用时，录音会上传给它转写。</div>
+      </div>
+      <div class="row wrap mb12" style="gap:18px;align-items:center">
+        <label class="check"><input type="checkbox" name="ai.asr_enabled" value="1" <%= asr.enabled ? 'checked' : '' %>> 启用语音转文字</label>
+        <span class="muted small">当前：<%= asr.ready ? '可用（接口地址与 Key 都已配好）' : '不可用（需要接口地址与 Key）' %></span>
+      </div>
       <div class="row">
         <button class="btn btn-primary" type="submit">保存配置</button>
         <button class="btn" type="button" id="ai-test-btn">测试连接</button>

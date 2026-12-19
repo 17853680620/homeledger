@@ -80,13 +80,16 @@
     + '找不到就在浏览器设置里找「网站权限 / 麦克风」。部分手机浏览器不给网页语音权限，那种情况请用 App。';
   const inShell = () => !!(window.Capacitor && window.Capacitor.Plugins);
   function speechErrorText(code) {
-    if (code === 'not-allowed') return inShell() ? SHELL_MIC_HINT : WEB_MIC_HINT;
-    if (code === 'service-not-allowed') {
+    const c = String(code || '');
+    // 服务端语音转文字的错误原样给用户看（它已经是能照着做的话）
+    if (c.startsWith('asr:')) return c.slice(4) || '语音识别失败';
+    if (c === 'not-allowed') return inShell() ? SHELL_MIC_HINT : WEB_MIC_HINT;
+    if (c === 'service-not-allowed') {
       return inShell()
-        ? '这台手机的系统语音识别服务不可用：请确认没有停用系统语音服务，或换用浏览器打开'
+        ? '这台手机的系统语音服务不可用：请确认没有停用系统语音服务，或换用浏览器打开'
         : '浏览器不允许语音识别，请换用 Chrome / Edge / Safari';
     }
-    return SPEECH_ERRORS[code] || ('语音识别失败：' + (code || '未知错误'));
+    return SPEECH_ERRORS[c] || ('语音识别失败：' + (c || '未知错误'));
   }
 
   /**
@@ -267,46 +270,179 @@
     };
   }
 
-  /** 这些错误说明当前引擎在这台设备上用不了，值得立刻换另一个引擎再试一次 */
-  const HARD_SPEECH_ERRORS = ['not-allowed', 'service-not-allowed', 'no-speech-service', 'no-result', 'no-start', 'audio-capture', 'start-failed'];
+  /* --------------------------- 录音上传识别 --------------------------- */
+  // 前面的引擎都不可用时的兜底：浏览器录音 → 自己封 WAV → POST /api/ai/asr → 文本。
+  // 用 WAV（而不是 MediaRecorder 的 webm/opus）是因为模型服务支持的容器里它最通用，
+  // 也不依赖各家 WebView 的编码器支持。
+  const ASR_MAX_MS = 20000;
+
+  function concatFloat32(chunks) {
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    const out = new Float32Array(total);
+    let o = 0;
+    for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  }
+
+  function downsample(samples, from, to) {
+    if (!from || from === to) return samples;
+    const ratio = from / to;
+    const out = new Float32Array(Math.floor(samples.length / ratio));
+    for (let i = 0; i < out.length; i++) out[i] = samples[Math.floor(i * ratio)];
+    return out;
+  }
+
+  /** Float32 单声道 → 16bit PCM 的 WAV Blob */
+  function encodeWav(samples, rate) {
+    const buf = new ArrayBuffer(44 + samples.length * 2);
+    const v = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF');
+    v.setUint32(4, 36 + samples.length * 2, true);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    str(36, 'data');
+    v.setUint32(40, samples.length * 2, true);
+    let o = 44;
+    for (let i = 0; i < samples.length; i++, o += 2) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(new Error('读取录音失败'));
+      fr.readAsDataURL(blob);
+    });
+  }
 
   /**
-   * 统一的语音输入。壳里两个引擎都在时：先试 Web Speech（补了麦克风权限与包可见性之后它更可能可用，
-   * 还能实时出字），硬失败就立刻换原生插件再试一次——用户只点一次；两个都失败才把后一个的错误报出去。
-   * 用户实测过：原生插件在这台设备上被系统识别器直接拒（Insufficient permissions），
-   * 而 WebView 的 Web Speech 走的是另一条路，值得先试。
-   * @param {object} [cb] onStateChange / onResult / onError / onEnd
-   * @returns {{listening:boolean, start:()=>void, stop:()=>void}|null} 都不支持时返回 null（调用方隐藏按钮）
+   * 录音上传识别引擎：start() 开始录音，stop()（或到 20 秒上限）收工并上传转写。
+   * 回调接口与另外两个引擎一致。
+   */
+  function createAsrInput(cb) {
+    let ctx = null;
+    let stream = null;
+    let proc = null;
+    let chunks = [];
+    let recording = false;
+    let autoStop = null;
+    const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
+    const cleanup = () => {
+      if (autoStop) { clearTimeout(autoStop); autoStop = null; }
+      try { if (proc) proc.disconnect(); } catch (e) { /* 已断开 */ }
+      try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* 已停止 */ }
+      try { if (ctx) ctx.close(); } catch (e) { /* 已关闭 */ }
+      proc = null;
+      stream = null;
+      ctx = null;
+    };
+    const finish = async () => {
+      const rate = ctx ? ctx.sampleRate : 16000;
+      const all = concatFloat32(chunks);
+      chunks = [];
+      cleanup();
+      setState(false);
+      const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true }); };
+      if (!all.length) return fail('no-speech');
+      try {
+        const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
+        const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
+        if (!res || !res.ok) return fail('asr:' + ((res && res.error) || '语音识别失败'));
+        const text = String(res.text || '').trim();
+        if (!text) return fail('no-speech');
+        if (cb.onResult) cb.onResult(text);
+        if (cb.onEnd) cb.onEnd({ failed: false });
+      } catch (e) {
+        fail('asr:' + ((e && e.message) || '语音识别失败'));
+      }
+    };
+    return {
+      get listening() { return recording; },
+      async start() {
+        if (recording) return;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          if (cb.onError) cb.onError('audio-capture');
+          return;
+        }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const AC = window.AudioContext || window.webkitAudioContext;
+          ctx = new AC();
+          const source = ctx.createMediaStreamSource(stream);
+          proc = ctx.createScriptProcessor(4096, 1, 1);
+          chunks = [];
+          proc.onaudioprocess = (ev) => { chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+          source.connect(proc);
+          proc.connect(ctx.destination);
+          setState(true);
+          autoStop = setTimeout(() => { if (recording) finish(); }, ASR_MAX_MS);
+        } catch (e) {
+          cleanup();
+          setState(false);
+          if (cb.onError) cb.onError('not-allowed');
+        }
+      },
+      stop() { if (recording) finish(); },
+    };
+  }
+
+  /**
+   * 统一的语音输入：按顺序试「浏览器 Web Speech → 壳里的原生插件 → 录音上传识别」，
+   * 前一个失败就自动换下一个——用户只点一次；全部失败才把最后一个的错误报出去。
+   * 用户实测：这台手机的系统语音服务对原生插件直接报错，WebView 的 Web Speech 也被拒，
+   * 所以最后一定要留「录音上传」这条不依赖系统语音服务的路。
+   * @param {object} [cb] onStateChange / onResult / onError / onEnd / onEngine(name)
+   * @returns {{listening:boolean, start:()=>void, stop:()=>void}}
    */
   function createSpeechInput(cb = {}) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition;
-    if (!SR && !plugin) return null;
-    if (!plugin) return createWebSpeechInput(cb);
-    if (!SR) return createNativeSpeechInput(plugin, cb, null);
+    const factories = [];
+    if (SR) factories.push({ name: 'web', make: (w) => createWebSpeechInput(w) });
+    if (plugin) factories.push({ name: 'native', make: (w) => createNativeSpeechInput(plugin, w, null) });
+    factories.push({ name: 'asr', make: (w) => createAsrInput(w) });
+    const last = factories.length - 1;
 
+    const impls = [];
     let active = null;
     let chained = false;
-    const wrap = (isWeb, isLast) => ({
-      onStateChange: (on) => { if ((isLast || !chained) && cb.onStateChange) cb.onStateChange(on); },
+    const wrap = (i) => ({
+      onStateChange: (on) => { if ((i === last || !chained) && cb.onStateChange) cb.onStateChange(on); },
       onResult: (t) => { if (cb.onResult) cb.onResult(t); },
-      onEnd: (i) => { if ((isLast || !chained) && cb.onEnd) cb.onEnd(i); },
+      onEnd: (info) => { if ((i === last || !chained) && cb.onEnd) cb.onEnd(info); },
       onError: (code) => {
-        if (!isLast && HARD_SPEECH_ERRORS.includes(code)) {
-          // 第一个引擎硬失败：换第二个接着试，前一个后续的 onend 不再往上传
+        if (i < last) {
+          // 换下一个引擎接着试；前一个后续的 onend 不再往上传
           chained = true;
-          active = isWeb ? native : web;
+          active = impls[i + 1] || (impls[i + 1] = factories[i + 1].make(wrap(i + 1)));
+          if (cb.onEngine) cb.onEngine(factories[i + 1].name, i + 1);
           Promise.resolve(active.start()).catch(() => {});
           return;
         }
         if (cb.onError) cb.onError(code);
       },
     });
-    const web = createWebSpeechInput(wrap(true, false));
-    const native = createNativeSpeechInput(plugin, wrap(false, true), null);
     return {
       get listening() { return !!(active && active.listening); },
-      start() { chained = false; active = web; web.start(); },
+      start() {
+        chained = false;
+        active = impls[0] || (impls[0] = factories[0].make(wrap(0)));
+        if (cb.onEngine) cb.onEngine(factories[0].name, 0);
+        active.start();
+      },
       stop() { if (active) active.stop(); },
     };
   }
@@ -381,6 +517,12 @@
       lines.push('浏览器麦克风权限：' + st.state);
     } catch (e) { lines.push('浏览器麦克风权限：查不到（' + e.message + '）'); }
     lines.push('UA：' + navigator.userAgent);
+    // 服务端语音转文字：发 1 秒静音试一次（能看出接口通不通、模型名对不对）
+    try {
+      const silent = encodeWav(new Float32Array(16000), 16000);
+      const r = await postJson('/api/ai/asr', { audio: await blobToDataUrl(silent), language: 'zh' });
+      lines.push('服务端语音转文字：' + (r && r.ok ? `可用（返回「${r.text || '空'}」）` : `不可用：${(r && r.error) || '未知错误'}`));
+    } catch (e) { lines.push('服务端语音转文字：请求失败 ' + (e && e.message)); }
     return lines.join('\n');
   }
   window.hlSpeechDiag = speechDiag;
