@@ -251,15 +251,48 @@
     };
   }
 
+  /** 这些错误说明当前引擎在这台设备上用不了，值得立刻换另一个引擎再试一次 */
+  const HARD_SPEECH_ERRORS = ['not-allowed', 'service-not-allowed', 'no-speech-service', 'no-result', 'no-start', 'audio-capture', 'start-failed'];
+
   /**
-   * 统一的语音输入：壳里优先原生插件，浏览器用 Web Speech；都不支持时返回 null（调用方隐藏按钮）。
+   * 统一的语音输入。壳里两个引擎都在时：先试 Web Speech（补了麦克风权限与包可见性之后它更可能可用，
+   * 还能实时出字），硬失败就立刻换原生插件再试一次——用户只点一次；两个都失败才把后一个的错误报出去。
+   * 用户实测过：原生插件在这台设备上被系统识别器直接拒（Insufficient permissions），
+   * 而 WebView 的 Web Speech 走的是另一条路，值得先试。
    * @param {object} [cb] onStateChange / onResult / onError / onEnd
+   * @returns {{listening:boolean, start:()=>void, stop:()=>void}|null} 都不支持时返回 null（调用方隐藏按钮）
    */
   function createSpeechInput(cb = {}) {
-    const web = createWebSpeechInput(cb);
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition;
-    if (plugin) return createNativeSpeechInput(plugin, cb, web);
-    return web;
+    if (!SR && !plugin) return null;
+    if (!plugin) return createWebSpeechInput(cb);
+    if (!SR) return createNativeSpeechInput(plugin, cb, null);
+
+    let active = null;
+    let chained = false;
+    const wrap = (isWeb, isLast) => ({
+      onStateChange: (on) => { if ((isLast || !chained) && cb.onStateChange) cb.onStateChange(on); },
+      onResult: (t) => { if (cb.onResult) cb.onResult(t); },
+      onEnd: (i) => { if ((isLast || !chained) && cb.onEnd) cb.onEnd(i); },
+      onError: (code) => {
+        if (!isLast && HARD_SPEECH_ERRORS.includes(code)) {
+          // 第一个引擎硬失败：换第二个接着试，前一个后续的 onend 不再往上传
+          chained = true;
+          active = isWeb ? native : web;
+          Promise.resolve(active.start()).catch(() => {});
+          return;
+        }
+        if (cb.onError) cb.onError(code);
+      },
+    });
+    const web = createWebSpeechInput(wrap(true, false));
+    const native = createNativeSpeechInput(plugin, wrap(false, true), null);
+    return {
+      get listening() { return !!(active && active.listening); },
+      start() { chained = false; active = web; web.start(); },
+      stop() { if (active) active.stop(); },
+    };
   }
   window.hlSpeech = createSpeechInput;
   window.hlSpeechError = speechErrorText;
@@ -302,7 +335,31 @@
       try { Promise.resolve(plugin.stop()).catch(() => {}); } catch (e) { /* 不管 */ }
       handles.forEach((h) => { try { h.remove(); } catch (e) { /* 不管 */ } });
     }
-    lines.push('Web Speech：' + (window.SpeechRecognition ? 'SpeechRecognition ' : '') + (window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : '') || '（没有）');
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    lines.push('Web Speech：' + (SR ? '有' : '没有'));
+    if (SR) {
+      // 也真跑一次：WebView 的 Web Speech 与原生插件走的未必是同一条路，得实测
+      const probe = await new Promise((resolve) => {
+        let timer = null;
+        let got = '';
+        const done = (msg) => { if (timer) clearTimeout(timer); resolve(msg); };
+        try {
+          const r = new SR();
+          r.lang = 'zh-CN';
+          r.interimResults = true;
+          r.maxAlternatives = 1;
+          r.onresult = (ev) => { got = (ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || ''; };
+          r.onerror = (ev) => done('报错 ' + ((ev && ev.error) || '未知'));
+          r.onend = () => done(got ? '有结果：' + got : '结束但没有结果');
+          r.start();
+          timer = setTimeout(() => {
+            try { r.stop(); } catch (e) { /* 已经停了 */ }
+            done('3 秒内没有结果也没有报错' + (got ? '（中间结果：' + got + '）' : ''));
+          }, 3000);
+        } catch (e) { done('start 抛错 ' + (e && e.message)); }
+      });
+      lines.push('Web Speech 试识别：' + probe);
+    }
     try {
       const st = await navigator.permissions.query({ name: 'microphone' });
       lines.push('浏览器麦克风权限：' + st.state);
