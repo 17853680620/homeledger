@@ -101,40 +101,56 @@
     let rec = null;
     let listening = false;
     let failed = false;
+    let primed = false; // 壳里用 getUserMedia 预热过 WebView 的麦克风权限没有
+    const inShell = !!(window.Capacitor && window.Capacitor.Plugins);
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
+    const report = (code) => {
+      // not-allowed 不一定是没给权限：站点权限里「录音」已经是允许、还报这个错的，
+      // 多半是这个浏览器内核没带语音识别服务（国产浏览器常见）。先查一下权限再决定提示哪句
+      if (code === 'not-allowed' && navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: 'microphone' }).then((st) => {
+          if (cb.onError) cb.onError(st && st.state === 'granted' ? 'no-speech-service' : code);
+        }).catch(() => { if (cb.onError) cb.onError(code); });
+        return;
+      }
+      if (cb.onError) cb.onError(code);
+    };
+    const start = () => {
+      if (listening) return;
+      rec = new SR();
+      rec.lang = 'zh-CN';
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      failed = false;
+      rec.onresult = (ev) => {
+        let text = '';
+        for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+        if (cb.onResult) cb.onResult(text);
+      };
+      rec.onerror = (ev) => {
+        // 出错立刻收工：不能等 onend（有的环境不触发，按钮会一直卡在「正在听…」）
+        failed = true;
+        setState(false);
+        const code = (ev && ev.error) || 'unknown';
+        // 壳里 WebView 的麦克风权限要靠 getUserMedia 触发一次才会给（语音识别自己不发权限请求）：
+        // 拿到流立刻关掉，再原地重试一次；浏览器里不这么做（会重复弹权限框）
+        if (code === 'not-allowed' && inShell && !primed && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          primed = true;
+          navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+            stream.getTracks().forEach((t) => t.stop());
+            start();
+          }).catch(() => report(code));
+          return;
+        }
+        report(code);
+      };
+      rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed }); };
+      setState(true);
+      try { rec.start(); } catch (e) { setState(false); if (cb.onError) cb.onError('start-failed'); }
+    };
     return {
       get listening() { return listening; },
-      start() {
-        if (listening) return;
-        rec = new SR();
-        rec.lang = 'zh-CN';
-        rec.interimResults = true;
-        rec.maxAlternatives = 1;
-        failed = false;
-        rec.onresult = (ev) => {
-          let text = '';
-          for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
-          if (cb.onResult) cb.onResult(text);
-        };
-        rec.onerror = (ev) => {
-          // 出错立刻收工：不能等 onend（有的环境不触发，按钮会一直卡在「正在听…」）
-          failed = true;
-          setState(false);
-          const code = (ev && ev.error) || 'unknown';
-          // not-allowed 不一定是没给权限：站点权限里「录音」已经是允许、还报这个错的，
-          // 多半是这个浏览器内核没带语音识别服务（国产浏览器常见）。先查一下权限再决定提示哪句
-          if (code === 'not-allowed' && navigator.permissions && navigator.permissions.query) {
-            navigator.permissions.query({ name: 'microphone' }).then((st) => {
-              if (cb.onError) cb.onError(st && st.state === 'granted' ? 'no-speech-service' : code);
-            }).catch(() => { if (cb.onError) cb.onError(code); });
-            return;
-          }
-          if (cb.onError) cb.onError(code);
-        };
-        rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed }); };
-        setState(true);
-        try { rec.start(); } catch (e) { setState(false); if (cb.onError) cb.onError('start-failed'); }
-      },
+      start,
       stop() {
         if (!rec) return;
         // 再点一次 = 手动停止：onend 里照常回调，调用方决定要不要继续处理已说出的内容
