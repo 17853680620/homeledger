@@ -74,7 +74,8 @@
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
     + '如果权限列表里没有「麦克风」，说明装的是旧版应用：先卸载旧版再装新版——应用里没有本地数据，卸载不会丢账本。';
-  const WEB_MIC_HINT = '需要麦克风权限：请在浏览器地址栏的权限设置里允许「麦克风」';
+  const WEB_MIC_HINT = '需要麦克风权限：点地址栏左侧的站点信息 / 盾牌图标 → 权限 → 麦克风 → 允许；'
+    + '找不到就在浏览器设置里找「网站权限 / 麦克风」。部分手机浏览器不给网页语音权限，那种情况请用 App。';
   const inShell = () => !!(window.Capacitor && window.Capacitor.Plugins);
   function speechErrorText(code) {
     if (code === 'not-allowed') return inShell() ? SHELL_MIC_HINT : WEB_MIC_HINT;
