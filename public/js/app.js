@@ -384,7 +384,7 @@
     let streamSession = null; // 本地流式识别的会话 id；拿不到就退回「累积上传」
     let streamTimer = 0;
     let streamBuf = [];       // 待发给流式服务的 16kHz 采样
-    let streamBusy = false;
+    let streamInFlight = 0;   // 在途的分片请求数（不阻塞发送，但最多攒 2 个，免得越积越多）
     let finalSource = 'model'; // 最终文本用哪个：local（本地流式）/ model（整段上传给模型服务）
     const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
@@ -439,10 +439,11 @@
 
     /** 把攒下的 16kHz 采样发给本地流式服务，换回最新的识别文本 */
     const flushStream = async () => {
-      if (!streamSession || streamBusy || !streamBuf.length || cancelled || !recording) return;
+      // 不等上一段返回：浏览器到服务器一个来回几百毫秒，等的话节奏就被拖成一秒一次
+      if (!streamSession || !streamBuf.length || cancelled || !recording || streamInFlight >= 2) return;
       const samples = concatFloat32(streamBuf);
       streamBuf = [];
-      streamBusy = true;
+      streamInFlight += 1;
       try {
         const res = await postJson('/api/ai/asr/stream', { op: 'chunk', session: streamSession, pcm: f32ToBase64(samples) });
         if (cancelled || !recording) return;
@@ -454,7 +455,7 @@
         if (streamTimer) { clearInterval(streamTimer); streamTimer = 0; }
         startCumulativeLive();
       } finally {
-        streamBusy = false;
+        streamInFlight -= 1;
       }
     };
 
@@ -516,7 +517,7 @@
         lastLevelAt = 0;
         streamSession = null;
         streamBuf = [];
-        streamBusy = false;
+        streamInFlight = 0;
         finalSource = 'model'; // 没拿到流式会话时只有模型服务这一条路
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');

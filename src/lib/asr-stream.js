@@ -18,7 +18,7 @@ const MAX_SESSIONS = 20;           // 全局同时在线的会话上限
 const MAX_PER_USER = 2;           // 单用户上限：一个人同时说两句没意义，多半是上次没关干净
 const SESSION_TTL_MS = 90 * 1000; // 超过这么久没新分片就回收（浏览器崩了、页面关了都不会泄漏）
 const CONNECT_TIMEOUT_MS = 5000;
-const PUSH_WAIT_MS = 200;         // 送完一段后等服务把这一段解码出来的上限（前端每 250ms 送一段）
+const PUSH_WAIT_MS = 80;          // 送完一段后等服务把这一段解码出来的上限（前端每 250ms 送一段，不等返回）
 const FINISH_WAIT_MS = 1500;      // 说完后等服务把最后一段吐完的上限
 
 function getConfig() {
