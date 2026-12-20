@@ -50,7 +50,7 @@
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;
-    textEl.focus();
+    // 不主动 focus 输入框：手机上会自动弹键盘，把面板顶掉一半（用户 2026-12-20 明确要求别弹）
     // 进浮层栈：安卓返回键先关面板，而不是后退离开页面（app.js 没加载时没有这个函数，退化成普通关闭）
     if (typeof window.hlPushOverlay === 'function') unregisterOverlay = window.hlPushOverlay(close);
   }
@@ -178,7 +178,7 @@
     textEl.hidden = on;
     modeBtn.textContent = on ? '⌨️' : '🎙️';
     modeBtn.title = on ? '键盘输入' : '语音输入';
-    if (!on) textEl.focus();
+    // 切回键盘模式也不 focus：要打字用户自己点输入框，否则手机上每次识别完都弹键盘
   }
 
   function startTalk() {
