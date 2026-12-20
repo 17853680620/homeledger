@@ -72,7 +72,19 @@
     'no-result': '12 秒内没有收到任何识别结果：再点一次 🎤 会自动换一种识别方式（说完再出结果）',
     // 浏览器里麦克风权限已经给了、仍然 not-allowed：内核没带语音识别服务
     'no-speech-service': '这个浏览器已经允许麦克风，但它的内核不带语音识别服务（国产浏览器常见）：请换 Chrome / Edge / Safari，或用 App',
+    // 引擎还没启动起来用户就松手了：这一段没录到声音
+    'released-early': '松得太早，这段没录到声音：按住说完再松开',
   };
+  // 硬失败过的引擎先冷却一阵：每次按下都把 Web Speech / 原生插件挨个试一遍，用户实测「不是实时的」
+  const BROKEN_KEY = 'hlSpeechBroken';
+  const BROKEN_MS = 30 * 60 * 1000;
+  const SOFT_ERRORS = new Set(['no-speech', 'network', 'no-result']); // 这些不算「引擎坏了」
+  function loadBroken() {
+    try { return JSON.parse(localStorage.getItem(BROKEN_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveBroken(map) {
+    try { localStorage.setItem(BROKEN_KEY, JSON.stringify(map)); } catch (e) { /* 隐私模式下写不了就算了 */ }
+  }
   // 壳里没有地址栏，权限要去系统设置里给；老版壳的清单里没声明麦克风权限，权限列表里根本没有这一项
   const SHELL_MIC_HINT = '需要麦克风权限：请到「系统设置 → 应用 → 家账簿 → 权限」里打开麦克风。'
     + '如果权限列表里没有「麦克风」，说明装的是旧版应用：先卸载旧版再装新版——应用里没有本地数据，卸载不会丢账本。';
@@ -191,10 +203,12 @@
     let sawResult = false;
     let lastText = ''; // 最近一次拿到的识别文本，结束时连同 onEnd 一起交给调用方
     let watchdog = null;
+    let startTimer = null; // 启动阶段看门狗
     let handles = [];
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
       if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+      if (startTimer) { clearTimeout(startTimer); startTimer = null; }
       handles.forEach((h) => { try { h.remove(); } catch (e) { /* 已移除 */ } });
       handles = [];
     };
@@ -219,6 +233,18 @@
         sawResult = false;
         lastText = '';
         const finalMode = preferFinalResults;
+        // 启动阶段看门狗：available / 权限 / addListener / start 任何一步卡住都不能让界面一直等
+        // （这台手机上插件的 Promise 有过一直不 settle 的情况，用户实测卡在「正在转写…」）
+        startTimer = setTimeout(() => {
+          startTimer = null;
+          // 只认「识别器真的启动起来了」：listening 在调 plugin.start() 之前就置位了，
+          // 而这台手机卡住的正是 plugin.start() 本身
+          if (sawStart || sawResult) return;
+          failed = true;
+          if (cb.onError) cb.onError('no-start');
+          finish(true);
+          stopPlugin();
+        }, 2500);
         try {
           const av = await plugin.available();
           if (!av || !av.available) {
@@ -279,9 +305,14 @@
         }
       },
       stop() {
-        if (!listening) return;
-        finish(failed);
-        stopPlugin();
+        if (listening) { finish(failed); stopPlugin(); return; }
+        // 还没真正开始听就松手了：不能什么都不做（界面会永远停在「正在转写…」），直接报没启动
+        if (starting) {
+          failed = true;
+          if (cb.onError) cb.onError('no-start');
+          finish(true);
+          stopPlugin();
+        }
       },
       // 上滑取消：已经识别到的内容直接丢弃
       cancel() {
@@ -599,14 +630,25 @@
     let active = null;
     let chained = false;
     let cancelled = false;
+    let stopRequested = false; // 用户已经松手：之后引擎再报错就别接力开录音了
+    const broken = loadBroken(); // 引擎名 → 冷却到期时间
+    const markBroken = (name) => { broken[name] = Date.now() + BROKEN_MS; saveBroken(broken); };
+    const markOk = (name) => { if (broken[name]) { delete broken[name]; saveBroken(broken); } };
     const wrap = (i) => ({
       onStateChange: (on) => { if ((i === last || !chained) && cb.onStateChange) cb.onStateChange(on); },
-      onResult: (t) => { if (!cancelled && cb.onResult) cb.onResult(t); },
+      onResult: (t) => { if (!cancelled) { markOk(factories[i].name); if (cb.onResult) cb.onResult(t); } },
       onLevel: (lv) => { if (!cancelled && cb.onLevel) cb.onLevel(lv); },
       onEnd: (info) => { if ((i === last || !chained) && cb.onEnd) cb.onEnd(info); },
       onError: (code) => {
         if (cancelled) return;
         if (i < last) {
+          // 硬失败（含插件原样抛出来的英文报错）就冷却：下次按下直接跳过它，不再白等
+          if (!SOFT_ERRORS.has(String(code))) markBroken(factories[i].name);
+          if (stopRequested) {
+            // 用户已经松手了：这条引擎链没录到东西，别再开录音，直接报错收场
+            if (cb.onError) cb.onError('released-early');
+            return;
+          }
           // 换下一个引擎接着试；前一个后续的 onend 不再往上传
           chained = true;
           active = impls[i + 1] || (impls[i + 1] = factories[i + 1].make(wrap(i + 1)));
@@ -621,12 +663,16 @@
       get listening() { return !!(active && active.listening); },
       start() {
         cancelled = false;
+        stopRequested = false;
         chained = false;
-        active = impls[0] || (impls[0] = factories[0].make(wrap(0)));
-        if (cb.onEngine) cb.onEngine(factories[0].name, 0);
+        // 冷却中的引擎直接跳过；最后一个（录音上传）永远保留
+        const now = Date.now();
+        const first = factories.findIndex((f, i) => i === last || !(broken[f.name] > now));
+        active = impls[first] || (impls[first] = factories[first].make(wrap(first)));
+        if (cb.onEngine) cb.onEngine(factories[first].name, first);
         active.start();
       },
-      stop() { if (active) active.stop(); },
+      stop() { stopRequested = true; if (active) active.stop(); },
       /** 上滑取消：丢弃当前录音，也不再接力到下一个引擎 */
       cancel() {
         cancelled = true;
