@@ -175,7 +175,7 @@
   </header>
   <div id="aiMsgs" class="ai-msgs">
     <div class="ai-bubble bot">
-      你好，我是记账小助手 👋<br>直接说消费就能记账，比如：<em>午饭 35 元</em>、<em>昨天打车 26.5</em>；也可以发账单截图。识别结果会先列出来，你点「确认记入」后才入账。
+      你好，我是记账小助手 👋<br>直接说消费就能记账，也可以发账单截图。识别结果会先列出来，你点「确认记入」后才入账。
     </div>
   </div>
   <div id="aiThumbs" class="ai-thumbs hidden"></div>
@@ -186,7 +186,7 @@
     <%# 拍照按钮不做触屏限定：有的安卓 WebView 不上报 (hover: none)，限定了手机上反而看不到；
         桌面上它和 📎 一样是打开文件选择器，无害 %>
     <button id="aiCamera" class="ai-icon-btn" type="button" title="拍照">📷</button>
-    <textarea id="aiText" rows="1" placeholder="例如：午饭 35 元，打车 26.5"></textarea>
+    <textarea id="aiText" rows="1"></textarea>
     <%# 语音模式：整条「按住 说话」大按钮（微信式），与输入框互斥显示 %>
     <button id="aiTalk" class="ai-talk" type="button" hidden>按住 说话</button>
     <button id="aiSend" class="ai-send" type="button" title="发送">➤</button>
