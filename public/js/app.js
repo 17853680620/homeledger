@@ -537,7 +537,10 @@
           proc.onaudioprocess = (ev) => {
             const data = ev.inputBuffer.getChannelData(0);
             chunks.push(new Float32Array(data));
-            if (streamSession) streamBuf.push(downsample(new Float32Array(data), ctx.sampleRate, 16000));
+            // 流式缓冲从录音一开始就要攒：会话要等一次网络往返才建好，
+            // 等有会话才攒的话，开头几个字就永远送不到流式服务（实时文字会从半句开始）
+            streamBuf.push(downsample(new Float32Array(data), ctx.sampleRate, 16000));
+            if (streamBuf.length > 300) streamBuf.splice(0, streamBuf.length - 300); // 最多留二十几秒，别无限涨
             // 音量给浮层画波形用：每秒算十几次就够，别每个缓冲都算
             const now = Date.now();
             if (cb.onLevel && now - lastLevelAt > 90) {

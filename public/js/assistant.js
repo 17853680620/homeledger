@@ -161,8 +161,9 @@
         else if (voiceUi.state === 'transcribing') cancelTalk();
         else if (voiceUi.state === 'idle') startTalk();
       });
-      // 转写期间点浮层任意处 = 取消（长录音转写要等几秒，得给个退出口）
+      // 转写期间点浮层任意处 = 取消（长录音转写要等几秒，得给个退出口）；录音期间在浮层上再按一下 = 结束
       voiceUi.mask.addEventListener('click', () => { if (voiceUi.state === 'transcribing') cancelTalk(); });
+      voiceUi.mask.addEventListener('pointerdown', () => { if (voiceUi.state === 'recording') stopTalk(); });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && voiceUi.recording) cancelTalk(); });
       // 切后台就别让麦克风一直开着
       document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
@@ -221,16 +222,15 @@
     if (c !== cancelling) { cancelling = c; voiceUi.setCancelling(c); }
   }
   function onRelease() {
-    if (!pressing) return;
     pressing = false;
-    if (voiceUi.state !== 'recording') return; // 已经收工（超时自动结束等）
+    // 不再只认「开始那根手指」：录音中收到任何松手都收工，免得 pointerup 丢了麦克风一直开着
+    if (voiceUi.state !== 'recording') return; // 空闲 / 转写中：这次松手不算
     if (cancelling) { cancelTalk(); return; }
     if (Date.now() - downAt < HOLD_MIN_MS) { cancelTalk('按住说话，说完松开'); return; }
     stopTalk();
   }
   function onInterrupt() {
     // 系统把手势接管了（滚动、弹窗之类）：当取消处理，别让麦克风一直开着
-    if (!pressing) return;
     pressing = false;
     if (voiceUi.state === 'recording') cancelTalk();
   }
