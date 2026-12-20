@@ -385,6 +385,7 @@
     let streamTimer = 0;
     let streamBuf = [];       // 待发给流式服务的 16kHz 采样
     let streamBusy = false;
+    let finalSource = 'model'; // 最终文本用哪个：local（本地流式）/ model（整段上传给模型服务）
     const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
       if (autoStop) { clearTimeout(autoStop); autoStop = null; }
@@ -485,6 +486,8 @@
 
       if (!final) return drop();
       if (!all.length || isSilent(all)) return fail('no-speech');
+      // 设置里选了本地、而且本地已经识别出文本：直接用，不再上传（音频不出 NAS、零调用费）
+      if (finalSource === 'local' && localText) return done(localText);
       try {
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
@@ -514,6 +517,7 @@
         streamSession = null;
         streamBuf = [];
         streamBusy = false;
+        finalSource = 'model'; // 没拿到流式会话时只有模型服务这一条路
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');
           return;
@@ -550,6 +554,7 @@
             const r = await postJson('/api/ai/asr/stream', { op: 'start' });
             if (r && r.ok && r.session && !cancelled) {
               streamSession = r.session;
+              finalSource = r.finalSource === 'model' ? 'model' : 'local';
               streamTimer = setInterval(flushStream, ASR_STREAM_MS);
             }
           } catch (e) { /* 没有流式服务 */ }

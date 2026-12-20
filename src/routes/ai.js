@@ -203,7 +203,9 @@ router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, as
   const op = String(body.op || '');
   try {
     if (op === 'start') {
-      return res.json({ ok: true, session: await asrStream.start({ userId }) });
+      const session = await asrStream.start({ userId });
+      // 顺带告诉前端「最终文本用哪个识别」，省掉一次额外请求
+      return res.json({ ok: true, session, finalSource: asrStream.getConfig().finalSource });
     }
     const session = String(body.session || '');
     if (op === 'chunk') {

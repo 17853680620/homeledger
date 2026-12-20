@@ -144,6 +144,14 @@
         <label class="check"><input type="checkbox" name="ai.asr_stream_enabled" value="1" <%= asr.streamEnabled ? 'checked' : '' %>> 启用本地流式识别</label>
         <span class="muted small">当前：<%= asr.streamReady ? '可用' : '不可用（需要打开开关并填地址）' %></span>
       </div>
+      <div class="field" style="max-width:420px">
+        <label for="f-ai.asr_final_source">最终文本用哪个识别</label>
+        <select name="ai.asr_final_source" id="f-ai.asr_final_source">
+          <option value="local" <%= asr.finalSource === 'local' ? 'selected' : '' %>>本地流式识别（默认：音频不出 NAS、零调用费）</option>
+          <option value="model" <%= asr.finalSource === 'model' ? 'selected' : '' %>>模型服务（整段识别，更稳，但录音要上传）</option>
+        </select>
+        <div class="help">按住说话时的实时出字都由本地流式提供；这里只决定松手后最终用哪边的文本。选模型服务时，本地结果仍作兜底。</div>
+      </div>
       <div class="row">
         <button class="btn btn-primary" type="submit">保存配置</button>
         <button class="btn" type="button" id="ai-test-btn">测试连接</button>

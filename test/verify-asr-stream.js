@@ -103,11 +103,16 @@ function pcmBase64(samples = 1600) {
   const setting = (k) => one(db, 'SELECT value AS v FROM settings WHERE key = ?', k)?.v;
   const stub = await startStubStream();
   const STREAM_URL = `ws://127.0.0.1:${stub.port}`;
-  const save = (enabled, url) => admin.post('/settings/ai', {
-    'ai.base_url': '', 'ai.model': '', 'ai.api_key': '', clear_api_key: '1',
-    'ai.asr_enabled': '1', 'ai.asr_model': 'asr-1.0',
-    'ai.asr_stream_enabled': enabled ? '1' : '', 'ai.asr_stream_url': url,
-  });
+  const save = (enabled, url, finalSource) => {
+    const form = {
+      'ai.base_url': '', 'ai.model': '', 'ai.api_key': '', clear_api_key: '1',
+      'ai.asr_enabled': '1', 'ai.asr_model': 'asr-1.0',
+      'ai.asr_stream_enabled': enabled ? '1' : '', 'ai.asr_stream_url': url,
+    };
+    // 不传就不带这个字段：用来验「没设置过时的默认值」
+    if (finalSource) form['ai.asr_final_source'] = finalSource;
+    return admin.post('/settings/ai', form);
+  };
 
   /* ------------------------------ 权限 ------------------------------ */
   // 先取登录页的 CSRF（不带 CSRF 会被守卫先拦成 403，测不到鉴权本身）
@@ -129,6 +134,7 @@ function pcmBase64(samples = 1600) {
 
   const started = await admin.postJson('/api/ai/asr/stream', { op: 'start' });
   check('start 拿到会话 id', started.status === 200 && started.json.ok === true && typeof started.json.session === 'string', JSON.stringify(started.json));
+  check('没设置过时最终文本默认用本地', started.json.finalSource === 'local', String(started.json.finalSource));
   const session = started.json.session;
 
   const chunk1 = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session, pcm: pcmBase64(1600) });
@@ -178,9 +184,24 @@ function pcmBase64(samples = 1600) {
 
   const page = await admin.get('/settings');
   check('设置页有流式识别的开关与地址', page.text.includes('name="ai.asr_stream_enabled"') && page.text.includes('name="ai.asr_stream_url"'));
+  check('设置页有「最终文本用哪个识别」下拉', page.text.includes('name="ai.asr_final_source"'));
 
-  // 收尾：关掉开关，别影响同一实例上的别的套件
-  await save(false, '');
+  /* ------------------------------ 最终文本用哪个 ------------------------------ */
+  await save(true, STREAM_URL, 'model');
+  const modelStart = await admin.postJson('/api/ai/asr/stream', { op: 'start' });
+  check('选了模型服务后 start 返回 model', modelStart.json.finalSource === 'model', String(modelStart.json.finalSource));
+  await admin.postJson('/api/ai/asr/stream', { op: 'cancel', session: modelStart.json.session });
+
+  await admin.post('/settings/ai', {
+    'ai.base_url': '', 'ai.model': '', 'ai.api_key': '', clear_api_key: '1',
+    'ai.asr_enabled': '1', 'ai.asr_model': 'asr-1.0',
+    'ai.asr_stream_enabled': '1', 'ai.asr_stream_url': STREAM_URL,
+    'ai.asr_final_source': 'whatever',
+  });
+  check('下拉值非法时保留原值', setting('ai.asr_final_source') === 'model', String(setting('ai.asr_final_source')));
+
+  // 收尾：关掉开关、恢复默认，别影响同一实例上的别的套件
+  await save(false, '', 'local');
   await stub.close();
   process.exit(summary(TITLE));
 })().catch((e) => {

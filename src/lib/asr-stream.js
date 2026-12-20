@@ -25,6 +25,8 @@ function getConfig() {
   return {
     enabled: String(getSetting('ai.asr_stream_enabled', 'false')) === 'true',
     url: String(getSetting('ai.asr_stream_url', '') || '').trim(),
+    // 最终文本用哪个识别：local（默认，本地流式结果，音频不出 NAS、零调用费）| model（整段上传给模型服务）
+    finalSource: String(getSetting('ai.asr_final_source', 'local')) === 'model' ? 'model' : 'local',
   };
 }
 

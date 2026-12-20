@@ -97,6 +97,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       streamEnabled: asrStreamLib.getConfig().enabled,
       streamUrl: asrStreamLib.getConfig().url,
       streamReady: asrStreamLib.isReady(),
+      // 最终文本用哪个识别：local（默认）/ model
+      finalSource: asrStreamLib.getConfig().finalSource,
     },
     envInfo: {
       node: process.version,
@@ -340,6 +342,9 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   }
   setSetting('ai.asr_stream_enabled', req.body['ai.asr_stream_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_stream_url', streamUrl);
+  // 最终文本用哪个识别：只认 local / model，填了别的值就保留原值
+  const finalSource = String(req.body['ai.asr_final_source'] || '').trim();
+  if (finalSource === 'local' || finalSource === 'model') setSetting('ai.asr_final_source', finalSource);
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');
