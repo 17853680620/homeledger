@@ -5,10 +5,11 @@ const { all, get, run, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const asr = require('../lib/asr');
+const asrStream = require('../lib/asr-stream');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
-const { aiLimit } = require('../lib/ratelimit');
+const { aiLimit, asrStreamLimit } = require('../lib/ratelimit');
 
 const router = express.Router();
 // 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
@@ -189,6 +190,34 @@ router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, 
     res.json({ ok: true, text });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 本地流式识别（自建服务）的会话桥接：浏览器按住说话时每 250ms 送一段音频过来，
+ * 这里转给流式服务并把最新的识别文本回给浏览器。op：start / chunk / finish / cancel。
+ */
+router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, asrStreamLimit, async (req, res) => {
+  const body = req.body || {};
+  const userId = req.session.userId;
+  const op = String(body.op || '');
+  try {
+    if (op === 'start') {
+      return res.json({ ok: true, session: await asrStream.start({ userId }) });
+    }
+    const session = String(body.session || '');
+    if (op === 'chunk') {
+      const buf = Buffer.from(String(body.pcm || ''), 'base64');
+      if (!buf.length) return res.status(400).json({ ok: false, error: '没有音频数据' });
+      // 一段 250ms 的 16kHz float32 约 16KB；超过 2MB 一定是前端出问题了，不往服务里塞
+      if (buf.length > 2 * 1024 * 1024) return res.status(400).json({ ok: false, error: '音频分片太大' });
+      return res.json({ ok: true, text: await asrStream.push(session, userId, buf) });
+    }
+    if (op === 'finish') return res.json({ ok: true, text: await asrStream.finish(session, userId) });
+    if (op === 'cancel') { asrStream.cancel(session, userId); return res.json({ ok: true }); }
+    return res.status(400).json({ ok: false, error: '未知操作' });
+  } catch (e) {
+    return res.status(400).json({ ok: false, error: e.message });
   }
 });
 

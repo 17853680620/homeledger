@@ -301,6 +301,7 @@
   const ASR_LIVE_MS = 2000;        // 之后每隔多久把「已录的整段」上传转写一次（边说边出字）
   const ASR_LIVE_MAX_MS = 15000;   // 只在开头这段时长内做实时上传：再往后每多一次都是整段重算，不划算
   const ASR_SILENCE_RMS = 0.008;   // 整段平均音量低于这个值就当没说话：模型对着静音会「幻听」出字
+  const ASR_STREAM_MS = 250;      // 走本地流式服务时，每隔多久送一段音频（16kHz float32）
 
   function concatFloat32(chunks) {
     let total = 0;
@@ -354,6 +355,16 @@
     });
   }
 
+  /** Float32Array → base64（分段转字符串，避免一次 apply 太多参数爆栈） */
+  function f32ToBase64(arr) {
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
   /**
    * 录音上传识别引擎：start() 开始录音，stop()（或到 20 秒上限）收工并上传转写。
    * 回调接口与另外两个引擎一致。
@@ -370,10 +381,15 @@
     let liveOff = false;    // 实时上传失败过一次就整段不再试（省钱，也别刷限流）
     let cancelled = false;  // 用户上滑取消：丢弃录音，不再上传
     let lastLevelAt = 0;
+    let streamSession = null; // 本地流式识别的会话 id；拿不到就退回「累积上传」
+    let streamTimer = 0;
+    let streamBuf = [];       // 待发给流式服务的 16kHz 采样
+    let streamBusy = false;
     const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
       if (autoStop) { clearTimeout(autoStop); autoStop = null; }
       if (liveTimer) { clearInterval(liveTimer); clearTimeout(liveTimer); liveTimer = null; }
+      if (streamTimer) { clearInterval(streamTimer); streamTimer = 0; }
       try { if (proc) proc.disconnect(); } catch (e) { /* 已断开 */ }
       try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* 已停止 */ }
       try { if (ctx) ctx.close(); } catch (e) { /* 已关闭 */ }
@@ -410,6 +426,37 @@
       }
     };
 
+    /** 没有流式服务时的「边说边出字」：每隔几秒把已录的整段上传转写一次 */
+    const startCumulativeLive = () => {
+      if (liveTimer || cancelled) return;
+      const startedAt = Date.now();
+      liveTimer = setTimeout(() => {
+        liveUpload();
+        liveTimer = setInterval(() => { if (Date.now() - startedAt <= ASR_LIVE_MAX_MS) liveUpload(); }, ASR_LIVE_MS);
+      }, ASR_LIVE_FIRST_MS);
+    };
+
+    /** 把攒下的 16kHz 采样发给本地流式服务，换回最新的识别文本 */
+    const flushStream = async () => {
+      if (!streamSession || streamBusy || !streamBuf.length || cancelled || !recording) return;
+      const samples = concatFloat32(streamBuf);
+      streamBuf = [];
+      streamBusy = true;
+      try {
+        const res = await postJson('/api/ai/asr/stream', { op: 'chunk', session: streamSession, pcm: f32ToBase64(samples) });
+        if (cancelled || !recording) return;
+        const text = res && res.ok ? String(res.text || '').trim() : '';
+        if (text && cb.onResult) cb.onResult(text);
+      } catch (e) {
+        // 流式中途断了：这条会话作废，退回累积上传继续出字（松手时还有最终转写兜底）
+        streamSession = null;
+        if (streamTimer) { clearInterval(streamTimer); streamTimer = 0; }
+        startCumulativeLive();
+      } finally {
+        streamBusy = false;
+      }
+    };
+
     /** final=false 表示用户上滑取消：录音直接丢弃，不上传也不报错 */
     const finish = async (final) => {
       const rate = ctx ? ctx.sampleRate : 16000;
@@ -419,20 +466,41 @@
       setState(false);
       const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true, text: '' }); };
       const drop = () => { if (cb.onEnd) cb.onEnd({ failed: true, text: '', cancelled: true }); };
+      const done = (text) => { if (cb.onResult) cb.onResult(text); if (cb.onEnd) cb.onEnd({ failed: false, text }); };
+
+      // 流式会话收尾：说完就等它把最后一段吐完（当最终转写失败时的兜底），取消就直接断开
+      let localText = '';
+      if (streamSession) {
+        const sid = streamSession;
+        streamSession = null;
+        if (final) {
+          try {
+            const r = await postJson('/api/ai/asr/stream', { op: 'finish', session: sid });
+            if (r && r.ok) localText = String(r.text || '').trim();
+          } catch (e) { /* 服务断了就当没有本地结果 */ }
+        } else {
+          postJson('/api/ai/asr/stream', { op: 'cancel', session: sid }).catch(() => {});
+        }
+      }
+
       if (!final) return drop();
       if (!all.length || isSilent(all)) return fail('no-speech');
       try {
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
         if (cancelled) return drop(); // 转写期间用户又点了取消
-        if (!res || !res.ok) return fail('asr:' + ((res && res.error) || '语音识别失败'));
+        if (!res || !res.ok) {
+          // 模型服务没转成，但本地流式已经识别出来了：用本地结果，别让用户白说一遍
+          if (localText) return done(localText);
+          return fail('asr:' + ((res && res.error) || '语音识别失败'));
+        }
         const text = String(res.text || '').trim();
-        if (!text) return fail('no-speech');
-        if (cb.onResult) cb.onResult(text);
-        if (cb.onEnd) cb.onEnd({ failed: false, text });
+        if (!text) return localText ? done(localText) : fail('no-speech');
+        return done(text);
       } catch (e) {
         if (cancelled) return drop();
-        fail('asr:' + ((e && e.message) || '语音识别失败'));
+        if (localText) return done(localText);
+        return fail('asr:' + ((e && e.message) || '语音识别失败'));
       }
     };
     return {
@@ -443,6 +511,9 @@
         liveOff = false;
         liveBusy = false;
         lastLevelAt = 0;
+        streamSession = null;
+        streamBuf = [];
+        streamBusy = false;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');
           return;
@@ -461,6 +532,7 @@
           proc.onaudioprocess = (ev) => {
             const data = ev.inputBuffer.getChannelData(0);
             chunks.push(new Float32Array(data));
+            if (streamSession) streamBuf.push(downsample(new Float32Array(data), ctx.sampleRate, 16000));
             // 音量给浮层画波形用：每秒算十几次就够，别每个缓冲都算
             const now = Date.now();
             if (cb.onLevel && now - lastLevelAt > 90) {
@@ -473,11 +545,16 @@
           source.connect(proc);
           proc.connect(ctx.destination);
           setState(true);
-          const startedAt = Date.now();
-          liveTimer = setTimeout(() => {
-            liveUpload();
-            liveTimer = setInterval(() => { if (Date.now() - startedAt <= ASR_LIVE_MAX_MS) liveUpload(); }, ASR_LIVE_MS);
-          }, ASR_LIVE_FIRST_MS);
+          // 优先用自建的流式服务（边说边出字、音频不出 NAS）；拿不到会话就退回「累积上传」
+          try {
+            const r = await postJson('/api/ai/asr/stream', { op: 'start' });
+            if (r && r.ok && r.session && !cancelled) {
+              streamSession = r.session;
+              streamTimer = setInterval(flushStream, ASR_STREAM_MS);
+            }
+          } catch (e) { /* 没有流式服务 */ }
+          if (cancelled) return; // 上面等会话期间用户已经松手取消了
+          if (!streamSession) startCumulativeLive();
           autoStop = setTimeout(() => { if (recording) finish(true); }, ASR_MAX_MS);
         } catch (e) {
           cleanup();

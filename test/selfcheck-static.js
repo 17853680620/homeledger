@@ -158,6 +158,14 @@ ok('按住说话：手势 + 浮层 + 上滑取消 + 实时出字',
     && assistantSrc.includes('vo-mask') && assistantSrc.includes('setCancelling')
     && cssSrc.includes('.vo-panel') && cssSrc.includes('.vo-mask.vo-cancel'));
 
+// 14) 本地流式识别：会话桥接模块、路由与前端的分片上传都要在（少一样就是「配了地址也不出字」）
+const asrStreamSrc = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'asr-stream.js'), 'utf8');
+const aiRouteSrc = fs.readFileSync(path.join(ROOT, 'src', 'routes', 'ai.js'), 'utf8');
+ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
+  asrStreamSrc.includes('function start') && asrStreamSrc.includes('function push') && asrStreamSrc.includes('function finish')
+    && aiRouteSrc.includes("'/api/ai/asr/stream'")
+    && appSrc.includes('/api/ai/asr/stream') && appSrc.includes('ASR_STREAM_MS') && appSrc.includes('f32ToBase64'));
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -135,6 +135,15 @@
         <label class="check"><input type="checkbox" name="ai.asr_enabled" value="1" <%= asr.enabled ? 'checked' : '' %>> 启用语音转文字</label>
         <span class="muted small">当前：<%= asr.ready ? '可用（接口地址与 Key 都已配好）' : '不可用（需要接口地址与 Key）' %></span>
       </div>
+      <div class="field" style="max-width:420px">
+        <label for="f-ai.asr_stream_url">本地流式识别地址（自建服务）</label>
+        <input type="text" name="ai.asr_stream_url" value="<%= asr.streamUrl %>" id="f-ai.asr_stream_url" placeholder="ws://homeledger-asr:6006" autocomplete="off">
+        <div class="help">自建的流式识别服务（sherpa-onnx）：按住说话时边说边出字，音频不出 NAS。没开或连不上时，自动退回「每 2 秒把已录的整段上传转写」。</div>
+      </div>
+      <div class="row wrap mb12" style="gap:18px;align-items:center">
+        <label class="check"><input type="checkbox" name="ai.asr_stream_enabled" value="1" <%= asr.streamEnabled ? 'checked' : '' %>> 启用本地流式识别</label>
+        <span class="muted small">当前：<%= asr.streamReady ? '可用' : '不可用（需要打开开关并填地址）' %></span>
+      </div>
       <div class="row">
         <button class="btn btn-primary" type="submit">保存配置</button>
         <button class="btn" type="button" id="ai-test-btn">测试连接</button>

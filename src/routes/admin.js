@@ -21,6 +21,7 @@ const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools } = require('../l
 const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
 const asrLib = require('../lib/asr');
+const asrStreamLib = require('../lib/asr-stream');
 
 const router = express.Router();
 
@@ -88,7 +89,15 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // 通知推送（仅管理员）：配置已脱敏（密钥不回填），外加账本、渠道目录与最近发送记录
     notify: isAdmin ? notifyViewData() : null,
     // 语音转文字：只给开关、模型名与「能不能用」，Key 不进模板
-    asr: { enabled: asrLib.getAsrConfig().enabled, model: asrLib.getAsrConfig().model, ready: asrLib.isReady() },
+    asr: {
+      enabled: asrLib.getAsrConfig().enabled,
+      model: asrLib.getAsrConfig().model,
+      ready: asrLib.isReady(),
+      // 本地流式识别（自建服务）：开关、地址与「能不能用」
+      streamEnabled: asrStreamLib.getConfig().enabled,
+      streamUrl: asrStreamLib.getConfig().url,
+      streamReady: asrStreamLib.isReady(),
+    },
     envInfo: {
       node: process.version,
       platform: process.platform,
@@ -323,6 +332,14 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   // 语音转文字：同一个接口与 Key，只多一个模型名
   setSetting('ai.asr_enabled', req.body['ai.asr_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_model', String(req.body['ai.asr_model'] || '').trim().slice(0, 60) || 'asr-1.0');
+  // 本地流式识别（自建服务）：地址必须是 ws:// 或 wss://，填错就不写库、保留原值
+  const streamUrl = String(req.body['ai.asr_stream_url'] || '').trim().slice(0, 200);
+  if (streamUrl && !/^wss?:\/\/\S+$/i.test(streamUrl)) {
+    res.flash('error', '流式识别地址需以 ws:// 或 wss:// 开头');
+    return res.redirect('/settings#ai');
+  }
+  setSetting('ai.asr_stream_enabled', req.body['ai.asr_stream_enabled'] ? 'true' : 'false');
+  setSetting('ai.asr_stream_url', streamUrl);
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');

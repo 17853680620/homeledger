@@ -47,4 +47,12 @@ const aiLimit = middleware({
   message: '操作太频繁了，请稍后再试',
 });
 
-module.exports = { hit, middleware, aiLimit };
+/** 语音流式分片：按住说话时每 250ms 一段，比普通 AI 接口密得多，单独给一档（按 4 段/秒 × 60 秒留足余量） */
+const asrStreamLimit = middleware({
+  key: (req) => `asr-stream:${req.session?.userId || req.ip}`,
+  max: 600,
+  windowMs: 60 * 1000,
+  message: '语音数据太频繁，请稍后再试',
+});
+
+module.exports = { hit, middleware, aiLimit, asrStreamLimit };
