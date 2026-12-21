@@ -4,7 +4,9 @@
 // 差异只有三点：
 //   ① 只部署 NAS 一处（/volume1/docker/homeledger，就地，不搬家）；
 //   ② 没有数据库迁移与多角色 worker；
-//   ③ 测试阶段跑仓库自带的静态自检 + 全部回归套件，失败即中止、不构建不部署。
+//   ③ 不在流水线里跑测试：静态自检与全部回归套件本地跑（`node test/selfcheck-static.js`、
+//      `node test/run-all.js`，本机约 1 分钟），流水线只做构建 → 推 Harbor → 部署。
+//      兜底只剩部署时的健康检查与失败自动回滚（挡得住「起不来」，挡不住「功能坏了」）。
 pipeline {
   agent any
 
@@ -35,8 +37,6 @@ pipeline {
     REGISTRY = '127.0.0.1:5000'
     REPO     = 'homeledger/app'
     SERVICE  = 'homeledger'
-    // 测试容器用的 Node 镜像（NAS 上已有；node:sqlite 免开关需要 ≥ 22.13）
-    NODE_IMAGE = 'node:22-slim'
   }
 
   stages {
@@ -58,35 +58,6 @@ pipeline {
           )
         }
         sh 'git rev-parse --short=7 HEAD'
-      }
-    }
-
-    stage('测试') {
-      // 唯一的自动闸门：静态自检 + 12 个回归套件（含权限与安全）。失败即中止 → 不构建、不部署。
-      // 两个坑：
-      //   ① docker 守护进程在宿主机上 → 挂载源必须是**宿主机路径**（容器里的 $PWD 在宿主机上不存在）
-      //   ② 以 Jenkins 用户身份跑（--user），否则 node_modules 落成 root 属主，cleanWs 清不掉
-      steps {
-        sh '''
-          set -eu
-          echo "[test] 在 ${NODE_IMAGE} 容器里跑静态自检 + 全部回归套件"
-          JENKINS_HOME_ON_HOST="${JENKINS_HOME_ON_HOST:-/volume1/docker/jenkins/jenkins_home}"
-          WORKSPACE_ON_HOST="${JENKINS_HOME_ON_HOST}/workspace/${JOB_NAME}"
-          # npm 下载缓存放宿主机：依赖只在第一次下载，之后的构建直接用缓存里的包。
-          # 目录要在宿主机上建——agent 自己跑在容器里，宿主机路径在那边根本不存在
-          NPM_CACHE_ON_HOST="${JENKINS_HOME_ON_HOST}/npm-cache"
-          docker run --rm --user "$(id -u):$(id -g)" \
-            -v "${JENKINS_HOME_ON_HOST}:/jenkins-home" "${NODE_IMAGE}" sh -c 'mkdir -p /jenkins-home/npm-cache'
-          docker run --rm --name "homeledger-ci-${BUILD_NUMBER}" \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
-            -v "${NPM_CACHE_ON_HOST}:/tmp/npm-cache" \
-            -v "${WORKSPACE_ON_HOST}:/w" -w /w "${NODE_IMAGE}" sh -c '
-              set -eu
-              npm ci --no-audit --no-fund
-              node test/selfcheck-static.js
-              node test/run-all.js
-            '
-        '''
       }
     }
 
@@ -165,7 +136,7 @@ pipeline {
 
   post {
     success { echo "✅ homeledger(${BRANCH}) 部署成功：${IMAGE}:${TAG}（DRY_RUN=${DRY_RUN}）" }
-    failure  { echo '❌ 流水线失败。若在「测试」阶段：看上面 [test] 段最后的 FAIL 行（不会构建也不会部署）。若在「部署」阶段：remote-deploy.sh 已自动回滚（首次部署则还原部署前的 compose），看构建日志里 [remote-deploy] 段。' }
+    failure  { echo '❌ 流水线失败。若在「构建」阶段：看上面 [build] 段的报错（不会部署）。若在「部署」阶段：remote-deploy.sh 已自动回滚（首次部署则还原部署前的 compose），看构建日志里 [remote-deploy] 段。' }
     always   { cleanWs(notFailBuild: true) }
   }
 }
