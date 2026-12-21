@@ -4,7 +4,9 @@
 # 为什么不让库直接 curl 目标机的 health：Jenkins 跑在容器里，`http://127.0.0.1:5111/healthz`
 # 在容器里指向的是 Jenkins 自己（假绿）。所以这里自己来，**全程只读**（不改配置、不重启容器）：
 #   1) 容器 running + healthy（镜像自带 HEALTHCHECK，探容器内的 /healthz）；
-#   2) 再从**宿主侧**打一次 /healthz（走容器默认网关 = 宿主地址，独立于容器自己的探针）。
+#   2) 再从**宿主侧**打一次 /healthz —— 用 **host 网络的帮手容器**（与 scripts/deploy.sh 同一套）。
+#      ⚠️ 不要靠"容器默认网关 = 宿主地址"去推算：容器里的 awk 不认十六进制网关
+#      （`printf "%d", "0xAC"` → 0）→ 算出 `0.0.0.0`（mm-studio Build 818 就是这么假红的）。
 #
 # 环境变量：SMOKE_TARGET=nas|nas-staging（库注入；没给就两个都验）。
 # 失败即红（回滚是 remote-deploy.sh 的职责，这里不重复做）。
@@ -13,9 +15,13 @@ set -uo pipefail
 log() { printf '[smoke] %s\n' "$*"; }
 fail() { printf '[smoke][FAIL] %s\n' "$*" >&2; exit 1; }
 
-# 容器默认网关 = 宿主地址（不看 `ip` 命令，直接读 /proc/net/route）
-GW=$(awk '$2 == "00000000" {printf "%d.%d.%d.%d", "0x" substr($3,7,2), "0x" substr($3,5,2), "0x" substr($3,3,2), "0x" substr($3,1,2); exit}' /proc/net/route)
-[ -n "$GW" ] || fail "读不到容器默认网关（/proc/net/route）"
+# host 网络的帮手容器（带 curl）：整个脚本共用一个，退出时删掉
+HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
+SMOKE_C="mmci-smoke-$$"
+docker rm -f "$SMOKE_C" >/dev/null 2>&1 || true
+docker run -d --name "$SMOKE_C" --network host --entrypoint sleep "$HELPER_IMAGE" 600 >/dev/null \
+  || fail "起不了 host 网络的帮手容器（${HELPER_IMAGE}）"
+trap 'docker rm -f "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
 
 # check <容器名> <宿主端口> <标签>
 check() {
@@ -38,15 +44,15 @@ check() {
 
   ok=0
   for i in $(seq 1 10); do
-    if curl -fsS -m 10 -o /dev/null "http://${GW}:${port}/healthz"; then
-      log "✓ ${label}：/healthz（宿主侧 ${GW}:${port}，第 ${i} 次）"
+    if docker exec "$SMOKE_C" curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${port}/healthz"; then
+      log "✓ ${label}：/healthz（宿主侧 127.0.0.1:${port}，第 ${i} 次）"
       ok=1
       break
     fi
     log "… ${label}：/healthz 不通（第 ${i} 次，3s 后重试）"
     sleep 3
   done
-  [ "$ok" = 1 ] || fail "${label}：/healthz 从宿主侧 10 次都不通（http://${GW}:${port}/healthz）"
+  [ "$ok" = 1 ] || fail "${label}：/healthz 从宿主侧 10 次都不通（127.0.0.1:${port}）"
 }
 
 case "${SMOKE_TARGET:-all}" in
