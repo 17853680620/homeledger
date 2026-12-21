@@ -20,9 +20,9 @@ releasePipeline(
   // 非 main 分支必须人工确认（防手动构建把分支发到生产）
   branchGate: true,
   // 静态检查 / 测试 / 安全扫描：本项目自己的 npm 脚本（容器里先 npm ci）
-  staticCheck:  [image: 'node:22-slim', cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
-  tests:        [image: 'node:22-slim', cmd: 'npm ci --no-audit --no-fund && npm run test'],
-  securityScan: [image: 'node:22-slim', cmd: 'npm audit --omit=dev --audit-level=high'],
+  staticCheck:  [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
+  tests:        [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm ci --no-audit --no-fund && npm run test'],
+  securityScan: [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm audit --omit=dev --audit-level=high'],
   // ⚠️ 新工具接入期：只告警、不拦发布
   securityWarnOnly: true,
   // staging：独立目录 / 容器名 / 端口 / data（SQLite 单文件，绝不能与生产共用）
