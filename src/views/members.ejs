@@ -5,7 +5,7 @@
       <% members.forEach(function(m){ %>
         <div style="border-bottom:1px dashed var(--border);padding:11px 0">
           <div class="row">
-            <span class="avatar" style="background:<%= m.avatar_color %>;width:38px;height:38px;flex:0 0 38px;font-size:13px"><%= helpers.initials(m.display_name) %></span>
+            <span class="avatar" style="<%= helpers.avatarStyle(m.avatar_color) %>;width:38px;height:38px;flex:0 0 38px;font-size:13px"><%= helpers.initials(m.display_name) %></span>
             <div style="flex:1;min-width:0">
               <div class="row" style="gap:8px">
                 <b><%= m.nickname || m.display_name %></b>
@@ -32,7 +32,8 @@
                   <option value="member" <%= m.role === 'member' ? 'selected' : '' %>>成员</option>
                   <option value="admin" <%= m.role === 'admin' ? 'selected' : '' %>>管理员</option>
                 </select>
-                <input type="text" name="nickname" value="<%= m.nickname || '' %>" placeholder="账本内昵称" style="width:130px">
+                <label class="tiny muted" for="f-nickname-<%= m.id %>">账本内昵称</label>
+                <input type="text" name="nickname" value="<%= m.nickname || '' %>" id="f-nickname-<%= m.id %>" style="width:130px">
                 <button class="btn btn-sm" type="submit">保存</button>
               </form>
               <form method="post" action="/members/<%= m.id %>/remove" data-confirm="把 <%= m.display_name %> 移出该账本？">

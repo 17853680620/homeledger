@@ -1,34 +1,49 @@
 <%
-  // 回收站：列出已软删的流水，可单笔或批量恢复（恢复走内核，余额与借贷台账会一起重算）
+  // 回收站：列出已软删的流水，可单笔 / 批量恢复（恢复走内核，余额与借贷台账会一起重算），
+  // 也可以彻底删除所选或清空当前账本的回收站（硬删，不可恢复；标签 / 分摊 / 附件与余额、台账一起处理）
   var backTo = '/transactions/trash' + (result.page > 1 ? '?page=' + result.page : '');
 %>
 
 <div class="row between mb12">
-  <div class="muted small">共 <b><%= result.total %></b> 笔已删除的记录 · 恢复后会重新计入余额、报表与借贷台账</div>
+  <div class="muted small">共 <b><%= result.total %></b> 笔已删除的记录 · 恢复后会重新计入余额、报表与借贷台账 · 彻底删除与清空回收站不可恢复
+    <%# 硬删的行不会进变更流（开放 API /changes 按 updated_at 轮询），智能体要靠全量重新同步才能发现它们没了 %>
+    <br>彻底删除后，正在轮询变更的智能体需要重新全量同步一次（<code>list_transactions</code>）才能看到这些记录已不存在。
+  </div>
   <a class="btn btn-sm" href="/transactions">← 返回账单明细</a>
 </div>
 
 <% if (!result.rows.length) { %>
   <div class="card">
     <div class="empty">
-      <span class="big">🗑️</span>
+      
       回收站是空的
       <div class="small mt8">删除的记录会先放到这里，可以随时恢复</div>
     </div>
   </div>
 <% } else { %>
-  <%# 批量表单只放隐藏域：列表行里既有勾选框又有单笔「恢复」表单，嵌套表单在 HTML 里不合法 %>
+  <%# 批量表单只放隐藏域：列表行里既有勾选框又有单笔「恢复」表单，嵌套表单在 HTML 里不合法。
+      动作由提交按钮自己带（name="action"）：隐藏域与按钮同名会提交成两个 action，服务端拿到数组直接落到「未知操作」 %>
   <form id="trash-bulk" method="post" action="/transactions/bulk">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
-    <input type="hidden" name="action" value="restore">
+    <input type="hidden" name="back" value="<%= backTo %>">
+  </form>
+
+  <%# 清空回收站是独立表单：范围是当前账本全部已删除记录（不只是本页），二次确认由 app.js 的 form[data-confirm] 统一拦 %>
+  <form id="trash-empty" method="post" action="/transactions/trash/empty"
+        data-confirm="⚠️ 清空回收站：当前账本全部 <%= result.total %> 笔已删除的记录，连同标签、分摊与账单截图都会被永久删除，且不可恢复！确定继续吗？">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
     <input type="hidden" name="back" value="<%= backTo %>">
   </form>
 
   <div class="card">
     <div class="row mb12" style="gap:10px">
       <label class="check"><input type="checkbox" id="trash-all"> 全选本页</label>
-      <button class="btn btn-sm btn-primary" type="submit" form="trash-bulk" id="trash-restore">恢复所选</button>
+      <button class="btn btn-sm btn-primary" type="submit" form="trash-bulk" id="trash-restore" name="action" value="restore" disabled>恢复所选</button>
       <span class="muted tiny">勾选后点「恢复所选」，或直接点每行右侧的「恢复」</span>
+      <span class="spacer"></span>
+      <%# 删除类按钮一律排在最后：在表单里按回车会触发第一个提交按钮，排在前面就等于「回车即彻底删除」 %>
+      <button class="btn btn-sm btn-danger" type="submit" form="trash-bulk" id="trash-purge" name="action" value="purge" disabled>彻底删除所选</button>
+      <button class="btn btn-sm btn-danger" type="submit" form="trash-empty" id="trash-empty-btn">清空回收站</button>
     </div>
 
     <% result.rows.forEach(function(t){ %>
@@ -72,19 +87,42 @@
   <% } %>
 <% } %>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   var all = document.getElementById('trash-all');
   if (!all) return;
   var items = Array.prototype.slice.call(document.querySelectorAll('.trash-item'));
   var btn = document.getElementById('trash-restore');
+  var purge = document.getElementById('trash-purge');
   function sync(){
     var n = items.filter(function(c){ return c.checked; }).length;
     all.checked = n > 0 && n === items.length;
-    if (btn) btn.textContent = n ? '恢复所选 ' + n + ' 笔' : '恢复所选';
+    // 半选态要有视觉反馈（与账单明细页 initBulk 一致），否则「选了一部分」看起来像没选
+    all.indeterminate = n > 0 && n < items.length;
+    if (btn) {
+      btn.textContent = n ? '恢复所选 ' + n + ' 笔' : '恢复所选';
+      // 0 选中时必须置灰：点下去只会拿到一条「请先勾选记录」的报错
+      btn.disabled = n === 0;
+    }
+    if (purge) {
+      purge.textContent = n ? '彻底删除所选 ' + n + ' 笔' : '彻底删除所选';
+      purge.disabled = n === 0;
+    }
   }
   all.addEventListener('change', function(){ items.forEach(function(c){ c.checked = all.checked; }); sync(); });
   items.forEach(function(c){ c.addEventListener('change', sync); });
   sync();
+
+  // 彻底删除不可恢复：只拦「彻底删除」，恢复不弹窗（与 app.js initConfirm 里批量表单的写法一致）；
+  // 「清空回收站」的二次确认走它自己表单上的 data-confirm
+  var form = document.getElementById('trash-bulk');
+  if (form) {
+    form.addEventListener('submit', function(e){
+      var action = e.submitter && e.submitter.value;
+      if (action !== 'purge') return;
+      var n = items.filter(function(c){ return c.checked; }).length;
+      if (!confirm('⚠️ 彻底删除选中的 ' + n + ' 笔记录？\n记录、标签、分摊与账单截图会一并删除，且不可恢复！')) e.preventDefault();
+    });
+  }
 })();
 </script>

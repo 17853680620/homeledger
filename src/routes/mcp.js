@@ -5,6 +5,8 @@
  * 工具只读或只增，复用 openapi.js 抽出的三个函数，不另起一套记账逻辑。
  * 三个共用函数由 openapi.js 以工厂参数注入（它挂载本路由时自身还没加载完，反向 require 只会拿到空对象）。
  * 站点设置 mcp.enabled 关着时本端点一律 404；mcp.tools 限定助手能用哪些工具（见 lib/mcp-tools.js）。
+ * 工具的定义（annotations / description / inputSchema）只读、不带请求身份，模块加载时构建一次并缓存（TOOL_DEFS）；
+ * 每个请求只新建 McpServer 并把 req 注入工具闭包，注册阶段的只读令牌与工具白名单过滤照旧逐请求生效。
  */
 const express = require('express');
 const { McpServer, createMcpHandler } = require('@modelcontextprotocol/server');
@@ -49,6 +51,437 @@ const READ_ONLY_TOOLS = new Set([
   'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts', 'list_changes',
 ]);
 
+/**
+ * 工具定义：名字 → { annotations, description, inputSchema }，都不带请求身份，模块加载时构建一次。
+ * 每请求重建 29 套 zod schema 与说明文字是纯浪费；注册时的过滤（只读令牌 / mcp.tools 白名单）
+ * 仍在 createLedgerServer 里逐请求做，缓存里的定义只是「有哪些工具、各自长什么样」，绕不过那两道闸。
+ */
+const TOOL_DEFS = {
+  ping: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '连通性检查：返回当前账本名、用户名和今天日期，不读写任何数据。',
+    inputSchema: z.object({}),
+  },
+  record_transaction: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '记一笔账。金额单位是元（不是分）。日期格式 YYYY-MM-DD，缺省为今天。',
+      'type：expense 支出 / income 收入 / transfer 转账（也可传中文）。',
+      'category 填分类名（先用 list_categories 查），account 填账户名（先用 list_accounts 查；账户不存在会自动创建），转账必须同时给 account 和 to_account。',
+      'currency 缺省为本位币；非本位币必须带 rate（1 外币 = rate 本位币的真实汇率，不能为 1），否则报错。',
+      'idempotency_key：网络超时重试时带上同一个键，同一笔只会记一次（重复调用原样返回上次结果，replayed=true）。',
+      'auto_create_account=false：账户名不存在就报错，不会自动建账户（不确定账户名时用它）。',
+      '金额、日期、账户、分类等不确定时先问用户，不要猜。',
+      '成功返回流水 id、解析到的分类、自动创建的账户。',
+      '用户发来账单文件（微信 / 支付宝导出的 CSV 等）时：你自己读取并解析这份文件，先把笔数、金额范围和前几笔念给用户核对；',
+      '用户确认后逐笔调用本工具录入，每笔都带上 date / amount / category / account。',
+      '不要把整份文件内容当参数传进来；同一份账单不要重复录入，不确定是否已录过先用 list_transactions 查。',
+    ].join(''),
+    inputSchema: z.object({
+      type: z.enum(['expense', 'income', 'transfer', '支出', '收入', '转账'], { error: 'type 只支持 expense / income / transfer（或 支出 / 收入 / 转账）' }),
+      amount: z.number().positive('金额必须大于 0，单位是元'),
+      category: z.string().optional().describe('分类名，可省'),
+      account: z.string().optional().describe('账户名；不填会报错（每笔流水都要有账户），不存在的账户会自动创建'),
+      to_account: z.string().optional().describe('转入账户名；转账必填'),
+      merchant: z.string().optional().describe('商家'),
+      note: z.string().optional().describe('备注'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('日期，缺省为今天'),
+      currency: z.string().optional().describe('币种代码，缺省为本位币'),
+      rate: z.number().positive('汇率必须是正数').optional().describe('1 外币 = rate 本位币；非本位币必填，不能为 1'),
+      idempotency_key: z.string().max(128).optional().describe('幂等键：重试时传同一个值，同一笔只记一次'),
+      auto_create_account: z.boolean().default(true).describe('false 时账户名不存在直接报错，不自动建账户'),
+    }),
+  },
+  record_transactions: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '一次记多笔（最多 200 笔）：自己解析了账单、或者一次识别出好几笔时用它，比逐笔调 record_transaction 快得多。',
+      'items 里每一项的字段与 record_transaction 相同（金额单位是元，日期 YYYY-MM-DD）。',
+      '逐笔返回结果：items 是成功的（下标 + 流水 id），errors 是失败的（下标 + 原因），一笔失败不影响其他笔。',
+      '整批共用一个 idempotency_key：超时重试时整批回放，不会只补记一半。',
+      'auto_create_account=false 时，批里任何一笔的账户名不存在都会让那一笔失败（其余照常）。',
+    ].join(''),
+    inputSchema: z.object({
+      items: z.array(z.object({
+        type: z.string().optional().describe('expense / income / transfer（也可传中文），缺省支出'),
+        amount: z.number().positive('金额必须大于 0，单位是元'),
+        category: z.string().optional(),
+        account: z.string().optional(),
+        to_account: z.string().optional().describe('转入账户名；转账必填'),
+        merchant: z.string().optional(),
+        note: z.string().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+        currency: z.string().optional(),
+        rate: z.number().positive('汇率必须是正数').optional(),
+      })).min(1, '至少一笔').max(200, '一次最多 200 笔'),
+      idempotency_key: z.string().max(128).optional().describe('整批共用的幂等键'),
+      auto_create_account: z.boolean().default(true).describe('false 时账户名不存在的那一笔失败，不自动建账户'),
+    }),
+  },
+  recognize_bill: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '识别账单：把用户口述或粘贴的账单文字（text）和/或账单截图（images）解析成记账草稿。',
+      '流程固定两步：① 先用 confirm=false（默认）调用，拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
+      '② 用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。',
+      '不带 draft_id 直接 confirm=true 会被拒绝：用户没确认过的内容不能入库。',
+      'save_images=true 时草稿阶段也把图片留档（入库时图片本来就会保存）。',
+    ].join(''),
+    inputSchema: z.object({
+      text: z.string().optional().describe('口述或粘贴的账单文字'),
+      images: z.array(z.string()).max(6, '最多 6 张图片').optional().describe('账单截图：dataURL 字符串（data:image/...;base64,xxx）'),
+      confirm: z.boolean().default(false).describe('false（默认）只返回草稿；用户确认后传 true 才入库'),
+      draft_id: z.string().optional().describe('confirm=false 返回的草稿 id：带上它确认，就按那份草稿入库（不重新识别、只能用一次）'),
+      save_images: z.boolean().default(false).describe('草稿阶段是否也把图片留档'),
+    }),
+  },
+  import_bill: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '导入账单文件（支付宝 / 微信导出的 CSV 或 xlsx，或通用 CSV），两步走，和 recognize_bill 同一个套路。',
+      '① confirm=false（默认）：把文件内容作为 dataURL 传进来（file 字段，形如 data:text/csv;base64,xxx），拿到预览——笔数、金额范围、前几笔、没写付款账户的行；',
+      '② 把笔数、金额范围和前几笔念给用户核对，确认后带 token 再调一次并传 confirm=true：入库的就是刚才那份预览，不会重新解析（令牌只能用一次、30 分钟内有效）。',
+      '不带 token 直接 confirm=true 会被拒绝：用户没核对过的内容不能入库。',
+      '「不计收支」的转账 / 提现 / 还款行默认一并导入（账单每一行都要入库），传 include_neutral=false 才跳过；',
+      'default_account 填账户名：账单里没写付款账户的行落到它上面，不填这些行就不入库（会在 failed_rows 里带订单号列出来）。',
+      '单个文件不超过 20MB、20000 行：超了会被拒绝，请让用户按时间范围拆成几个文件分批导。',
+    ].join(''),
+    inputSchema: z.object({
+      file: z.string().optional().describe('账单文件内容：dataURL（data:text/csv;base64,xxx）'),
+      file_name: z.string().optional().describe('文件名（留痕用），如 支付宝账单.csv'),
+      confirm: z.boolean().default(false).describe('false（默认）只返回预览；用户确认后带 token 传 true 才入库'),
+      token: z.string().optional().describe('confirm=false 返回的预览令牌'),
+      include_neutral: z.boolean().default(true).describe('是否导入「不计收支」行（默认 true：账单每一行都要入库）'),
+      default_account: z.string().optional().describe('没写付款账户的行落到这个账户（账户名）'),
+      auto_create_account: z.boolean().default(true).describe('false 时账单里出现的不认识账户不自动创建'),
+    }),
+  },
+  list_recent_transactions: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '查最近 N 笔流水（limit 1–50，默认 10）。返回每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(50).default(10).describe('返回笔数，1–50'),
+    }),
+  },
+  list_transactions: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: [
+      '按条件查流水：日期区间（from / to，YYYY-MM-DD）、类型、账户名、分类名、关键词（q），加分页（limit 1–200，page 从 1 开始）。',
+      '返回 total / page / pages 与每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
+      '分类或账户名对不上时返回空列表，不会当成「不筛」把全部流水交给你。',
+      'type 必须是流水类型 key（expense / income / transfer / lend / borrow / repay_receive / repay_pay / reimburse / refund / fee / interest / invest_buy / invest_sell / adjust，或 支出 / 收入 / 转账 / 借出 / 借入）：写错会直接报错，同样不会当成「不筛」。',
+    ].join(''),
+    inputSchema: z.object({
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('起始日期（含）'),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('结束日期（含）'),
+      type: z.string().optional().describe('expense / income / transfer 等'),
+      account: z.string().optional().describe('账户名（转出或转入都算）'),
+      category: z.string().optional().describe('分类名或完整路径'),
+      q: z.string().optional().describe('备注 / 商家里的关键词'),
+      limit: z.number().int().min(1).max(200).default(20).describe('每页笔数'),
+      page: z.number().int().min(1).default(1).describe('页码，从 1 开始'),
+    }),
+  },
+  get_transaction: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '按 id 取单笔流水的详情（金额单位：元）。只读。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
+  },
+  update_transaction: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改单笔流水：只覆盖传了的字段，没传的保持原值，改完返回改后的流水。',
+      '要改哪几笔先用 list_transactions 查 id。',
+      'account / to_account / category 传的是名字（先用 list_accounts / list_categories 查），不存在就报错，不会自动新建。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      type: z.string().optional().describe('expense / income / transfer（不传则保持原类型）'),
+      amount: z.number().positive('金额必须大于 0，单位是元').optional(),
+      category: z.string().optional().describe('分类名或完整路径'),
+      account: z.string().optional().describe('账户名'),
+      to_account: z.string().optional().describe('转入账户名（转账用）'),
+      merchant: z.string().optional(),
+      note: z.string().optional(),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+      currency: z.string().optional(),
+      rate: z.number().positive('汇率必须是正数').optional(),
+    }),
+  },
+  delete_transaction: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '删单笔流水（软删，可在网页端「回收站」恢复）。删之前先用 list_transactions 确认 id。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
+  },
+  list_accounts: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '列出当前账本的全部在用账户：名称、类型、图标、余额与期初余额（单位：元）、币种、是否计入净资产。记账前用它确认账户名。只读。',
+    inputSchema: z.object({}),
+  },
+  create_account: {
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '新建账户。name 必填；type 用 list_accounts 里看到的类型（cash / debit / credit / consumer_credit / virtual / money_market / ecny / prepaid / investment / social_security / real_asset / receivable / payable / loan / other），缺省 cash。',
+      'initial_balance 是期初余额（单位：元，可为负）；credit_limit 是信用卡额度；include_in_net=false 表示不计入净资产（代付卡用）。',
+      '成功返回账户详情。账户名重复不会报错——同名账户会并存，建之前先用 list_accounts 确认。',
+    ].join(''),
+    inputSchema: z.object({
+      name: z.string().min(1, '账户名不能为空'),
+      type: z.string().optional().describe('账户类型 key，缺省 cash'),
+      icon: z.string().optional(),
+      currency: z.string().optional().describe('币种代码，缺省 CNY'),
+      initial_balance: z.string().optional().describe('期初余额（元），可为负'),
+      credit_limit: z.string().optional().describe('信用额度（元），信用卡用'),
+      bill_day: z.number().int().min(1).max(31).optional(),
+      due_day: z.number().int().min(1).max(31).optional(),
+      institution: z.string().optional(),
+      card_no: z.string().optional().describe('卡号（只留后 4 位）'),
+      note: z.string().optional(),
+      include_in_net: z.boolean().optional().describe('是否计入净资产，缺省 true'),
+    }),
+  },
+  update_account: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改账户：只覆盖传了的字段，没传的保持原值（与网页端表单不同，这里是 PATCH 语义）。',
+      'type / icon / name / credit_limit / bill_day / due_day / include_in_net / note 都能改；',
+      '改 initial_balance（期初余额）会重算账面余额——只想对齐实际余额请用 adjust_account_balance，它会留一笔「余额调整」流水。',
+      '账户 id 先用 list_accounts 查。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      name: z.string().optional(),
+      type: z.string().optional(),
+      icon: z.string().optional(),
+      currency: z.string().optional(),
+      initial_balance: z.string().optional().describe('期初余额（元），可为负'),
+      credit_limit: z.string().optional().describe('信用额度（元）；传空串表示清掉'),
+      bill_day: z.number().int().min(1).max(31).optional(),
+      due_day: z.number().int().min(1).max(31).optional(),
+      institution: z.string().optional(),
+      card_no: z.string().optional(),
+      note: z.string().optional(),
+      include_in_net: z.boolean().optional(),
+    }),
+  },
+  adjust_account_balance: {
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    description: [
+      '把账户的账面余额对齐到实际值：差额记一笔「余额调整」流水（可审计，不进收支统计）。',
+      '对账发现余额不对时用它；不要用它来「改余额」——那应该补记漏掉的流水。',
+      '余额本来就一致时返回 adjusted=false，什么都不记。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      actual_balance: z.string().describe('实际余额（元），可为负'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('调整日期，缺省今天'),
+      note: z.string().optional(),
+    }),
+  },
+  archive_account: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '停用账户（历史记录保留，不再出现在记账下拉里）；传 restore=true 恢复。停用不是删除，流水与余额都还在。',
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      restore: z.boolean().default(false).describe('true = 恢复已停用的账户'),
+    }),
+  },
+  list_budgets: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '列出预算：名称、范围（总预算 / 分类 / 账户）、周期、额度、已用、剩余、预警线与当前区间。金额单位：元。只读。',
+    inputSchema: z.object({}),
+  },
+  create_budget: {
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '新建预算。scope：overall 总预算 / category 按分类 / account 按账户；选了 category 或 account 就必须给出对应的名字。',
+      'period：monthly / yearly / weekly / custom；custom 必须同时给 start_date 和 end_date。',
+      'alert_pct 是预警线（1–100，缺省 80）：用到这个比例时提醒。预算只提醒不记账，不会自动改任何流水。',
+    ].join(''),
+    inputSchema: z.object({
+      name: z.string().min(1, '预算名称不能为空'),
+      amount: z.string().describe('额度（元）'),
+      scope: z.enum(['overall', 'category', 'account']).default('overall'),
+      category: z.string().optional().describe('分类名或完整路径（scope=category 时必填）'),
+      account: z.string().optional().describe('账户名（scope=account 时必填）'),
+      period: z.enum(['monthly', 'yearly', 'weekly', 'custom']).default('monthly'),
+      start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      alert_pct: z.number().int().min(1).max(100).optional(),
+    }),
+  },
+  list_recurring: {
+    annotations: { readOnlyHint: true },
+    description: '列出周期账单：名称、频率、每几期、下次执行日、是否自动记账，以及每项明细（类型 / 金额 / 分类 / 账户）。金额单位：元。只读。',
+    inputSchema: z.object({}),
+  },
+  create_recurring: {
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account；最多 100 项。',
+      'frequency：daily / weekly / monthly / yearly；interval_n 是「每几期」（2 = 每两个月）。',
+      'auto_post 缺省 false（只提醒）：自动记账建错一条会每月自动记错账，要自动入账必须显式传 true，且每项明细都要有账户。',
+    ].join(''),
+    inputSchema: z.object({
+      name: z.string().min(1, '账单名称不能为空'),
+      frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
+      interval_n: z.number().int().min(1).max(365).default(1),
+      next_run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('下次执行日，缺省今天'),
+      auto_post: z.boolean().default(false).describe('true = 到期自动记账；缺省只提醒'),
+      items: z.array(z.object({
+        type: z.enum(['expense', 'income', 'transfer']).default('expense'),
+        amount: z.string().describe('金额（元）'),
+        category: z.string().optional(),
+        account: z.string().describe('账户名'),
+        to_account: z.string().optional().describe('转入账户名；转账必填'),
+        note: z.string().optional(),
+      })).min(1, '至少一项明细').max(100, '一个周期账单最多 100 项明细'),
+    }),
+  },
+  list_subscriptions: {
+    annotations: { readOnlyHint: true },
+    description: '列出订阅：名称、套餐、每期金额与币种、计费周期、下次扣费日、扣费账户、是否自动扣费、折合月成本。金额单位：元。只读。',
+    inputSchema: z.object({}),
+  },
+  create_subscription: {
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: [
+      '新建订阅（Netflix、网盘会员这类订阅制消费）。amount 是每期金额（元），cycle：weekly / monthly / quarterly / half_yearly / yearly。',
+      'auto_renew 缺省 false（只提醒、不自动扣费）：自动扣费建错一条会每月自动记错账，要自动扣费必须显式传 true 并给 account。',
+      '下次扣费日缺省今天；试用中（status=trial）请给 trial_ends_on。',
+    ].join(''),
+    inputSchema: z.object({
+      name: z.string().min(1, '订阅名称不能为空'),
+      amount: z.string().describe('每期金额（元）'),
+      cycle: z.enum(['weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']).default('monthly'),
+      cycle_n: z.number().int().min(1).max(12).default(1).describe('每几期'),
+      account: z.string().optional().describe('扣费账户名（auto_renew=true 时必填）'),
+      category: z.string().optional(),
+      plan: z.string().optional().describe('套餐说明'),
+      icon: z.string().optional(),
+      currency: z.string().optional().describe('币种代码，缺省本位币'),
+      next_charge_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      trial_ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      status: z.enum(['trial', 'active', 'paused']).default('active'),
+      auto_renew: z.boolean().default(false).describe('true = 到期自动扣费；缺省只提醒'),
+      reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒，缺省 3'),
+    }),
+  },
+  list_goals: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '列出储蓄目标：名称、目标金额、已存、还差多少、状态、目标日期。金额单位：元。只读。',
+    inputSchema: z.object({}),
+  },
+  create_goal: {
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: '新建储蓄目标（target_amount 是目标金额，saved_amount 是已经存了多少，缺省 0）。建目标本身不产生流水。',
+    inputSchema: z.object({
+      name: z.string().min(1, '目标名称不能为空'),
+      target_amount: z.string().describe('目标金额（元）'),
+      saved_amount: z.string().optional().describe('已存金额（元），缺省 0'),
+      target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+      account: z.string().optional().describe('关联账户名（生成流水时用）'),
+      icon: z.string().optional(),
+      note: z.string().optional(),
+    }),
+  },
+  deposit_goal: {
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    description: [
+      '往储蓄目标里存入（正数）或取出（负数）。取出不能超过已存。',
+      'create_txn 缺省 false：只改进度，不生成流水；传 true 会同时记一笔支出（存入）或收入（取出），这时需要账户。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      amount: z.string().describe('金额（元）；取出填负数'),
+      create_txn: z.boolean().default(false).describe('是否同时生成流水'),
+      account: z.string().optional().describe('流水记到哪个账户（create_txn=true 时用）'),
+    }),
+  },
+  list_debts: {
+    annotations: { readOnlyHint: true },
+    description: '列出借贷台账：方向（receivable 别人欠我 / payable 我欠别人）、对方、本金、未结余额、状态、到期日。金额单位：元。只读。',
+    inputSchema: z.object({}),
+  },
+  settle_debt: {
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    description: [
+      '收 / 还款核销：生成一笔收还款流水并扣减台账余额。',
+      'amount 留空 = 按未结余额全额核销；填了不能超过未结余额（超额会被拒，多收的部分另记一笔流水）。',
+      '台账 id 先用 list_debts 查。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      amount: z.string().optional().describe('核销金额（元）；留空 = 全额'),
+      account: z.string().optional().describe('钱进 / 出哪个账户（账户名），缺省用台账上记的账户'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+    }),
+  },
+  attach_image: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    description: '给已有流水挂一张账单截图（小票、发票照片）：image 传 dataURL（data:image/jpeg;base64,xxx），单张不超过 8MB。报销、对账时用。',
+    inputSchema: z.object({
+      txn_id: z.number().int().positive('txn_id 必须是正整数'),
+      image: z.string().describe('图片 dataURL'),
+      file_name: z.string().optional().describe('文件名（留痕用）'),
+    }),
+  },
+  list_changes: {
+    annotations: { readOnlyHint: true },
+    description: [
+      '变更轮询：看「游标之后有哪些流水变了」——新增 / 修改 / 删除都算。',
+      '第一次调用不带 cursor，返回最近的 2000 条并给一个 cursor；之后把 cursor 原样传回来，就只返回这个时间之后有变动的流水。',
+      '游标是闭区间：同一秒内的改动可能重复出现（宁可重复也不漏），按「重新同步这几笔」处理即可。',
+      '没有推送时用它感知用户的改动；truncated=true 表示变动超过 2000 笔（常见于刚导完账单），',
+      '这时别拿 cursor 硬翻——改用 list_transactions 全量重新同步一次，再从新的 cursor 继续轮询。',
+    ].join(''),
+    inputSchema: z.object({
+      cursor: z.string().optional().describe('上次返回的游标（updated_at 时间戳），缺省给最近的 2000 条'),
+    }),
+  },
+  list_categories: {
+    // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
+    annotations: { readOnlyHint: true },
+    description: '列出当前账本的全部分类路径，支出与收入分开。记账前用它确认分类名。只读。',
+    inputSchema: z.object({}),
+  },
+};
+
+/**
+ * 写工具统一补一个幂等键字段：逐个 schema 手写容易漏，漏一个就有一个工具重试会重复写
+ * （已经自己声明过的两个记账工具保留它们更具体的说明）。在模块加载时做一次，结果进缓存，
+ * 请求路径上不再逐次 extend 共享对象。
+ */
+function withIdempotencyKey(name, def) {
+  if (READ_ONLY_TOOLS.has(name) || !def.inputSchema || !def.inputSchema.shape) return def;
+  if (def.inputSchema.shape.idempotency_key) return def;
+  return {
+    ...def,
+    inputSchema: def.inputSchema.extend({
+      idempotency_key: z.string().max(128).optional().describe('幂等键：超时重试时传同一个值，同一次操作只生效一次'),
+    }),
+  };
+}
+
+/** 缓存：工具名 → 最终注册用的配置（写工具已带幂等键）。SDK 只读配置对象，跨请求共用是安全的 */
+const TOOL_CONFIGS = Object.fromEntries(
+  Object.entries(TOOL_DEFS).map(([name, def]) => [name, withIdempotencyKey(name, def)])
+);
+
 module.exports = ({
   createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
@@ -62,6 +495,7 @@ module.exports = ({
 
   /**
    * 每个请求一套 McpServer：工具闭包里带着本次请求的令牌身份（req.openAuth）和审计用的 req。
+   * 工具定义（description / inputSchema）取模块级缓存，这里只做注册与注入。
    * 工具抛出的错误由 SDK 转成 isError 结果（消息原样交给模型），这里不吞异常。
    * 只注册站点设置 mcp.tools 允许的工具（清单为空 = 全部允许）；不在清单里的工具不注册，tools/list 里就不出现。
    */
@@ -72,110 +506,25 @@ module.exports = ({
     const allowed = new Set(parseAllowedTools(getSetting('mcp.tools', '')));
     const readOnly = req.openAuth.scope === 'read';
     // server 只是注册入口：保持下面各工具 registerTool 的写法不变，真正的 McpServer 是 mcp
+    // 两道闸都在注册阶段逐请求生效（缓存里的定义不分身份）：只读令牌不注册写工具，mcp.tools 之外的工具一律不注册
     const server = {
       registerTool: (name, config, handler) => {
         if (readOnly && !READ_ONLY_TOOLS.has(name)) return;
         if (!allowed.has(name)) return;
-        // 写工具统一补一个幂等键字段：逐个 schema 手写容易漏，漏一个就有一个工具重试会重复写
-        // （已经自己声明过的两个记账工具保留它们更具体的说明）
-        if (!READ_ONLY_TOOLS.has(name) && config.inputSchema && config.inputSchema.shape
-          && !config.inputSchema.shape.idempotency_key) {
-          config.inputSchema = config.inputSchema.extend({
-            idempotency_key: z.string().max(128).optional().describe('幂等键：超时重试时传同一个值，同一次操作只生效一次'),
-          });
-        }
         mcp.registerTool(name, config, handler);
       },
     };
 
-    server.registerTool('ping', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '连通性检查：返回当前账本名、用户名和今天日期，不读写任何数据。',
-      inputSchema: z.object({}),
-    }, async () => {
+    server.registerTool('ping', TOOL_CONFIGS.ping, async () => {
       const ledger = get('SELECT name FROM ledgers WHERE id = ?', ledgerId);
       return toolResult({ ok: true, ledger: ledger ? ledger.name : null, user: username, today: todayStr() });
     });
 
-    server.registerTool('record_transaction', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '记一笔账。金额单位是元（不是分）。日期格式 YYYY-MM-DD，缺省为今天。',
-        'type：expense 支出 / income 收入 / transfer 转账（也可传中文）。',
-        'category 填分类名（先用 list_categories 查），account 填账户名（先用 list_accounts 查；账户不存在会自动创建），转账必须同时给 account 和 to_account。',
-        'currency 缺省为本位币；非本位币必须带 rate（1 外币 = rate 本位币的真实汇率，不能为 1），否则报错。',
-        'idempotency_key：网络超时重试时带上同一个键，同一笔只会记一次（重复调用原样返回上次结果，replayed=true）。',
-        'auto_create_account=false：账户名不存在就报错，不会自动建账户（不确定账户名时用它）。',
-        '金额、日期、账户、分类等不确定时先问用户，不要猜。',
-        '成功返回流水 id、解析到的分类、自动创建的账户。',
-        '用户发来账单文件（微信 / 支付宝导出的 CSV 等）时：你自己读取并解析这份文件，先把笔数、金额范围和前几笔念给用户核对；',
-        '用户确认后逐笔调用本工具录入，每笔都带上 date / amount / category / account。',
-        '不要把整份文件内容当参数传进来；同一份账单不要重复录入，不确定是否已录过先用 list_transactions 查。',
-      ].join(''),
-      inputSchema: z.object({
-        type: z.enum(['expense', 'income', 'transfer', '支出', '收入', '转账'], { error: 'type 只支持 expense / income / transfer（或 支出 / 收入 / 转账）' }),
-        amount: z.number().positive('金额必须大于 0，单位是元'),
-        category: z.string().optional().describe('分类名，可省'),
-        account: z.string().optional().describe('账户名；不填会报错（每笔流水都要有账户），不存在的账户会自动创建'),
-        to_account: z.string().optional().describe('转入账户名；转账必填'),
-        merchant: z.string().optional().describe('商家'),
-        note: z.string().optional().describe('备注'),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('日期，缺省为今天'),
-        currency: z.string().optional().describe('币种代码，缺省为本位币'),
-        rate: z.number().positive('汇率必须是正数').optional().describe('1 外币 = rate 本位币；非本位币必填，不能为 1'),
-        idempotency_key: z.string().max(128).optional().describe('幂等键：重试时传同一个值，同一笔只记一次'),
-        auto_create_account: z.boolean().default(true).describe('false 时账户名不存在直接报错，不自动建账户'),
-      }),
-    }, async (args) => runTool(() => createOpenTransaction(req, args)));
+    server.registerTool('record_transaction', TOOL_CONFIGS.record_transaction, async (args) => runTool(() => createOpenTransaction(req, args)));
 
-    server.registerTool('record_transactions', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '一次记多笔（最多 200 笔）：自己解析了账单、或者一次识别出好几笔时用它，比逐笔调 record_transaction 快得多。',
-        'items 里每一项的字段与 record_transaction 相同（金额单位是元，日期 YYYY-MM-DD）。',
-        '逐笔返回结果：items 是成功的（下标 + 流水 id），errors 是失败的（下标 + 原因），一笔失败不影响其他笔。',
-        '整批共用一个 idempotency_key：超时重试时整批回放，不会只补记一半。',
-        'auto_create_account=false 时，批里任何一笔的账户名不存在都会让那一笔失败（其余照常）。',
-      ].join(''),
-      inputSchema: z.object({
-        items: z.array(z.object({
-          type: z.string().optional().describe('expense / income / transfer（也可传中文），缺省支出'),
-          amount: z.number().positive('金额必须大于 0，单位是元'),
-          category: z.string().optional(),
-          account: z.string().optional(),
-          to_account: z.string().optional().describe('转入账户名；转账必填'),
-          merchant: z.string().optional(),
-          note: z.string().optional(),
-          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
-          currency: z.string().optional(),
-          rate: z.number().positive('汇率必须是正数').optional(),
-        })).min(1, '至少一笔').max(200, '一次最多 200 笔'),
-        idempotency_key: z.string().max(128).optional().describe('整批共用的幂等键'),
-        auto_create_account: z.boolean().default(true).describe('false 时账户名不存在的那一笔失败，不自动建账户'),
-      }),
-    }, async (args) => runTool(() => createOpenTransactions(req, args)));
+    server.registerTool('record_transactions', TOOL_CONFIGS.record_transactions, async (args) => runTool(() => createOpenTransactions(req, args)));
 
-    server.registerTool('recognize_bill', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '识别账单：把用户口述或粘贴的账单文字（text）和/或账单截图（images）解析成记账草稿。',
-        '流程固定两步：① 先用 confirm=false（默认）调用，拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
-        '② 用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。',
-        '不带 draft_id 直接 confirm=true 会被拒绝：用户没确认过的内容不能入库。',
-        'save_images=true 时草稿阶段也把图片留档（入库时图片本来就会保存）。',
-      ].join(''),
-      inputSchema: z.object({
-        text: z.string().optional().describe('口述或粘贴的账单文字'),
-        images: z.array(z.string()).max(6, '最多 6 张图片').optional().describe('账单截图：dataURL 字符串（data:image/...;base64,xxx）'),
-        confirm: z.boolean().default(false).describe('false（默认）只返回草稿；用户确认后传 true 才入库'),
-        draft_id: z.string().optional().describe('confirm=false 返回的草稿 id：带上它确认，就按那份草稿入库（不重新识别、只能用一次）'),
-        save_images: z.boolean().default(false).describe('草稿阶段是否也把图片留档'),
-      }),
-    }, async (args) => {
+    server.registerTool('recognize_bill', TOOL_CONFIGS.recognize_bill, async (args) => {
       let out;
       try {
         out = await runOpenAiBill(req, args);
@@ -220,37 +569,9 @@ module.exports = ({
       return out.created === 0 && out.errors.length ? toolError(result) : toolResult(result);
     });
 
-    server.registerTool('import_bill', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '导入账单文件（支付宝 / 微信导出的 CSV 或 xlsx，或通用 CSV），两步走，和 recognize_bill 同一个套路。',
-        '① confirm=false（默认）：把文件内容作为 dataURL 传进来（file 字段，形如 data:text/csv;base64,xxx），拿到预览——笔数、金额范围、前几笔、没写付款账户的行；',
-        '② 把笔数、金额范围和前几笔念给用户核对，确认后带 token 再调一次并传 confirm=true：入库的就是刚才那份预览，不会重新解析（令牌只能用一次、30 分钟内有效）。',
-        '不带 token 直接 confirm=true 会被拒绝：用户没核对过的内容不能入库。',
-        'include_neutral=true 才会导入「不计收支」的转账 / 提现 / 还款行；',
-        'default_account 填账户名：账单里没写付款账户的行落到它上面，不填这些行就不入库（会在 failed_rows 里带订单号列出来）。',
-        '单个文件不超过 20MB、20000 行：超了会被拒绝，请让用户按时间范围拆成几个文件分批导。',
-      ].join(''),
-      inputSchema: z.object({
-        file: z.string().optional().describe('账单文件内容：dataURL（data:text/csv;base64,xxx）'),
-        file_name: z.string().optional().describe('文件名（留痕用），如 支付宝账单.csv'),
-        confirm: z.boolean().default(false).describe('false（默认）只返回预览；用户确认后带 token 传 true 才入库'),
-        token: z.string().optional().describe('confirm=false 返回的预览令牌'),
-        include_neutral: z.boolean().default(false).describe('是否导入「不计收支」行'),
-        default_account: z.string().optional().describe('没写付款账户的行落到这个账户（账户名）'),
-        auto_create_account: z.boolean().default(true).describe('false 时账单里出现的不认识账户不自动创建'),
-      }),
-    }, async (args) => runTool(() => runOpenImport(req, args)));
+    server.registerTool('import_bill', TOOL_CONFIGS.import_bill, async (args) => runTool(() => runOpenImport(req, args)));
 
-    server.registerTool('list_recent_transactions', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '查最近 N 笔流水（limit 1–50，默认 10）。返回每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
-      inputSchema: z.object({
-        limit: z.number().int().min(1).max(50).default(10).describe('返回笔数，1–50'),
-      }),
-    }, async ({ limit }) => toolResult(recentOpenTransactions(ledgerId, limit).map((t) => ({
+    server.registerTool('list_recent_transactions', TOOL_CONFIGS.list_recent_transactions, async ({ limit }) => toolResult(recentOpenTransactions(ledgerId, limit).map((t) => ({
       id: t.id,
       type: t.type,
       date: t.txn_date,
@@ -262,320 +583,53 @@ module.exports = ({
       account: t.account_name,
     }))));
 
-    server.registerTool('list_transactions', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: [
-        '按条件查流水：日期区间（from / to，YYYY-MM-DD）、类型、账户名、分类名、关键词（q），加分页（limit 1–200，page 从 1 开始）。',
-        '返回 total / page / pages 与每笔的 id、type、date、amount（单位：元）、currency、merchant、note、分类、账户。只读。',
-        '分类或账户名对不上时返回空列表，不会当成「不筛」把全部流水交给你。',
-        'type 必须是流水类型 key（expense / income / transfer / lend / borrow / repay_receive / repay_pay / reimburse / refund / fee / interest / invest_buy / invest_sell / adjust，或 支出 / 收入 / 转账 / 借出 / 借入）：写错会直接报错，同样不会当成「不筛」。',
-      ].join(''),
-      inputSchema: z.object({
-        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('起始日期（含）'),
-        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('结束日期（含）'),
-        type: z.string().optional().describe('expense / income / transfer 等'),
-        account: z.string().optional().describe('账户名（转出或转入都算）'),
-        category: z.string().optional().describe('分类名或完整路径'),
-        q: z.string().optional().describe('备注 / 商家里的关键词'),
-        limit: z.number().int().min(1).max(200).default(20).describe('每页笔数'),
-        page: z.number().int().min(1).default(1).describe('页码，从 1 开始'),
-      }),
-    }, async (args) => runTool(() => listOpenTransactions(ledgerId, args)));
+    server.registerTool('list_transactions', TOOL_CONFIGS.list_transactions, async (args) => runTool(() => listOpenTransactions(ledgerId, args)));
 
-    server.registerTool('get_transaction', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '按 id 取单笔流水的详情（金额单位：元）。只读。',
-      inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
-    }, async ({ id }) => runTool(() => getOpenTransaction(req, id)));
+    server.registerTool('get_transaction', TOOL_CONFIGS.get_transaction, async ({ id }) => runTool(() => getOpenTransaction(req, id)));
 
-    server.registerTool('update_transaction', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-      description: [
-        '改单笔流水：只覆盖传了的字段，没传的保持原值，改完返回改后的流水。',
-        '要改哪几笔先用 list_transactions 查 id。',
-        'account / to_account / category 传的是名字（先用 list_accounts / list_categories 查），不存在就报错，不会自动新建。',
-      ].join(''),
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        type: z.string().optional().describe('expense / income / transfer（不传则保持原类型）'),
-        amount: z.number().positive('金额必须大于 0，单位是元').optional(),
-        category: z.string().optional().describe('分类名或完整路径'),
-        account: z.string().optional().describe('账户名'),
-        to_account: z.string().optional().describe('转入账户名（转账用）'),
-        merchant: z.string().optional(),
-        note: z.string().optional(),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
-        currency: z.string().optional(),
-        rate: z.number().positive('汇率必须是正数').optional(),
-      }),
-    }, async (args) => runTool(() => updateOpenTransaction(req, args.id, args)));
+    server.registerTool('update_transaction', TOOL_CONFIGS.update_transaction, async (args) => runTool(() => updateOpenTransaction(req, args.id, args)));
 
-    server.registerTool('delete_transaction', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-      description: '删单笔流水（软删，可在网页端「回收站」恢复）。删之前先用 list_transactions 确认 id。',
-      inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
-    }, async ({ id }) => runTool(() => deleteOpenTransaction(req, id)));
+    server.registerTool('delete_transaction', TOOL_CONFIGS.delete_transaction, async ({ id }) => runTool(() => deleteOpenTransaction(req, id)));
 
-    server.registerTool('list_accounts', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '列出当前账本的全部在用账户：名称、类型、图标、余额与期初余额（单位：元）、币种、是否计入净资产。记账前用它确认账户名。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenAccounts(ledgerId)));
+    server.registerTool('list_accounts', TOOL_CONFIGS.list_accounts, async () => runTool(() => listOpenAccounts(ledgerId)));
 
-    server.registerTool('create_account', {
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '新建账户。name 必填；type 用 list_accounts 里看到的类型（cash / debit / credit / consumer_credit / virtual / money_market / ecny / prepaid / investment / social_security / real_asset / receivable / payable / loan / other），缺省 cash。',
-        'initial_balance 是期初余额（单位：元，可为负）；credit_limit 是信用卡额度；include_in_net=false 表示不计入净资产（代付卡用）。',
-        '成功返回账户详情。账户名重复不会报错——同名账户会并存，建之前先用 list_accounts 确认。',
-      ].join(''),
-      inputSchema: z.object({
-        name: z.string().min(1, '账户名不能为空'),
-        type: z.string().optional().describe('账户类型 key，缺省 cash'),
-        icon: z.string().optional(),
-        currency: z.string().optional().describe('币种代码，缺省 CNY'),
-        initial_balance: z.string().optional().describe('期初余额（元），可为负'),
-        credit_limit: z.string().optional().describe('信用额度（元），信用卡用'),
-        bill_day: z.number().int().min(1).max(31).optional(),
-        due_day: z.number().int().min(1).max(31).optional(),
-        institution: z.string().optional(),
-        card_no: z.string().optional().describe('卡号（只留后 4 位）'),
-        note: z.string().optional(),
-        include_in_net: z.boolean().optional().describe('是否计入净资产，缺省 true'),
-      }),
-    }, async (args) => runTool(() => createOpenAccount(req, args)));
+    server.registerTool('create_account', TOOL_CONFIGS.create_account, async (args) => runTool(() => createOpenAccount(req, args)));
 
-    server.registerTool('update_account', {
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-      description: [
-        '改账户：只覆盖传了的字段，没传的保持原值（与网页端表单不同，这里是 PATCH 语义）。',
-        'type / icon / name / credit_limit / bill_day / due_day / include_in_net / note 都能改；',
-        '改 initial_balance（期初余额）会重算账面余额——只想对齐实际余额请用 adjust_account_balance，它会留一笔「余额调整」流水。',
-        '账户 id 先用 list_accounts 查。',
-      ].join(''),
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        name: z.string().optional(),
-        type: z.string().optional(),
-        icon: z.string().optional(),
-        currency: z.string().optional(),
-        initial_balance: z.string().optional().describe('期初余额（元），可为负'),
-        credit_limit: z.string().optional().describe('信用额度（元）；传空串表示清掉'),
-        bill_day: z.number().int().min(1).max(31).optional(),
-        due_day: z.number().int().min(1).max(31).optional(),
-        institution: z.string().optional(),
-        card_no: z.string().optional(),
-        note: z.string().optional(),
-        include_in_net: z.boolean().optional(),
-      }),
-    }, async (args) => runTool(() => updateOpenAccount(req, args.id, args)));
+    server.registerTool('update_account', TOOL_CONFIGS.update_account, async (args) => runTool(() => updateOpenAccount(req, args.id, args)));
 
-    server.registerTool('adjust_account_balance', {
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      description: [
-        '把账户的账面余额对齐到实际值：差额记一笔「余额调整」流水（可审计，不进收支统计）。',
-        '对账发现余额不对时用它；不要用它来「改余额」——那应该补记漏掉的流水。',
-        '余额本来就一致时返回 adjusted=false，什么都不记。',
-      ].join(''),
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        actual_balance: z.string().describe('实际余额（元），可为负'),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('调整日期，缺省今天'),
-        note: z.string().optional(),
-      }),
-    }, async (args) => runTool(() => adjustOpenAccountBalance(req, args.id, {
+    server.registerTool('adjust_account_balance', TOOL_CONFIGS.adjust_account_balance, async (args) => runTool(() => adjustOpenAccountBalance(req, args.id, {
       ...args, actual_balance: args.actual_balance, adjust_date: args.date, note: args.note,
     })));
 
-    server.registerTool('archive_account', {
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-      description: '停用账户（历史记录保留，不再出现在记账下拉里）；传 restore=true 恢复。停用不是删除，流水与余额都还在。',
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        restore: z.boolean().default(false).describe('true = 恢复已停用的账户'),
-      }),
-    }, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore, args)));
+    server.registerTool('archive_account', TOOL_CONFIGS.archive_account, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore, args)));
 
-    server.registerTool('list_budgets', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '列出预算：名称、范围（总预算 / 分类 / 账户）、周期、额度、已用、剩余、预警线与当前区间。金额单位：元。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenBudgets(ledgerId)));
+    server.registerTool('list_budgets', TOOL_CONFIGS.list_budgets, async () => runTool(() => listOpenBudgets(ledgerId)));
 
-    server.registerTool('create_budget', {
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '新建预算。scope：overall 总预算 / category 按分类 / account 按账户；选了 category 或 account 就必须给出对应的名字。',
-        'period：monthly / yearly / weekly / custom；custom 必须同时给 start_date 和 end_date。',
-        'alert_pct 是预警线（1–100，缺省 80）：用到这个比例时提醒。预算只提醒不记账，不会自动改任何流水。',
-      ].join(''),
-      inputSchema: z.object({
-        name: z.string().min(1, '预算名称不能为空'),
-        amount: z.string().describe('额度（元）'),
-        scope: z.enum(['overall', 'category', 'account']).default('overall'),
-        category: z.string().optional().describe('分类名或完整路径（scope=category 时必填）'),
-        account: z.string().optional().describe('账户名（scope=account 时必填）'),
-        period: z.enum(['monthly', 'yearly', 'weekly', 'custom']).default('monthly'),
-        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        alert_pct: z.number().int().min(1).max(100).optional(),
-      }),
-    }, async (args) => runTool(() => createOpenBudget(req, args)));
+    server.registerTool('create_budget', TOOL_CONFIGS.create_budget, async (args) => runTool(() => createOpenBudget(req, args)));
 
-    server.registerTool('list_recurring', {
-      annotations: { readOnlyHint: true },
-      description: '列出周期账单：名称、频率、每几期、下次执行日、是否自动记账，以及每项明细（类型 / 金额 / 分类 / 账户）。金额单位：元。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenRecurring(ledgerId)));
+    server.registerTool('list_recurring', TOOL_CONFIGS.list_recurring, async () => runTool(() => listOpenRecurring(ledgerId)));
 
-    server.registerTool('create_recurring', {
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account；最多 100 项。',
-        'frequency：daily / weekly / monthly / yearly；interval_n 是「每几期」（2 = 每两个月）。',
-        'auto_post 缺省 false（只提醒）：自动记账建错一条会每月自动记错账，要自动入账必须显式传 true，且每项明细都要有账户。',
-      ].join(''),
-      inputSchema: z.object({
-        name: z.string().min(1, '账单名称不能为空'),
-        frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
-        interval_n: z.number().int().min(1).max(365).default(1),
-        next_run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('下次执行日，缺省今天'),
-        auto_post: z.boolean().default(false).describe('true = 到期自动记账；缺省只提醒'),
-        items: z.array(z.object({
-          type: z.enum(['expense', 'income', 'transfer']).default('expense'),
-          amount: z.string().describe('金额（元）'),
-          category: z.string().optional(),
-          account: z.string().describe('账户名'),
-          to_account: z.string().optional().describe('转入账户名；转账必填'),
-          note: z.string().optional(),
-        })).min(1, '至少一项明细').max(100, '一个周期账单最多 100 项明细'),
-      }),
-    }, async (args) => runTool(() => createOpenRecurring(req, args)));
+    server.registerTool('create_recurring', TOOL_CONFIGS.create_recurring, async (args) => runTool(() => createOpenRecurring(req, args)));
 
-    server.registerTool('list_subscriptions', {
-      annotations: { readOnlyHint: true },
-      description: '列出订阅：名称、套餐、每期金额与币种、计费周期、下次扣费日、扣费账户、是否自动扣费、折合月成本。金额单位：元。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenSubscriptions(ledgerId)));
+    server.registerTool('list_subscriptions', TOOL_CONFIGS.list_subscriptions, async () => runTool(() => listOpenSubscriptions(ledgerId)));
 
-    server.registerTool('create_subscription', {
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: [
-        '新建订阅（Netflix、网盘会员这类订阅制消费）。amount 是每期金额（元），cycle：weekly / monthly / quarterly / half_yearly / yearly。',
-        'auto_renew 缺省 false（只提醒、不自动扣费）：自动扣费建错一条会每月自动记错账，要自动扣费必须显式传 true 并给 account。',
-        '下次扣费日缺省今天；试用中（status=trial）请给 trial_ends_on。',
-      ].join(''),
-      inputSchema: z.object({
-        name: z.string().min(1, '订阅名称不能为空'),
-        amount: z.string().describe('每期金额（元）'),
-        cycle: z.enum(['weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']).default('monthly'),
-        cycle_n: z.number().int().min(1).max(12).default(1).describe('每几期'),
-        account: z.string().optional().describe('扣费账户名（auto_renew=true 时必填）'),
-        category: z.string().optional(),
-        plan: z.string().optional().describe('套餐说明'),
-        icon: z.string().optional(),
-        currency: z.string().optional().describe('币种代码，缺省本位币'),
-        next_charge_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        trial_ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        status: z.enum(['trial', 'active', 'paused']).default('active'),
-        auto_renew: z.boolean().default(false).describe('true = 到期自动扣费；缺省只提醒'),
-        reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒，缺省 3'),
-      }),
-    }, async (args) => runTool(() => createOpenSubscription(req, args)));
+    server.registerTool('create_subscription', TOOL_CONFIGS.create_subscription, async (args) => runTool(() => createOpenSubscription(req, args)));
 
-    server.registerTool('list_goals', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '列出储蓄目标：名称、目标金额、已存、还差多少、状态、目标日期。金额单位：元。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenGoals(ledgerId)));
+    server.registerTool('list_goals', TOOL_CONFIGS.list_goals, async () => runTool(() => listOpenGoals(ledgerId)));
 
-    server.registerTool('create_goal', {
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: '新建储蓄目标（target_amount 是目标金额，saved_amount 是已经存了多少，缺省 0）。建目标本身不产生流水。',
-      inputSchema: z.object({
-        name: z.string().min(1, '目标名称不能为空'),
-        target_amount: z.string().describe('目标金额（元）'),
-        saved_amount: z.string().optional().describe('已存金额（元），缺省 0'),
-        target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
-        account: z.string().optional().describe('关联账户名（生成流水时用）'),
-        icon: z.string().optional(),
-        note: z.string().optional(),
-      }),
-    }, async (args) => runTool(() => createOpenGoal(req, args)));
+    server.registerTool('create_goal', TOOL_CONFIGS.create_goal, async (args) => runTool(() => createOpenGoal(req, args)));
 
-    server.registerTool('deposit_goal', {
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      description: [
-        '往储蓄目标里存入（正数）或取出（负数）。取出不能超过已存。',
-        'create_txn 缺省 false：只改进度，不生成流水；传 true 会同时记一笔支出（存入）或收入（取出），这时需要账户。',
-      ].join(''),
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        amount: z.string().describe('金额（元）；取出填负数'),
-        create_txn: z.boolean().default(false).describe('是否同时生成流水'),
-        account: z.string().optional().describe('流水记到哪个账户（create_txn=true 时用）'),
-      }),
-    }, async (args) => runTool(() => depositOpenGoal(req, args.id, args)));
+    server.registerTool('deposit_goal', TOOL_CONFIGS.deposit_goal, async (args) => runTool(() => depositOpenGoal(req, args.id, args)));
 
-    server.registerTool('list_debts', {
-      annotations: { readOnlyHint: true },
-      description: '列出借贷台账：方向（receivable 别人欠我 / payable 我欠别人）、对方、本金、未结余额、状态、到期日。金额单位：元。只读。',
-      inputSchema: z.object({}),
-    }, async () => runTool(() => listOpenDebts(ledgerId)));
+    server.registerTool('list_debts', TOOL_CONFIGS.list_debts, async () => runTool(() => listOpenDebts(ledgerId)));
 
-    server.registerTool('settle_debt', {
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      description: [
-        '收 / 还款核销：生成一笔收还款流水并扣减台账余额。',
-        'amount 留空 = 按未结余额全额核销；填了不能超过未结余额（超额会被拒，多收的部分另记一笔流水）。',
-        '台账 id 先用 list_debts 查。',
-      ].join(''),
-      inputSchema: z.object({
-        id: z.number().int().positive('id 必须是正整数'),
-        amount: z.string().optional().describe('核销金额（元）；留空 = 全额'),
-        account: z.string().optional().describe('钱进 / 出哪个账户（账户名），缺省用台账上记的账户'),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
-      }),
-    }, async (args) => runTool(() => settleOpenDebt(req, args.id, args)));
+    server.registerTool('settle_debt', TOOL_CONFIGS.settle_debt, async (args) => runTool(() => settleOpenDebt(req, args.id, args)));
 
-    server.registerTool('attach_image', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: false, destructiveHint: false },
-      description: '给已有流水挂一张账单截图（小票、发票照片）：image 传 dataURL（data:image/jpeg;base64,xxx），单张不超过 8MB。报销、对账时用。',
-      inputSchema: z.object({
-        txn_id: z.number().int().positive('txn_id 必须是正整数'),
-        image: z.string().describe('图片 dataURL'),
-        file_name: z.string().optional().describe('文件名（留痕用）'),
-      }),
-    }, async (args) => runTool(() => attachOpenImage(req, args)));
+    server.registerTool('attach_image', TOOL_CONFIGS.attach_image, async (args) => runTool(() => attachOpenImage(req, args)));
 
-    server.registerTool('list_changes', {
-      annotations: { readOnlyHint: true },
-      description: [
-        '变更轮询：看「游标之后有哪些流水变了」——新增 / 修改 / 删除都算。',
-        '第一次调用不带 cursor，返回最近的 2000 条并给一个 cursor；之后把 cursor 原样传回来，就只返回这个时间之后有变动的流水。',
-        '游标是闭区间：同一秒内的改动可能重复出现（宁可重复也不漏），按「重新同步这几笔」处理即可。',
-        '没有推送时用它感知用户的改动；truncated=true 表示变动超过 2000 笔（常见于刚导完账单），',
-        '这时别拿 cursor 硬翻——改用 list_transactions 全量重新同步一次，再从新的 cursor 继续轮询。',
-      ].join(''),
-      inputSchema: z.object({
-        cursor: z.string().optional().describe('上次返回的游标（updated_at 时间戳），缺省给最近的 2000 条'),
-      }),
-    }, async (args) => runTool(() => listOpenChanges(ledgerId, args.cursor)));
+    server.registerTool('list_changes', TOOL_CONFIGS.list_changes, async (args) => runTool(() => listOpenChanges(ledgerId, args.cursor)));
 
-    server.registerTool('list_categories', {
-      // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
-      annotations: { readOnlyHint: true },
-      description: '列出当前账本的全部分类路径，支出与收入分开。记账前用它确认分类名。只读。',
-      inputSchema: z.object({}),
-    }, async () => {
+    server.registerTool('list_categories', TOOL_CONFIGS.list_categories, async () => {
       const cats = fd.flatCategories(ledgerId);
       return toolResult({
         expense: cats.filter((c) => c.kind === 'expense').map((c) => c.path),

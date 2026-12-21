@@ -12,7 +12,8 @@ services:
     image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
     container_name: homeledger-staging
     restart: unless-stopped
-    user: "0:0"
+    # 运行用户，默认 0:0；与生产同一套约定：改非 root 要先 chown 本目录的 ./data 再在 .env 写 RUN_AS_USER
+    user: "${RUN_AS_USER:-0:0}"
     env_file:
       - .env
     environment:

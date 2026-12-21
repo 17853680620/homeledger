@@ -24,7 +24,7 @@
 <% if (!budgets.length) { %>
   <div class="card">
     <div class="empty">
-      <span class="big">🎯</span>
+      
       <h2 style="margin-bottom:8px">还没有预算</h2>
       <p class="muted small">设置预算后，超支或接近额度时会自动给你发通知提醒。</p>
     </div>
@@ -76,7 +76,7 @@
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <div class="row wrap" style="gap:10px">
               <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= b.id %>">名称</label><input type="text" name="name" value="<%= b.name %>" id="f-name-<%= b.id %>"></div>
-              <div class="field" style="flex:1;min-width:110px"><label for="f-amount-<%= b.id %>">金额</label><input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= (b.amount_cents/100).toFixed(2) %>" id="f-amount-<%= b.id %>"></div>
+              <div class="field" style="flex:1;min-width:110px"><label for="f-amount-<%= b.id %>">金额</label><input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= (b.amount_cents/100).toFixed(2) %>" id="f-amount-<%= b.id %>"></div>
               <div class="field" style="flex:1;min-width:110px"><label for="f-period-<%= b.id %>">周期</label><select name="period" id="f-period-<%= b.id %>">
                 <% [['monthly','每月'],['yearly','每年'],['weekly','每周'],['custom','自定义']].forEach(function(p){ %>
                   <option value="<%= p[0] %>" <%= b.period === p[0] ? 'selected' : '' %>><%= p[1] %></option>
@@ -127,18 +127,18 @@
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="field">
           <label for="f-name-2">预算名称</label>
-          <input type="text" name="name" placeholder="例如：餐饮月度预算" required id="f-name-2">
+          <input type="text" name="name" required id="f-name-2">
         </div>
         <div class="field">
           <label for="f-amount-2">预算金额</label>
-          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" placeholder="2000.00" required id="f-amount-2">
+          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-amount-2">
         </div>
         <div class="field">
           <label for="b-scope">统计范围</label>
           <select name="scope" id="b-scope">
             <option value="overall">总预算（所有支出）</option>
-            <option value="category">按分类（如餐饮、购物）</option>
-            <option value="account">按账户（如某张信用卡）</option>
+            <option value="category">按分类</option>
+            <option value="account">按账户</option>
           </select>
         </div>
         <div class="field hidden" id="b-cat">
@@ -202,7 +202,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   var sel = document.getElementById('b-scope');
   function toggle(){

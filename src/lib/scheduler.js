@@ -4,12 +4,13 @@
  *  - 周期账单自动记账
  *  - 预算超支 / 额度预警
  *  - 借贷到期提醒
+ *  - 信用卡 / 消费信贷的账单日与还款日提醒
  *  - 失效邀请码与会话清理
  * 每天执行一次 + 每 30 分钟兜底轮询
  */
 const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
-const { addDays, pad } = require('./util');
+const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
 
@@ -50,6 +51,14 @@ function advanceRule(rule) {
     rule.next_run_at, advanceDate(rule.next_run_at, rule), rule.id);
 }
 
+/**
+ * 周期账单入账流水在 ai_json 里留下的归属标记：规则 id。
+ * 「已入账次数」要按规则 id 精确统计（planning.js 的 /recurring），不能靠 note 模糊匹配——
+ * 规则名互相包含（「房租」与「房租2」）会串号，明细自带备注时也对不上。
+ * 选 ai_json 是因为它不会被编辑表单清掉（group_id 一编辑就被 saveSplits 清空，related_id 会被借贷 / 报销逻辑误读）。
+ */
+const ruleMarker = (ruleId) => JSON.stringify({ recurring_rule_id: Number(ruleId) });
+
 /** 把一条规则的明细写成流水（不推进执行日、不开事务）；返回入账笔数 */
 function insertRuleItems(rule, items, userId, date) {
   let n = 0;
@@ -60,11 +69,11 @@ function insertRuleItems(rule, items, userId, date) {
     run(
       `INSERT INTO transactions
        (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-        user_id, txn_date, note, merchant, status, source, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       rule.ledger_id, type, amount, p.currency || txn.baseCurrency(), 1, amount,
       p.account_id || null, p.to_account_id || null, p.category_id || null,
-      userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring', nowStr(), nowStr()
+      userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring', ruleMarker(rule.id), nowStr(), nowStr()
     );
     n++;
   }
@@ -127,6 +136,16 @@ function advanceDate(dateStr, rule) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** 规则到 today 为止积压了哪些计划日期（只算日期、不写库）；上限 500 期，坏数据不至于把循环拖长 */
+function duePeriods(rule, today) {
+  const dates = [];
+  for (let d = rule.next_run_at, guard = 0; d <= today && guard < 500; guard++) {
+    dates.push(d);
+    d = advanceDate(d, rule);
+  }
+  return dates;
+}
+
 function runDueRecurring(today = todayStr()) {
   // 已归档的账本不再自动记账
   const rules = all(
@@ -184,6 +203,14 @@ function runDueRecurring(today = todayStr()) {
 
     // 积压多期时一次补齐（口径与手动「立即记一笔」一致），每期按它自己的计划日期入账。
     // 原来每次轮询只补一期：停机三个月回来要等三轮才追平，而手动点一次却会把积压全丢掉。
+    // 补扣前先把积压期数与期间落进日志：余额一次跳变多期时，日志里得有据可查
+    const backlog = duePeriods(rule, today);
+    if (backlog.length > 1) {
+      console.log(
+        `[scheduler] 周期账单「${rule.name}」(#${rule.id}) 积压 ${backlog.length} 期` +
+        `（${backlog[0]} ~ ${backlog[backlog.length - 1]}），本次最多补 ${Math.min(backlog.length, CATCH_UP_MAX)} 期`
+      );
+    }
     let periods = 0;
     let current = rule;
     while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
@@ -195,14 +222,16 @@ function runDueRecurring(today = todayStr()) {
     }
     if (periods) recalcBalances(rule.ledger_id);
     if (periods > 1) {
-      // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）
-      const dedupeKey = `recurring:catchup:${rule.id}:${today}`;
+      // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
+      // 键里带本批首末期间而不是 today：积压超过 CATCH_UP_MAX 时下一轮还会再补一批，
+      // 按 today 去重会让后面几批静默入账，余额跳变无迹可寻
+      const dedupeKey = `recurring:catchup:${rule.id}:${backlog[0]}~${backlog[periods - 1]}`;
       if (!alreadyNotified(dedupeKey)) {
         for (const uid of ledgerWriterIds(rule.ledger_id)) {
           notify(uid, {
             kind: 'recurring', ledgerId: rule.ledger_id,
             title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
-            body: `未到期期间积压的 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
+            body: `积压的 ${backlog[0]} ~ ${backlog[periods - 1]} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
             link: '/recurring',
           });
         }
@@ -234,12 +263,13 @@ function budgetPeriodRange(b, ref = new Date()) {
       const e = b.end_date || `${month}-31`;
       const inverted = b.start_date && b.end_date && s > e;
       // 没填起止日的「自定义」（老数据）实际就是按月滚动：去重键必须带上月份，
-      // 否则恒为 null_null，历史上只会预警一次，之后各月都不再提醒
+      // 否则恒为 null-null，历史上只会预警一次，之后各月都不再提醒
       const hasRange = !!(b.start_date && b.end_date);
       return {
         start: inverted ? e : s, end: inverted ? s : e,
         label: hasRange ? '自定义周期' : month,
-        key: hasRange ? `${b.start_date}_${b.end_date}` : month,
+        // 起止日之间用 - 不用 _：去重是 notifications.body LIKE '%键%'，_ 在 LIKE 里是「任意单字符」通配符
+        key: hasRange ? `${b.start_date}-${b.end_date}` : month,
       };
     }
     case 'monthly':
@@ -357,6 +387,131 @@ function checkGoals() {
   return n;
 }
 
+/* --------------------- 信用卡 / 消费信贷：账单日与还款日提醒 -------------------- */
+
+/** 还款日提前几天提醒（含还款日当天） */
+const DUE_AHEAD_DAYS = 3;
+/** 账单日提醒窗口：账单日当天与前一天各算一次（当期只发一条） */
+const BILL_AHEAD_DAYS = 1;
+
+/**
+ * today 当天或之后最近一次「几号」落在哪天。
+ * 月内放不下（31 号遇 2 月）就收敛到当月最后一天，与 advanceDate / subscriptions.advance 同一口径。
+ * @param {string} today YYYY-MM-DD
+ * @param {number} day 1–31
+ * @returns {string} YYYY-MM-DD
+ */
+function nextDayOfMonth(today, day) {
+  const [y, m, d] = today.split('-').map(Number);
+  const month = `${y}-${pad(m)}`;
+  const inThis = Math.min(day, daysInMonth(month));
+  if (inThis >= d) return `${month}-${pad(inThis)}`;
+  const nextY = m === 12 ? y + 1 : y;
+  const nextM = m === 12 ? 1 : m + 1;
+  const nextMonth = `${nextY}-${pad(nextM)}`;
+  return `${nextMonth}-${pad(Math.min(day, daysInMonth(nextMonth)))}`;
+}
+
+/** 两个 YYYY-MM-DD 相差几天（按 UTC 取整，不受夏令时拨钟影响） */
+function daysBetween(from, to) {
+  const [fy, fm, fd] = from.split('-').map(Number);
+  const [ty, tm, td] = to.split('-').map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
+}
+
+/** 距离某天还有几天的口语说法 */
+const whenText = (days) => (days === 0 ? '今天' : days === 1 ? '明天' : `${days} 天后`);
+
+/**
+ * 提醒文案里的金额。统一走 util.fmtAmount（不手写 toFixed），并带上账户币种，非本位币账户也读得懂。
+ */
+const amountText = (cents, currency) => `${fmtAmount(cents)}（${currency}）`;
+
+/** 账户当前欠款（信用卡 / 消费信贷余额为负）与额度，凑成一句金额说明 */
+function balanceParts(a) {
+  const debt = Math.max(0, -Number(a.balance_cents || 0));
+  const parts = [debt > 0 ? `当前欠款 ${amountText(debt, a.currency)}` : '当前没有欠款'];
+  if (Number(a.credit_limit) > 0) parts.push(`额度 ${amountText(a.credit_limit, a.currency)}`);
+  return parts.join('，');
+}
+
+/**
+ * 还款日提醒：距离还款日 DUE_AHEAD_DAYS 天内（含当天）且当期没提醒过就发一条。
+ * 去重键 = 账户 id + 这一期还款日所在的年-月（不是今天的月份）：1/30 提醒 2/2 的还款用的是 2 月的键，
+ * 不会和 1 月那期串号，同一期无论轮询多少次只发一次。
+ * @param {string} [today] YYYY-MM-DD，测试注入固定日期用
+ * @returns {number} 本次发出的提醒条数
+ */
+function checkDueDays(today = todayStr()) {
+  const accounts = all(
+    `SELECT a.* FROM accounts a JOIN ledgers l ON l.id = a.ledger_id
+     WHERE a.due_day IS NOT NULL AND a.is_archived = 0 AND l.is_archived = 0`
+  );
+  let n = 0;
+  for (const a of accounts) {
+    // 单个账户出错（比如脏数据）不能连带后面的账户都不提醒
+    try {
+      const day = Number(a.due_day);
+      if (!Number.isInteger(day) || day < 1 || day > 31) continue;
+      const dueDate = nextDayOfMonth(today, day);
+      const days = daysBetween(today, dueDate);
+      if (days < 0 || days > DUE_AHEAD_DAYS) continue;
+      const dedupeKey = `card-due:${a.id}:${dueDate.slice(0, 7)}`;
+      if (alreadyNotified(dedupeKey)) continue;
+      for (const uid of ledgerWriterIds(a.ledger_id)) {
+        notify(uid, {
+          kind: days === 0 ? 'danger' : 'warn', ledgerId: a.ledger_id,
+          title: `${days === 0 ? '今天还款' : '还款日临近'}：${a.name}`,
+          body: `${a.name} 还款日 ${dueDate}（${whenText(days)}），${balanceParts(a)} |${dedupeKey}`,
+          link: '/accounts',
+        });
+      }
+      n++;
+    } catch (e) {
+      console.error(`[scheduler] 还款日提醒失败（账户 #${a.id}）:`, e.message);
+    }
+  }
+  return n;
+}
+
+/**
+ * 账单日提醒：账单日当天或前一天提醒一次，提醒去核对账单。
+ * 去重键同样是账户 id + 这一期账单日所在的年-月。
+ * @param {string} [today] YYYY-MM-DD，测试注入固定日期用
+ * @returns {number} 本次发出的提醒条数
+ */
+function checkBillDays(today = todayStr()) {
+  const accounts = all(
+    `SELECT a.* FROM accounts a JOIN ledgers l ON l.id = a.ledger_id
+     WHERE a.bill_day IS NOT NULL AND a.is_archived = 0 AND l.is_archived = 0`
+  );
+  let n = 0;
+  for (const a of accounts) {
+    try {
+      const day = Number(a.bill_day);
+      if (!Number.isInteger(day) || day < 1 || day > 31) continue;
+      const billDate = nextDayOfMonth(today, day);
+      const days = daysBetween(today, billDate);
+      if (days < 0 || days > BILL_AHEAD_DAYS) continue;
+      const dedupeKey = `card-bill:${a.id}:${billDate.slice(0, 7)}`;
+      if (alreadyNotified(dedupeKey)) continue;
+      const tail = days === 0 ? '账单已出，记得核对' : '账单明天出，记得留意';
+      for (const uid of ledgerWriterIds(a.ledger_id)) {
+        notify(uid, {
+          kind: 'info', ledgerId: a.ledger_id,
+          title: `账单日提醒：${a.name}`,
+          body: `${a.name} 账单日 ${billDate}（${whenText(days)}），${balanceParts(a)}，${tail} |${dedupeKey}`,
+          link: '/accounts',
+        });
+      }
+      n++;
+    } catch (e) {
+      console.error(`[scheduler] 账单日提醒失败（账户 #${a.id}）:`, e.message);
+    }
+  }
+  return n;
+}
+
 /* -------------------------------- 订阅扣费 --------------------------------- */
 
 /**
@@ -373,19 +528,24 @@ function runSubscriptions(today = todayStr()) {
 /* -------------------------------- 清理任务 -------------------------------- */
 
 function cleanup() {
-  try {
-    run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
-    run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr());
-    // 过期 / 已用过的 AI 草稿
-    run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr());
-    // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
-    // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
+  // 每一步各自兜底并记日志：某一步出错（比如老库缺列）不能连带后面的清理一起不做。
+  // 原来整段共用一个 try/catch 且静默吞掉，第一句失败就等于整个清理任务永久失效
+  const step = (label, fn) => {
+    try { fn(); } catch (e) { console.error(`[scheduler] 清理任务「${label}」失败:`, e.message); }
+  };
+  step('过期会话', () => run('DELETE FROM sessions WHERE expires_at < ?', Date.now()));
+  step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
+  // 过期 / 已用过的 AI 草稿
+  step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
+  // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
+  // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
+  step('未关联截图', () => {
     const cutoff = `${addDays(todayStr(), -ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
     const keptCutoff = `${addDays(todayStr(), -KEPT_ATTACHMENT_DAYS)} 00:00:00`;
     for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
       try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
     }
-  } catch { /* ignore */ }
+  });
 }
 
 /* --------------------------------- 调度入口 -------------------------------- */
@@ -397,12 +557,15 @@ function cleanup() {
 let extraJobs = [];
 
 function runDaily() {
-  const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 } };
+  const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, dueDays: 0, billDays: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 } };
   try { r.recurring = runDueRecurring(); } catch (e) { console.error('[scheduler] 周期账单失败:', e.message); }
   try { r.subscriptions = runSubscriptions(); } catch (e) { console.error('[scheduler] 订阅扣费失败:', e.message); }
   try { r.budgets = checkBudgets(); } catch (e) { console.error('[scheduler] 预算检查失败:', e.message); }
   try { r.debts = checkDebts(); } catch (e) { console.error('[scheduler] 借贷检查失败:', e.message); }
   try { r.goals = checkGoals(); } catch (e) { console.error('[scheduler] 目标检查失败:', e.message); }
+  // 账单日 / 还款日各占一步：某一步挂了（比如老库缺列）不影响另一条提醒
+  try { r.dueDays = checkDueDays(); } catch (e) { console.error('[scheduler] 还款日提醒失败:', e.message); }
+  try { r.billDays = checkBillDays(); } catch (e) { console.error('[scheduler] 账单日提醒失败:', e.message); }
   try { cleanup(); } catch { /* ignore */ }
   // 附加任务是异步的（要发网络请求）：不 await，失败只记日志，不拖住主调度
   for (const job of extraJobs) {
@@ -415,27 +578,41 @@ function runDaily() {
 }
 
 /**
+ * 手动触发用：把整轮任务推到下一个宏任务再跑，让响应先返回，不在请求里把事件循环堵住。
+ * node:sqlite 是同步 API，整轮任务（补扣、余额重算、清理）全在主线程；
+ * 定时触发本来就不在请求里，只有 /admin/run-scheduler 是在请求内调用的。
+ * @returns {Promise<object>} 与 runDaily() 相同的执行结果
+ */
+function runDailyAsync() {
+  return new Promise((resolve, reject) => setImmediate(() => {
+    try { resolve(runDaily()); } catch (e) { reject(e); }
+  }));
+}
+
+/**
  * @param {{extra?: Array<() => unknown>}} [opts] extra：每次调度额外跑的任务（由 server.js 装配）
  */
 function initScheduler(opts = {}) {
   extraJobs = Array.isArray(opts.extra) ? opts.extra : [];
   // 启动时先跑一次（补上次停机期间漏掉的周期账单与订阅扣费）
   setTimeout(() => {
-    const r = runDaily();
-    const sub = r.subscriptions || {};
-    if (r.recurring || r.budgets || r.debts || r.goals || sub.charged || sub.notified) {
-      console.log(
-        `[scheduler] 启动检查完成：周期账单 ${r.recurring} 笔 / 订阅扣费 ${sub.charged} 笔（转正 ${sub.renewed}）/ ` +
-        `提醒 ${sub.notified} / 预算预警 ${r.budgets} / 借贷提醒 ${r.debts} / 目标提醒 ${r.goals}`
-      );
-    }
+    runDailyAsync().then((r) => {
+      const sub = r.subscriptions || {};
+      if (r.recurring || r.budgets || r.debts || r.goals || r.dueDays || r.billDays || sub.charged || sub.notified) {
+        console.log(
+          `[scheduler] 启动检查完成：周期账单 ${r.recurring} 笔 / 订阅扣费 ${sub.charged} 笔（转正 ${sub.renewed}）/ ` +
+          `提醒 ${sub.notified} / 预算预警 ${r.budgets} / 借贷提醒 ${r.debts} / 目标提醒 ${r.goals} / ` +
+          `还款日提醒 ${r.dueDays} / 账单日提醒 ${r.billDays}`
+        );
+      }
+    }).catch((e) => console.error('[scheduler] 启动检查失败:', e.message));
   }, 3000).unref?.();
 
   const timer = setInterval(() => {
-    runDaily();
+    runDailyAsync().catch((e) => console.error('[scheduler] 定时任务失败:', e.message));
   }, 30 * 60 * 1000);
   timer.unref?.();
   return timer;
 }
 
-module.exports = { initScheduler, runDaily, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, budgetPeriodRange, budgetUsedInRange, advanceDate, ruleItems, postRuleNow };
+module.exports = { initScheduler, runDaily, runDailyAsync, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, checkDueDays, checkBillDays, nextDayOfMonth, budgetPeriodRange, budgetUsedInRange, advanceDate, ruleItems, postRuleNow };

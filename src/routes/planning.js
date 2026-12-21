@@ -1,7 +1,7 @@
 'use strict';
 /** 预算 / 周期账单 / 借贷台账 / 储蓄目标 */
 const express = require('express');
-const { all, get, run, nowStr, todayStr } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -137,6 +137,93 @@ router.post('/budgets/:id/toggle', auth.requireLogin, auth.requireLedgerWrite, (
 /* -------------------------------- 周期账单 -------------------------------- */
 
 /**
+ * 规则到 today 为止积压了哪些计划执行日（只算日期、不写库）。
+ * 与 scheduler.duePeriods 同一写法：scheduler.js 没有导出它，这里按同样的推进规则算一遍。
+ * @returns {string[]} 每一期的计划执行日，最早的一期在最前
+ */
+function dueDates(rule, today) {
+  const dates = [];
+  let d = String(rule.next_run_at || '').slice(0, 10);
+  for (let guard = 0; d && d <= today && guard < 500; guard++) {
+    dates.push(d);
+    d = sch.advanceDate(d, rule);
+  }
+  return dates;
+}
+
+/**
+ * 补记一期：按这一期自己的计划日期入账，执行日只推进一个周期（与 scheduler.postRule 同一写法）。
+ * scheduler.js 目前没有导出 postRule / insertRuleItems，只能照抄一份；导出后应改成复用，避免两处漂移。
+ * @returns {{count:number, next:string}} 入账笔数与新的执行日
+ */
+function postRulePeriod(rule, items, userId) {
+  const date = String(rule.next_run_at).slice(0, 10);
+  const next = sch.advanceDate(date, rule);
+  const count = tx(() => {
+    let n = 0;
+    for (const p of items) {
+      const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
+      const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
+      if (!amount || !Number.isFinite(amount)) continue;
+      run(
+        `INSERT INTO transactions
+         (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
+          user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        rule.ledger_id, type, amount, p.currency || txn.baseCurrency(), 1, amount,
+        p.account_id || null, p.to_account_id || null, p.category_id || null,
+        userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring',
+        // 与 scheduler.ruleMarker 同一标记：本页「已入账次数」按规则 id 精确统计
+        JSON.stringify({ recurring_rule_id: Number(rule.id) }), nowStr(), nowStr()
+      );
+      n++;
+    }
+    run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', date, next, rule.id);
+    return n;
+  });
+  return { count, next };
+}
+
+/**
+ * 积压清单：执行日已过、却还没有记账的规则（口径与 scheduler.runDueRecurring 一致：
+ * is_active = 1 + next_run_at <= today + 账本未归档）。不写库、不补扣，只把「后台正在补什么」摆出来。
+ * @returns {object[]} 每项带期数、每期金额、后台会不会自动补记、补不了的原因
+ */
+function buildBacklog(rules, today) {
+  return rules
+    .filter((r) => Number(r.is_active) === 1 && String(r.next_run_at || '').slice(0, 10) <= today)
+    .map((r) => {
+      const dates = dueDates(r, today);
+      const broken = r.items.find((it) => !it.account_id
+        || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+      const blocked = !r.items.length ? 'no_items' : (broken ? 'broken_item' : null);
+      const autoPost = !!Number(r.auto_post);
+      return {
+        id: Number(r.id),
+        name: r.name,
+        amount: Number(r.total) || 0,
+        dueFrom: dates[0] || String(r.next_run_at || '').slice(0, 10),
+        dueTo: dates[dates.length - 1] || String(r.next_run_at || '').slice(0, 10),
+        periods: dates.length,
+        autoPost,
+        blocked,
+        canPost: !blocked,
+        blockedReason: blocked === 'no_items'
+          ? '这条规则没有可记账的明细：后台只会把执行日往后推，不会补记。请删除后重新创建。'
+          : blocked === 'broken_item'
+            ? (broken.type === 'transfer'
+              ? '有转账明细缺转入账户（或两端是同一个账户）：后台不会补记。请删除后重新创建并选好两端账户。'
+              : '有明细没选账户：后台不会补记（会生成不改任何账户余额的流水）。请删除后重新创建并选上账户。')
+            : '',
+        autoNote: blocked ? ''
+          : autoPost
+            ? '后台会自动补记积压的期数（超出单次上限的会被跳过并提醒）。'
+            : '未开启「自动记账」：后台只提醒，不会自动补记。',
+      };
+    });
+}
+
+/**
  * 周期账单快选：点一下带出名称 / 频率 / 第一项的类型与分类。
  * 分类按路径在本账本里解析（解析不到就留空让用户自己选），账户必须由用户选——自动记账没有账户会生成无账户流水。
  */
@@ -164,8 +251,13 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const rules = all(
+    // 已入账次数按规则 id 精确统计：scheduler.js 入账时在 ai_json 里写了 {"recurring_rule_id": id}。
+    // 早先按 note LIKE '%规则名%' 统计，规则名互相包含（「房租」与「房租2」）会串号，软删的流水也会被计入。
+    // 老流水没有标记，只能按 note 精确等于规则名兜底（明细自带备注的老流水无法归属，会少算）。
     `SELECT r.*, (SELECT COUNT(*) FROM transactions t WHERE t.ledger_id = r.ledger_id AND t.source = 'recurring'
-       AND t.note LIKE '%' || r.name || '%') AS posted
+       AND t.deleted_at IS NULL
+       AND ((CASE WHEN json_valid(t.ai_json) THEN json_extract(t.ai_json, '$.recurring_rule_id') END) = r.id
+            OR (t.ai_json IS NULL AND t.note = r.name))) AS posted
      FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
   ).map((r) => {
@@ -192,9 +284,12 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
     ...p,
     category_id: allCats.find((c) => c.path === p.category)?.id || '',
   }));
+  // 已归档账本不再自动记账（与 scheduler.runDueRecurring 的口径一致）：归档了就不列积压
+  const today = todayStr();
+  const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
-    title: '周期账单', activeNav: 'recurring', rules, presets,
-    form: fd.txFormData(ledgerId, req.session.userId), today: todayStr(),
+    title: '周期账单', activeNav: 'recurring', rules, presets, backlog,
+    form: fd.txFormData(ledgerId, req.session.userId), today,
   });
 });
 
@@ -236,6 +331,26 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
     res.flash('error', broken.type === 'transfer'
       ? '这条规则有转账明细缺转入账户（或两端是同一个账户），无法记账：请删除后重新创建'
       : '这条规则有明细没选账户，无法记账：请删除后重新创建并选上账户');
+    return res.redirect('/recurring');
+  }
+  // 积压清单的「补记一期」：带上最早那期的计划执行日，按这一期自己的日期入账、只推进一个周期。
+  // 只认「当前最早那期」：页面打开后后台可能已经自动补记过（next_run_at 变了），按旧日期补会重复入账并把执行日改回过去
+  const rawPeriod = String(req.body.period || '').trim();
+  if (rawPeriod) {
+    const today = todayStr();
+    const due = String(r.next_run_at || '').slice(0, 10);
+    if (!Number(r.is_active) || !txn.isValidDate(rawPeriod) || rawPeriod !== due || due > today) {
+      res.flash('error', '这条周期账单的积压已经变了（后台可能已经自动补记），请刷新页面后重新操作');
+      return res.redirect('/recurring');
+    }
+    const done = postRulePeriod(r, items, req.session.userId);
+    require('../db').recalcBalances(ledgerId);
+    auth.audit(req, 'recurring.run', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} 补记 ${due} 一期 ${done.count} 笔` });
+    // 还剩几期要说清楚：不然剩下的积压会在下一次后台轮询里悄悄补上
+    const left = dueDates({ ...r, next_run_at: done.next }, today).length;
+    res.flash('success', done.count
+      ? `已补记 ${due} 这一期 ${done.count} 笔` + (left ? `，还剩 ${left} 期未处理` : '，积压已清空')
+      : '明细金额为 0，没有入账');
     return res.redirect('/recurring');
   }
   const done = sch.postRuleNow(r, items, req.session.userId);

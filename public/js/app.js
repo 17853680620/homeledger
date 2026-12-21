@@ -36,7 +36,9 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'toast-box';
-      box.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
+      // 顶部要让开状态栏/刘海：APK 全屏、iPhone「添加到主屏幕」下 18px 会被状态栏盖住。
+      // 两条 top 是渐进增强：不认识 env() 的老内核会丢掉后一条、退回前一条
+      box.style.cssText = 'position:fixed;left:50%;top:18px;top:calc(18px + env(safe-area-inset-top, 0px));transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
       document.body.appendChild(box);
     }
     const el = document.createElement('div');
@@ -46,7 +48,6 @@
     box.appendChild(el);
     setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 320); }, 3200);
   }
-  window.hlToast = toast;
 
   /* ---------------------------- 图片读取 ---------------------------- */
   function fileToDataUrl(file) {
@@ -206,9 +207,12 @@
     let startTimer = null; // 启动阶段看门狗
     let handles = [];
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
+    // 启动阶段看门狗单独撤掉：插件不可用 / 权限被拒时是提前 return，走不到 finish() → cleanup()，
+    // 不撤的话 2.5 秒后它会再报一次 no-start、把已经接力出去的引擎链搅乱（双报错、引擎标签来回跳）
+    const clearStartTimer = () => { if (startTimer) { clearTimeout(startTimer); startTimer = null; } };
     const cleanup = () => {
       if (watchdog) { clearTimeout(watchdog); watchdog = null; }
-      if (startTimer) { clearTimeout(startTimer); startTimer = null; }
+      clearStartTimer();
       handles.forEach((h) => { try { h.remove(); } catch (e) { /* 已移除 */ } });
       handles = [];
     };
@@ -248,6 +252,7 @@
         try {
           const av = await plugin.available();
           if (!av || !av.available) {
+            clearStartTimer();
             if (fallback) return fallback.start();
             if (cb.onError) cb.onError('service-not-allowed');
             return;
@@ -256,6 +261,7 @@
           if (!perm || perm.speechRecognition !== 'granted') {
             const asked = await plugin.requestPermissions();
             if (!asked || asked.speechRecognition !== 'granted') {
+              clearStartTimer();
               if (cb.onError) cb.onError('not-allowed');
               return;
             }
@@ -416,6 +422,7 @@
     let streamTimer = 0;
     let streamBuf = [];       // 待发给流式服务的 16kHz 采样
     let streamInFlight = 0;   // 在途的分片请求数（不阻塞发送，但最多攒 2 个，免得越积越多）
+    let streamSawSpeech = false; // 本次录音是否已经听到过人声（决定静音分片要不要送，见 flushStream）
     let finalSource = 'model'; // 最终文本用哪个：local（本地流式）/ model（整段上传给模型服务）
     const setState = (on) => { recording = on; if (cb.onStateChange) cb.onStateChange(on); };
     const cleanup = () => {
@@ -474,6 +481,13 @@
       if (!streamSession || !streamBuf.length || cancelled || !recording || streamInFlight >= 2) return;
       const samples = concatFloat32(streamBuf);
       streamBuf = [];
+      // 静音分片分两种处理：还没听到任何人声时直接不送 —— 本地流式服务对着纯静音同样会「幻听」出字
+      // （整段路径靠 isSilent 拦，这里得自己拦）。一旦听到过人声，之后的停顿照送：把说话中间的停顿丢掉，
+      // 本地服务就看不到真实的语音节奏，端点分段会出错，轻声也容易被整段阈值误判成静音。
+      // 缓冲照样清空，不让它越攒越多；流式缓冲从录音一开始就攒的行为不变
+      const silent = isSilent(samples);
+      if (silent && !streamSawSpeech) return;
+      if (!silent) streamSawSpeech = true;
       streamInFlight += 1;
       try {
         const res = await postJson('/api/ai/asr/stream', { op: 'chunk', session: streamSession, pcm: f32ToBase64(samples) });
@@ -549,6 +563,7 @@
         streamSession = null;
         streamBuf = [];
         streamInFlight = 0;
+        streamSawSpeech = false;
         finalSource = 'model'; // 没拿到流式会话时只有模型服务这一条路
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');
@@ -627,18 +642,21 @@
     const last = factories.length - 1;
 
     const impls = [];
+    // 引擎 i 被淘汰（已接力给下一个）后，它后续的 onEnd / onStateChange 不再上抛。
+    // 按引擎记而不是一个全局开关：接力成功的那个引擎（多半是夹在中间的 native）结束时必须能上抛，
+    // 否则文字永远不进输入框、浮层不关、按钮停在「松开 结束」
+    const superseded = [];
     let active = null;
-    let chained = false;
     let cancelled = false;
     let stopRequested = false; // 用户已经松手：之后引擎再报错就别接力开录音了
     const broken = loadBroken(); // 引擎名 → 冷却到期时间
     const markBroken = (name) => { broken[name] = Date.now() + BROKEN_MS; saveBroken(broken); };
     const markOk = (name) => { if (broken[name]) { delete broken[name]; saveBroken(broken); } };
     const wrap = (i) => ({
-      onStateChange: (on) => { if ((i === last || !chained) && cb.onStateChange) cb.onStateChange(on); },
+      onStateChange: (on) => { if (!superseded[i] && cb.onStateChange) cb.onStateChange(on); },
       onResult: (t) => { if (!cancelled) { markOk(factories[i].name); if (cb.onResult) cb.onResult(t); } },
       onLevel: (lv) => { if (!cancelled && cb.onLevel) cb.onLevel(lv); },
-      onEnd: (info) => { if ((i === last || !chained) && cb.onEnd) cb.onEnd(info); },
+      onEnd: (info) => { if (!superseded[i] && cb.onEnd) cb.onEnd(info); },
       onError: (code) => {
         if (cancelled) return;
         if (i < last) {
@@ -649,8 +667,8 @@
             if (cb.onError) cb.onError('released-early');
             return;
           }
-          // 换下一个引擎接着试；前一个后续的 onend 不再往上传
-          chained = true;
+          // 换下一个引擎接着试；被淘汰的这个引擎后续的 onend 不再往上传
+          superseded[i] = true;
           active = impls[i + 1] || (impls[i + 1] = factories[i + 1].make(wrap(i + 1)));
           if (cb.onEngine) cb.onEngine(factories[i + 1].name, i + 1);
           Promise.resolve(active.start()).catch(() => {});
@@ -664,7 +682,7 @@
       start() {
         cancelled = false;
         stopRequested = false;
-        chained = false;
+        superseded.length = 0; // 新一轮按下：impl 是复用的，上一轮被淘汰的引擎这次要重新算
         // 冷却中的引擎直接跳过；最后一个（录音上传）永远保留
         const now = Date.now();
         const first = factories.findIndex((f, i) => i === last || !(broken[f.name] > now));
@@ -816,13 +834,6 @@
         if (hint) hint.textContent = item.dataset.path || item.dataset.name || '';
       });
     });
-    $$('.cat-parent').forEach((p) => {
-      p.addEventListener('click', (e) => {
-        e.preventDefault();
-        const wrap = p.closest('.cat-group');
-        $$('.cat-children', wrap).forEach((c) => c.classList.toggle('hidden'));
-      });
-    });
 
     // 分账行
     const splitWrap = $('#split-rows');
@@ -837,9 +848,10 @@
         e.preventDefault();
         const row = document.createElement('div');
         row.className = 'row split-row mb8';
-        row.innerHTML = '<input type="text" name="split_name" placeholder="成员" style="flex:1">' +
-          '<input type="text" name="split_amount" placeholder="金额" inputmode="decimal" style="flex:1">' +
-          '<button type="button" class="btn btn-sm btn-ghost del-split">✕</button>';
+        // 不用 placeholder（界面不举示例、不占位提示）：这两格在紧凑行里没有可见 label，用 aria-label 顶上
+        row.innerHTML = '<input type="text" name="split_name" aria-label="分摊成员" style="flex:1">' +
+          '<input type="text" name="split_amount" aria-label="分摊金额" inputmode="decimal" style="flex:1">' +
+          '<button type="button" class="btn btn-sm btn-ghost del-split" aria-label="删掉这一行">✕</button>';
         splitWrap.appendChild(row);
         bindSplitRow(row);
       });
@@ -866,7 +878,7 @@
     const amt = $('#f-amount');
     if (amt) {
       amt.addEventListener('input', () => { amt.value = amt.value.replace(/[^\d.-]/g, ''); });
-      if (!amt.value) setTimeout(() => amt.focus(), 120);
+      // 不自动 focus：手机上会弹键盘把面板顶掉一半（用户 2026-12-20 明确要求）
     }
 
     // 提交防重复
@@ -895,7 +907,8 @@
     /** 没入库 / 没写付款账户的明细表：带订单号，用户才能照着去账单详情里查 */
     function failedRowsCard(rows, title, total, notice) {
       let h = '<div class="card"><div class="card-head"><h2>' + esc(title) + '</h2><span class="chip">' + (total || rows.length) + ' 条</span></div>';
-      h += '<div class="notice mb12">' + notice + '</div>';
+      // notice 走 esc()：这张卡片是拼进 innerHTML 的，将来传服务端数据时这里就是现成的 XSS 口子
+      h += '<div class="notice mb12">' + esc(notice) + '</div>';
       h += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>商家/说明</th><th>订单号</th><th>原因</th></tr></thead><tbody>';
       rows.forEach((r) => {
         h += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
@@ -943,23 +956,27 @@
         (res.accounts || []).map((a) => '<option value="' + Number(a.id) + '">' + esc(a.name) + '</option>').join('') +
         '</select></label>' +
         '<span class="spacer"></span>' +
-        '<button class="btn btn-primary" id="imp-commit">确认导入 ' + res.count + ' 条</button></div>';
+        '<button class="btn btn-primary" id="imp-commit">确认导入 ' + (res.count + (res.neutralCount || 0)) + ' 条</button></div>';
       html += '</div>';
 
       if (res.neutralCount) {
         html += '<div class="card">';
         html += '<div class="card-head"><h2>「不计收支」记录</h2><span class="chip">' + res.neutralCount + ' 条</span></div>';
         html += '<div class="notice mb12">提现、充值、零钱通转出等记录属于<b>账户之间搬钱</b>，导入后会记成转账、不计入收支统计。' +
-          '默认不导入，若你的账户余额需要与账单对齐，可勾选下方选项一并导入。</div>';
-        html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-include-neutral"> 一并导入这 ' + res.neutralCount + ' 条「不计收支」记录（记作账户间转账）</label></div>';
+          '默认一并导入（账单每一行都要入库），取消勾选才会跳过这 ' + res.neutralCount + ' 条。</div>';
+        html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-include-neutral" checked> 一并导入这 ' + res.neutralCount + ' 条「不计收支」记录（记作账户间转账）</label></div>';
         // 两端账户按账单语义推：推不出可靠两端的宁可不入库，也不把方向记反
         const risky = res.neutralSample.filter((r) => r.guess_to_status && r.guess_to_status !== 'matched');
         if (risky.length) {
           const willCreate = risky.filter((r) => r.guess_to_status === 'new').length;
-          const willSkip = risky.length - willCreate;
+          // 只缺转出一侧的行：提交时选了「默认账户」就会兜底入库（importers.js 的 fallbackAccountId），
+          // 预览不能写成「跳过」—— 那就是所见非所得
+          const needDefault = risky.filter((r) => r.guess_to_status === 'no-from').length;
+          const willSkip = risky.length - willCreate - needDefault;
           html += '<div class="notice mb12">' +
             (willCreate ? '其中 ' + willCreate + ' 条会先自动新建一个同名理财账户再入库；' : '') +
-            (willSkip ? '另外 ' + willSkip + ' 条<b>不会入库</b>：对不上账户、两端相同、转出账户不明，或不是本人账户付的钱——' +
+            (needDefault ? '另外 ' + needDefault + ' 条<b>转出账户不明</b>：在上面选了「默认账户」就会记到它上面（标「猜的」），不选则不入库；' : '') +
+            (willSkip ? '剩下 ' + willSkip + ' 条<b>不会入库</b>：两端对不上账户、两端是同一账户，或不是本人账户付的钱——' +
               '方向记反比不记更糟，所以跳过。' : '') +
             '</div>';
         }
@@ -969,7 +986,7 @@
           const mark = st === 'new' ? ' <span class="chip warn">需新建</span>'
             : st === 'same' ? ' <span class="chip expense">两边相同·跳过</span>'
             : st === 'unresolved' ? ' <span class="chip expense">对不上账户·跳过</span>'
-            : st === 'no-from' ? ' <span class="chip expense">转出账户不明·跳过</span>'
+            : st === 'no-from' ? ' <span class="chip warn">转出账户不明·选默认账户可入库</span>'
             : st === 'skip' ? ' <span class="chip">不记入本账本</span>' : '';
           html += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
             '<td class="num amount neutral">' + money(r.amount_cents) + '</td>' +
@@ -988,7 +1005,7 @@
       if (res.noAccount && res.noAccount.length) {
         html += failedRowsCard(res.noAccount.map((r) => ({ ...r, reason: '账单没写付款账户' })),
           '没写付款账户的记录', res.noAccountCount,
-          '这些行账单里没写付款账户：选了默认账户就落到默认账户，没选就<b>不入库</b>。' +
+          '这些行账单里没写付款账户：选了默认账户就落到默认账户，没选就不入库。' +
           '支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），照着订单号查到后可以补记。');
       }
 
@@ -1041,7 +1058,7 @@
           if (r.failedRows && r.failedRows.length) {
             btn.textContent = '已导入';
             preview.insertAdjacentHTML('beforeend', failedRowsCard(r.failedRows, '没有入库的记录', r.failed,
-              '这些行<b>没有入库</b>。支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），' +
+              '这些行没有入库。支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），' +
               '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
             return;
           }
@@ -1148,10 +1165,24 @@
         }
         const dataUrl = await fileToDataUrl(f);
         const res = await postJson('/backup/restore', { dataUrl });
-        // 服务端成功时返回 { ok: true, message }；失败时返回 { ok: false, error }
-        toast(res.ok ? '已接收，请按页面提示完成恢复' : '失败：' + (res.error || '请求失败'), res.ok ? 'success' : 'error');
         restoreInput.value = '';
-        setTimeout(() => window.location.reload(), 1500);
+        // 服务端成功时返回 { ok: true, message }，里面带着安全备份文件名与 RESTORE-PENDING.txt 的位置：
+        // 页面静态提示里没有这些，写死一句「已接收」等于把可执行步骤丢了。
+        // 恢复要人工替换文件 + 重启容器，是要照着做几步的操作；3.2 秒的 toast 加 1.5 秒后刷新根本读不完，
+        // 所以成功时把这句留在页面上（不刷新），失败才用 toast（错误短，够看）。
+        if (res && res.ok) {
+          let box = $('#restore-result');
+          if (!box) {
+            box = document.createElement('div');
+            box.id = 'restore-result';
+            const row = restoreInput.closest('.row') || restoreInput;
+            row.insertAdjacentElement('afterend', box);
+          }
+          box.className = 'notice mt8';
+          box.textContent = res.message || '已接收，请按页面提示完成恢复';
+          return;
+        }
+        toast('失败：' + ((res && res.error) || '请求失败'), 'error');
       });
     }
   }
@@ -1290,6 +1321,31 @@
   }
 
   /* ============================ 一键复制 ============================ */
+  /**
+   * 复制文本到剪贴板：优先 Clipboard API（非安全上下文里没有），退回隐藏 textarea + execCommand。
+   * 失败（抛错）时 reject，由调用方决定怎么提示；execCommand 的返回值照旧不看。
+   * 视图里还有两份同样的副本（settings.ejs、partials/new-token.ejs），要改用这个的话语义不变。
+   * @param {string} text
+   * @returns {Promise<void>}
+   */
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    try {
+      ta.select();
+      document.execCommand('copy');
+    } finally {
+      ta.remove(); // execCommand 抛错时也得摘掉，不然隐藏框留在 body 里
+    }
+  }
+  window.hlCopy = copyText;
+
   function initCopy() {
     $$('[data-copy]').forEach((btn) => {
       // 原文案只记一次：连点两下时第二次会把「已复制 ✓」当原文案记下来，按钮就永远停在「已复制 ✓」
@@ -1304,17 +1360,7 @@
           timer = setTimeout(() => { btn.textContent = label; timer = null; }, 1600);
         };
         try {
-          if (navigator.clipboard && window.isSecureContext) {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.cssText = 'position:fixed;opacity:0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-          }
+          await copyText(text);
           done();
         } catch (e) {
           window.prompt('复制失败，请手动复制：', text);
@@ -1475,6 +1521,23 @@
     });
   }
 
+  /* ============================ 无内联事件处理器 ============================ */
+  // CSP 不放行 script-src-attr（内联 onclick / onchange 会被浏览器拦掉）：
+  // 这两处行为改由这里按 data 属性绑定，模板里不再写内联处理器
+  function initDataActions() {
+    // 错误页的「返回上一页」：直接打开错误页时没有上一页可退，就回总览
+    $$('[data-go-back]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (window.history.length > 1) window.history.back();
+        else window.location.href = '/';
+      });
+    });
+    // 顶栏的账本切换下拉：选完就提交
+    $$('[data-auto-submit]').forEach((el) => {
+      el.addEventListener('change', () => { if (el.form) el.form.submit(); });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     initSidebar();
     initNavDrawer();
@@ -1491,5 +1554,6 @@
     initListActions();
     initNumberInputs();
     initCopy();
+    initDataActions();
   });
 })();

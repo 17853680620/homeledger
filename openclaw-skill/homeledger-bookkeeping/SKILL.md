@@ -5,6 +5,11 @@ description: 家账簿（HomeLedger）自动记账。当用户发送账单截图
 
 # 家账簿自动记账技能
 
+> **宿主支持 MCP 就优先用 MCP**：家账簿提供 `POST /api/open/mcp`（类型化 schema + 幂等键 + 结构化错误码），
+> 记账 / 识别 / 查账 / 挂图都有对应工具（`record_transaction`、`recognize_bill`、`list_recent_transactions`、`ping`、`attach_image` …），
+> 用的就是同一套令牌（`Authorization: Bearer`，「设置 → 开放 API」签发）。
+> 本技能用 curl 调 REST 开放 API，功能与 MCP 工具高度重合，**仅供不支持 MCP 的文件技能宿主使用**。
+
 ## 前置配置（技能环境变量或对话中告知）
 
 - `HOMELEDGER_URL`：家账簿地址，例如 `http://<NAS_IP>:5111`（NAS 局域网内可达）

@@ -6,7 +6,7 @@
  */
 const crypto = require('node:crypto');
 const express = require('express');
-const { all, get, run, nowStr, todayStr, TXN_TYPES, ACCOUNT_TYPE_MAP } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, TXN_TYPES, ACCOUNT_TYPE_MAP } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
@@ -48,9 +48,9 @@ function saveDraft(ledgerId, userId, source, items, imageIds) {
 /** 取草稿并校验归属、是否已用过、是否过期 */
 function loadDraft(id, ledgerId, userId) {
   const row = get('SELECT * FROM ai_drafts WHERE id = ?', String(id || ''));
-  if (!row) throw new Error('草稿不存在或已失效，请重新识别（confirm=false）');
+  if (!row) throw badRequest('草稿不存在或已失效，请重新识别（confirm=false）');
   if (Number(row.ledger_id) !== Number(ledgerId) || Number(row.user_id) !== Number(userId)) {
-    throw new Error('草稿不属于当前账本或令牌');
+    throw badRequest('草稿不属于当前账本或令牌');
   }
   // 已确认过的草稿：原样返回上次的结果（网络抖动重试、模型不确定有没有成功都会走到这里），
   // 原来直接报错，模型只能重新识别一遍再确认，同一批账单就入库了两遍
@@ -59,14 +59,14 @@ function loadDraft(id, ledgerId, userId) {
     try { result = row.result ? JSON.parse(row.result) : null; } catch { result = null; }
     return { alreadyConfirmed: true, result };
   }
-  if (row.expires_at < nowStr()) throw new Error('草稿已过期，请重新识别');
+  if (row.expires_at < nowStr()) throw badRequest('草稿已过期，请重新识别');
   let items;
   let imageIds = [];
   try {
     items = JSON.parse(row.items);
     imageIds = JSON.parse(row.image_ids || '[]');
-  } catch { throw new Error('草稿内容已损坏，请重新识别'); }
-  if (!Array.isArray(items) || !items.length) throw new Error('草稿里没有可入库的记录');
+  } catch { throw badRequest('草稿内容已损坏，请重新识别'); }
+  if (!Array.isArray(items) || !items.length) throw badRequest('草稿里没有可入库的记录');
   return { items, imageIds: Array.isArray(imageIds) ? imageIds : [] };
 }
 
@@ -101,33 +101,47 @@ function requireToken(req, res, next) {
   if (!row || row.user_status !== 'active') return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
 
   // 令牌绑定账本时，写入权限按「该账本的成员角色」实时判定：
-  // 被移出账本或降为只读后，令牌立刻失去写入能力
+  // 被移出账本或降为只读后，令牌立刻失去写入能力。
+  // 只读令牌只校验成员关系：它本来就不写账，成员被降为只读后仍该能查账（写请求由下面的中间件按 scope 拦）
   const bound = Number(row.ledger_id);
+  const readOnly = row.scope === 'read';
   let ledgerId = 0;
   if (bound) {
     const member = get('SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?', bound, row.user_id);
-    if (!member || !auth.canWrite(member.role)) {
-      return res.status(403).json({ ok: false, error: '令牌绑定的账本已无权写入（成员已移出或权限已变更）' });
+    if (!member || (!readOnly && !auth.canWrite(member.role))) {
+      return res.status(403).json({
+        ok: false,
+        error: readOnly
+          ? '令牌绑定的账本已无权访问（成员已移出）'
+          : '令牌绑定的账本已无权写入（成员已移出或权限已变更）',
+      });
     }
     ledgerId = bound;
   } else {
     const member = get(
-      "SELECT ledger_id FROM ledger_members WHERE user_id = ? AND role IN ('owner','admin','member') ORDER BY ledger_id LIMIT 1",
+      readOnly
+        ? 'SELECT ledger_id FROM ledger_members WHERE user_id = ? ORDER BY ledger_id LIMIT 1'
+        : "SELECT ledger_id FROM ledger_members WHERE user_id = ? AND role IN ('owner','admin','member') ORDER BY ledger_id LIMIT 1",
       row.user_id
     );
     ledgerId = Number(member?.ledger_id) || 0;
   }
-  if (!ledgerId) return res.status(403).json({ ok: false, error: '该令牌未绑定账本，且用户名下没有可写的账本' });
+  if (!ledgerId) {
+    return res.status(403).json({
+      ok: false,
+      error: readOnly ? '该令牌未绑定账本，且用户名下没有可访问的账本' : '该令牌未绑定账本，且用户名下没有可写的账本',
+    });
+  }
 
   req.openAuth = {
     userId: Number(row.user_id), username: row.username, ledgerId,
     tokenId: Number(row.id), tokenName: row.name,
     // 只读令牌：REST 侧拦写请求，MCP 侧只注册只读工具
-    scope: row.scope === 'read' ? 'read' : 'write',
+    scope: readOnly ? 'read' : 'write',
   };
   // 审计用：开放 API 没有登录会话，auth.audit 靠这个字段记下是谁做的
   req.auditUserId = Number(row.user_id);
-  run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), row.id);
+  // last_used_at 不在这里写：被限流挡掉的请求不该产生一次数据库写（见限流之后的中间件）
   next();
 }
 
@@ -152,6 +166,12 @@ router.use(rateLimit.middleware({
   windowMs: 60 * 1000,
   message: '请求过于频繁，请稍后重试',
 }));
+
+// 令牌最后使用时间：放在限流之后写，被限流挡掉的请求不该产生一次数据库写
+router.use((req, res, next) => {
+  run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), req.openAuth.tokenId);
+  next();
+});
 
 // 开放 API 的请求体一律在令牌鉴权与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）：
 // 账单截图 / 账单文件 / MCP 这四个端点最大约 64MB，各自按 64MB 解析；
@@ -265,6 +285,11 @@ function apiErr(code, status, message) {
   return e;
 }
 
+/** 客户端参数错误：必须带上 code / status，REST（sendApiError）与 MCP（failResult）才都能判出 retryable */
+function badRequest(message) {
+  return apiErr('invalid_request', 400, message);
+}
+
 /**
  * 结构化错误：code 让调用方按类型分支（invalid_request / not_found / conflict / rate_limited），
  * retryable 说明重试有没有意义——只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
@@ -296,6 +321,7 @@ const IDEMPOTENCY_MAX_PER_TOKEN = 20000;
  * 幂等执行：同一个令牌 + 同一个键 + 同一份请求体只执行一次，重复调用原样回放上次结果。
  * 智能体超时重试时没有它就会把同一笔账记两遍。
  * 同一个键配了另一份请求体 → 409：键被复用是调用方的 bug，不能悄悄按新请求执行。
+ * produce 必须同步（db.js 的 tx() 只合并同步回调）：目前所有调用方都是同步的。
  */
 function withIdempotency(req, key, body, produce) {
   const tokenId = req.openAuth.tokenId;
@@ -310,23 +336,28 @@ function withIdempotency(req, key, body, produce) {
     }
     return { ...JSON.parse(hit.response), replayed: true };
   }
-  const result = produce();
-  run(
-    'INSERT OR REPLACE INTO api_idempotency (token_id, key, request_hash, response, created_at) VALUES (?,?,?,?,?)',
-    tokenId, key, hash, JSON.stringify(result), nowStr()
-  );
-  // 顺手清过期键：超过一天的重试已经没有意义
-  run('DELETE FROM api_idempotency WHERE created_at < ?', nowStr(new Date(Date.now() - 24 * 3600 * 1000)));
-  // 单令牌行数上限：限流是 120 次 / 分钟，一天下来能堆十几万行响应体
-  const kept = Number(get('SELECT COUNT(*) AS c FROM api_idempotency WHERE token_id = ?', tokenId).c);
-  if (kept > IDEMPOTENCY_MAX_PER_TOKEN) {
+  // 业务写入与幂等键必须同生共死：原来先 produce()（内部已提交）再单独记幂等键，
+  // 进程在两者之间崩溃 / OOM 时，智能体带同一个键重试就会整批重复记账。
+  // db.js 的 tx() 把内层事务并进外层，所以 produce() 里自己开的 tx 也在同一个事务里，一起提交或回滚
+  return tx(() => {
+    const result = produce();
     run(
-      `DELETE FROM api_idempotency WHERE token_id = ? AND key IN (
-         SELECT key FROM api_idempotency WHERE token_id = ? ORDER BY created_at ASC LIMIT ?)`,
-      tokenId, tokenId, kept - IDEMPOTENCY_MAX_PER_TOKEN
+      'INSERT OR REPLACE INTO api_idempotency (token_id, key, request_hash, response, created_at) VALUES (?,?,?,?,?)',
+      tokenId, key, hash, JSON.stringify(result), nowStr()
     );
-  }
-  return result;
+    // 顺手清过期键：超过一天的重试已经没有意义
+    run('DELETE FROM api_idempotency WHERE created_at < ?', nowStr(new Date(Date.now() - 24 * 3600 * 1000)));
+    // 单令牌行数上限：限流是 120 次 / 分钟，一天下来能堆十几万行响应体
+    const kept = Number(get('SELECT COUNT(*) AS c FROM api_idempotency WHERE token_id = ?', tokenId).c);
+    if (kept > IDEMPOTENCY_MAX_PER_TOKEN) {
+      run(
+        `DELETE FROM api_idempotency WHERE token_id = ? AND key IN (
+           SELECT key FROM api_idempotency WHERE token_id = ? ORDER BY created_at ASC LIMIT ?)`,
+        tokenId, tokenId, kept - IDEMPOTENCY_MAX_PER_TOKEN
+      );
+    }
+    return result;
+  });
 }
 
 /* -------------------------------- 记一笔 --------------------------------- */
@@ -483,9 +514,10 @@ const MAX_AI_ITEMS = 50;
 
 /**
  * 截图 / 文本识别记账（REST 与 MCP 共用）：confirm=false 只出草稿，confirm=true 直接入库。
- * 返回与 REST 响应体同形的对象；失败抛错，消息就是给调用方的说明
+ * 返回与 REST 响应体同形的对象；失败抛错，消息就是给调用方的说明。
+ * 参数错误一律带 400 的 code / status，其余异常按「服务端 / 上游故障」归一（见 runOpenAiBill）
  */
-async function runOpenAiBill(req, body) {
+async function runOpenAiBillInner(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
   const draftId = String(body.draft_id || '').trim();
@@ -493,23 +525,23 @@ async function runOpenAiBill(req, body) {
   const text = String(body.text || '').slice(0, 4000);
   // 按草稿确认时内容已经定下来了，不需要再传 text / images
   if (!rawImages.length && !text && !(confirm && draftId)) {
-    throw new Error('请提供 images（dataURL 数组）或 text 账单文字');
+    throw badRequest('请提供 images（dataURL 数组）或 text 账单文字');
   }
   // 统一规范成 { dataUrl }：既接受纯 dataURL 字符串（推荐），也接受 { dataUrl } 对象
   const images = [];
   for (const img of rawImages) {
     const url = String((img && (img.dataUrl || img.url)) || img || '');
     const m = url.match(/^data:([^;]+);base64,(.+)$/);
-    if (!m) throw new Error('images 元素必须是 dataURL（data:image/...;base64,xxx）');
+    if (!m) throw badRequest('images 元素必须是 dataURL（data:image/...;base64,xxx）');
     if (Buffer.byteLength(m[2], 'base64') > MAX_IMAGE_BYTES) {
-      throw new Error('单张图片请小于 8MB');
+      throw badRequest('单张图片请小于 8MB');
     }
     images.push({ dataUrl: url });
   }
 
   // 入库必须基于用户核对过的草稿：原来 confirm=true 可以「识别完直接写」，模型能一口气写 50 笔而不经用户确认
   if (confirm && !draftId) {
-    throw new Error('入库前必须先出草稿：用 confirm=false 调用拿到 draft_id，把草稿逐笔念给用户核对，用户确认后再带 draft_id + confirm=true 确认');
+    throw badRequest('入库前必须先出草稿：用 confirm=false 调用拿到 draft_id，把草稿逐笔念给用户核对，用户确认后再带 draft_id + confirm=true 确认');
   }
   if (confirm && draftId && images.length) {
     // 按草稿确认时内容已经定下来了，再传图片只会重复留档
@@ -561,7 +593,7 @@ async function runOpenAiBill(req, body) {
     analyzeWarnings = result.warnings || [];
     // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批
     if (items.length > MAX_AI_ITEMS) {
-      throw new Error(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${items.length} 笔），请拆成多次调用`);
+      throw badRequest(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${items.length} 笔），请拆成多次调用`);
     }
   }
   const warnings = [...analyzeWarnings, ...saveWarnings];
@@ -653,11 +685,33 @@ async function runOpenAiBill(req, body) {
   };
 }
 
+/**
+ * 识别入口的错误口径（REST 与 MCP 共用，两边才一致）：
+ * 带 code / status 的原样上抛（参数错误 400）；其余异常都是服务端 / 上游故障
+ * （数据库忙、附件关联失败、模型调用没兜住…），按 503 + retryable 回 ——
+ * 原来一律 400 且没有 code / retryable，智能体会把瞬态故障当成「参数错了，别重试」。
+ * 注：模型 5xx / 超时目前被 ai.analyzeBill 兜住并降级为规则解析，不会走到这里；
+ * 真正会走到这里的是数据库与附件这类服务端故障。
+ */
+function aiBillError(e) {
+  if (e && e.status) return e;
+  return apiErr('upstream_unavailable', 503, `识别服务暂时不可用，请稍后重试（${(e && e.message) || '未知错误'}）`);
+}
+
+/** 截图 / 文本识别记账的对外入口（REST 路由与 MCP 工具共用） */
+async function runOpenAiBill(req, body) {
+  try {
+    return await runOpenAiBillInner(req, body);
+  } catch (e) {
+    throw aiBillError(e);
+  }
+}
+
 router.post('/ai/bill', bigJson, async (req, res) => {
   try {
     res.json(await runOpenAiBill(req, req.body || {}));
   } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
+    sendApiError(res, e);
   }
 });
 
@@ -690,6 +744,9 @@ function runOpenImport(req, body) {
       count: p.count,
       skipped: p.skipped,
       invalid: p.invalid,
+      // 表头之后的文件行数与解析阶段丢掉的行（列数不足 / 只剩分隔符）：不给的话调用方不知道文件里还有行没进库
+      file_rows: p.fileRows,
+      dropped: p.dropped,
       stat: {
         income: yuan(p.stat.income), expense: yuan(p.stat.expense), transfer: yuan(p.stat.transfer),
         from: p.stat.minDate, to: p.stat.maxDate,
@@ -724,7 +781,10 @@ function runOpenImport(req, body) {
   try {
     r = importFlow.commitImport({
       ledgerId, userId, token,
-      includeNeutral: body.include_neutral === true || body.include_neutral === 'true',
+      // 「不计收支」行默认入库：账单里的每一行都要入库，只有显式传 false 才不导
+      includeNeutral: body.include_neutral === undefined || body.include_neutral === null
+        ? true
+        : (body.include_neutral === true || body.include_neutral === 'true'),
       autoCreateAccount: body.auto_create_account === undefined ? true : u.isTrue(body.auto_create_account),
       defaultAccountId: defId,
     });
@@ -740,6 +800,10 @@ function runOpenImport(req, body) {
     failed: r.failed,
     accounts_created: r.createdAccounts || [],
     guessed_accounts: r.guessedAccounts || 0,
+    // 「不计收支」行里用默认账户兜底的条数 + 解析层行数：解析阶段丢的行不在 import_jobs 的账上，只能在这里给出来
+    fallback_accounts: r.fallbackAccounts || 0,
+    parse: r.parse || null,
+    warnings: r.warnings || [],
     failed_rows: (r.failedRows || []).slice(0, 50).map((x) => ({
       date: x.txn_date, amount: Number(x.amount_cents || 0) / 100,
       merchant: x.merchant || null, order_no: x.order_no || null, reason: x.reason,

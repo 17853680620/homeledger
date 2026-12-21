@@ -68,7 +68,7 @@ router.post('/settings/notify/send', admin, async (req, res) => {
     return res.redirect('/settings#notify');
   }
   try {
-    const r = await runner.sendDigest({ freq, ledgerId, cfg });
+    const r = await runner.sendNow({ freq, ledgerId, cfg });
     auth.audit(req, 'notify.send', { ledgerId, detail: `${cfgLib.FREQ_LABEL[freq]} ${r.key}：${describe(r.results)}` });
     res.flash(r.status === 'failed' ? 'error' : 'success', `${cfgLib.FREQ_LABEL[freq]}（${r.label}）已发送：${describe(r.results)}`);
   } catch (e) {

@@ -9,10 +9,12 @@
  *   · TRUST_PROXY=1 与默认不信任 X-Forwarded-For：登录限流按哪个 IP 计数
  *   · COOKIE_SECURE=true：会话 Cookie 带 Secure 属性
  *   · 未配置 ADMIN_USER/ADMIN_PASSWORD：首次访问被引导到 /setup，完成后 /setup 关闭
+ *   · 初始化窗口只对本机 / 内网直连开放：带反代转发头的请求打不开也认领不了管理员
  *
  * 运行：node test/verify-config.js（需 HL_TEST_ADMIN_PASSWORD）
  */
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -92,7 +94,11 @@ function client(port) {
     if (form) { h['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
     const res = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers: h, body, redirect: 'manual' });
     const sc = res.headers.getSetCookie?.() || [];
-    if (sc.length) jar = sc.map((c) => c.split(';')[0]).join('; ');
+    if (sc.length) {
+      // 与浏览器一致：非 HTTPS 请求不保存带 Secure 的 Cookie（套件用 x-forwarded-proto 模拟 HTTPS）
+      const overHttps = String(h['x-forwarded-proto'] || '').toLowerCase() === 'https';
+      jar = sc.filter((c) => overHttps || !/;\s*Secure/i.test(c)).map((c) => c.split(';')[0]).join('; ');
+    }
     const text = await res.text();
     return { status: res.status, text, location: res.headers.get('location'), setCookie: sc };
   };
@@ -174,6 +180,19 @@ async function failLogins(req, port, n, xff) {
       check('未配置管理员时首页跳到 /setup', home.status === 302 && home.location === '/setup', `${home.status} ${home.location}`);
       const setup = await req('GET', '/setup');
       check('初始化页可访问', setup.status === 200 && setup.text.includes('初始化'), `HTTP ${setup.status}`);
+      // 初始化只对本机 / 内网直连开放（防公网访客认领管理员）：带反代转发头的请求一律拒绝。
+      // 用独立 cookie jar，不干扰下面正常初始化的会话；CSRF 令牌先直连取好，证明被拒是因为来源而不是令牌
+      const proxy = client(port);
+      const direct = await proxy('GET', '/setup');
+      const hijackPw = crypto.randomBytes(12).toString('base64url');
+      const hijack = await proxy('POST', '/setup', {
+        form: { _csrf: csrfOf(direct.text), username: 'hijack', display_name: '路人', password: hijackPw, password2: hijackPw },
+        headers: { 'x-forwarded-for': '203.0.113.9' },
+      });
+      check('经反代的请求认领不了管理员（403，且是来源被拒不是令牌被拒）',
+        hijack.status === 403 && hijack.text.includes('初始化已锁定'), `HTTP ${hijack.status}`);
+      const viaProxy = await proxy('GET', '/setup', { headers: { 'x-forwarded-for': '203.0.113.9' } });
+      check('经反代的请求打不开初始化页（403）', viaProxy.status === 403, `HTTP ${viaProxy.status}`);
       const short = await req('POST', '/setup', {
         form: { _csrf: csrfOf(setup.text), username: 'owner', display_name: '主人', password: '123', password2: '123', site_name: '家账簿' },
       });

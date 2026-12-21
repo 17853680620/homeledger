@@ -1,8 +1,9 @@
 'use strict';
 /** 认证、会话、CSRF、权限、审计 */
 const crypto = require('node:crypto');
+const { promisify } = require('node:util');
 const session = require('express-session');
-const { all, get, run, nowStr } = require('../db');
+const { all, get, run, nowStr, getSetting } = require('../db');
 
 /* -------------------------------- 用户名规则 -------------------------------- */
 
@@ -13,6 +14,7 @@ const USERNAME_RULE = '用户名需 3–32 位，仅支持字母、数字、下�
 /* -------------------------------- 密码哈希 --------------------------------- */
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+const scryptAsync = promisify(crypto.scrypt);
 
 function hashPassword(plain) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -25,6 +27,31 @@ function verifyPassword(plain, stored) {
     const [alg, N, r, p, salt, hash] = String(stored).split('$');
     if (alg !== 'scrypt') return false;
     const calc = crypto.scryptSync(String(plain), salt, SCRYPT.keylen, { N: Number(N), r: Number(r), p: Number(p) });
+    const target = Buffer.from(hash, 'hex');
+    if (calc.length !== target.length) return false;
+    return crypto.timingSafeEqual(calc, target);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 上面两个同步版会阻塞事件循环（N=16384 每次约 16MB 内存 + 数十毫秒），
+ * 只留给已登录后的改密、启动时的 bootstrapAdmin 等低频路径；
+ * 登录 / 注册 / 初始化这类未认证入口一律用异步版（scrypt 走 libuv 线程池）。
+ * 两者算法与产出格式完全一致，密码哈希可以互相校验。
+ */
+async function hashPasswordAsync(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = await scryptAsync(String(plain), salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt}$${hash.toString('hex')}`;
+}
+
+async function verifyPasswordAsync(plain, stored) {
+  try {
+    const [alg, N, r, p, salt, hash] = String(stored).split('$');
+    if (alg !== 'scrypt') return false;
+    const calc = await scryptAsync(String(plain), salt, SCRYPT.keylen, { N: Number(N), r: Number(r), p: Number(p) });
     const target = Buffer.from(hash, 'hex');
     if (calc.length !== target.length) return false;
     return crypto.timingSafeEqual(calc, target);
@@ -86,7 +113,7 @@ class SqliteSessionStore extends session.Store {
 
 function audit(req, action, { entity = null, entityId = null, detail = null, ledgerId = null } = {}) {
   try {
-    run(
+    const info = run(
       'INSERT INTO audit_logs (user_id, ledger_id, action, entity, entity_id, detail, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       // 开放 API 没有登录会话：令牌鉴权时把 userId 挂在 req.auditUserId 上，
       // 否则这些写入在审计里 user_id 是空的，事后查不到是谁做的
@@ -99,7 +126,11 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
       (req?.headers?.['user-agent'] || '').slice(0, 200),
       nowStr()
     );
-  } catch { /* 审计失败不影响主流程 */ }
+    // 返回自增 id：登录失败的聚合审计要靠它把后续次数写回同一行
+    return Number(info?.lastInsertRowid) || null;
+  } catch {
+    return null; /* 审计失败不影响主流程 */
+  }
 }
 
 /* -------------------------------- 登录限流 -------------------------------- */
@@ -130,10 +161,49 @@ function recordFailure(req, username, max = 10) {
 function clearFailures(req, username) {
   attempts.delete(loginKey(req, username));
 }
+
+/* ---------------------------- 登录失败审计限流 --------------------------- */
+
+// 失败登录会写审计表，而写审计的是未认证请求：不做限制的话，匿名刷登录就能把 audit_logs 撑到无限长。
+// 每个来源 IP 每个窗口只插 5 行；之后的失败不再插行，改为把累计次数写回该窗口最后一行——
+// 每次失败仍有痕（次数在涨、能看出被刷），但表的长度与攻击量脱钩。
+const AUDIT_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const AUDIT_FAIL_MAX_ROWS = 5;
+const failAudits = new Map(); // ip -> { windowStart, rows, lastRowId, total }
+
+/** 记一次登录失败：前 5 次逐条落库，超出后聚合成一行 */
+function auditLoginFailure(req, username) {
+  const ip = String(req?.ip || 'unknown');
+  const now = Date.now();
+  let rec = failAudits.get(ip);
+  if (!rec || now - rec.windowStart > AUDIT_FAIL_WINDOW_MS) {
+    rec = { windowStart: now, rows: 0, lastRowId: null, total: 0 };
+    failAudits.set(ip, rec);
+  }
+  rec.total += 1;
+  if (rec.rows < AUDIT_FAIL_MAX_ROWS) {
+    const rowId = audit(req, 'login.fail', { entity: 'user', detail: username });
+    rec.rows += 1;
+    if (rowId) rec.lastRowId = rowId;
+    return;
+  }
+  if (!rec.lastRowId) return;
+  try {
+    run(
+      'UPDATE audit_logs SET detail = ? WHERE id = ?',
+      `${String(username || '')}（该来源本窗口累计 ${rec.total} 次登录失败）`.slice(0, 500),
+      rec.lastRowId
+    );
+  } catch { /* 审计失败不影响主流程 */ }
+}
+
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of attempts) {
     if ((v.lockedUntil || 0) < now && now - v.firstAt > 30 * 60 * 1000) attempts.delete(k);
+  }
+  for (const [k, v] of failAudits) {
+    if (now - v.windowStart > 30 * 60 * 1000) failAudits.delete(k);
   }
 }, 10 * 60 * 1000).unref?.();
 
@@ -171,7 +241,7 @@ function context(req, res, next) {
   res.locals.isAdmin = false;
   res.locals.q = req.query || {};
   res.locals.path = req.path;
-  res.locals.csrf = csrfToken(req);
+  res.locals.csrf = csrfToken(req, res);
   if (req.session?.userId) {
     // 显式列：password_hash 不进 res.locals.user（模板上下文里多一份哈希就多一个泄露面）
     const u = get(
@@ -264,49 +334,161 @@ function requireTargetLedgerManage(req, res, next) {
 
 /* ---------------------------------- CSRF --------------------------------- */
 
-// 匿名访客只在渲染登录 / 注册 / 初始化表单的页面上生成 CSRF 令牌。
-// 每个请求都往会话里写令牌，等于让 express-session 把每个匿名请求都落库（saveUninitialized: false 被架空），
-// 不带 Cookie 刷新任意页面就能把 sessions 表撑大
+// 匿名访客只在渲染登录 / 注册 / 初始化表单的页面上需要 CSRF 令牌。
+// 令牌不能写会话：会话一有内容，express-session 就会落库（saveUninitialized: false 被架空），
+// 不带 Cookie 刷新任意页面就能把 sessions 表撑大（线上实测 10 天 1.6 万行、约 3MB）。
+// 改成无状态的签名双提交：
+//   cookie hl.csrf（HttpOnly + SameSite=Lax）与表单里的 _csrf 是同一个令牌，跨站表单带不上来也读不到；
+//   令牌 = 签发秒数(8 hex) + 随机数(8 hex) + HMAC(secret, 前两者)(24 hex)，共 40 位十六进制。
+// 校验三件事：cookie 与表单一致、HMAC 对得上、签发时间没过期。登录 / 注册 / 初始化成功后
+// 仍然 req.session.regenerate() 并重新签发会话令牌（防会话固定），那条路径不变。
 const ANON_CSRF_PATHS = /^\/(?:login|register|setup)\/?$/i;
+const ANON_CSRF_COOKIE = 'hl.csrf';
+const ANON_CSRF_TTL_MS = 60 * 60 * 1000;
+const ANON_CSRF_RE = /^[0-9a-f]{40}$/;
 
-function csrfToken(req) {
-  if (!req.session) return '';
-  if (!req.session.userId && !ANON_CSRF_PATHS.test(req.path)) return req.session.csrf || '';
-  if (!req.session.csrf) req.session.csrf = crypto.randomBytes(20).toString('hex');
-  return req.session.csrf;
+const csrfConfig = { secret: '', secure: false };
+
+/**
+ * 由 server.js 装配时注入：与 session 共用同一把签名密钥，匿名令牌 Cookie 的 Secure 属性与会话 Cookie 保持一致。
+ * 没注入时（脚本、测试单独 require 本模块）回落到设置表里的同一份 session.secret，再没有就用进程内随机值。
+ */
+function configureCsrf({ secret, secure } = {}) {
+  if (secret) csrfConfig.secret = String(secret);
+  if (secure !== undefined) csrfConfig.secure = !!secure;
+}
+
+let ephemeralCsrfSecret = null;
+function csrfSecret() {
+  if (csrfConfig.secret) return csrfConfig.secret;
+  const fromDb = String(getSetting('session.secret', '') || '');
+  if (fromDb.length >= 32) return (csrfConfig.secret = fromDb);
+  if (!ephemeralCsrfSecret) ephemeralCsrfSecret = crypto.randomBytes(32).toString('hex');
+  return ephemeralCsrfSecret;
+}
+
+/** 常量时间比较两个字符串（长度不同直接判否，长度本身不敏感） */
+function sameToken(a, b) {
+  const x = Buffer.from(String(a ?? ''), 'utf8');
+  const y = Buffer.from(String(b ?? ''), 'utf8');
+  return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function anonCsrfSign(tsHex, nonceHex) {
+  return crypto.createHmac('sha256', csrfSecret()).update(`${tsHex}.${nonceHex}`).digest('hex').slice(0, 24);
+}
+
+function issueAnonCsrf() {
+  const tsHex = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');
+  const nonceHex = crypto.randomBytes(4).toString('hex');
+  return tsHex + nonceHex + anonCsrfSign(tsHex, nonceHex);
+}
+
+/** 只读一个 cookie 值（不引入 cookie-parser；本模块自己写的令牌是纯十六进制，无需解码） */
+function readCookie(req, name) {
+  const raw = req?.headers?.cookie;
+  if (!raw) return '';
+  for (const part of String(raw).split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+
+function verifyAnonCsrf(cookieToken, formToken) {
+  const cookie = String(cookieToken || '');
+  if (!ANON_CSRF_RE.test(cookie)) return false;
+  if (!sameToken(cookie, formToken)) return false;
+  const tsHex = cookie.slice(0, 8);
+  const nonceHex = cookie.slice(8, 16);
+  const issuedAt = Number.parseInt(tsHex, 16) * 1000;
+  if (!Number.isFinite(issuedAt) || Math.abs(Date.now() - issuedAt) > ANON_CSRF_TTL_MS) return false;
+  return sameToken(anonCsrfSign(tsHex, nonceHex), cookie.slice(16));
+}
+
+/**
+ * 取（必要时签发）当前请求的 CSRF 令牌。
+ * 已登录：会话令牌（原有行为）；匿名且是三个表单页：无状态令牌，同时下发 cookie；其余匿名请求：不签发。
+ * @param {object} req
+ * @param {object} [res] 需要下发匿名 cookie 时必传
+ */
+function csrfToken(req, res) {
+  if (req.session?.userId) {
+    if (!req.session.csrf) req.session.csrf = crypto.randomBytes(20).toString('hex');
+    return req.session.csrf;
+  }
+  if (!ANON_CSRF_PATHS.test(req.path || '')) return req.session?.csrf || '';
+  const token = issueAnonCsrf();
+  if (typeof res?.cookie === 'function') {
+    res.cookie(ANON_CSRF_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: csrfConfig.secure,
+      path: '/',
+      maxAge: ANON_CSRF_TTL_MS,
+    });
+  }
+  return token;
 }
 
 function csrfProtect(req, res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   const token = (req.body && (req.body._csrf || req.body.csrf)) || req.headers['x-csrf-token'] || '';
-  const expect = req.session?.csrf || '';
-  if (!expect || token !== expect) {
+  const reject = () => {
     if ((req.headers.accept || '').includes('application/json')) {
       return res.status(403).json({ ok: false, error: 'CSRF 校验失败，请刷新页面重试' });
     }
     return res.status(403).render('error', { title: '会话已过期', message: '安全令牌校验失败，请返回上一页刷新后重试。' });
+  };
+
+  // ① 登录用户：会话里必须已有令牌且匹配。
+  //    令牌归属按「会话里有没有 userId」判，而不是「会话里有没有 csrf」——账号被禁用后 context() 会把
+  //    userId 清空、csrf 还留着，这时登录页发的是匿名令牌，若仍按会话令牌去比，用户就再也登不回来了。
+  //    ⚠️ 登录用户会话里没有 csrf 一律拒：不能把它当成匿名放行，那会变成 CSRF 洞。
+  if (req.session?.userId) {
+    if (!req.session.csrf || !sameToken(token, req.session.csrf)) return reject();
+    return next();
   }
-  next();
+
+  // ② 匿名的三个表单页（登录 / 注册 / 初始化）：校验无状态签名令牌（cookie 与表单双提交）
+  if (ANON_CSRF_PATHS.test(req.path || '')) {
+    if (!verifyAnonCsrf(readCookie(req, ANON_CSRF_COOKIE), token)) return reject();
+    return next();
+  }
+
+  // ③ 匿名的其它写请求：放行给路由自己的 requireLogin 去拒（跳登录页 / 401）。
+  //    安全性：没有会话就没有可被借用的身份，而且这三个表单页之外的写路由**全部**带 requireLogin
+  //    （已逐条核对 src/routes/*.js），所以这里不会放行任何状态变更。
+  //    换来的是：会话过期后点按钮会被引导去登录，而不是停在一个「安全令牌校验失败」的死胡同页。
+  return next();
 }
 
 /* --------------------------------- 通知中心 -------------------------------- */
 
-function notify(userId, { kind = 'info', title, body = null, link = null, ledgerId = null }) {
+/** 正文末尾的去重键（与 views/notifications.ejs 的剥离规则、db.js 的回填正则同源） */
+const DEDUPE_KEY_RE = /\|([A-Za-z][A-Za-z0-9_.-]*(?::[^\s|]+)+)$/;
+
+/**
+ * 写一条站内通知。
+ * 去重键仍按老约定写在 body 末尾（调用方不用改），这里顺手把它抽进独立列 dedupe_key，
+ * 让 alreadyNotified 能走等值查询 + 索引；也可以直接传 dedupeKey。
+ */
+function notify(userId, { kind = 'info', title, body = null, link = null, ledgerId = null, dedupeKey = null }) {
+  const key = dedupeKey || (body ? (DEDUPE_KEY_RE.exec(String(body)) || [])[1] || null : null);
   run(
-    'INSERT INTO notifications (user_id, ledger_id, kind, title, body, link, created_at) VALUES (?,?,?,?,?,?,?)',
-    userId, ledgerId, kind, title, body, link, nowStr()
+    'INSERT INTO notifications (user_id, ledger_id, kind, title, body, link, dedupe_key, created_at) VALUES (?,?,?,?,?,?,?,?)',
+    userId, ledgerId, kind, title, body, link, key, nowStr()
   );
 }
 
 /**
  * 该提醒是否已经推送过。
- * 去重键统一以「正文 … |key」的形式写在 body 末尾，所以必须用包含匹配；
- * 用全等匹配会导致同一条提醒每次定时任务都重复推送。
- * shortcut: 前导通配符用不上索引，只能全表扫；家庭账本的通知量下是亚毫秒，
- *           通知涨到几万条后要改成独立的 dedupe_key 列 + 索引（需要一次迁移，届时再说）
+ * 先查独立列（等值 + 索引）；老数据与回填漏掉的行还把键写在 body 末尾，用 LIKE 兜底 ——
+ * 兜底只在列查不到时才跑，且通知量小，全表扫的代价可以接受。
  */
 function alreadyNotified(dedupeKey) {
   if (!dedupeKey) return false;
+  if (get('SELECT id FROM notifications WHERE dedupe_key = ? LIMIT 1', dedupeKey)) return true;
   return !!get("SELECT id FROM notifications WHERE body LIKE '%' || ? || '%' LIMIT 1", dedupeKey);
 }
 
@@ -333,12 +515,12 @@ function revokeUserTokens(userId, { ledgerId = null } = {}) {
 }
 
 module.exports = {
-  hashPassword, verifyPassword,
+  hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync,
   USERNAME_RE, USERNAME_RULE,
   SqliteSessionStore,
-  audit, context, requireLogin, requireAdmin,
+  audit, auditLoginFailure, context, requireLogin, requireAdmin,
   membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,
-  csrfToken, csrfProtect, safeNext,
+  csrfToken, csrfProtect, configureCsrf, safeNext,
   revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
   notify, ledgerWriterIds, alreadyNotified,

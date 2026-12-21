@@ -138,7 +138,10 @@ router.post('/accounts/:id/archive', auth.requireLogin, auth.requireLedgerWrite,
 router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
+  // 只算未删除的流水：躺在回收站里的不算「在用」。否则删过流水的账户就永远删不掉了
+  // （恢复它们时账户已不存在 → 列表显示「未指定账户」、余额不计入，用户可以改回去，删除时也会提示）
+  const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
+  const trashed = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
   if (used > 0) {
     res.flash('error', `该账户下有 ${used} 笔记录，无法删除。可改为「停用」。`);
     return res.redirect('/accounts');
@@ -164,7 +167,10 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
   }
   run('DELETE FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   auth.audit(req, 'account.delete', { entity: 'account', entityId: id, ledgerId });
-  res.flash('success', '账户已删除');
+  // 回收站里还有它的记录：删掉账户后恢复它们会变成「未指定账户」、余额不计入，如实说一声
+  res.flash('success', trashed
+    ? `账户已删除（回收站里还有 ${trashed} 笔它的记录，恢复后需要重新指定账户）`
+    : '账户已删除');
   res.redirect('/accounts');
 });
 
@@ -253,22 +259,6 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
   res.redirect('/categories');
 });
 
-router.post('/categories/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  const ledgerId = Number(res.locals.ledger.id);
-  const id = Number(req.params.id);
-  const c = get('SELECT * FROM categories WHERE id = ?', id);
-  // 系统内置分类的 ledger_id 是 NULL、归所有账本共用：只要不是「本账本自建」就一律拒绝，
-  // 否则任何账本的写成员都能改名/改色全站内置分类（删除路由用 Number(null) !== ledgerId 恰好拦住了）
-  if (!c || c.ledger_id === null || Number(c.ledger_id) !== ledgerId) {
-    res.flash('error', '系统内置分类不可修改（可新建自己的分类）');
-    return res.redirect('/categories');
-  }
-  run('UPDATE categories SET name=?, icon=?, color=? WHERE id = ?',
-    String(req.body.name || c.name).slice(0, 20), u.safeIcon(req.body.icon, c.icon), u.safeColor(req.body.color, c.color), id);
-  res.flash('success', '分类已更新');
-  res.redirect('/categories');
-});
-
 router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -287,14 +277,18 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
     res.flash('error', '该分类仍被预算引用，无法删除。请先修改或删除相关预算。');
     return res.redirect('/categories');
   }
-  const used = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks})`, ...family)?.c || 0);
+  const used = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks}) AND deleted_at IS NULL`, ...family)?.c || 0);
+  const trashed = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks}) AND deleted_at IS NOT NULL`, ...family)?.c || 0);
   if (used > 0) {
     run(`UPDATE categories SET is_archived = 1 WHERE id IN (${marks})`, ...family);
     res.flash('success', '该分类或它的子分类下已有记录，已改为「归档」不再出现在选择列表');
   } else {
     run('DELETE FROM categories WHERE parent_id = ?', id);
     run('DELETE FROM categories WHERE id = ?', id);
-    res.flash('success', '分类已删除');
+    // 回收站里还有它的记录：删掉分类后恢复它们会变成「未分类」，如实说一声
+    res.flash('success', trashed
+      ? `分类已删除（回收站里还有 ${trashed} 笔它的记录，恢复后会变成未分类）`
+      : '分类已删除');
   }
   res.redirect('/categories');
 });
@@ -322,15 +316,6 @@ router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   }
   run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name.slice(0, 20), u.safeColor(req.body.color, u.colorFor(name)));
   res.flash('success', '标签已创建');
-  res.redirect('/tags');
-});
-
-router.post('/tags/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  const ledgerId = Number(res.locals.ledger.id);
-  const id = Number(req.params.id);
-  run('UPDATE tags SET name = ?, color = ? WHERE id = ? AND ledger_id = ?',
-    String(req.body.name || '').slice(0, 20), u.safeColor(req.body.color, '#4f7cff'), id, ledgerId);
-  res.flash('success', '标签已更新');
   res.redirect('/tags');
 });
 

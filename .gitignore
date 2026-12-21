@@ -1,8 +1,7 @@
 node_modules/
-data/
-data.old-e2e/
-data-verify/
-data-verify-*/
+# 本地数据目录（SQLite 库 + WAL + uploads，动辄几 MB）：任何 data* 目录都不进仓库
+# （data / data.old-e2e / data-verify / data-verify-* / data-contract 全部由这一条覆盖）
+data*/
 .env
 .tmp/
 *.log

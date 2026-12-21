@@ -4,6 +4,8 @@ npm-debug.log
 .gitignore
 data
 data-verify*
+# 兜底：任何 data* 目录（含 data-contract 这类临时验证库）都不进构建上下文（Dockerfile 是 COPY . .）
+data*
 *.md
 .env
 # 运行时用不到：测试、流水线与部署描述、运维脚本、CI 配置、小龙虾技能、fpk 打包

@@ -7,6 +7,12 @@
  *   · 管理员口令从 HL_TEST_ADMIN_PASSWORD 读取，源码里不写口令字面量
  *   · 数据目录从 DATA_DIR 读取，用于核对落库结果与磁盘文件
  *   · 测试请求只会打到上面这个固定的本地实例，且只接受站内相对路径
+ *   · 写服务端库只允许这三处（都是构造「HTTP 接口已经拒绝 / 没法用 HTTP 造」的状态），其余一律走 HTTP：
+ *       1. 本文件的 forceSetting()：改一条站点设置
+ *       2. verify-core.js 的 require('../src/db').run(...)：把周期规则的执行日改到过去，构造积压场景
+ *       3. verify-core.js 直接调 txnLib.createTransaction(s)：绕开 HTTP 验业务层的单笔 / 批量写入
+ *     （另：verify-ai-image / verify-model-list / verify-subscriptions 也 require('../src/db')，
+ *      但写的是它们自己的独立库，不碰服务端实例这份）
  */
 const fs = require('node:fs');
 const http = require('node:http');
@@ -126,7 +132,7 @@ function makeClient() {
   return client;
 }
 
-/** 只读打开服务端数据库，用来核对落库结果（测试绝不写库） */
+/** 只读打开服务端数据库，用来核对落库结果；写库只走文件头「约定」里列出的那几处 */
 function openDb() {
   if (!DATA_DIR) throw new Error('缺少 DATA_DIR：请通过 run-all.js 运行');
   return new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'), { readOnly: true });
@@ -136,7 +142,7 @@ const one = (db, sql, ...params) => db.prepare(sql).get(...params);
 const many = (db, sql, ...params) => db.prepare(sql).all(...params);
 
 /**
- * 直接改一条站点设置——唯一允许测试写库的入口，只用于构造「HTTP 接口已经拒绝」的状态。
+ * 直接改一条站点设置——本文件里唯一允许写库的入口，只用于构造「HTTP 接口已经拒绝」的状态。
  * 例：已有流水时设置页会拒绝改本位币，但「不传币种按本位币入账」这条内核行为仍然要验。
  */
 function forceSetting(key, value) {

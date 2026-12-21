@@ -119,19 +119,57 @@ app.set('views', path.join(ROOT, 'src', 'views'));
 // （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。这些路径在各自路由里鉴权之后按 64MB 上限自己解析。
 // 整个 /api/open 都算在内：开放 API 只认 Bearer 令牌，鉴权前读包体等于把解析器开放给匿名调用方，
 // 而 /api/open 下除四个大包体端点外的路由只需要 1MB（批量记账最多 200 笔）。
-const SKIP_GLOBAL_BODY = /^\/api\/(?:ai\/(?:scan|chat)|open(?:\/.*)?)\/?$/i;
+// /backup/restore 同理：恢复的库 base64 后可达数十 MB，超过全局 30MB 会直接 413（能备份不能恢复），
+// 放宽的解析器挂在这个路由自己的鉴权之后（见下面路由区）。
+// （早先还有 ai/scan 分支，全站没有这个路由，已删。）
+const SKIP_GLOBAL_BODY = /^\/(?:api\/ai\/chat|api\/open(?:\/.*)?|backup\/restore)\/?$/i;
 const skipGlobalBody = (req) => SKIP_GLOBAL_BODY.test(req.path);
 const urlencodedParser = express.urlencoded({ extended: false, limit: '30mb' });
 const jsonParser = express.json({ limit: '30mb' });
-app.use((req, res, next) => (skipGlobalBody(req) ? next() : urlencodedParser(req, res, next)));
-app.use((req, res, next) => (skipGlobalBody(req) ? next() : jsonParser(req, res, next)));
+
+// 登录 / 注册 / 初始化是匿名入口，只收几个表单字段：单独挂 64KB 的解析器。
+// 全局解析器排在鉴权与限流之前，匿名请求也能把 30MB 读进内存解析完才被拒。
+const ANON_BODY_PATHS = /^\/(?:login|register|setup)\/?$/i;
+const smallUrlencoded = express.urlencoded({ extended: false, limit: '64kb' });
+const smallJson = express.json({ limit: '64kb' });
+const parseBody = (small, big) => (req, res, next) => {
+  if (ANON_BODY_PATHS.test(req.path)) return small(req, res, next);
+  return skipGlobalBody(req) ? next() : big(req, res, next);
+};
+app.use(parseBody(smallUrlencoded, urlencodedParser));
+app.use(parseBody(smallJson, jsonParser));
 
 // 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
-// 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持
+// 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持。
+// CSP 用每请求生成的 nonce：视图里有 11 处内联 <script> 与 jsonForScript 注入的数据脚本，
+// 用 'unsafe-inline' 等于把这层防护整个关掉，所以渲染时把 nonce 补到内联 <script> 上（见下面 res.render 包装）。
+//   · script-src-attr 放开内联事件处理器：error.ejs 的「返回上一页」与 layout.ejs 的账本切换各有一处，
+//     它们不吃 nonce，缺这条会直接失效；
+//   · style-src 放开 'unsafe-inline'：模板里大量内联 style 属性；
+//   · img-src 带 data: / blob:：截图与头像预览、favicon 的 data: SVG；
+//   · 不写 frame-ancestors：显式写 * 会把 file: / 自定义 scheme 的宿主（如桌面端 WebView）排除在外，
+//     干脆不限制，与不设 X-Frame-Options 的取舍保持一致。
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
   if (COOKIE_SECURE) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  const nonce = crypto.randomBytes(16).toString('base64');
+  res.locals.cspNonce = nonce;
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    // 内联 <script> 靠模板里写的 nonce="<%= cspNonce %>" 放行（视图里共 11 个），
+    // 所以被注入的内联脚本拿不到 nonce、会被浏览器拦下 —— 这才是 CSP 对内联 XSS 的真正闭环。
+    // ⚠️ 别再回到「渲染出口自动补 nonce」：那样注入的脚本也会被补上，等于不拦。
+    `script-src 'self' 'nonce-${nonce}'`,
+    // 不写 script-src-attr：模板里的内联 onclick / onchange 已全部改成 app.js 按 data 属性绑定
+    // （data-go-back / data-auto-submit），新增内联事件处理器会被这条 CSP 拦掉
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; '));
   next();
 });
 
@@ -148,11 +186,15 @@ app.get('/healthz', (req, res) => {
   }
 });
 
+// 匿名 CSRF 令牌与会话共用同一把签名密钥，Cookie 的 Secure 属性也与会话 Cookie 保持一致
+const SESSION_SECRET = sessionSecret();
+auth.configureCsrf({ secret: SESSION_SECRET, secure: COOKIE_SECURE });
+
 app.use(
   session({
     name: 'hl.sid',
     store: new auth.SqliteSessionStore(),
-    secret: sessionSecret(),
+    secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     rolling: true,
@@ -222,13 +264,18 @@ app.use((req, res, next) => {
     if (typeof options === 'function') { cb = options; options = {}; }
     const opts = options || {};
     const layout = opts.layout === undefined ? 'layout' : opts.layout;
-    if (!layout) return rawRender(view, opts, cb);
+    const done = (html) => {
+      if (cb) return cb(null, html);
+      res.send(html);
+    };
+    if (!layout) {
+      return rawRender(view, opts, (err, html) => (err ? (cb ? cb(err) : next(err)) : done(html)));
+    }
     rawRender(view, opts, (err, html) => {
       if (err) return cb ? cb(err) : next(err);
       rawRender(layout, { ...opts, body: html }, (err2, full) => {
         if (err2) return cb ? cb(err2) : next(err2);
-        if (cb) return cb(null, full);
-        res.send(full);
+        done(full);
       });
     });
   };
@@ -268,6 +315,11 @@ app.use('/', require('./src/routes/planning'));
 app.use('/', require('./src/routes/subscriptions'));
 app.use('/', require('./src/routes/ai'));
 app.use('/', require('./src/routes/reports'));
+// 恢复库文件：base64 后可达数十 MB，全局 30MB 上限会让大库直接 413（能备份不能恢复）。
+// 放宽到 64MB，但解析器必须排在鉴权与 CSRF 之后——匿名请求碰不到它。
+// 前端用 postJson 提交，CSRF 令牌走 x-csrf-token 头（此时包体还没解析，csrfProtect 只认这个头）。
+const restoreBody = [express.json({ limit: '64mb' }), express.urlencoded({ extended: false, limit: '64mb' })];
+app.post('/backup/restore', auth.requireLogin, auth.requireAdmin, ...restoreBody);
 app.use('/', require('./src/routes/admin'));
 app.use('/', require('./src/routes/notify'));
 app.use('/', require('./src/routes/about'));

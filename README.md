@@ -1,6 +1,6 @@
 # 📒 家账簿 HomeLedger
 
-**自托管的家庭记账系统**：网页手动记账 + AI 截图/文本自动记账 + 开放 API 对接聊天机器人，所有账目数据都留在你自己的 NAS / 服务器上。
+**自托管的家庭记账系统**：网页手动记账 + AI 截图/文本/语音自动记账 + 开放 API 与 MCP 对接 AI 助手和聊天机器人，所有账目数据都留在你自己的 NAS / 服务器上。
 
 - **全类型记账**：支出 / 收入 / 转账 / 借贷 / 投资 / 报销 / 退款等 14 种交易类型、15 种账户、239 个内置分类，支持多币种与 AA 分账
 - **AI 自动记账**：发一张账单截图或说一句话，自动识别分类、账户、金额后入库，账单原图随记录存档；未配置模型时内置规则引擎兜底，纯离线可用
@@ -63,6 +63,9 @@ docker run -d --name homeledger --restart unless-stopped -p 5111:5111 \
 
 **没有内置默认账号。** 第一次打开页面时，程序会引导你创建管理员（用户名 + 至少 8 位的密码），创建完直接进入。
 
+> ⚠️ **初始化向导 `/setup` 只接受本机 / 局域网直连**（loopback 与私网地址，且请求不得带 `X-Forwarded-*` / `Forwarded` / `X-Real-IP`）。走反代域名是打不开、也认领不了管理员的 —— 否则部署后还没初始化时，第一个访问者就能拿到管理员。
+> 所以经反代对外提供服务时，**用下面的 `ADMIN_USER` / `ADMIN_PASSWORD` 环境变量初始化**（配了这两个变量，`/setup` 直接关闭）。
+
 也可以在启动前用环境变量指定，启动时自动创建（仅当库里还没有任何用户时生效）：
 
 ```env
@@ -78,7 +81,7 @@ ADMIN_PASSWORD=你的强密码
 - **直接运行（本地开发 / 已有 Node ≥ 22.13 环境）**：
   ```bash
   cd homeledger
-  npm install          # 仅 6 个纯 JS 依赖，87 个包，无原生编译
+  npm install          # 7 个纯 JS 直接依赖，88 个包，无原生编译
   npm start            # 打开 http://localhost:5111
   ```
 - **飞牛 fnOS 原生应用**：无需 Docker，自行打包成 `.fpk` 后一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
@@ -105,9 +108,15 @@ ADMIN_PASSWORD=你的强密码
 - **截图自动存档**：记账用的账单图会一并保存并关联到对应记录，交易列表有 📎 标记、详情页可回看原图；识别后一直没确认入库的截图会在 30 天后自动清理
 - **文本记账**：「晚餐 88，打车 26.5」这类用逗号 / 分号 / 换行分隔的自然语言直接拆成多笔
   （规则引擎只在这些标点处拆句；用空格连写的「晚餐 88 打车 26.5」只取最大金额，会丢账——拆开写，或配置 AI 模型）
-- **语音记账**：点 🎤 说一句就记。依次试浏览器 Web Speech、App 里的系统语音识别（`@capacitor-community/speech-recognition`）；
-  两个都不可用时自动改为**录音上传**，交给已配置的模型服务转写（MiniMax 是 `POST /v1/speech_to_text` + 模型 `asr-1.0`，用同一个接口地址与 Key），
-  设置页「AI 记账」里可以单独开关与改模型名。录音不落盘，只在请求里传给模型服务
+- **语音记账（按住说话）**：输入栏点 🎙️ 切到语音模式，整条输入框换成微信式「**按住 说话**」大按钮 —— 按住说、松开结束、**上滑取消**；
+  浮层里边说边出字（实时文字 + 波形 + 计时 + 当前用的是哪个引擎）。松手后文字**只填进输入框、不自动发送**（金额自己核一眼再点 ➤）；
+  按住不足 0.4 秒按误触取消，单条最长 60 秒，转写期间点一下浮层可取消
+  - 引擎按顺序自动接力，用户只按一次：**浏览器 Web Speech** → **App 里的系统语音识别**（`@capacitor-community/speech-recognition`）→ **录音识别**（浏览器自己录音）；
+    前一个硬失败自动换下一个，硬失败过的引擎冷却 30 分钟，不再每次按下都白试一遍
+  - 录音识别优先走**本地流式识别**（自建 sherpa-onnx 服务，音频不出 NAS、零调用费）；没开或连不上时自动退回**累积上传**（只在开头 15 秒内，每隔约 2 秒把已录的整段交给模型服务转写一次，用来边说边出字）
+  - 松手后最终用哪边的文本，由设置里的「最终文本用哪个识别」决定：默认**本地流式**；改成**模型服务**则整段上传转写，本地结果仍作兜底（模型服务转不出来不会让你白说一遍）
+  - 整段几乎无声（平均音量过低）直接判「没听清」**不上传** —— 模型对着静音会「幻听」出字
+  - 录音上传交给已配置的模型服务（MiniMax 是 `<接口地址>/speech_to_text` + 模型 `asr-1.0`，用同一个接口地址与 Key），在「设置 → AI 记账」里单独开关、改模型名；本地流式识别的开关与地址（`ws://…`）也在同一处。音频只在请求里传给模型服务，不落盘
 - **模型可切换**：设置页一键读取接口的可用模型列表，下拉切换；也可手填任意 OpenAI 兼容模型名
 - **双引擎设计**：
   - **视觉/文本大模型**：OpenAI 兼容接口，可接智谱 GLM、通义千问、DeepSeek、本地 Ollama
@@ -177,7 +186,7 @@ ADMIN_PASSWORD=你的强密码
 
 ## 三、配置 AI 识别
 
-登录后进入 **「AI 记账」→ 右上角设置**，填写：
+登录后进入 **「设置」→「AI 记账」** 标签页（`/settings#ai`），填写：
 
 | 项 | 说明 |
 | --- | --- |
@@ -220,7 +229,57 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 
 ---
 
-## 四、开放 API：小龙虾（OpenClaw）自动记账
+## 四、让 AI 助手直接记账：MCP 与开放 API
+
+家账簿把「智能体」当成一等用户：记账、查账、导入、挂图都开放给 AI 助手调用。两条路，**宿主支持 MCP 就优先用 MCP**：
+
+- **MCP 端点**（推荐）：类型化 schema + 幂等键 + 结构化错误码，助手把它当工具直接调，不用自己拼请求
+- **REST 开放 API + 小龙虾（OpenClaw）技能**：给不支持 MCP 的文件技能宿主用，功能与 MCP 工具高度重合
+
+两条路共用**同一套令牌**（都在「设置 → 开放 API」签发）与同一套限流、审计、权限校验。
+
+### MCP：让 AI 助手直接调用记账工具
+
+家账簿提供一个 MCP 端点，AI 助手（如腾讯云 Octop）可以把它当成自定义连接器直接调用。
+
+- **端点**：`POST https://<家账簿地址>/api/open/mcp`（Streamable HTTP，无状态：每个请求独立处理，不依赖 session id；`GET` / `DELETE` 按无状态约定返回 405）
+- **鉴权**：`Authorization: Bearer <令牌>`，与开放 API 是同一套令牌（在「设置 → 开放 API」中生成），只认令牌、不认 Cookie
+
+共 29 个工具，按用途分组：
+
+| 分组 | 工具 |
+| --- | --- |
+| 记账 | `record_transaction`（单笔，支持幂等键与 `auto_create_account`）、`record_transactions`（一次最多 200 笔，逐笔返回结果） |
+| 识别与导入 | `recognize_bill`（文字 / 截图 → 草稿 → 确认）、`import_bill`（账单文件 → 预览 → 确认） |
+| 查账 | `list_transactions`（筛选 + 分页）、`list_recent_transactions`、`get_transaction`、`list_changes`（变更轮询）、`list_accounts`、`list_categories`、`list_budgets`、`list_recurring`、`list_subscriptions`、`list_goals`、`list_debts` |
+| 改账 | `update_transaction`、`delete_transaction`（软删）、`update_account`、`adjust_account_balance`、`archive_account`、`deposit_goal`、`settle_debt` |
+| 新建 | `create_account`、`create_budget`、`create_recurring`、`create_subscription`、`create_goal` |
+| 附件 | `attach_image`（给已有流水挂账单截图） |
+| 连通性 | `ping` |
+
+几条约定：
+
+- **会自动入账的东西默认不自动**：助手建的周期账单默认「仅提醒」、订阅默认不自动扣费——建错一条会每月自动记错账，要自动入账必须显式打开并给账户。
+- **储蓄目标默认只改进度**、不生成流水；借贷核销超额会被拒（不静默截断）。
+- **变更轮询用闭区间时间游标**：同一秒内的改动可能重复出现（宁可重复也不漏），调用方按「重新同步这几笔」处理。
+- 每个工具都带 annotations（只读 / 可能改数据 / 是否幂等），模型调用前就能判断。
+- 失败一律结构化：`code`（`invalid_request` / `not_found` / `account_not_found` / `idempotency_conflict`）+ `retryable`。
+
+工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。只读令牌只看得到只读工具（`list_*` / `get_*` / `ping`）。
+
+**导入微信 / 支付宝账单**：直接把文件作为 dataURL 传给 `import_bill`（先预览、用户确认后带 token 入库）；也可以由助手自己解析后调 `record_transactions` 批量录入。
+
+**启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌（签发时可选「只读」——这种令牌只能查账，写请求一律 403）。
+
+**给 Octop 的填法**（添加自定义 MCP 连接器）：
+
+- transport：`streamable_http`
+- URL：`https://<家账簿地址>/api/open/mcp`
+- Headers：一行 `Authorization: Bearer hl_…`（专门为 MCP 签发的令牌）
+
+**安全提示**：令牌等于写账权限，请给 MCP 单独签发一个令牌（名字写明用途），不用时随时在「设置 → 开放 API」吊销；不要把端点或令牌转发给第三方。端点与开放 API 共用按令牌的限流（120 次 / 分钟）。
+
+### 开放 API 与小龙虾（OpenClaw）技能
 
 想**在飞书 / 企业微信 / Telegram 里直接发截图或说一句话就记账**？给飞牛上的小龙虾配一个技能即可，家账簿已内置配套的开放 API。
 
@@ -266,50 +325,9 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - 网页端的 `/uploads/...` 需要登录且是附件所属账本的成员，没有「知道链接就能看」这回事
 
 - 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`（留档但一直没有关联到交易的图片 90 天后清理）
-- 网页端「AI 截图记账 → 识别历史」和「设置旁的『账单截图』」页面可查看全部存档，交易列表有 📎 标记、编辑页可直接看图
+- 网页端 `/attachments`（全部账单截图）**没有侧栏入口**：只能从「AI 记账」页「识别历史 → 全部 →」进入，或在已关联截图的流水**编辑页**点「全部截图 →」；交易列表有 📎 标记、编辑页可直接看图
 
 安全设计：令牌库中只存 SHA-256 摘要，可随时吊销、即时生效；接口不走网页会话与 CSRF；**所有写操作**都记入审计日志（记一笔、批量、改、删、建账户、导入、挂图……），纯查询不记。令牌绑定创建者当时的账本，权限随成员身份实时变化——被降为只读、移出账本、账号被禁用或修改密码后，令牌立即失效。令牌等于写账权限，请勿泄露；只需要查账的助手请签发**只读令牌**（设置页签发时选「只读」，写请求一律 403）。每个令牌限流 **120 次 / 分钟**（超了返回 429），站内 AI 接口按登录用户限流 **60 次 / 分钟**；单次识别（`POST /ai/bill`，含 MCP 的 `recognize_bill`）最多入库 **50 笔**，超限报错、请分批调用。
-
-### MCP：让 AI 助手直接调用记账工具
-
-除了 REST 接口，家账簿还提供一个 MCP 端点，AI 助手（如腾讯云 Octop）可以把它当成自定义连接器直接调用。
-
-- **端点**：`POST https://<家账簿地址>/api/open/mcp`（Streamable HTTP，无状态：每个请求独立处理，不依赖 session id；`GET` / `DELETE` 按无状态约定返回 405）
-- **鉴权**：`Authorization: Bearer <令牌>`，与上面的开放 API 是同一套令牌（在「设置 → 开放 API」中生成），只认令牌、不认 Cookie
-
-共 29 个工具，按用途分组：
-
-| 分组 | 工具 |
-| --- | --- |
-| 记账 | `record_transaction`（单笔，支持幂等键与 `auto_create_account`）、`record_transactions`（一次最多 200 笔，逐笔返回结果） |
-| 识别与导入 | `recognize_bill`（文字 / 截图 → 草稿 → 确认）、`import_bill`（账单文件 → 预览 → 确认） |
-| 查账 | `list_transactions`（筛选 + 分页）、`list_recent_transactions`、`get_transaction`、`list_changes`（变更轮询）、`list_accounts`、`list_categories`、`list_budgets`、`list_recurring`、`list_subscriptions`、`list_goals`、`list_debts` |
-| 改账 | `update_transaction`、`delete_transaction`（软删）、`update_account`、`adjust_account_balance`、`archive_account`、`deposit_goal`、`settle_debt` |
-| 新建 | `create_account`、`create_budget`、`create_recurring`、`create_subscription`、`create_goal` |
-| 附件 | `attach_image`（给已有流水挂账单截图） |
-| 连通性 | `ping` |
-
-几条约定：
-
-- **会自动入账的东西默认不自动**：助手建的周期账单默认「仅提醒」、订阅默认不自动扣费——建错一条会每月自动记错账，要自动入账必须显式打开并给账户。
-- **储蓄目标默认只改进度**、不生成流水；借贷核销超额会被拒（不静默截断）。
-- **变更轮询用闭区间时间游标**：同一秒内的改动可能重复出现（宁可重复也不漏），调用方按「重新同步这几笔」处理。
-- 每个工具都带 annotations（只读 / 可能改数据 / 是否幂等），模型调用前就能判断。
-- 失败一律结构化：`code`（`invalid_request` / `not_found` / `account_not_found` / `idempotency_conflict`）+ `retryable`。
-
-工具是否暴露由「MCP 接入」里的勾选决定；端点关闭时返回 404。只读令牌只看得到只读工具（`list_*` / `get_*` / `ping`）。
-
-**导入微信 / 支付宝账单**：直接把文件作为 dataURL 传给 `import_bill`（先预览、用户确认后带 token 入库）；也可以由助手自己解析后调 `record_transactions` 批量录入。
-
-**启用与授权**：在「设置 → MCP 接入」里启用端点（默认关闭），按需勾选助手可用的工具，并为助手单独签发令牌（签发时可选「只读」——这种令牌只能查账，写请求一律 403）。
-
-**给 Octop 的填法**（添加自定义 MCP 连接器）：
-
-- transport：`streamable_http`
-- URL：`https://<家账簿地址>/api/open/mcp`
-- Headers：一行 `Authorization: Bearer hl_…`（专门为 MCP 签发的令牌）
-
-**安全提示**：令牌等于写账权限，请给 MCP 单独签发一个令牌（名字写明用途），不用时随时在「设置 → 开放 API」吊销；不要把端点或令牌转发给第三方。端点与开放 API 共用按令牌的限流（120 次 / 分钟）。
 
 ---
 
@@ -372,6 +390,8 @@ homeledger/
 │   │   ├── auth.js         # scrypt 哈希、会话存储、权限、CSRF、审计、通知
 │   │   ├── txn.js          # 交易写入/查询/统计聚合
 │   │   ├── ai.js           # 双引擎 AI（大模型 + 关键词规则）
+│   │   ├── asr.js          # 语音转文字：录音上传给模型服务（/speech_to_text）
+│   │   ├── asr-stream.js   # 本地流式语音识别（自建 sherpa-onnx 服务）的会话桥接
 │   │   ├── attachments.js  # 账单截图存档、签名链接、/uploads 读取守卫
 │   │   ├── subscriptions.js# 订阅扣费：周期生成、摊平月均、到期提醒
 │   │   ├── importers.js    # 支付宝/微信/通用 CSV 与 Excel 解析与入库
@@ -392,10 +412,10 @@ homeledger/
 │   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / notify / about / openapi / mcp
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
-├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署
-├── deploy/                 # NAS 部署描述（docker-compose.yaml）与部署目录说明
+├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署 / smoke.sh 部署后冒烟 / verify_deploy_state.sh 版本一致性校验
+├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ staging/docker-compose.yaml（staging）+ README.md 部署目录说明
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
-├── Jenkinsfile             # 唯一的 CI/CD：NAS Jenkins 流水线，测试 → 构建推 Harbor → 就地部署
+├── Jenkinsfile             # 唯一的 CI/CD：只声明本项目配置，流程行为在共享库 release-pipeline
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
 ├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js + fixtures/
 ├── data/                   # 运行时生成（被 .gitignore 忽略）：SQLite 数据库 + 上传的附件，备份就拷这个
@@ -409,19 +429,38 @@ homeledger/
 改完代码提交前跑一遍（每个套件自动起独立实例、独立数据目录，互不污染）：
 
 ```bash
-npm test                       # 全量 12 套件，约 1 分钟，全绿即通过
-node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用
+npm test                       # 全量 16 个套件 / 848 断言，全绿即通过
+node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用 / 遗留文件与忽略规则（等价于 npm run test:static）
 ```
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
-单独复跑某个套件：先 `PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true node server.js` 起隔离实例，再 `HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js`。
+跑批还会显式覆盖 4 个环境变量（`COOKIE_SECURE=false`、`TRUST_PROXY=false`、`HOMELEDGER_GITHUB_REPO=`、`SESSION_SECRET=`）——宿主环境里带着它们会让套件假红（例如 `COOKIE_SECURE=true` 时 HTTP 下会话 Cookie 不落库，16 个套件会全部登录失败）。
+单独复跑某个套件时要把这些一起带上，否则跑批能过、单跑会红：
+
+```bash
+PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true \
+  COOKIE_SECURE=false TRUST_PROXY=false HOMELEDGER_GITHUB_REPO= SESSION_SECRET= node server.js
+# 另开一个终端
+HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js
+```
 
 ### NAS 自动部署（Jenkins）
 
-NAS 上的 Jenkins 流水线（`Jenkinsfile`）：push → 容器里跑静态自检与全部回归套件（失败不部署）→ 构建镜像推到本机 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 就地重建 `/volume1/docker/homeledger` 的容器 → 健康检查，失败自动回滚。数据卷 `./data` 不动。
+NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.com:17853680620/release-pipeline.git`）：
+**流程行为都在库里，仓库里的 `Jenkinsfile` 只声明这个项目的配置**（服务名、Harbor 仓库、目标机、静态检查 / 测试 / 安全扫描用哪个 npm 脚本、staging、冒烟脚本、版本一致性脚本、通知凭据）。
+要改流程去改共享库；只改本项目就改 `Jenkinsfile`。
 
-- 触发：GitHub webhook（秒级）+ SCM 轮询（兜底）；禁止并发构建
-- 手动发布：Build with Parameters → 勾 `CONFIRM_DEPLOY`；只构建不部署勾 `DRY_RUN`
+阶段顺序（库保证）：
+
+检出 → 静态检查（`npm run test:static`）→ 测试（`npm run test`：16 个套件 / 848 断言）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 部署 staging（`/volume1/docker/homeledger-staging`，端口 5211，自己的 `data/` 与 `.env`）→ 冒烟 staging（`scripts/smoke.sh`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（同一个 `scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
+
+- 静态检查 / 测试 / 安全扫描都在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），失败就中止、不部署
+- **安全扫描是硬闸门**：出现 high 级别漏洞时构建会红、不会发版。真被卡住又必须发版时，临时把 `Jenkinsfile` 的 `securityWarnOnly` 改回 `true`，并在当天把漏洞修掉
+- **冒烟**（`scripts/smoke.sh`）全程只读，三条判据缺一即红：跑的是本项目镜像且 tag 的 **sha 部分**等于本次构建（部署没生效 / 已回滚 / 被别的构建覆盖都会红）；容器 `running` + `healthy`（没配 HEALTHCHECK 直接红，不拿 running 充数）；再从宿主侧打一次 `/healthz`（Jenkins 在容器里，`127.0.0.1` 指向的是它自己，所以借 host 网络的帮手容器打）。`IMAGE` / `TAG` / `SMOKE_TARGET` 由库注入，缺一个就红（无法判定 ≠ 通过）
+- **版本一致性**（`scripts/verify_deploy_state.sh`）也只读：部署目录里的 `.deploy-state` 必须与本次构建是**同一个提交**（比 TAG 里的 sha 部分，不是完整 TAG —— 同一个提交重复构建时 `remote-deploy.sh` 会跳过重启，容器与状态文件仍停在上一个构建号，镜像内容一致，不该判红）；不是同一个提交判 1，读不到状态文件或没注入 TAG 判 2（无法判定 ≠ 通过）
+- **通知**：成功 / 有告警 / 失败 / 中止都往微信发一条，地址在 Jenkins 凭据 `wxpush-webhook` 里，不进 git
+- 部署由 `scripts/deploy.sh`（Jenkins 侧）+ `scripts/remote-deploy.sh`（NAS 侧）执行：拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；数据卷 `./data` 不动；部署互斥锁是部署目录里的 `.deploy.lock`
+- 触发方式与并发控制也在共享库里（`Jenkinsfile` 不声明）。`Jenkinsfile` 里**没有** `CONFIRM_DEPLOY` / `DRY_RUN` 参数，也没有 `dryRunDefault`；Jenkins job 若还留着旧的 `DRY_RUN` 参数定义，去掉 `dryRunDefault` 后的第一个构建仍可能只构建不部署（`Jenkinsfile` 里有注释）
 - 部署目录里有什么、怎么手动回滚：见 `deploy/README.md`
 
 ---

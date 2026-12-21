@@ -503,6 +503,17 @@ function extractJson(text) {
   return null;
 }
 
+/**
+ * 上游错误：message 只放状态码与可读分类，detail 才是带上游返回体原文的完整说明。
+ * 账单小结的降级原因会把 e.message 带进邮件 / 飞书 / Webhook（见 notify/render.js 的 polish），
+ * 所以对外路径必须拿不到上游原文；管理员排障（测试连接）显式读 e.detail。
+ */
+function modelError(publicMsg, detail) {
+  const err = new Error(publicMsg);
+  if (detail) err.detail = detail;
+  return err;
+}
+
 async function callModel(messages, cfg = getAiConfig()) {
   if (!cfg.baseUrl || !cfg.model) throw new Error('未配置 AI 模型');
   if (!isHeaderSafe(cfg.baseUrl) || !isHeaderSafe(cfg.model)) {
@@ -515,35 +526,44 @@ async function callModel(messages, cfg = getAiConfig()) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 90000);
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        messages,
-        temperature: 0.1,
-        stream: false,
-      }),
-      signal: ctrl.signal,
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          messages,
+          temperature: 0.1,
+          stream: false,
+        }),
+        signal: ctrl.signal,
+      });
+    } catch (e) {
+      // 超时 / 连不上：对外只给可读分类，错误码与目标地址留在 detail
+      const reason = e && e.name === 'AbortError' ? '模型调用超时' : '模型接口无法连接';
+      throw modelError(reason, `${reason}：${(e && e.message) || e}`);
+    }
     const raw = await res.text();
     if (!res.ok) {
       let msg = raw.slice(0, 400);
       try { msg = JSON.parse(raw).error?.message || msg; } catch { /* ignore */ }
       // 局域网地址被当作「无需 Key」，但有些网关（one-api / LiteLLM 之类）其实要鉴权，
       // 直接报 401 会让人摸不着头脑，这里补一句可操作的提示
-      if (!cfg.apiKey && (res.status === 401 || res.status === 403)) {
-        msg += '（该接口需要 API Key，请到「设置 → AI 识别」填写后再试）';
-      }
-      throw new Error(`模型返回 ${res.status}：${msg}`);
+      const hint = !cfg.apiKey && (res.status === 401 || res.status === 403)
+        ? '（该接口需要 API Key，请到「设置 → AI 识别」填写后再试）'
+        : '';
+      throw modelError(`模型返回 ${res.status}${hint}`, `模型返回 ${res.status}：${msg}${hint}`);
     }
     let data;
-    try { data = JSON.parse(raw); } catch { throw new Error('模型返回内容无法解析为 JSON'); }
+    try { data = JSON.parse(raw); } catch { throw modelError('模型返回内容无法解析为 JSON', '模型返回内容无法解析为 JSON：' + raw.slice(0, 200)); }
     const content = data.choices?.[0]?.message?.content;
-    if (content === undefined) throw new Error('模型未返回内容：' + raw.slice(0, 200));
+    if (content === undefined) {
+      throw modelError('模型未返回内容（返回体里没有 choices[0].message.content）', '模型未返回内容：' + raw.slice(0, 200));
+    }
     return typeof content === 'string' ? content : JSON.stringify(content);
   } finally {
     clearTimeout(timer);
@@ -570,6 +590,16 @@ function buildContext(ledgerId) {
   return { cats, expensePaths, incomePaths, accounts, members };
 }
 
+/**
+ * 模型输出里 confidence 低于它的条目打上 low_confidence 标记：
+ *   · 出草稿（默认）时它们仍留在 items 里，由用户对照原图核对后点「确认记入」—— 草稿本来就要人工确认，
+ *     直接丢掉等于逼用户手工补录；前端会在这些条目上标「识别把握不足，请对照原图核对」。
+ *   · 开启「识别后自动入库」时由 routes/ai.js 跳过，不确定的账不能自动写进出账本。
+ * 真正的拒识靠 SYSTEM_PROMPT 里的「不是付款/账单记录就返回空 items」，那才是「只认付款记录截图」这道要求。
+ * 规则引擎的 confidence 是固定值 0.45、不是真的把握，且只解析用户自己输入的文字，所以不参与这道门槛。
+ */
+const MIN_CONFIDENCE = 0.6;
+
 const SYSTEM_PROMPT = `你是一个专业的记账助手，负责把「账单截图」或「账单文字」转换成结构化记账数据。
 要求：
 1. 只输出 JSON，不要输出任何解释文字，不要使用 Markdown 代码块。
@@ -580,6 +610,8 @@ const SYSTEM_PROMPT = `你是一个专业的记账助手，负责把「账单截
 6. category_name 必须从给定的分类列表中选择最贴近的「完整路径」，若都不合适则选「其他支出/其他」这类兜底项。
 7. 若能识别出付款方式，acct 填对应账户名。
 8. confidence 为 0~1 的小数，表示你对这笔提取的把握。
+9. 图片必须是付款 / 账单记录（支付成功页、账单详情、账单列表、交易流水、收款凭证等）才提取；聊天截图、风景照、文档、二维码、看不清的图片一律不认，此时返回空 items 并说明原因：{"items":[],"reason":"不是付款记录"}，不要猜、不要编造交易。用户用文字描述的消费照常提取。
+10. 金额 / 日期 / 商家认不准时把 confidence 填低（低于 ${MIN_CONFIDENCE}），服务端会剔除这些条目，不会入库。
 输出格式：
 {"items":[{"type":"expense","amount":35.00,"txn_date":"2026-09-15","merchant":"肯德基","note":"午餐","category_name":"餐饮/午餐","acct":"支付宝","currency":"CNY","confidence":0.95}]}`;
 
@@ -791,6 +823,8 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
   const ctx = buildContext(ledgerId);
   const today = todayStr();
   const warnings = [];
+  // 模型给出但把握不足的草稿：单独列出给调用方看，不进 items
+  const lowConfidence = [];
 
   // 1) 有模型且（有图 or 想更聪明的文本解析）→ 走大模型
   const canUseModel = isAiUsable() && ((images.length > 0 && cfg.vision) || text);
@@ -821,24 +855,43 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       const items = Array.isArray(parsed) ? parsed : parsed?.items;
       if (Array.isArray(items) && items.length) {
         const drafts = items.map((it) => normalizeItem(it, ledgerId));
+        // 把握不足的条目打上标记，交给调用方按「自动入库 / 出草稿」决定取舍：
+        // 自动入库不能把不确定的账写进出账本；出草稿时要留给用户对照原图核对后再确认 ——
+        // 直接丢掉等于逼用户手工补录，而草稿本来就要人工点「确认记入」才入库。
+        const shaky = drafts.filter((d) => d.confidence < MIN_CONFIDENCE);
+        for (const d of shaky) d.low_confidence = true;
+        lowConfidence.push(...shaky);
+        if (shaky.length) {
+          warnings.push(`有 ${shaky.length} 笔识别把握不足（confidence < ${MIN_CONFIDENCE}），请对照原图核对后再确认。`);
+        }
         if (drafts.some((d) => d.type_adjusted)) {
           warnings.push('有记录含「退款 / 报销」等收入关键词，但被模型识别为支出，已按收入归类，请核对类型。');
         }
-        return {
-          engine: 'llm',
-          model: cfg.model,
-          items: drafts,
-          warnings,
-        };
+        if (drafts.length) {
+          return {
+            engine: 'llm',
+            model: cfg.model,
+            items: drafts,
+            warnings,
+            low_confidence: lowConfidence,
+          };
+        }
+      }
+      // 模型明确说了「这不是付款记录」：把原因告诉用户，别让他以为是识别失败
+      if (parsed && typeof parsed.reason === 'string' && parsed.reason.trim()) {
+        warnings.push(`模型未识别出付款记录：${parsed.reason.trim().slice(0, 120)}`);
       }
       warnings.push('模型未返回可识别的交易，已尝试规则解析兜底。');
     } catch (e) {
-      if (e.message !== '图片数据为空') warnings.push(`AI 调用失败（${e.message}），已降级为规则解析。`);
+      if (e.message !== '图片数据为空') warnings.push(`AI 调用失败（${e.detail || e.message}），已降级为规则解析。`);
     }
   } else if (images.length && !cfg.vision) {
     warnings.push('当前模型未开启视觉能力，无法读取截图内容。');
   } else if (!isAiReady()) {
-    warnings.push('尚未配置 AI 模型，当前使用内置规则解析（在「设置 → AI 记账」中配置后可获得更强识别能力）。');
+    // 未配模型时规则引擎只能解析文字：纯截图进来必然零结果，原来的「当前使用内置规则解析」会让人以为截图也认得
+    warnings.push(images.length
+      ? '尚未配置 AI 模型：内置规则只能识别文字，本次截图未被识别（在「设置 → AI 记账」中配置模型后可识别账单截图）。'
+      : '尚未配置 AI 模型，当前使用内置规则解析（在「设置 → AI 记账」中配置后可获得更强识别能力）。');
   }
 
   // 2) 规则兜底
@@ -852,10 +905,10 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       if (/提现|还款|还贷|还信用卡|借给|借钱|借入|借出|还我|还他|还她/.test(text)) {
         warnings.push('「提现 / 还款 / 借贷」是账户之间的搬钱：规则引擎只识别得出一方账户，请核对类型与账户。');
       }
-      return { engine: 'rule', model: null, items, warnings };
+      return { engine: 'rule', model: null, items, warnings, low_confidence: lowConfidence };
     }
   }
-  return { engine: 'rule', model: null, items: [], warnings };
+  return { engine: 'rule', model: null, items: [], warnings, low_confidence: lowConfidence };
 }
 
 /**
@@ -875,7 +928,8 @@ async function testConnection(override = {}) {
     );
     return { ok: true, raw: out.slice(0, 300) };
   } catch (e) {
-    return { ok: false, error: e.message };
+    // 只有管理员能调「测试连接」（见 routes/admin.js 的 requireAdmin），所以这里给带上游原文的完整说明
+    return { ok: false, error: e.detail || e.message };
   }
 }
 

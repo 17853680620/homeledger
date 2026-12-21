@@ -11,7 +11,15 @@
       <% sec.tree.forEach(function(root){ %>
         <div style="border-bottom:1px dashed var(--border);padding:8px 0">
           <div class="row between">
-            <span class="bold"><%= root.icon %> <%= root.name %></span>
+            <span class="bold"><%= root.icon %> <%= root.name %>
+              <%# 自建的一级分类也要能删（路由本来就支持连同二级分类一起删），否则建错了只能留着 %>
+              <% if (Number(root.ledger_id) === ledger.id) { %>
+                <form method="post" action="/categories/<%= root.id %>/delete" style="display:inline" data-confirm="删除一级分类「<%= root.name %>」<%= root.children.length ? '及其 ' + root.children.length + ' 个二级分类' : '' %>？">
+                  <input type="hidden" name="_csrf" value="<%= csrf %>">
+                  <button class="btn btn-sm btn-ghost btn-xs" title="删除一级分类" aria-label="删除一级分类"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
+                </form>
+              <% } %>
+            </span>
             <span class="muted tiny">合计 <%= helpers.fmtAmount(root.children.reduce(function(s,c){ return s + Number(c.stat.total); }, 0) + Number(root.stat.total)) %></span>
           </div>
           <div class="row wrap mt8" style="gap:6px">
@@ -22,7 +30,7 @@
                 <% if (Number(c.ledger_id) === ledger.id) { %>
                   <form method="post" action="/categories/<%= c.id %>/delete" style="display:inline" data-confirm="删除分类「<%= c.name %>」？">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
-                    <button class="btn btn-sm btn-ghost btn-xs">✕</button>
+                    <button class="btn btn-sm btn-ghost btn-xs" title="删除分类" aria-label="删除分类"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
                   </form>
                 <% } %>
               </span>
@@ -41,7 +49,7 @@
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:1;min-width:140px">
         <label for="f-name">分类名称</label>
-        <input type="text" name="name" placeholder="例如：代驾" required id="f-name">
+        <input type="text" name="name" required id="f-name">
       </div>
       <div class="field" style="flex:1;min-width:120px">
         <label for="f-kind">收支类型</label>

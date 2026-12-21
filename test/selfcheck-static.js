@@ -21,18 +21,21 @@ for (const v of views) {
 }
 ok(`全部 ${views.length} 个 EJS 模板编译通过`, ejsFail === 0);
 
-// 2) 所有 JS 语法检查（src + public + 根目录 server.js + test）
+// 2) 所有 JS 语法检查：全仓库遍历（src + public + 根目录 server.js + test + scripts…），不设深度上限
+//    —— 早先 depth > 3 就 return，src/lib/notify/channels/*.js 这类第四层文件从来没被检查过
 const jsFiles = [];
-function walk(dir, depth) {
-  if (depth > 3) return;
+const strayDbFiles = [];
+function walk(dir) {
   for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (f.name === 'node_modules' || f.name.startsWith('data') || f.name === 'dist' || f.name === 'fpk-work') continue;
+    // data* 是本地库目录（语法检查与库文件扫描都跳过），.git 是版本库内部
+    if (f.name === 'node_modules' || f.name === '.git' || f.name.startsWith('data') || f.name === 'dist' || f.name === 'fpk-work') continue;
     const p = path.join(dir, f.name);
-    if (f.isDirectory()) walk(p, depth + 1);
+    if (f.isDirectory()) walk(p);
     else if (f.name.endsWith('.js')) jsFiles.push(p);
+    else if (/\.db(-wal|-shm)?$/.test(f.name)) strayDbFiles.push(path.relative(ROOT, p));
   }
 }
-walk(ROOT, 0);
+walk(ROOT);
 let synFail = 0;
 for (const f of jsFiles) {
   try { execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' }); }
@@ -60,6 +63,14 @@ for (const v of ['layout.ejs', 'layout-blank.ejs', 'settings.ejs', 'about.ejs', 
 const tempPatterns = [/^verify-.*\.(txt|out|err|code)$/, /^shot-.*\.(js|txt)$/, /^e2e-.*\.(js|txt)$/, /^probe.*\.(js|txt)$/, /^preview-check\.txt$/, /^test-avatar\.png$/, /^verify-.*\.out$/];
 const leftovers = fs.readdirSync(ROOT).filter((f) => tempPatterns.some((re) => re.test(f)));
 ok('根目录无遗留临时文件', leftovers.length === 0, leftovers.join(', ') || '');
+
+// 6b) 数据目录约定（目录级）：data* 目录必须被 .gitignore 兜住，仓库里不许有散落的库文件
+//     —— 一次 `git add -A` 或本地 `docker compose build` 就可能把几 MB 的库、WAL 与 uploads 带进仓库历史 / 镜像层
+const ignoreLinesOf = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+const dataGlobOf = (lines) => lines.find((l) => /^\/?data\*\/?$/.test(l));
+const gitDataGlob = dataGlobOf(ignoreLinesOf('.gitignore'));
+ok('.gitignore 忽略所有 data* 目录（库文件 / WAL / uploads 不进仓库）', !!gitDataGlob, gitDataGlob || '');
+ok('仓库内无散落的 *.db / *.db-wal 文件（库文件只该在 data* 目录里）', strayDbFiles.length === 0, strayDbFiles.slice(0, 5).join(', '));
 
 // 7) 静态资源与数据目录约定
 ok('public/css/app.css 与 public/js/app.js 存在', fs.existsSync(path.join(ROOT, 'public/css/app.css')) && fs.existsSync(path.join(ROOT, 'public/js/app.js')));
@@ -100,6 +111,11 @@ const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')
   .split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const verifyIgnored = dockerignore.find((l) => /^data-verify[/*]*$/.test(l));
 ok('.dockerignore 排除 data-verify*（测试残留目录不进镜像）', !!verifyIgnored, verifyIgnored || '');
+
+// 9b) 同上，且必须兜住整个 data* 家族（data / data-verify* / data-contract…），不只是某一个具体名字：
+//     Dockerfile 是 COPY . .，漏一个目录就是几 MB 的库 + WAL + uploads 进镜像层
+const dockerDataGlob = dataGlobOf(dockerignore);
+ok('.dockerignore 排除所有 data* 目录（不只是 data-verify*）', !!dockerDataGlob, dockerDataGlob || '');
 
 // 10) 批量操作栏：在输入框里按回车会触发表单的「第一个提交按钮」，删除必须排在最后，
 //     且标签框的回车要显式接到「加标签」上——否则用户想加标签却弹出了删除确认
@@ -165,6 +181,48 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   asrStreamSrc.includes('function start') && asrStreamSrc.includes('function push') && asrStreamSrc.includes('function finish')
     && aiRouteSrc.includes("'/api/ai/asr/stream'")
     && appSrc.includes('/api/ai/asr/stream') && appSrc.includes('ASR_STREAM_MS') && appSrc.includes('f32ToBase64'));
+
+// 15) CSP：内联 <script> 必须自己带 nonce="<%= cspNonce %>"，内联事件处理器一个都不能有。
+//     server.js 的 CSP 是 `script-src 'self' 'nonce-…'`（没有 'unsafe-inline'、也没有 script-src-attr）：
+//     漏了 nonce 的内联脚本会被浏览器静默拦掉 —— 页面还在、但那段脚本不跑，没有报错，
+//     只能靠这条静态断言在提交前拦住。
+{
+  const walkViews = (dir, acc) => {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walkViews(p, acc);
+      else if (f.name.endsWith('.ejs')) acc.push(p);
+    }
+    return acc;
+  };
+  const viewFiles = walkViews(viewsDir, []);
+  const missingNonce = [];
+  const inlineHandlers = [];
+  for (const f of viewFiles) {
+    const src = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(ROOT, f);
+    // 属性里可能含 EJS 标签（nonce="<%= cspNonce %>" 自带 >），所以从标签起点往后取一小段来判断，
+    // 不能用 <script([^>]*)> —— 那个正则会在 EJS 的 > 处截断
+    for (const m of src.matchAll(/<script\b/gi)) {
+      const head = src.slice(m.index, m.index + 120);
+      if (/^<script\b[^>]*\bsrc\s*=/i.test(head)) continue; // 外链脚本走 'self'
+      if (!/\bnonce\s*=\s*"<%=\s*cspNonce\s*%>"/.test(head)) missingNonce.push(rel);
+    }
+    for (const m of src.matchAll(/\son(?:click|change|submit|input|error|load|keyup|keydown|focus|blur|mouse[a-z]+)\s*=/gi)) {
+      inlineHandlers.push(`${rel}: ${m[0].trim()}`);
+    }
+  }
+  ok('视图内联 <script> 全部带 nonce（否则 CSP 会静默拦掉，页面在但脚本不跑）', missingNonce.length === 0, missingNonce.join(', ') || '');
+  ok('视图无内联事件处理器（CSP 不放行 script-src-attr；改用 app.js 按 data 属性绑定）', inlineHandlers.length === 0, inlineHandlers.join(', ') || '');
+  // 只看真正拼进响应头的那段（去掉 // 注释，否则「不写 script-src-attr」这句注释自己会被判成违规）
+  const cspBlock = ((serverSrc.match(/res\.setHeader\('Content-Security-Policy',\s*\[([\s\S]*?)\]\.join/) || [])[1] || '')
+    .replace(/\/\/[^\n]*/g, '');
+  const scriptDirectives = cspBlock.split(',').filter((d) => /script-src/.test(d));
+  ok('server.js 的 CSP 脚本源只有 self + nonce（无 unsafe-inline、无 script-src-attr）',
+    scriptDirectives.length > 0
+      && scriptDirectives.every((d) => !/'unsafe-inline'/.test(d) && !/script-src-attr/.test(d)),
+    scriptDirectives.map((d) => d.trim().replace(/\s+/g, ' ')).join(' | '));
+}
 
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

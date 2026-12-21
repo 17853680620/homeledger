@@ -31,13 +31,23 @@ const N = (v) => (v === undefined || v === null || v === '' ? null : v);
 
 /* ------------------------------ 预编译语句缓存 ------------------------------ */
 
+/**
+ * 预编译语句缓存。SQL 里有变长 IN (?,?,…) 与拼接出来的 WHERE，键会随参数个数一直涨，
+ * 不设上限就是慢性泄漏：这里按 LRU 淘汰（命中即刷新为最近使用）。
+ * node:sqlite 的 StatementSync 没有 close()，淘汰后交给 GC 回收即可（实测回收后 db.close() 正常）。
+ */
+const PREP_CACHE_MAX = 500;
 const cache = new Map();
 function prep(sql) {
-  let s = cache.get(sql);
-  if (!s) {
-    s = db.prepare(sql);
-    cache.set(sql, s);
+  const hit = cache.get(sql);
+  if (hit) {
+    cache.delete(sql);
+    cache.set(sql, hit);
+    return hit;
   }
+  const s = db.prepare(sql);
+  cache.set(sql, s);
+  if (cache.size > PREP_CACHE_MAX) cache.delete(cache.keys().next().value);
   return s;
 }
 const all = (sql, ...p) => prep(sql).all(...p);
@@ -470,9 +480,71 @@ if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_pa
 if (ensureColumn('users', 'avatar_ver', 'INTEGER')) migrated.push('users.avatar_ver');
 // 令牌权限：write（默认，可读写）/ read（只读，给只用来查账的智能体）
 if (ensureColumn('api_tokens', 'scope', "TEXT NOT NULL DEFAULT 'write'")) migrated.push('api_tokens.scope');
+// 通知去重键：老数据把它以「正文 … |key」的形式塞在 body 末尾，只能用 body LIKE '%key%' 全表扫。
+// 有了独立列就能走等值查询 + 索引；老数据的回填在下面单独做（要跑正则，SQLite 没有）
+if (ensureColumn('notifications', 'dedupe_key', 'TEXT')) migrated.push('notifications.dedupe_key');
 if (migrated.length) console.log(`[db] 已补齐字段：${migrated.join('、')}`);
 // 订阅扣费生成的流水按订阅维度回查（必须在 ensureColumn 之后建索引）
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_subscription ON transactions(subscription_id);');
+
+// 以下查询此前都是全表扫描，同样放在补列之后建（幂等，老库升级可重复执行）：
+//   · transactions(ledger_id, updated_at)：开放 API /changes 轮询 WHERE ledger_id=? AND updated_at>=? ORDER BY updated_at
+//   · debts(ledger_id)：每笔流水写入都会走一遍 syncDebts（SELECT ... WHERE ledger_id=? AND note=?）
+//   · sessions / api_tokens(user_id)：改密码、禁用、删用户都按 user_id 清会话与令牌
+//   · transaction_tags(tag_id)：主键是 (transaction_id, tag_id)，按标签反查与删除用不上它
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_txn_ledger_updated ON transactions(ledger_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_debts_ledger ON debts(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_att_ledger ON attachments(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_tokens_user ON api_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_tt_tag ON transaction_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_budgets_ledger ON budgets(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_goals_ledger ON goals(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_recurring_ledger ON recurring_rules(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_import_jobs_ledger ON import_jobs(ledger_id);
+CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notifications(dedupe_key);
+`);
+
+/* --------------------------- 通知去重键回填 --------------------------- */
+
+/**
+ * 把老通知 body 末尾的去重键抽进 dedupe_key 列（只补 dedupe_key IS NULL 的行，幂等）。
+ * 正则与 views/notifications.ejs 的剥离规则同源：`|ASCII 标识符` + 至少一个 `:段`，且在末尾。
+ * 抽不出来的行留 NULL —— 那是历史提醒，当期去重用不上，不影响后续提醒。
+ */
+{
+  const KEY_RE = /\|([A-Za-z][A-Za-z0-9_.-]*(?::[^\s|]+)+)$/;
+  const rows = all('SELECT id, body FROM notifications WHERE dedupe_key IS NULL AND body IS NOT NULL');
+  let filled = 0;
+  for (const r of rows) {
+    const m = KEY_RE.exec(String(r.body));
+    if (m) { run('UPDATE notifications SET dedupe_key = ? WHERE id = ?', m[1], r.id); filled++; }
+  }
+  if (filled) console.log(`[db] 已回填通知去重键 ${filled} 条`);
+}
+
+/* --------------------------- schema 版本与启动巡检 --------------------------- */
+
+/**
+ * 建表 / 补列 / 建索引都是幂等的，这里只把当前结构版本写进 user_version（改的是文件头，不动任何数据），
+ * 供以后判断「库比代码旧」；不做降级：库版本比代码新时只打警告。
+ */
+const SCHEMA_VERSION = 1;
+const dbVersion = Number(get('PRAGMA user_version')?.user_version || 0);
+if (dbVersion < SCHEMA_VERSION) {
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  console.log(`[db] schema 版本 ${dbVersion} → ${SCHEMA_VERSION}`);
+} else if (dbVersion > SCHEMA_VERSION) {
+  console.warn(`[db] 库 schema 版本 ${dbVersion} 高于代码支持的 ${SCHEMA_VERSION}，请先升级代码`);
+}
+
+/**
+ * 外键巡检（只读）：现有表没有任何 REFERENCES 声明，这里恒为空；
+ * 留着是为了以后真加了外键时，存量库里的孤儿行能在启动时现形——只告警，不自动删数据。
+ */
+const fkViolations = all('PRAGMA foreign_key_check');
+if (fkViolations.length) console.warn(`[db] 外键巡检发现 ${fkViolations.length} 处不一致（只告警，未做任何修改）`);
 
 /* ------------------------------- 账户类型常量 ------------------------------- */
 

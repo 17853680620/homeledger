@@ -7,7 +7,7 @@
 </div>
 
 <% if (!rows.length) { %>
-  <div class="card"><div class="empty"><span class="big">🔔</span>还没有通知<div class="small mt8">预算超支、账单到期、借贷到期时会在这里提醒你</div></div></div>
+  <div class="card"><div class="empty">还没有通知<div class="small mt8">预算超支、账单到期、借贷到期时会在这里提醒你</div></div></div>
 <% } else { %>
   <div class="card">
     <% rows.forEach(function(n){ %>
@@ -22,8 +22,11 @@
             <% if (!n.is_read) { %><span class="chip primary">未读</span><% } %>
           </div>
           <% if (n.body) { %>
-            <%# 去重键（|budget:… 之类）写在 body 末尾，展示前剥掉；新增提醒类型时把前缀一并加进来 %>
-            <div class="small muted mt8"><%= n.body.replace(/\|(?:budget|debt|goal|recurring|sub-hold|sub-fx|sub-fail|sub|subtrial):.*$/, '') %></div>
+            <%# 去重键（|recurring:… 之类）写在 body 末尾，展示前剥掉。
+                不枚举前缀（新增提醒类型就会漏，sub-noacc 就是这么漏的），改成通用规则：
+                剥掉末尾形如「|ASCII 标识符 + 至少一个 :段」的片段，段内不允许空白与竖线。
+                正常正文不会被误剥：竖线后接空白、全角竖线（账单小结用｜）、冒号前不是 ASCII 标识符的都不匹配。 %>
+            <div class="small muted mt8"><%= n.body.replace(/\|[A-Za-z][A-Za-z0-9_.-]*(?::[^\s|]+)+$/, '') %></div>
           <% } %>
           <div class="tiny muted mt8"><%= helpers.fmtDateTime(n.created_at) %></div>
         </div>

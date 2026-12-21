@@ -13,16 +13,19 @@
 <title><%= title ? title + ' · ' + siteName : siteName %></title>
 <link rel="stylesheet" href="/static/css/app.css?v=<%= typeof assetV !== 'undefined' ? assetV.css : '' %>">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📒</text></svg>">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<%# 先给 PNG（老内核不认 SVG 图标），再给 SVG（现代浏览器优先用矢量那枚） %>
+<link rel="icon" href="/static/icons/icon-512.png" sizes="512x512" type="image/png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f7cff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5h9l5 5v17H9z'/%3E%3Cpath d='M18 5v5h5'/%3E%3Cpath d='M13 16h7'/%3E%3Cpath d='M13 21h5'/%3E%3C/g%3E%3C/svg%3E" type="image/svg+xml">
 </head>
 <body>
 <div class="auth-wrap">
   <div class="auth-card">
     <div class="auth-brand">
-      <div class="brand-logo">📒</div>
+      <div class="brand-logo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8.5L19 7.5V21H6z"/><path d="M14.5 3v4.5H19"/><path d="M9.5 12h6"/><path d="M9.5 16h4"/></svg></div>
       <div>
         <b><%= siteName %></b>
-        <span>自托管 · 全类型记账 · AI 截图自动记账</span>
+        <span>自托管 · 全类型记账 · AI 文字 / 语音 / 截图识别</span>
       </div>
     </div>
     <% if (flash) { %>

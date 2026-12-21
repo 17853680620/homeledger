@@ -2,7 +2,6 @@
   var donutItems = cats.map(function(c){ return { name: c.name, value: c.total / 100, color: c.color }; });
   var avgExpense = Number(expenseCount.c) > 0 ? Math.round(sum.expense / Number(expenseCount.c)) : 0;
   var weekdayLabels = ['周日','周一','周二','周三','周四','周五','周六'];
-  var maxWd = Math.max.apply(null, weekday.concat([1]));
   // 视角/区间切换要带上全部参数：自定义区间下只带 preset&month 会被 parseRange 退回本月，
   // 区间一换「支出视角」也跟着变回默认
   var rangeQs = function(extra){
@@ -137,7 +136,7 @@
       <span class="muted small"><%= range.label %></span>
     </div>
     <% if (!donutItems.length) { %>
-      <div class="empty"><span class="big">📊</span>该区间没有数据</div>
+      <div class="empty">该区间没有数据</div>
     <% } else { %>
       <div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
         <div style="flex:0 0 180px">
@@ -157,12 +156,13 @@
       <% if (top) { %><a class="btn btn-sm btn-ghost" href="/reports<%= rangeQs({ top: '' }) %>">返回一级</a><% } %>
     </div>
     <% if (!subcats.length) { %>
-      <div class="empty"><span class="big">🏆</span>没有数据</div>
+      <div class="empty">没有数据</div>
     <% } else { %>
       <div class="scroll-x" style="max-height:340px;overflow-y:auto">
         <%- charts.rankBars(subcats.slice(0, 30).map(function(c){ return { name: c.parent ? c.parent + '/' + c.name : c.name, value: c.total / 100, color: c.color }; }), { valueUnit: '' }) %>
       </div>
-      <div class="tiny muted mt8">点分类名可下钻查看该分类下的二级明细</div>
+      <%# 排行榜里的名字是纯文本（charts.rankBars 产出 span，不是链接），真正能点的是下面这排分类标签 %>
+      <div class="tiny muted mt8">点下方分类标签可下钻查看该分类下的二级明细</div>
       <div class="row wrap mt8" style="gap:6px">
         <% cats.slice(0, 8).forEach(function(c){ %>
           <a class="chip" href="/reports<%= rangeQs({ top: c.name }) %>"><%= c.icon %> <%= c.name %></a>
@@ -201,12 +201,12 @@
   <div class="card">
     <div class="card-head"><h2>成员消费对比</h2><span class="muted small">家庭账本很有用</span></div>
     <% if (!members.length) { %>
-      <div class="empty"><span class="big">👨‍👩‍👧</span>没有数据</div>
+      <div class="empty">没有数据</div>
     <% } else { %>
       <% members.forEach(function(m){ %>
         <div class="mb12">
           <div class="row between small">
-            <span><span class="avatar" style="background:<%= m.color %>;width:20px;height:20px;font-size:10px;display:inline-grid;vertical-align:-5px"><%= helpers.initials(m.name) %></span> <%= m.name %></span>
+            <span><span class="avatar" style="<%= helpers.avatarStyle(m.color) %>;width:20px;height:20px;font-size:10px;display:inline-grid;vertical-align:-5px"><%= helpers.initials(m.name) %></span> <%= m.name %></span>
             <span class="muted"><%= m.cnt %> 笔 · 支出 <b class="amount expense"><%= helpers.fmtAmount(m.expense) %></b></span>
           </div>
           <div class="mt8"><%- charts.progressBar(m.expense, Math.max.apply(null, members.map(function(x){ return Number(x.expense); }).concat([1])), { color: m.color }) %></div>

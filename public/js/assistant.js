@@ -176,8 +176,9 @@
     voiceMode = on;
     talkBtn.hidden = !on;
     textEl.hidden = on;
-    modeBtn.textContent = on ? '⌨️' : '🎙️';
+    modeBtn.innerHTML = on ? ICON_KEYBOARD : ICON_MIC;
     modeBtn.title = on ? '键盘输入' : '语音输入';
+    modeBtn.setAttribute('aria-label', on ? '键盘输入' : '语音输入');
     // 切回键盘模式也不 focus：要打字用户自己点输入框，否则手机上每次识别完都弹键盘
   }
 
@@ -391,6 +392,14 @@
     if (t) t.remove();
   }
 
+  // 图标与视图同一套线性风格（.ic：24 视框 / 2px 线宽 / currentColor），不用 emoji ——
+  // emoji 在不同系统上长得不一样，线性图标才能和侧栏、输入栏的按钮对得上
+  const ICON_MIC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>';
+  const ICON_KEYBOARD = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01"/><path d="M10 10h.01"/><path d="M13.5 10h.01"/><path d="M17 10h.01"/><path d="M7.5 14.5h9"/></svg>';
+  const ICON_INCOME = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v10"/><path d="M7.5 9.5 12 14l4.5-4.5"/><path d="M4.5 19.5h15"/></svg>';
+  const ICON_EXPENSE = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 19.5h15"/></svg>';
+  const ICON_TRANSFER = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13"/><path d="M13.5 5.5 17 9l-3.5 3.5"/><path d="M20 15H7"/><path d="M10.5 11.5 7 15l3.5 3.5"/></svg>';
+
   function fmtCents(c) {
     return '¥' + (Number(c || 0) / 100).toFixed(2);
   }
@@ -408,9 +417,13 @@
           ? [it.account_name_resolved, it.to_account_name_resolved || '（未识别转入账户）'].filter(Boolean).join(' → ')
           : [it.category_path || '未分类', it.account_name_resolved].filter(Boolean).join(' · ');
         const sub = [flow, it.txn_date].filter(Boolean).map(esc).join(' · ');
+        // 把握不足的条目要显眼：它照样能确认记入，但用户得先对照原图核对金额
+        const shaky = it.low_confidence
+          ? '<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 识别把握不足，请对照原图核对</span>'
+          : '';
         h += '<div class="ai-record">'
-          + `<span class="ico">${income ? '💰' : transfer ? '🔄' : '💸'}</span>`
-          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span></div>`
+          + `<span class="ico">${income ? ICON_INCOME : transfer ? ICON_TRANSFER : ICON_EXPENSE}</span>`
+          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}</div>`
           + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents)}</span>`
           + '</div>';
       }
@@ -480,6 +493,26 @@
         if (!res.ok || !out.ok) {
           throw new Error(out.error || (out.errors || []).join('；') || '记入失败');
         }
+        // 部分失败：把已入库的摘掉，只留没记上的那几笔重新出「确认记入」。
+        // 整批重提会把已经成功的再写一遍（服务端按内容指纹去重，改过任何一项指纹就变了）；
+        // 已经挂到流水上的截图也不能再传 —— linkImagesToTxns 会无条件覆盖 txn_id，重传会把图从成功的流水上挪走。
+        const failed = Array.isArray(out.failed_indexes) ? out.failed_indexes.map(Number) : [];
+        if (failed.length) {
+          const linkedIds = new Set((out.linked || []).map((p) => Number(p.image_id)));
+          const next = {
+            ...data,
+            items: (data.items || []).filter((_, i) => failed.includes(i)),
+            images: (data.images || []).filter((im) => !linkedIds.has(Number(im.id))),
+            needs_confirm: true,
+            created: out.created,
+            errors: out.errors,
+            warnings: [`已有 ${out.created} 笔记入成功；下面是没记上的 ${failed.length} 笔，改好后可以再确认一次。`],
+          };
+          bubble.innerHTML = resultHtml(next);
+          msgs.scrollTop = msgs.scrollHeight;
+          if (next.items.length) bindConfirm(bubble, next);
+          return;
+        }
         bubble.innerHTML = resultHtml({ ...data, needs_confirm: false, created: out.created, errors: out.errors });
         msgs.scrollTop = msgs.scrollHeight;
       } catch (e) {
@@ -524,7 +557,7 @@
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);
         addBubble('bot error', esc(msg) + (isCfg ? ' <a href="/settings">去配置 →</a>' : ''));
       } else if (!data.items || !data.items.length) {
-        addBubble('bot', '没有识别到可记账的内容 🤔 试试像这样描述：<em>午饭 35 元</em>、<em>昨天加油 300</em>，或发一张账单截图。');
+        addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。');
       } else {
         const bubble = addBubble('bot', resultHtml(data));
         if (data.needs_confirm) bindConfirm(bubble, data);

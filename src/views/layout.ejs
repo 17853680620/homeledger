@@ -15,14 +15,16 @@
 <link rel="stylesheet" href="/static/css/app.css?v=<%= assetV.css %>">
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📒</text></svg>">
+<%# 先给 PNG（老内核不认 SVG 图标），再给 SVG（现代浏览器优先用矢量那枚） %>
+<link rel="icon" href="/static/icons/icon-512.png" sizes="512x512" type="image/png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f7cff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5h9l5 5v17H9z'/%3E%3Cpath d='M18 5v5h5'/%3E%3Cpath d='M13 16h7'/%3E%3Cpath d='M13 21h5'/%3E%3C/g%3E%3C/svg%3E" type="image/svg+xml">
 </head>
 <body>
 <div class="shell">
 
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <div class="brand-logo">📒</div>
+      <div class="brand-logo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8.5L19 7.5V21H6z"/><path d="M14.5 3v4.5H19"/><path d="M9.5 12h6"/><path d="M9.5 16h4"/></svg></div>
       <div><%= siteName %></div>
     </div>
 
@@ -31,7 +33,7 @@
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="back" value="<%= path %>">
       <label for="f-ledger_id">当前账本</label>
-      <select name="ledger_id" onchange="this.form.submit()" id="f-ledger_id">
+      <select name="ledger_id" data-auto-submit id="f-ledger_id">
         <% ledgers.forEach(function(l){ %>
           <option value="<%= l.id %>" <%= ledger && ledger.id === l.id ? 'selected' : '' %>><%= l.icon %> <%= l.name %><%= l.kind === 'family' ? '（家庭）' : '' %></option>
         <% }); %>
@@ -42,55 +44,61 @@
     <nav>
       <div class="nav-group">
         <div class="nav-title">记账</div>
-        <a class="nav-item <%= activeNav === 'home' ? 'active' : '' %>" href="/"><span class="ico">🏠</span>总览</a>
-        <a class="nav-item <%= activeNav === 'new' ? 'active' : '' %>" href="/transactions/new"><span class="ico">✏️</span>记一笔</a>
-        <a class="nav-item <%= activeNav === 'transactions' ? 'active' : '' %>" href="/transactions"><span class="ico">📋</span>账单明细</a>
-        <a class="nav-item <%= activeNav === 'calendar' ? 'active' : '' %>" href="/calendar"><span class="ico">🗓️</span>记账日历</a>
-        <a class="nav-item <%= activeNav === 'ai' ? 'active' : '' %>" href="/ai"><span class="ico">🤖</span>AI 记账</a>
+        <a class="nav-item <%= activeNav === 'home' ? 'active' : '' %>" href="/"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6.5 9.5V20h11V9.5"/></svg>总览</a>
+        <a class="nav-item <%= activeNav === 'new' ? 'active' : '' %>" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>记一笔</a>
+        <a class="nav-item <%= activeNav === 'transactions' ? 'active' : '' %>" href="/transactions"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></svg>账单明细</a>
+        <a class="nav-item <%= activeNav === 'calendar' ? 'active' : '' %>" href="/calendar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17"/><path d="M8 3v4"/><path d="M16 3v4"/></svg>记账日历</a>
+        <a class="nav-item <%= activeNav === 'ai' ? 'active' : '' %>" href="/ai"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI 记账</a>
       </div>
 
       <div class="nav-group">
         <div class="nav-title">分析</div>
-        <a class="nav-item <%= activeNav === 'reports' ? 'active' : '' %>" href="/reports"><span class="ico">📊</span>报表分析</a>
-        <a class="nav-item <%= activeNav === 'search' ? 'active' : '' %>" href="/search"><span class="ico">🔍</span>搜索筛选</a>
+        <a class="nav-item <%= activeNav === 'reports' ? 'active' : '' %>" href="/reports"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M9 16v-5"/><path d="M13.5 16V7"/><path d="M18 16v-8"/></svg>报表分析</a>
+        <a class="nav-item <%= activeNav === 'search' ? 'active' : '' %>" href="/search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索筛选</a>
       </div>
 
       <div class="nav-group">
         <div class="nav-title">资产与计划</div>
-        <a class="nav-item <%= activeNav === 'accounts' ? 'active' : '' %>" href="/accounts"><span class="ico">💳</span>账户管理</a>
-        <a class="nav-item <%= activeNav === 'budgets' ? 'active' : '' %>" href="/budgets"><span class="ico">🎯</span>预算管理</a>
-        <a class="nav-item <%= activeNav === 'recurring' ? 'active' : '' %>" href="/recurring"><span class="ico">🔁</span>周期账单</a>
-        <a class="nav-item <%= activeNav === 'subscriptions' ? 'active' : '' %>" href="/subscriptions"><span class="ico">🧾</span>订阅扣费</a>
-        <a class="nav-item <%= activeNav === 'debts' ? 'active' : '' %>" href="/debts"><span class="ico">🤝</span>借贷台账</a>
-        <a class="nav-item <%= activeNav === 'goals' ? 'active' : '' %>" href="/goals"><span class="ico">🐖</span>储蓄目标</a>
+        <a class="nav-item <%= activeNav === 'accounts' ? 'active' : '' %>" href="/accounts"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M7 15h3"/></svg>账户管理</a>
+        <a class="nav-item <%= activeNav === 'budgets' ? 'active' : '' %>" href="/budgets"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 12V3.5"/><path d="M12 12l6 6"/></svg>预算管理</a>
+        <a class="nav-item <%= activeNav === 'recurring' ? 'active' : '' %>" href="/recurring"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>周期账单</a>
+        <a class="nav-item <%= activeNav === 'subscriptions' ? 'active' : '' %>" href="/subscriptions"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6"/><path d="M9 12h6"/></svg>订阅扣费</a>
+        <a class="nav-item <%= activeNav === 'debts' ? 'active' : '' %>" href="/debts"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13"/><path d="M14 5l3 3-3 3"/><path d="M20 16H7"/><path d="M10 13l-3 3 3 3"/></svg>借贷台账</a>
+        <a class="nav-item <%= activeNav === 'goals' ? 'active' : '' %>" href="/goals"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4"/><path d="M6 5h11l-2 3.5 2 3.5H6"/></svg>储蓄目标</a>
       </div>
 
       <div class="nav-group">
         <div class="nav-title">数据</div>
-        <a class="nav-item <%= activeNav === 'categories' ? 'active' : '' %>" href="/categories"><span class="ico">🏷️</span>分类管理</a>
-        <a class="nav-item <%= activeNav === 'tags' ? 'active' : '' %>" href="/tags"><span class="ico">🔖</span>标签管理</a>
-        <a class="nav-item <%= activeNav === 'import' ? 'active' : '' %>" href="/import"><span class="ico">📥</span>账单导入</a>
-        <a class="nav-item <%= activeNav === 'export' ? 'active' : '' %>" href="/export"><span class="ico">📤</span>导出备份</a>
+        <a class="nav-item <%= activeNav === 'categories' ? 'active' : '' %>" href="/categories"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>分类管理</a>
+        <a class="nav-item <%= activeNav === 'tags' ? 'active' : '' %>" href="/tags"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.3"/></svg>标签管理</a>
+        <a class="nav-item <%= activeNav === 'import' ? 'active' : '' %>" href="/import"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="M8 11l4 4 4-4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>账单导入</a>
+        <a class="nav-item <%= activeNav === 'export' ? 'active' : '' %>" href="/export"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>导出备份</a>
       </div>
 
       <div class="nav-group">
         <div class="nav-title">协作与系统</div>
-        <a class="nav-item <%= activeNav === 'ledgers' ? 'active' : '' %>" href="/ledgers"><span class="ico">📚</span>账本管理</a>
-        <a class="nav-item <%= activeNav === 'members' ? 'active' : '' %>" href="/members"><span class="ico">👨‍👩‍👧</span>成员权限</a>
+        <a class="nav-item <%= activeNav === 'ledgers' ? 'active' : '' %>" href="/ledgers"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>账本管理</a>
+        <a class="nav-item <%= activeNav === 'members' ? 'active' : '' %>" href="/members"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 20v-1.5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4V20"/><circle cx="9.5" cy="7.5" r="3.5"/><path d="M21 20v-1.5a4 4 0 0 0-3-3.87"/><path d="M15.5 4.13a3.5 3.5 0 0 1 0 6.74"/></svg>成员权限</a>
         <a class="nav-item <%= activeNav === 'notifications' ? 'active' : '' %>" href="/notifications">
-          <span class="ico">🔔</span>通知中心
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.5V11a6 6 0 1 0-12 0v5.5L4.5 18.5h15z"/><path d="M10 21h4"/></svg>通知中心
           <% if (unreadCount) { %><span class="count"><%= unreadCount %></span><% } %>
         </a>
-        <a class="nav-item <%= activeNav === 'settings' ? 'active' : '' %>" href="/settings"><span class="ico">⚙️</span>设置</a>
-        <a class="nav-item <%= activeNav === 'about' ? 'active' : '' %>" href="/about"><span class="ico">ℹ️</span>关于</a>
+        <a class="nav-item <%= activeNav === 'settings' ? 'active' : '' %>" href="/settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置</a>
+        <a class="nav-item <%= activeNav === 'about' ? 'active' : '' %>" href="/about"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.5h.01"/></svg>关于</a>
       </div>
     </nav>
 
     <div class="sidebar-foot">
-      <div class="row" style="gap:6px">
-        <form method="post" action="/theme/<%= (user && user.theme) === 'dark' ? 'light' : 'dark' %>" style="display:inline">
+      <div class="row">
+        <form method="post" action="/theme/<%= (user && user.theme) === 'dark' ? 'light' : 'dark' %>">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
-          <button class="btn btn-sm btn-ghost" type="submit" title="切换主题"><%= (user && user.theme) === 'dark' ? '☀️' : '🌙' %></button>
+          <button class="btn btn-sm btn-ghost" type="submit" title="切换主题" aria-label="切换主题">
+            <% if ((user && user.theme) === 'dark') { %>
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5"/><path d="M12 19v2.5"/><path d="M2.5 12H5"/><path d="M19 12h2.5"/><path d="M5.3 5.3l1.8 1.8"/><path d="M16.9 16.9l1.8 1.8"/><path d="M5.3 18.7l1.8-1.8"/><path d="M16.9 7.1l1.8-1.8"/></svg>
+            <% } else { %>
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>
+            <% } %>
+          </button>
         </form>
         <span class="spacer"></span>
         <span class="tiny muted"><%= user ? '@' + user.username : '' %></span>
@@ -102,22 +110,22 @@
   <main class="main">
     <header class="topbar">
       <button class="btn btn-sm btn-icon nav-toggle" type="button" id="navToggle"
-              aria-label="打开菜单" aria-expanded="false" aria-controls="sidebar">☰</button>
-      <div style="flex:1;min-width:0">
+              aria-label="打开菜单" aria-expanded="false" aria-controls="sidebar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg></button>
+      <div class="topbar-title">
         <h1><%= title || '' %></h1>
         <% if (typeof sub !== 'undefined' && sub) { %><div class="sub"><%= sub %></div><% } %>
       </div>
-      <a class="btn btn-sm" href="/search" title="搜索">🔍</a>
-      <a class="btn btn-sm btn-primary" href="/transactions/new">＋ 记一笔</a>
+      <a class="btn btn-sm" href="/search" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
+      <a class="btn btn-sm btn-primary" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a>
       <div class="user-menu" id="userMenu">
         <button class="user-menu-btn" type="button" id="userMenuBtn" aria-haspopup="true">
           <% if (helpers.avatarUrl(user)) { %>
             <img id="userMenuAvatar" class="avatar avatar-img avatar-click" src="<%= helpers.avatarUrl(user) %>" alt="" title="点击更换头像">
           <% } else { %>
-            <span id="userMenuAvatar" class="avatar avatar-click" style="background:<%= user ? user.avatar_color : '#4f7cff' %>" title="点击更换头像"><%= helpers.initials(user ? user.display_name : '?') %></span>
+            <span id="userMenuAvatar" class="avatar avatar-click" style="<%= helpers.avatarStyle(user ? user.avatar_color : '#3563e9') %>" title="点击更换头像"><%= helpers.initials(user ? user.display_name : '?') %></span>
           <% } %>
           <span class="user-menu-name"><%= user ? user.display_name : '' %></span>
-          <span class="user-menu-caret">▾</span>
+          <span class="user-menu-caret"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
         </button>
         <%# 全站通用：点头像直接换头像（不进设置页） %>
         <input type="file" id="userAvatarFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
@@ -126,18 +134,18 @@
             <% if (helpers.avatarUrl(user)) { %>
               <img class="avatar avatar-img" src="<%= helpers.avatarUrl(user) %>" alt="">
             <% } else { %>
-              <span class="avatar" style="background:<%= user ? user.avatar_color : '#4f7cff' %>"><%= helpers.initials(user ? user.display_name : '?') %></span>
+              <span class="avatar" style="<%= helpers.avatarStyle(user ? user.avatar_color : '#3563e9') %>"><%= helpers.initials(user ? user.display_name : '?') %></span>
             <% } %>
             <div>
               <b><%= user ? user.display_name : '' %></b>
               <div class="tiny muted">@<%= user ? user.username : '' %><%= isAdmin ? ' · 管理员' : '' %></div>
             </div>
           </div>
-          <a class="user-menu-item" href="/settings#account"><span>👤</span>个人资料与头像</a>
-          <a class="user-menu-item" href="/settings"><span>⚙️</span>设置</a>
+          <a class="user-menu-item" href="/settings#account"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="8" r="4"/></svg>个人资料与头像</a>
+          <a class="user-menu-item" href="/settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置</a>
           <form method="post" action="/logout">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="user-menu-item" type="submit"><span>🚪</span>退出登录</button>
+            <button class="user-menu-item" type="submit"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/><path d="M15 17l5-5-5-5"/><path d="M20 12H9"/></svg>退出登录</button>
           </form>
         </div>
       </div>
@@ -153,43 +161,43 @@
 </div>
 
 <nav class="mobile-nav">
-  <a href="/" class="<%= activeNav === 'home' ? 'active' : '' %>"><span class="ico">🏠</span>总览</a>
-  <a href="/transactions" class="<%= activeNav === 'transactions' ? 'active' : '' %>"><span class="ico">📋</span>明细</a>
-  <a href="/transactions/new" class="fab"><span class="ico">＋</span></a>
-  <a href="/reports" class="<%= activeNav === 'reports' ? 'active' : '' %>"><span class="ico">📊</span>报表</a>
-  <a href="/ai" class="<%= activeNav === 'ai' ? 'active' : '' %>"><span class="ico">🤖</span>AI</a>
+  <a href="/" class="<%= activeNav === 'home' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6.5 9.5V20h11V9.5"/></svg>总览</a>
+  <a href="/transactions" class="<%= activeNav === 'transactions' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></svg>明细</a>
+  <a href="/transactions/new" class="fab" aria-label="记一笔"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></a>
+  <a href="/reports" class="<%= activeNav === 'reports' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M9 16v-5"/><path d="M13.5 16V7"/><path d="M18 16v-8"/></svg>报表</a>
+  <a href="/ai" class="<%= activeNav === 'ai' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI</a>
 </nav>
 
 <% if (ledger && canWrite(ledger.role)) { %>
-<button id="aiFab" class="ai-fab" type="button" title="AI 记账助手" aria-label="AI 记账助手">🤖</button>
-<section id="aiPanel" class="ai-panel hidden" aria-label="AI 记账助手">
+<button id="aiFab" class="ai-fab" type="button" title="AI 记账" aria-label="AI 记账"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg></button>
+<section id="aiPanel" class="ai-panel hidden" aria-label="AI 记账">
   <header class="ai-head">
-    <span class="ai-head-avatar">🤖</span>
     <div class="ai-head-meta">
-      <b>AI 记账助手</b>
+      <b>AI 记账</b>
       <span id="aiStatus"><%= aiUsable ? 'AI 模型已连接' : '未配置模型 · 规则解析' %></span>
     </div>
     <% if (!aiUsable) { %><a class="btn btn-sm" href="/settings">去配置</a><% } %>
-    <button id="aiClear" class="ai-icon-btn" type="button" title="清空对话">🗑</button>
-    <button id="aiClose" class="ai-icon-btn" type="button" title="收起">✕</button>
+    <button id="aiClear" class="ai-icon-btn" type="button" title="清空对话" aria-label="清空对话"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/></svg></button>
+    <button id="aiClose" class="ai-icon-btn" type="button" title="收起" aria-label="收起"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
   </header>
   <div id="aiMsgs" class="ai-msgs">
     <div class="ai-bubble bot">
-      你好，我是记账小助手 👋<br>直接说消费就能记账，也可以发账单截图。识别结果会先列出来，你点「确认记入」后才入账。
+      直接输入消费内容，或发账单截图 / 拍照。识别结果先列出来，核对后点「确认记入」入账；开了「识别后自动入库」就直接记。
     </div>
   </div>
   <div id="aiThumbs" class="ai-thumbs hidden"></div>
   <footer class="ai-inputbar">
-    <%# 语音 / 键盘切换默认隐藏：只有浏览器支持语音时才由 assistant.js 显示出来 %>
-    <button id="aiMode" class="ai-icon-btn" type="button" title="语音输入" hidden>🎙️</button>
-    <button id="aiAttach" class="ai-icon-btn" type="button" title="添加截图">📎</button>
+    <%# 语音 / 键盘切换默认隐藏：只有浏览器支持语音时才由 assistant.js 显示出来。
+        按钮内容由 assistant.js 按当前模式重写（线性图标，与侧栏同一套 .ic），这里的初值只是占位 %>
+    <button id="aiMode" class="ai-icon-btn" type="button" title="语音输入" aria-label="语音输入" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg></button>
+    <button id="aiAttach" class="ai-icon-btn" type="button" title="添加截图" aria-label="添加截图"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
     <%# 拍照按钮不做触屏限定：有的安卓 WebView 不上报 (hover: none)，限定了手机上反而看不到；
-        桌面上它和 📎 一样是打开文件选择器，无害 %>
-    <button id="aiCamera" class="ai-icon-btn" type="button" title="拍照">📷</button>
-    <textarea id="aiText" rows="1"></textarea>
+        桌面上它和附件按钮一样是打开文件选择器，无害 %>
+    <button id="aiCamera" class="ai-icon-btn" type="button" title="拍照" aria-label="拍照"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg></button>
+    <textarea id="aiText" rows="1" aria-label="输入消费内容"></textarea>
     <%# 语音模式：整条「按住 说话」大按钮（微信式），与输入框互斥显示 %>
     <button id="aiTalk" class="ai-talk" type="button" hidden>按住 说话</button>
-    <button id="aiSend" class="ai-send" type="button" title="发送">➤</button>
+    <button id="aiSend" class="ai-send" type="button" title="发送" aria-label="发送"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13"/><path d="M13 6l6 6-6 6"/></svg></button>
     <input id="aiFile" type="file" accept="image/*" multiple hidden>
     <input id="aiCameraFile" type="file" accept="image/*" capture="environment" hidden>
   </footer>

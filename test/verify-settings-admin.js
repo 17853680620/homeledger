@@ -160,15 +160,24 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('JS 引用带缓存戳（版本-mtime）', vRef === `${pkgVersion}-${expectStamp}`, `v=${vRef} 期望=${pkgVersion}-${expectStamp}`);
 
   /* --- 开放 API 令牌：吊销后立即失效（README 承诺「可随时吊销、即时生效」） --- */
-  const { openDb, one } = require('./lib/harness');
+  const { openDb, one, many } = require('./lib/harness');
   const db = openDb();
   r = await req('GET', '/settings', { cookie });
   let csrf3 = csrfOf(r.text);
   const created = await req('POST', '/settings/api-tokens', { cookie, form: { _csrf: csrf3, name: '回归吊销用' } });
   check('创建令牌返回 302', created.status === 302, `HTTP ${created.status}`);
-  r = await req('GET', '/settings', { cookie });
+  // 明文走一次性加密 Cookie（不落 sessions 表）：下一次 /settings 必须带上签发响应里的 Set-Cookie
+  const cookieWithOnce = created.setCookie.map((c) => c.split(';')[0]).join('; ') || cookie;
+  r = await req('GET', '/settings', { cookie: cookieWithOnce });
   const plain = (r.text.match(/data-token="(hl_[^"]+)"/) || [])[1] || '';
   check('创建后展示令牌明文（仅此一次）', !!plain, plain ? '已取到' : '未找到');
+  // 取走即删：按服务端回写的 Cookie（hl.once 已清除）再进一次，明文不再出现
+  const cookieAfter = (r.setCookie || []).map((c) => c.split(';')[0]).join('; ') || cookieWithOnce;
+  const again = await req('GET', '/settings', { cookie: cookieAfter });
+  check('再次进入不再展示明文', !again.text.includes('data-token="hl_'), '');
+  // 库里只存摘要的前提：明文不能进 sessions 表（DB 一泄露令牌就跟着泄露）
+  check('令牌明文不进 sessions 表',
+    !!plain && !many(db, 'SELECT data FROM sessions').some((s) => String(s.data || '').includes(plain)), '');
   const row = one(db, 'SELECT id, revoked_at FROM api_tokens WHERE name = ? ORDER BY id DESC LIMIT 1', '回归吊销用');
   check('令牌已落库且未吊销', !!row && !row.revoked_at, JSON.stringify(row));
   if (row && plain) {
@@ -186,22 +195,33 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   /* --- 备份还原：非法文件被拒；合法库落出待恢复文件与安全备份（不会真覆盖线上库） --- */
   r = await req('GET', '/export', { cookie });
   csrf3 = csrfOf(r.text);
+  // 令牌同时走请求头：全局解析器若跳过本路径（只在本路由内解析 body），CSRF 仍能校验
+  const restoreHeaders = { accept: 'application/json', 'x-csrf-token': csrf3 };
   const bad = await req('POST', '/backup/restore', {
-    cookie, headers: { accept: 'application/json' },
+    cookie, headers: restoreHeaders,
     json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + Buffer.from('这不是数据库'.repeat(30)).toString('base64') },
   });
   check('非 SQLite 文件被拒', bad.status === 400 && bad.text.includes('不是有效的 SQLite'), bad.text.slice(0, 80));
+  // 魔数对、内容坏：只查魔数会放行，坏库要等重启才发现（那时整个应用起不来）
+  const fakeDb = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(4096, 0x41)]);
+  const broken = await req('POST', '/backup/restore', {
+    cookie, headers: restoreHeaders,
+    json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + fakeDb.toString('base64') },
+  });
+  check('魔数对但内容损坏的库被当场拒（quick_check）',
+    broken.status === 400 && broken.text.includes('完整性检查'), broken.text.slice(0, 120));
   const dataDir = process.env.DATA_DIR;
   if (dataDir) {
     const dbBuf = fs.readFileSync(path.join(dataDir, 'homeledger.db'));
     const ok = await req('POST', '/backup/restore', {
-      cookie, headers: { accept: 'application/json' },
+      cookie, headers: restoreHeaders,
       json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + dbBuf.toString('base64') },
     });
     check('合法备份被接收', ok.status === 200 && ok.text.includes('"ok":true'), ok.text.slice(0, 120));
     check('已落出待恢复文件', fs.existsSync(path.join(dataDir, 'restore-pending.db')) && fs.existsSync(path.join(dataDir, 'RESTORE-PENDING.txt')));
     const safetyFiles = fs.readdirSync(dataDir).filter((f) => f.startsWith('pre-restore-'));
     check('当前库已做安全备份', safetyFiles.length >= 1, safetyFiles.join(','));
+    check('完整性检查的临时副本已清掉', !fs.readdirSync(dataDir).some((f) => f.startsWith('restore-check-')));
   }
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);

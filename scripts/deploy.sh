@@ -59,7 +59,17 @@ RC=0
 # --user 0:0：帮手容器必须以 root 跑。部署目录属主是 root（数据目录 root:root，见 deploy/docker-compose.yaml 的 user: "0:0"），
 # 挂进容器后是 drwx------ root，镜像默认用户 jenkins(1000) 连读都读不了——实测 entrypoint 的 find 直接报
 # 「Failed to restore initial working directory: Permission denied」，部署在起容器那一瞬间就失败。
+#
+# 部署参数一律用 `-e NAME` 传（值取自本进程环境），**不要**用单引号把值插进下面 `sh -c "…"` 的字符串：
+# 值里只要带一个单引号就是语法破坏 / 命令注入（今天的值来自 Jenkinsfile 常量与构建号/sha，但别留这个口子）。
+# 锁必须指到挂进来的部署目录（帮手容器没挂 /tmp，见 remote-deploy.sh 里的说明）。
+DEPLOY_LOCK="${SERVICE_DIR}/.deploy.lock"
+DEPLOY_LOCK_REQUIRE_SHARED=1
+HEALTH_URL="${HEALTH_URL:-}"
+export IMAGE TAG SERVICE DEPLOY_ROOT HEALTH_URL DEPLOY_LOCK DEPLOY_LOCK_REQUIRE_SHARED
 docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
+  -e IMAGE -e TAG -e SERVICE -e DEPLOY_ROOT -e HEALTH_URL \
+  -e DEPLOY_LOCK -e DEPLOY_LOCK_REQUIRE_SHARED \
   -e HARBOR_USER -e HARBOR_PASS -e REGISTRY \
   -v "${SERVICE_DIR}:${SERVICE_DIR}" \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -78,10 +88,8 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     [ -f /staging/README.md ] && cp /staging/README.md ./README.md || true
     cp /staging/remote-deploy.sh /tmp/remote-deploy.sh
     chmod +x /tmp/remote-deploy.sh
-    # 锁必须指到挂进来的部署目录（帮手容器没挂 /tmp，见 remote-deploy.sh 里的说明）
-    IMAGE='${IMAGE}' TAG='${TAG}' SERVICE='${SERVICE}' DEPLOY_ROOT='${DEPLOY_ROOT}' \
-    DEPLOY_LOCK='${SERVICE_DIR}/.deploy.lock' DEPLOY_LOCK_REQUIRE_SHARED='1' \
-    HEALTH_URL='${HEALTH_URL:-}' bash /tmp/remote-deploy.sh
+    # 部署参数（IMAGE / TAG / SERVICE / DEPLOY_ROOT / HEALTH_URL / DEPLOY_LOCK*）已由 -e 注入
+    bash /tmp/remote-deploy.sh
   " || RC=$?
 
 rm -rf "$STAGE_IN_CONTAINER"

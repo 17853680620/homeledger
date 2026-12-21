@@ -7,26 +7,63 @@
 | 条目 | 说明 |
 |---|---|
 | `docker-compose.yaml` | **由流水线同步**过来。别手改——下次发版会被覆盖；确实要改的放 `docker-compose.override.yaml`（流水线不动它，`docker compose` 会自动合并） |
+| `README.md` | 本文件。**同样由流水线同步**过来（`scripts/deploy.sh` 把仓库里的 `deploy/README.md` 拷进部署目录），别手改 |
 | `.env` | 运行时环境变量（含凭据，600 权限，不进 git）：`SESSION_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD` 等；可选 `TRUST_PROXY`（反代跳数，不配 = 不信任 XFF，登录限流按直连 IP 算） |
 | `data/` | **唯一的数据卷**（容器挂载到 `/data`）：`homeledger.db` 与 `uploads/` 账单截图。**备份就是拷这个目录** |
-| `.deploy-state` | 当前部署版本（`<构建号>-<sha7>`），回滚时看它 |
+| `.deploy-state` | 当前部署版本（`<构建号>-<sha7>`）。**只有部署成功才写**（`scripts/remote-deploy.sh` 健康检查通过后写入）；手动回滚时既要读它、也要改它（见下） |
 | `.deploy.lock` | **部署互斥锁**（`scripts/remote-deploy.sh` 的 flock 用）。必须放这里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，那个容器没挂 /tmp |
 | `.docker-compose.yaml.bak` | 上一次部署前的 compose（回滚基准） |
+
+部署脚本**不在这个目录里**：`scripts/deploy.sh` 每次部署时把 `remote-deploy.sh` 拷进帮手容器的 `/tmp` 执行，跑完不留。
+
+## 流水线用到的仓库脚本（都不在部署目录里）
+
+| 脚本 | 干什么 |
+|---|---|
+| `scripts/deploy.sh` | Jenkins 侧编排：暂存 compose 与本 README、起帮手容器、显式登录 Harbor、备份旧 compose |
+| `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`** |
+| `scripts/smoke.sh` | 部署后冒烟（**只读**），三条判据缺一即红：① 跑的是本项目镜像且 tag 的 sha 部分等于本次构建（部署没生效 / 已回滚会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红）；③ 从宿主侧再打一次 `/healthz`。staging 与生产各跑一次 |
+| `scripts/verify_deploy_state.sh` | 版本一致性（**只读**）：部署目录的 `.deploy-state` 必须与本次构建是**同一个提交**（比 sha 部分，不是完整 TAG —— 同 sha 重复构建会跳过重启，状态文件仍停在上一个构建号，镜像内容一致不算红）；不是同一个提交判 1，读不到或没注入 TAG 判 2 |
+
+流程本身在**共享库 `release-pipeline`**（`git@github.com:17853680620/release-pipeline.git`）：阶段顺序、触发与并发控制都在库里，仓库的 `Jenkinsfile` 只声明这个项目的配置。
 
 ## 想改代码？
 
 去**仓库**（`git@github.com:17853680620/homeledger.git`）改 → push → 流水线构建镜像 → 部署到这里。
 部署目录里不放源码。
 
-## 手动回滚到上一版
+## 手动回滚到指定版本
 
-版本号在 `.deploy-state` 里，镜像地址固定为 Harbor 的 `127.0.0.1:5000/homeledger/app`。
-compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以必须显式带上再 `up`：
+镜像地址固定为 Harbor 的 `127.0.0.1:5000/homeledger/app`，tag 形如 `<构建号>-<sha7>`。
+compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以必须显式带上再 `up`。
+
+⚠️ **别用 `TAG="$(cat .deploy-state)"`**：`.deploy-state` 记的就是**当前线上版本**（部署成功才写），
+拿它再 `up` 一次只是把现役版本重建一遍，**不是回滚**。真回滚要自己从 Harbor 挑一个旧 tag，**并且把 `.deploy-state` 一起改掉**。
 
 ```bash
 cd /volume1/docker/homeledger
-IMAGE=127.0.0.1:5000/homeledger/app TAG="$(cat .deploy-state)" docker compose up -d
+
+# 1. 先看当前版本，并确认 Jenkins 没有正在跑的构建（手动回滚不拿 .deploy.lock，别和自动部署撞车）
+cat .deploy-state
+
+# 2. 选一个 Harbor 里已有的旧 tag，先拉下来（本地没有就拉；Harbor 要登录时用 docker login，口令别写进命令行）
+OLD_TAG=101-abc1234
+docker pull "127.0.0.1:5000/homeledger/app:${OLD_TAG}"
+
+# 3. 换容器
+IMAGE=127.0.0.1:5000/homeledger/app TAG="${OLD_TAG}" docker compose up -d
+
+# 4. 验证：容器 healthy + /healthz 通
+docker compose ps
+curl -fsS -m 5 http://127.0.0.1:5111/healthz
+
+# 5. 健康检查通过后，把版本写回 .deploy-state（顺序别反：没验证过就写，等于谎报线上版本）
+printf '%s' "${OLD_TAG}" > .deploy-state
+cat .deploy-state
 ```
+
+**第 5 步不能省**：不写回的话 `.deploy-state` 还记着那个坏版本 —— 下一次自动部署失败时 `remote-deploy.sh` 会按它「自动回滚」把坏版本再拉回来；
+同 sha 跳过逻辑也会误判（以为线上还跑着那个 sha，直接跳过重启）。`.deploy-state` 是「线上真正在跑哪个版本」的唯一记录。
 
 `.docker-compose.yaml.bak` 只是「上一次部署前的 compose 文件」备份，内容与现役的 `docker-compose.yaml` 相同、
 **不含版本信息**，单独拿它 `docker compose up -d` 会因为缺 `IMAGE`/`TAG` 直接报错。
@@ -45,3 +82,27 @@ IMAGE=127.0.0.1:5000/homeledger/app TAG="$(cat .deploy-state)" docker compose up
 | `.env` | 生产密钥 | 独立随机密钥（`SESSION_SECRET` 与生产不同，否则两边 session 可互相伪造） |
 
 staging 的 compose 源是仓库的 `deploy/staging/docker-compose.yaml`（流水线同步过来，别手改）。
+
+## 可选加固：让容器不以 root 运行
+
+现网 compose 默认用 `user: "0:0"`（root）覆盖了镜像里的 `USER node`（UID 1000），
+原因是现网 `data/` 属主是 root（数据库文件 `root:root`）。**这是已知取舍，不是疏忽**：保住现网数据能写，优先于最小权限。
+
+compose 现在写成 `user: "${RUN_AS_USER:-0:0}"` —— **默认仍是 root，改不改都不会在下次部署时弄挂线上**。
+要切到非 root，在 NAS 上做两步（顺序不能反）：
+
+```bash
+# 1. 先把宿主数据目录交给 1000:1000（数据库文件、-wal/-shm 与 uploads/ 一起，递归）
+sudo chown -R 1000:1000 /volume1/docker/homeledger/data
+
+# 2. 再在**部署目录**的 .env 里加一行（.env 是 600 root，流水线不会覆盖它）
+echo 'RUN_AS_USER=1000:1000' | sudo tee -a /volume1/docker/homeledger/.env
+```
+
+下次流水线部署就会以 UID 1000 起容器。**回滚**只要把那一行删掉（属主不用改回去，root 照样能写）。
+
+- 只写 `RUN_AS_USER`、不改属主 → 容器以 UID 1000 跑，对着 `root:root` 的 `./data` 写不进去，**启动直接失败**
+- 只改属主、不写 `RUN_AS_USER` → 容器仍以 root 跑，加固没生效（白改）
+- staging（`deploy/staging/docker-compose.yaml`）同一套约定；要改就两边各自做，**各自的 `data/` 各自 `chown`，别把 staging 的 data 指到生产目录**
+- 改完请在 NAS 上确认一次：`docker compose ps` 起来是 `Up ... (healthy)`，且 `/healthz` 200 —— 写不进去时容器会直接退出，不会"看起来正常"
+

@@ -85,11 +85,12 @@
                   <div class="field" style="flex:1;min-width:120px"><label for="f-type-<%= a.id %>">类型</label><select name="type" id="f-type-<%= a.id %>">
                     <% ACCOUNT_TYPES.forEach(function(t2){ %><option value="<%= t2.key %>" <%= a.type === t2.key ? 'selected' : '' %>><%= t2.label %></option><% }); %>
                   </select></div>
-                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" value="<%= (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
-                  <div class="field" style="flex:1;min-width:110px"><label for="f-credit_limit-<%= a.id %>">额度</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= a.credit_limit ? (a.credit_limit/100).toFixed(2) : '' %>" id="f-credit_limit-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:110px"><label for="f-credit_limit-<%= a.id %>">额度</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= a.credit_limit ? (a.credit_limit/100).toFixed(2) : '' %>" id="f-credit_limit-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:90px"><label for="f-bill_day-<%= a.id %>">账单日</label><input type="number" name="bill_day" min="1" max="31" value="<%= a.bill_day || '' %>" id="f-bill_day-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:90px"><label for="f-due_day-<%= a.id %>">还款日</label><input type="number" name="due_day" min="1" max="31" value="<%= a.due_day || '' %>" id="f-due_day-<%= a.id %>"></div>
                 </div>
+                <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
                 <div class="row">
                   <label class="check"><input type="checkbox" name="include_in_net" value="1" <%= a.include_in_net ? 'checked' : '' %>> 计入净资产</label>
                   <span class="spacer"></span>
@@ -103,9 +104,9 @@
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <p class="small muted mb8">把这个账户的账面余额对齐到实际金额，差额会记为一笔「余额调整」，不影响收支统计。</p>
                 <div class="row wrap" style="gap:10px">
-                  <div class="field" style="flex:1;min-width:120px"><label for="f-actual_balance-<%= a.id %>">实际余额</label><input type="text" name="actual_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" value="<%= (a.balance_cents/100).toFixed(2) %>" id="f-actual_balance-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:120px"><label for="f-actual_balance-<%= a.id %>">实际余额</label><input type="text" name="actual_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.balance_cents/100).toFixed(2) %>" id="f-actual_balance-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:120px"><label for="f-adjust_date-<%= a.id %>">日期</label><input type="date" name="adjust_date" value="<%= today || '' %>" id="f-adjust_date-<%= a.id %>"></div>
-                  <div class="field" style="flex:2;min-width:140px"><label for="f-note-<%= a.id %>">说明</label><input type="text" name="note" placeholder="例如：对账差异" id="f-note-<%= a.id %>"></div>
+                  <div class="field" style="flex:2;min-width:140px"><label for="f-note-<%= a.id %>">说明</label><input type="text" name="note" id="f-note-<%= a.id %>"></div>
                 </div>
                 <button class="btn btn-sm btn-primary" type="submit">确认调整</button>
               </form>
@@ -118,7 +119,7 @@
 </div>
 
 <% if (!accounts.length) { %>
-  <div class="card"><div class="empty"><span class="big">💳</span>还没有账户<div class="small mt8">添加现金、银行卡、支付宝、微信钱包等账户后即可开始记账</div></div></div>
+  <div class="card"><div class="empty">还没有账户<div class="small mt8">添加现金、银行卡、支付宝、微信钱包等账户后即可开始记账</div></div></div>
 <% } %>
 
 <% if (archived.length) { %>
@@ -144,7 +145,7 @@
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:2;min-width:150px">
         <label for="f-name-2">账户名称</label>
-        <input type="text" name="name" placeholder="例如：招商银行储蓄卡" required id="f-name-2">
+        <input type="text" name="name" required id="f-name-2">
       </div>
       <div class="field" style="flex:2;min-width:150px">
         <label for="new-acc-type">账户类型</label>
@@ -153,17 +154,18 @@
         </select>
       </div>
       <div class="field" style="flex:1;min-width:90px"><label for="f-icon-2">图标</label><input type="text" name="icon" value="💵" id="f-icon-2"></div>
-      <div class="field" style="flex:1;min-width:120px"><label for="f-initial_balance-2">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号，如 -1234.56）" placeholder="0.00" id="f-initial_balance-2"></div>
+      <div class="field" style="flex:1;min-width:120px"><label for="f-initial_balance-2">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-initial_balance-2"></div>
       <div class="field" style="flex:1;min-width:120px"><label for="f-currency">币种</label><select name="currency" id="f-currency">
         <% ['CNY','USD','EUR','HKD','JPY','GBP','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= c === baseCurrency ? 'selected' : '' %>><%= c %></option><% }); %>
       </select></div>
     </div>
     <div class="row wrap" style="gap:12px">
-      <div class="field" style="flex:1;min-width:130px"><label for="f-credit_limit-2">额度（信用卡）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" id="f-credit_limit-2"></div>
+      <div class="field" style="flex:1;min-width:130px"><label for="f-credit_limit-2">额度（信用卡 / 消费信贷）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-credit_limit-2"></div>
       <div class="field" style="flex:1;min-width:100px"><label for="f-bill_day-2">账单日</label><input type="number" name="bill_day" min="1" max="31" id="f-bill_day-2"></div>
       <div class="field" style="flex:1;min-width:100px"><label for="f-due_day-2">还款日</label><input type="number" name="due_day" min="1" max="31" id="f-due_day-2"></div>
       <div class="field" style="flex:2;min-width:150px"><label for="f-note-2">备注</label><input type="text" name="note" id="f-note-2"></div>
     </div>
+    <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
     <div class="row">
       <label class="check"><input type="checkbox" name="include_in_net" value="1" checked> 计入净资产</label>
       <span class="spacer"></span>
@@ -172,7 +174,7 @@
   </form>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   document.querySelectorAll('.acc-edit').forEach(function(a){
     a.addEventListener('click', function(e){
@@ -190,7 +192,9 @@
   });
   var sel = document.getElementById('new-acc-type');
   if (sel) sel.addEventListener('change', function(){
-    var map = { cash:'💵', debit:'🏦', credit:'💳', virtual:'📱', prepaid:'🎫', investment:'📈', receivable:'📥', payable:'📤', loan:'🏚️', other:'📦' };
+    // 15 种账户类型都要有图标（与 db.js 的 ACCOUNT_TYPES 一致）：缺项时选到那些类型图标不会跟着变
+    var map = { cash:'💵', debit:'🏦', credit:'💳', consumer_credit:'🧾', virtual:'📱', money_market:'🪙', ecny:'💴',
+      prepaid:'🎫', investment:'📈', social_security:'🏛️', real_asset:'🏡', receivable:'📥', payable:'📤', loan:'🏚️', other:'📦' };
     // 必须锁定新建表单里的那个图标框：document.querySelector('input[name="icon"]') 拿到的是
     // 第一个账户「编辑表单」里那个隐藏的图标框，结果新账户图标不变、已有账户的图标被静默改掉
     var iconInput = document.getElementById('f-icon-2');

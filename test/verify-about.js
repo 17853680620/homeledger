@@ -86,7 +86,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('统计卡渲染（记录笔数/陪伴天数）', r.text.includes('记录笔数') && r.text.includes('陪伴天数'));
   check('隐私声明渲染', r.text.includes('数据与隐私') && r.text.includes('不上传任何第三方服务器'));
   check('技术栈渲染', r.text.includes('技术栈') && r.text.includes('Node.js'));
-  check('作者与 AI 辅助声明渲染', r.text.includes('蘇先生') && r.text.includes('AI 辅助'));
+  check('作者署名渲染', r.text.includes('蘇先生'));
 
   /* --- 反馈区：仓库已配置 → 渲染 GitHub Issues 外链 --- */
   check('已配置仓库时渲染 GitHub Issues 外链', r.text.includes('href="https://github.com/17853680620/homeledger/issues"'));

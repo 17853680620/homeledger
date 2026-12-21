@@ -1,4 +1,4 @@
-<h1 style="font-size:18px;margin-bottom:6px">初始化你的账本</h1>
+<h1 class="auth-title">初始化你的账本</h1>
 <p class="muted small mb16">这是第一次启动，请创建管理员账号</p>
 
 <% if (error) { %>
@@ -13,7 +13,7 @@
   </div>
   <div class="field">
     <label for="f-username">管理员用户名</label>
-    <input type="text" name="username" value="<%= form.username || '' %>" required autofocus id="f-username">
+    <input type="text" name="username" value="<%= form.username || '' %>" required id="f-username">
   </div>
   <div class="field">
     <label for="f-display_name">昵称</label>

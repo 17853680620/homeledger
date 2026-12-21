@@ -323,7 +323,6 @@ const AUDIT_ACTIONS = {
   'txn.create': '记一笔账',
   'txn.update': '修改账目',
   'txn.delete': '删除账目',
-  'ai.scan': 'AI 识别账单',
   'ai.confirm': 'AI 确认入库',
   'ai.chat': 'AI 助手对话',
   'attachment.delete': '删除附件',
@@ -397,6 +396,33 @@ function avatarUrl(u) {
   return '/uploads/avatars/' + encodeURIComponent(u.avatar_path) + '?v=' + (Number(u.avatar_ver) || 0);
 }
 
+/**
+ * 头像的底色与字色：保证白字压在底色上达 AA（4.5:1）。
+ * 调色板里的青 / 绿 / 橙压白字只有 2.1–3.3:1，用户在设置里自选的颜色更没准头 ——
+ * 底色太亮就同色相压暗到白字能读（只压亮度、不改色相），而不是一律白字。
+ * @param {string} bg 形如 #rrggbb 的底色
+ * @returns {{bg:string, fg:string}}
+ */
+function avatarInk(bg) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(String(bg || ''));
+  if (!m) return { bg: '#3563e9', fg: '#fff' };
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lin = (c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const lum = (k) => 0.2126 * lin(r * k) + 0.7152 * lin(g * k) + 0.0722 * lin(b * k);
+  // 白字压它 ≥4.5 ⇔ 底色相对亮度 ≤ 0.1833
+  let k = 1;
+  while (k > 0.02 && lum(k) > 0.1833) k -= 0.01;
+  const hex = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return { bg: `#${hex(r * k)}${hex(g * k)}${hex(b * k)}`, fg: '#fff' };
+}
+
+/** 头像的内联 style（底色已按对比度压过，字色固定白） */
+function avatarStyle(bg) {
+  const ink = avatarInk(bg);
+  return `background:${ink.bg};color:${ink.fg}`;
+}
+
 module.exports = {
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
@@ -405,5 +431,6 @@ module.exports = {
   pct, clamp, esc, colorFor, initials, uid, toBase, barPct,
   safeColor, safeIcon, safeUrl, inferAccountType, jsonForScript,
   auditAction, auditTarget, auditDetail, avatarUrl,
+  avatarInk, avatarStyle,
   PALETTE,
 };

@@ -5,8 +5,11 @@ services:
     image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
     container_name: homeledger
     restart: unless-stopped
-    # 现网数据目录属主是 root（数据库文件 root:root）→ 保持 root 运行，不改属主
-    user: "0:0"
+    # 运行用户。默认 0:0（root）—— 现网 data 目录属主是 root，这样最稳。
+    # 想改成非 root：在部署目录的 .env 里写 RUN_AS_USER=1000:1000，**并且必须先把 ./data chown 到 1000:1000**
+    # （两者必须同时做：只改这里会让容器写不进数据目录直接崩；只 chown 不改这里则毫无意义）。
+    # 完整迁移步骤见 deploy/README.md 的「可选加固：让容器不以 root 运行」。
+    user: "${RUN_AS_USER:-0:0}"
     env_file:
       - .env
     environment:

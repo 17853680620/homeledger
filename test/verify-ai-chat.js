@@ -122,6 +122,13 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const confirmed = await req('POST', '/api/ai/confirm', { cookie, json: { items: chat.json.items, source: 'ai_chat' } });
   check('确认后 2 笔全部入账', confirmed.status === 200 && confirmed.json.created === 2, `HTTP ${confirmed.status} created=${confirmed.json && confirmed.json.created}`);
 
+  /* --- 重复提交同一批草稿（响应丢了用户再点一次 / 网络重放）：回放上次结果，不重复入库 --- */
+  const dup = await req('POST', '/api/ai/confirm', { cookie, json: { items: chat.json.items, source: 'ai_chat' } });
+  check('重复提交同一批草稿不重复入库',
+    dup.status === 200 && dup.json.duplicate === true && dup.json.created === 2
+      && JSON.stringify(dup.json.ids) === JSON.stringify(confirmed.json.ids),
+    `duplicate=${dup.json && dup.json.duplicate} ids=${JSON.stringify(dup.json && dup.json.ids)}`);
+
   /* --- 数据落库：source=ai_chat --- */
   const list = await req('GET', '/transactions?source=ai_chat', { cookie });
   check('明细页「ai_chat」筛选可访问', list.status === 200, `HTTP ${list.status}`);
@@ -195,6 +202,14 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const balanceAfter = readBalanceCents(accId);
   check('账户余额只扣成功入库的 2 笔（10.00 + 30.00 = 40.00）', balanceAfter === balanceBefore - 4000,
     `${balanceBefore} → ${balanceAfter}（期望 ${balanceBefore - 4000}）`);
+
+  /* --- 转账草稿在自动入库分支也要带转入账户：缺了内核 assertAccounts 直接拒整笔，用户只看到「失败 N 笔」 --- */
+  check('再次打开自动入库开关', (await setAutoSave(true)).status === 302);
+  const transferChat = await req('POST', '/api/ai/chat', { json: { text: '支付宝转账到微信钱包 500 元' }, cookie });
+  check('转账自动入库带上了转入账户',
+    transferChat.json.created === 1 && (transferChat.json.errors || []).length === 0,
+    `created=${transferChat.json.created} errors=${JSON.stringify(transferChat.json.errors || [])}`);
+  check('再次关闭自动入库开关', (await setAutoSave(false)).status === 302);
 
   /* --- 规则引擎：收支方向、金额与日期口语（不配模型时走的就是它，方向错了余额和报表一起错）--- */
   const parseText = async (text) => (await req('POST', '/api/ai/chat', { json: { text }, cookie })).json || {};
@@ -271,6 +286,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       JSON.stringify({ type: expense.type, cat: expense.category_id, kind: kindOf(expense.category_id) }));
     const transfer = normalizeItem({ type: 'transfer', amount: 100, merchant: '转账', note: '还款' }, ledgerId);
     check('转账不受影响（不套关键词分类）', transfer.type === 'transfer' && transfer.category_id === null && transfer.type_adjusted === false);
+    // 多图都要标识别状态：原来只更新第一张，其余的永远停在 pending
+    const imgStatus = (chat4.json.images || []).map((i) => ro.prepare('SELECT ai_status FROM attachments WHERE id = ?').get(Number(i.id))?.ai_status);
+    check('多图每张都标了识别状态', imgStatus.length === 6 && imgStatus.every((s) => s === 'rule'), JSON.stringify(imgStatus));
   } finally {
     ro.close();
   }

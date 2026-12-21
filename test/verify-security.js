@@ -281,6 +281,18 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('X-Content-Type-Options: nosniff', head.headers['x-content-type-options'] === 'nosniff');
   check('Referrer-Policy: same-origin', head.headers['referrer-policy'] === 'same-origin');
   check('不暴露 X-Powered-By', !head.headers['x-powered-by']);
+  // CSP：script-src 必须是 nonce（不是 'unsafe-inline'），截图预览要的 data:/blob: 与内联 style 要放开
+  const csp = head.headers['content-security-policy'] || '';
+  check('CSP 用 nonce，不放开 script-src 的 unsafe-inline',
+    /script-src [^;]*'nonce-[^']+'/.test(csp) && !/script-src [^;]*'unsafe-inline'/.test(csp)
+    && /img-src [^;]*data:/.test(csp) && /img-src [^;]*blob:/.test(csp) && /style-src [^;]*'unsafe-inline'/.test(csp),
+    csp.slice(0, 200));
+  // 内联脚本漏带 nonce 就是白屏（脚本被 CSP 拦掉、页面看着在但没反应），所以按「一个都不许漏」来验
+  const cspPage = await admin.get('/transactions/new');
+  const inlineNoNonce = (cspPage.text.match(/<script(?![^>]*\bsrc\s*=)(?![^>]*\bnonce\s*=)[^>]*>/gi) || []).length;
+  check('页面内联 <script> 全部带 nonce',
+    cspPage.status === 200 && inlineNoNonce === 0 && /<script nonce="/.test(cspPage.text),
+    `HTTP ${cspPage.status} / 未带 nonce ${inlineNoNonce} 个`);
 
   /* ------------------------------ 登录限流 ------------------------------ */
   // 用全新的会话：上一个用例刚登录成功，旧会话的 CSRF 令牌已经失效
@@ -413,16 +425,23 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     `HTTP ${aboutC.status}/${settingsC.status}`);
   check('管理员仍能看到数据目录', (await admin.get('/about')).text.includes(dirName));
 
-  // 匿名请求不应往 sessions 表写行：只有渲染登录 / 注册 / 初始化表单的页面才生成 CSRF 令牌（那个必须落库）
+  // 匿名请求不应往 sessions 表写行：登录 / 注册 / 初始化三个表单页的 CSRF 令牌是无状态的
+  // （签名双提交 cookie，与会话无关），所以匿名刷这三个页面同样不落库
   const anon2 = makeClient();
   const sessCount = () => count('SELECT COUNT(*) AS c FROM sessions');
   const sessBefore = sessCount();
   for (let i = 0; i < 5; i++) await anon2.get('/about', { noFollow: true });
   check('匿名访问受保护页面不写 sessions 行', sessCount() === sessBefore, `${sessBefore} → ${sessCount()}`);
   const loginPage = await anon2.get('/login');
-  check('登录页照常下发会话与 CSRF 令牌',
+  check('登录页照常下发 CSRF 令牌',
     loginPage.status === 200 && !!anon2.cookie && /name="_csrf"\s+value="[0-9a-f]{40}"/.test(loginPage.text),
     `HTTP ${loginPage.status} / Cookie ${!!anon2.cookie}`);
+  check('匿名打开登录页不写 sessions 行', sessCount() === sessBefore, `${sessBefore} → ${sessCount()}`);
+  // 无状态令牌必须与 cookie 绑定：只换表单里的令牌（cookie 不动）应被拒，而不是"有令牌就放行"
+  const forged = await anon2.req('POST', '/login', {
+    form: { _csrf: 'a'.repeat(40), username: ADMIN_USER, password: ADMIN_PW }, noFollow: true,
+  });
+  check('伪造匿名 CSRF 令牌被拒（403）', forged.status === 403, `HTTP ${forged.status}`);
   db.close();
   process.exit(summary('权限与安全'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

@@ -64,10 +64,17 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
   }
 
   const token = u.uid(24);
+  // 解析层的行数一并缓存：提交时要写进导入记录与返回体，否则解析阶段丢掉的行不在任何账上
+  const parse = {
+    fileRows: Number(parsed.fileRows) || 0,
+    dropped: Number(parsed.dropped) || 0,
+    skipped: Number(parsed.skipped) || 0,
+    invalid: Number(parsed.invalid) || 0,
+  };
   cachePreview(token, {
     records: parsed.records, neutralRecords: parsed.neutralRecords || [],
     source: parsed.source, fileName: fileName || 'bill.csv', encoding: parsed.encoding,
-    createdAt: Date.now(), ledgerId, userId,
+    createdAt: Date.now(), ledgerId, userId, parse,
   });
 
   // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
@@ -83,6 +90,9 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     count: parsed.records.length,
     skipped: parsed.skipped || 0,
     invalid: parsed.invalid || 0,
+    // 表头之后的文件行数与解析阶段丢掉的行（列数不足 / 只剩分隔符）：不展示的话用户不知道文件里还有行没进库
+    fileRows: parse.fileRows,
+    dropped: parse.dropped,
     accounts,
     neutralCount: (parsed.neutralRecords || []).length,
     neutralSample,
@@ -94,9 +104,10 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
 /**
  * 按预览令牌提交导入。令牌不存在 / 属于别人 / 已过期都抛错。
  * @param {{ledgerId:number, userId:number, token:string, autoCreateAccount?:boolean, includeNeutral?:boolean, defaultAccountId?:number|null}} o
+ *   includeNeutral 缺省为 true：账单每一行都要入库，只有显式传 false 才不导「不计收支」行
  * @returns {object} importer.importRecords 的结果，外加 fileName / source
  */
-function commitImport({ ledgerId, userId, token, autoCreateAccount = true, includeNeutral = false, defaultAccountId = null }) {
+function commitImport({ ledgerId, userId, token, autoCreateAccount = true, includeNeutral = true, defaultAccountId = null }) {
   const key = String(token || '');
   const cached = previewCache.get(key);
   // 预览是「谁上传谁提交」：同账本的其他成员拿到 token 也不该替别人提交
@@ -116,6 +127,7 @@ function commitImport({ ledgerId, userId, token, autoCreateAccount = true, inclu
     source: cached.source, fileName: cached.fileName,
     autoCreateAccount,
     defaultAccountId,
+    parseStats: cached.parse || null,
   });
   previewCache.delete(key);
   return { ...r, fileName: cached.fileName, source: cached.source };

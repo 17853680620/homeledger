@@ -200,7 +200,11 @@ function parseBill(buffer) {
   }
   const header = rows[headerIdx];
   const source = detectSource(header, text);
-  const body = rows.slice(headerIdx + 1).filter((r) => r.length > 2 && r.join('').replace(/[-,\s]/g, '').length > 0);
+  // 表头之后的每一行都要有账可查：列数 ≤2 或只剩分隔符 / 空白的行原来被直接滤掉且完全不计数，
+  // 用户看到「导入 N 笔」却不知道文件里还有几行没进库。fileRows 是文件里的行数，dropped 是这一步丢掉的行数
+  const rawBody = rows.slice(headerIdx + 1);
+  const body = rawBody.filter((r) => r.length > 2 && r.join('').replace(/[-,\s]/g, '').length > 0);
+  const dropped = rawBody.length - body.length;
 
   const iDate = headerIndex(header, ['交易时间', '交易日期', '日期', '时间', 'date']);
   if (fromXlsx && iDate >= 0) {
@@ -287,7 +291,7 @@ function parseBill(buffer) {
     if (norm.neutral) neutralRecords.push(norm);
     else records.push(norm);
   }
-  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, skipped, invalid };
+  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, fileRows: rawBody.length, dropped, skipped, invalid };
 }
 
 /* --------------------------------- 执行导入 -------------------------------- */
@@ -409,12 +413,15 @@ function isForeignPayAccount(name) {
 /**
  * 把解析结果写入数据库
  * @param {object} o
- * @param {boolean} [o.includeNeutral] 是否同时导入「不计收支」记录（提现 / 充值等）
+ * @param {boolean} [o.includeNeutral] 是否同时导入「不计收支」记录（提现 / 充值等），缺省为 true：
+ *   账单里的每一行都要入库，用户不接受「默认跳过」，只有显式传 false 才不导
+ * @param {object} [o.parseStats] 解析层的行数（fileRows / dropped / skipped / invalid）：写进导入记录与返回体，
+ *   否则解析阶段丢掉的行不在任何账上
  * @returns {{imported:number, skipped:number, failed:number, createdAccounts:string[], failedRows:object[], jobId:number}}
  */
 function importRecords({
-  ledgerId, userId, records, neutralRecords = [], includeNeutral = false,
-  source, fileName, autoCreateAccount = true, defaultAccountId = null,
+  ledgerId, userId, records, neutralRecords = [], includeNeutral = true,
+  source, fileName, autoCreateAccount = true, defaultAccountId = null, parseStats = null,
 }) {
   const createdAccounts = [];
   // 失败明细：用户要照着订单号去账单详情里查真实付款方式（导出文件里常没有这一列）
@@ -427,7 +434,7 @@ function importRecords({
       });
     }
   };
-  let imported = 0, skipped = 0, failed = 0, accountFailed = 0, guessedAccounts = 0;
+  let imported = 0, skipped = 0, failed = 0, accountFailed = 0, guessedAccounts = 0, fallbackAccounts = 0;
   const list = includeNeutral ? records.concat(neutralRecords) : records.slice();
   // 账单币种无法从 CSV 得知，一律按本位币记
   const currency = txn.baseCurrency();
@@ -437,9 +444,10 @@ function importRecords({
   // 不带方向的话，没有订单号的通用 CSV 里同一天的同额支出和同额收入也会互相顶掉
   const fingerprint = (date, cents, merchant, orderNo, type) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}|${type || ''}`;
   const dupSet = new Set();
-  // 预载已有记录指纹，避免重复导入
+  // 预载已有记录指纹，避免重复导入。已软删的导入行也要算进来：用户删过某笔导入行后重导同一份文件，
+  // 不带上它们就会把已删的行原样再入库一遍（等于复活用户删掉的东西）
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND source = ?',
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?',
     ledgerId, 'import'
   )) {
     let meta = null;
@@ -448,6 +456,17 @@ function importRecords({
     // 导入时把原始指纹存进了 ai_json：用户事后改过金额 / 商家 / 日期也能对上，不会把同一行再导一遍
     if (meta && meta.import_fp) dupSet.add(String(meta.import_fp));
   }
+
+  // 解析层的行数（文件行数 / 解析阶段丢掉的行）：import_jobs.total 是解析后的条数，
+  // 解析层丢的行不在账上；加列要动 db.js，所以只写进导入记录的说明与返回体
+  const parse = parseStats ? {
+    fileRows: Number(parseStats.fileRows) || 0,
+    dropped: Number(parseStats.dropped) || 0,
+    skipped: Number(parseStats.skipped) || 0,
+    invalid: Number(parseStats.invalid) || 0,
+  } : null;
+  let warnings = [];
+  let jobId = 0;
 
   tx(() => {
     for (const rec of list) {
@@ -458,10 +477,12 @@ function importRecords({
         let categoryId = null;
         let toAccountId = null;
         let accountId = null;
+        let accountGuessed = !!rec.account_guessed;
 
         if (rec.neutral) {
           // 提现 / 充值 / 还款 / 理财申购赎回：账户之间搬钱，不计入收支。
-          // 两端按账单语义推（见 neutralSides），推不出就不入库——方向记反比不记更糟。
+          // 两端按账单语义推（见 neutralSides）；只缺一侧时用默认账户兜底并打标，
+          // 两端都推不出才不入库——方向记反比不记更糟。
           // 账户在这一步才解析：先给推不出的行建个账户再跳过，账本里就多出没用的账户
           const sides = neutralSides(rec);
           if (!sides) { accountFailed++; failed++; noteFailed(rec, '推不出两端账户'); continue; }
@@ -475,15 +496,22 @@ function importRecords({
               ? ensureAccount(ledgerId, name, createdAccounts)
               : resolveAccountId(ledgerId, name);
           };
-          const fromId = resolveSide(sides.from, true);
+          let fromId = resolveSide(sides.from, true);
           let toId = null;
           for (const cand of sides.to) { toId = resolveSide(cand, false); if (toId) break; }
-          // 付款账户推不出时不能拿默认账户顶：默认账户只是「记哪张卡」，不是这笔钱的出处
+          // 只缺一侧且给了默认账户：用默认账户兜底并打 account_guessed 标记（原来缺一侧就整行丢掉，
+          // 等于悄悄跳过账单里的一行）。两端都推不出、或兜底后变成同一账户，才是确实无法判定
+          let fallbackUsed = false;
+          if (fallbackAccountId && (!fromId !== !toId)) {
+            if (!fromId) fromId = fallbackAccountId; else toId = fallbackAccountId;
+            fallbackUsed = true;
+          }
           if (!fromId || !toId || Number(fromId) === Number(toId)) {
             accountFailed++; failed++;
             noteFailed(rec, !fromId ? '转出账户不明' : !toId ? '转入账户对不上' : '两端是同一账户');
             continue;
           }
+          if (fallbackUsed) { fallbackAccounts++; accountGuessed = true; }
           accountId = fromId;
           toAccountId = toId;
         } else {
@@ -517,33 +545,44 @@ function importRecords({
           ledgerId, rec.type, rec.amount_cents, currency, 1, rec.amount_cents,
           accountId, toAccountId, categoryId, userId, rec.txn_date, rec.note, rec.merchant,
           'cleared', 'import', JSON.stringify({
-            source, order_no: rec.order_no, neutral: !!rec.neutral, import_fp: fp, account_guessed: !!rec.account_guessed,
+            source, order_no: rec.order_no, neutral: !!rec.neutral, import_fp: fp, account_guessed: accountGuessed,
           }),
           nowStr(), nowStr()
         );
         dupSet.add(fp);
         imported++;
-      } catch {
+      } catch (e) {
         failed++;
-        noteFailed(rec, '写入失败');
+        // 原来把异常整个吞掉，用户只看到「写入失败」，无从判断是数据库忙还是数据有问题。
+        // 只取异常的第一行并截断：SQLite 的报错不含账本内容，但也不能把整段堆栈塞进返回体
+        noteFailed(rec, `写入失败：${String((e && e.message) || e).split('\n')[0].slice(0, 120)}`);
       }
     }
+    // 余额重算与导入记录必须和流水同生共死：原来重算在提交之后，抛错时用户看到「导入失败」
+    // 而流水已经入库、且没有导入记录
+    if (imported > 0) recalcBalances(ledgerId);
+
+    const messages = [];
+    if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
+    if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
+    if (guessedAccounts) messages.push(`${guessedAccounts} 条的付款账户是从说明文字里猜的，请核对`);
+    if (fallbackAccounts) messages.push(`${fallbackAccounts} 条「不计收支」行的账户用默认账户兜底，请核对`);
+    if (parse) {
+      messages.push(`解析阶段：文件 ${parse.fileRows} 行，按状态跳过 ${parse.skipped} 行，格式丢弃 ${parse.dropped} 行，金额或日期无效 ${parse.invalid} 行`);
+    }
+    const job = run(
+      `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
+      messages.length ? messages.join('；') : null, nowStr()
+    );
+    jobId = job.lastInsertRowid;
+    warnings = messages;
   });
-
-  // 导入是直接写表，必须重算账户余额，否则余额与流水不一致
-  if (imported > 0) recalcBalances(ledgerId);
-
-  const messages = [];
-  if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
-  if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
-  if (guessedAccounts) messages.push(`${guessedAccounts} 条的付款账户是从说明文字里猜的，请核对`);
-  const job = run(
-    `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
-    messages.length ? messages.join('；') : null, nowStr()
-  );
-  return { imported, skipped, failed, createdAccounts, failedRows, guessedAccounts, jobId: job.lastInsertRowid };
+  return {
+    imported, skipped, failed, createdAccounts, failedRows, guessedAccounts, fallbackAccounts,
+    parse, warnings, jobId,
+  };
 }
 
 /* --------------------------------- 导出 ---------------------------------- */

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
 const {
   all, get, run, tx, nowStr, todayStr, DATA_DIR, DB_FILE,
@@ -28,13 +29,92 @@ const router = express.Router();
 /** 「MCP 接入」卡片只列名称以这个前缀开头的令牌（默认名称「MCP · Octop」） */
 const MCP_TOKEN_PREFIX = 'MCP ·';
 
+/* ---------------------------- 一次性明文通道 ---------------------------- */
+
+/**
+ * 新令牌与管理员重置后的口令都要「明文只显示一次」，但不能经 session 传递：
+ * 会话会被整份 JSON 落进 sessions 表，库一泄露明文令牌就跟着泄露（库里只存 SHA-256 摘要的设计就白做了）。
+ * 这里改用一次性加密 Cookie：AES-256-GCM（密钥与 session 同源），httpOnly + 60 秒有效 + 只对 /settings 生效，
+ * 页面读完立即清除——浏览器刷新或重进都不再出现，库里也始终只有摘要。
+ */
+const ONCE_COOKIE = 'hl.once';
+const ONCE_TTL_MS = 60 * 1000;
+const onceCookieOpts = () => ({
+  httpOnly: true,
+  sameSite: 'lax',
+  // 与会话 Cookie 同一套开关（COOKIE_SECURE），否则 HTTPS 部署下浏览器会直接丢掉这个 Cookie
+  secure: ['true', '1', 'yes', 'on'].includes(String(process.env.COOKIE_SECURE || '').trim().toLowerCase()),
+  path: '/settings',
+});
+
+/** 明文通道密钥：与 session 同源（SESSION_SECRET，或 server.js 存进设置表的 session.secret）；拿不到返回 null */
+function onceKey() {
+  const secret = String(process.env.SESSION_SECRET || '').trim() || String(getSetting('session.secret', '') || '');
+  if (!secret) return null;
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+function sealOnce(key, payload) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const body = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url');
+}
+
+function openOnce(key, raw) {
+  const buf = Buffer.from(String(raw), 'base64url');
+  if (buf.length < 12 + 16 + 1) return null;
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  decipher.setAuthTag(buf.subarray(12, 28));
+  return JSON.parse(Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString('utf8'));
+}
+
+/** 写下一次性明文（只进浏览器里的加密 Cookie，不进 sessions 表） */
+function setOnce(res, key, payload) {
+  res.cookie(ONCE_COOKIE, sealOnce(key, payload), { ...onceCookieOpts(), maxAge: ONCE_TTL_MS });
+}
+
+function readCookie(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) {
+      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return ''; }
+    }
+  }
+  return '';
+}
+
+/** 取走一次性明文并立即清掉 Cookie；没有 / 解不开都返回 null，页面按「这次没有明文」处理 */
+function takeOnce(req, res) {
+  const raw = readCookie(req, ONCE_COOKIE);
+  if (!raw) return null;
+  res.clearCookie(ONCE_COOKIE, onceCookieOpts());
+  const key = onceKey();
+  if (!key) return null;
+  try {
+    return openOnce(key, raw);
+  } catch {
+    console.warn('[warn] 一次性明文通道解密失败（密钥已变更或数据损坏），本次不展示明文');
+    return null;
+  }
+}
+
 /* ---------------------------------- 设置 ---------------------------------- */
 
 router.get('/settings', auth.requireLogin, (req, res) => {
   const cfg = ai.getAiConfig();
-  // 新令牌明文只展示一次：取走即删，刷新/重进后不再出现
-  const newToken = req.session.newToken || null;
-  delete req.session.newToken;
+  // 新令牌 / 重置口令的明文只展示一次：走一次性加密 Cookie（不落 sessions 表），取走即删，刷新/重进后不再出现
+  const oneShot = takeOnce(req, res);
+  const newToken = oneShot && oneShot.kind === 'token'
+    ? { name: oneShot.name, token: oneShot.token, via: oneShot.via }
+    : null;
+  if (oneShot && oneShot.kind === 'pw') {
+    // 管理员重置的口令：明文只在这一次的响应里给管理员本人看（不写 session，库里只有哈希）
+    res.locals.flash = {
+      type: 'success',
+      message: `已重置 ${oneShot.name} 的密码为：${oneShot.pw}（登录会话与 API 令牌已清除，请转告本人后尽快修改）`,
+    };
+  }
   const isAdmin = !!res.locals.user.is_admin;
   const apiTokens = all(
     `SELECT id, name, token_tail, scope, last_used_at, created_at FROM api_tokens
@@ -73,8 +153,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // 只传设置页用到的那几项：allSettings() 里含明文 ai.api_key，不该进任何用户的模板
     settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
       .map((k) => [k, getSetting(k, '')])),
-    // 有流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰
-    hasTxns: Number(get('SELECT COUNT(*) AS c FROM transactions')?.c || 0) > 0,
+    // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰
+    hasTxns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0) > 0,
     isAdmin,
     newToken,
     admin: adminData,
@@ -105,7 +185,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       platform: process.platform,
       pid: process.pid,
       mem: Math.round(process.memoryUsage().rss / 1024 / 1024),
-      dataDir: DATA_DIR,
+      // 服务器绝对路径只给管理员（与关于页同一套做法）：视图里的 <% if (isAdmin) %> 只是第二道保险
+      dataDir: res.locals.isAdmin ? DATA_DIR : null,
       dbSize: safeSize(DB_FILE),
       uptime: Math.round(process.uptime()),
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -153,6 +234,12 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 30) || 'API 令牌';
   // 只读令牌：只能查账，给只用来读账的智能体；缺省可读写
   const scope = String(req.body.scope || 'write') === 'read' ? 'read' : 'write';
+  // 明文通道的密钥要先拿到：拿不到就不签发，否则库里会多一条谁都看不到明文的令牌
+  const key = onceKey();
+  if (!key) {
+    res.flash('error', '服务器缺少会话密钥（SESSION_SECRET），无法安全展示令牌明文，请先配置后重试');
+    return res.redirect(back);
+  }
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
   run(
     `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, scope, created_at)
@@ -162,8 +249,9 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
     name, hashToken(plain), plain.slice(-4), scope, nowStr()
   );
   auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建${scope === 'read' ? '只读' : '可读写'}令牌「${name}」` });
-  // 明文只在下一次渲染中通过专用卡片展示一次（库里只存摘要）；via 决定提示框渲染在哪张卡片
-  req.session.newToken = { name, token: plain, via: viaMcp ? 'mcp' : '' };
+  // 明文只经一次性加密 Cookie 交给下一次渲染（库里只存摘要；不写 session，明文不会落进 sessions 表）
+  // via 决定提示框渲染在哪张卡片
+  setOnce(res, key, { kind: 'token', name, token: plain, via: viaMcp ? 'mcp' : '' });
   res.redirect(back);
 });
 
@@ -352,18 +440,26 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
 
 router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
   if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
+  // 本位币改动要带出来的提醒：拼进最后的成功提示里 —— 不能为它提前 return，
+  // 否则同一个表单里的自助注册开关、登录限流与审计会被静默跳过
+  let note = '';
   const nextCur = String(req.body['site.currency'] || '').trim().toUpperCase();
   if (nextCur) {
     if (!/^[A-Z]{3,5}$/.test(nextCur)) {
       res.flash('error', '本位币只能是 3–5 位字母的币种代码');
       return res.redirect('/settings#site');
     }
-    // 本位币一旦有流水就不能改：历史 amount_base_cents 是按当时的本位币折算的，改设置不会重算，
-    // 报表与净资产会整体错一个汇率，而且没有任何提示
+    // 本位币一旦有「未删除的」流水就不能改：历史 amount_base_cents 是按当时的本位币折算的，
+    // 改设置不会重算，报表与净资产会整体错一个汇率，而且没有任何提示。
+    // 回收站里的不算在用（否则删光流水也改不了本位币），但改完要提醒那些记录是按旧本位币记的
     const curCur = String(getSetting('site.currency', 'CNY')).toUpperCase();
-    if (nextCur !== curCur && Number(get('SELECT COUNT(*) AS c FROM transactions')?.c || 0) > 0) {
-      res.flash('error', `已有流水，不能再改本位币（当前 ${curCur}）：历史金额是按当时的本位币折算的，改了报表会整体错一个汇率`);
-      return res.redirect('/settings#site');
+    if (nextCur !== curCur) {
+      if (Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0) > 0) {
+        res.flash('error', `已有流水，不能再改本位币（当前 ${curCur}）：历史金额是按当时的本位币折算的，改了报表会整体错一个汇率`);
+        return res.redirect('/settings#site');
+      }
+      const trashed = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NOT NULL')?.c || 0);
+      if (trashed > 0) note = `；回收站里还有 ${trashed} 笔是按 ${curCur} 折算的，恢复后金额需要核对`;
     }
     setSetting('site.currency', nextCur);
   }
@@ -373,7 +469,7 @@ router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireA
   setSetting('security.login_max_fail', String(maxFail));
   // 自助注册与登录限流是安全相关的站点开关，改了要留痕
   auth.audit(req, 'settings.site', { detail: `自助注册${allowRegister ? '开' : '关'}，登录限流 ${maxFail} 次` });
-  res.flash('success', '站点设置已保存');
+  res.flash('success', '站点设置已保存' + note);
   res.redirect('/settings#site');
 });
 
@@ -616,7 +712,10 @@ router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (r
     const r = importFlow.commitImport({
       ledgerId, userId: req.session.userId,
       token: req.body.token,
-      includeNeutral: req.body.include_neutral === true || req.body.include_neutral === 'true',
+      // 「不计收支」行默认导入：账单每一行都要入库，只有显式传 false 才跳过
+      includeNeutral: req.body.include_neutral === undefined || req.body.include_neutral === null
+        ? true
+        : (req.body.include_neutral === true || req.body.include_neutral === 'true'),
       autoCreateAccount: req.body.auto_create_account !== false,
       defaultAccountId: req.body.default_account_id ? Number(req.body.default_account_id) : null,
     });
@@ -639,9 +738,39 @@ router.get('/export', auth.requireLogin, (req, res) => {
   res.render('export', { title: '导出与备份', activeNav: 'export', form, years, isAdmin: !!res.locals.user.is_admin });
 });
 
-router.get('/export/csv', auth.requireLogin, (req, res) => {
+/** 导出分批大小：每批查这么多行、拼成一块写出，十万级流水也不会把整表读进内存 */
+const EXPORT_BATCH = 500;
+
+/**
+ * 写一块并处理背压：缓冲区满了就等排空（或客户端断开）；每块都让出一次事件循环
+ * （setImmediate 是宏任务），大账本导出期间别的请求仍能被处理，也不会一口气把整份导出堆进缓冲区。
+ * @returns {Promise<boolean>} 还能继续写（客户端已断开则返回 false）
+ */
+function writeChunk(res, chunk) {
+  if (res.destroyed || res.writableEnded) return Promise.resolve(false);
+  const waiting = res.write(chunk) ? null : new Promise((resolve) => {
+    const done = () => {
+      res.off('drain', done);
+      res.off('close', done);
+      resolve();
+    };
+    res.once('drain', done);
+    res.once('close', done);
+  });
+  return new Promise((resolve) => {
+    setImmediate(() => {
+      if (!waiting) return resolve(!res.destroyed && !res.writableEnded);
+      waiting.then(() => resolve(!res.destroyed && !res.writableEnded));
+    });
+  });
+}
+
+/**
+ * 导出 CSV。导出是一次性全量读，按账本写权限收紧（只读成员看得见账，但不能整本拷走）。
+ * 逐批写出：既不设行数上限（分页循环会悄悄截断），也不会把全量结果堆在内存里。
+ */
+router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req, res, next) => {
   const ledger = res.locals.ledger;
-  if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const f = {
     from: req.query.from || '',
@@ -651,40 +780,102 @@ router.get('/export/csv', auth.requireLogin, (req, res) => {
     categoryId: req.query.category_id ? Number(req.query.category_id) : null,
     sort: 'date_asc',
   };
-  // 一次查全量再导出：分页循环会悄悄截断在上限处，导出的账目就不完整了
   const { sql, params } = txn.buildWhere(ledgerId, f);
-  const rows = all(`${txn.TXN_SELECT} WHERE ${sql} ORDER BY t.txn_date ASC, t.id ASC`, ...params).map(txn.decorate);
-  const csv = importer.toCsv(importer.EXPORT_HEADER, importer.exportRows(ledgerId, rows));
-  const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}.csv`;
-  auth.audit(req, 'export.csv', { ledgerId, detail: `${rows.length} 行` });
+  const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}_不含回收站.csv`;
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
-  res.send(csv);
+  res.setHeader('X-Export-Scope', 'active-only');
+  let count = 0;
+  let cursor = null; // 上一页最后一行（日期 + id）：按 (日期, id) 往后翻，导出期间新增的流水不会让分页错位
+  try {
+    // BOM + 表头先行；每行以 \r\n 结尾，与原来整份拼接的结果逐字节一致
+    const header = '\uFEFF' + importer.EXPORT_HEADER.map(importer.csvEscape).join(',') + '\r\n';
+    if (!(await writeChunk(res, header))) return;
+    for (;;) {
+      const rows = cursor
+        ? all(
+          `${txn.TXN_SELECT} WHERE ${sql} AND (t.txn_date > ? OR (t.txn_date = ? AND t.id > ?)) ORDER BY t.txn_date ASC, t.id ASC LIMIT ${EXPORT_BATCH}`,
+          ...params, cursor.date, cursor.date, cursor.id
+        )
+        : all(`${txn.TXN_SELECT} WHERE ${sql} ORDER BY t.txn_date ASC, t.id ASC LIMIT ${EXPORT_BATCH}`, ...params);
+      if (!rows.length) break;
+      const lines = importer.exportRows(ledgerId, rows.map(txn.decorate))
+        .map((cells) => cells.map(importer.csvEscape).join(','));
+      count += rows.length;
+      const last = rows[rows.length - 1];
+      cursor = { date: last.txn_date, id: Number(last.id) };
+      const alive = await writeChunk(res, lines.join('\r\n') + '\r\n');
+      if (!alive || rows.length < EXPORT_BATCH) break;
+    }
+    if (!res.destroyed && !res.writableEnded) res.end();
+  } catch (e) {
+    if (!res.headersSent) return next(e);
+    res.destroy(e);
+  } finally {
+    auth.audit(req, 'export.csv', { ledgerId, detail: `${count} 行` });
+  }
 });
 
-router.get('/export/json', auth.requireLogin, (req, res) => {
+/**
+ * 导出完整数据（JSON）。与 CSV 同一口径：不含回收站（已软删）流水及其分摊，
+ * 文件名、响应头与 dump 里的 scope 字段都写明，免得两个导出对不上时说不清差在哪。
+ * 每张表按 id 游标分批取、逐批写出，输出仍是合法 JSON。
+ */
+router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (req, res, next) => {
   const ledger = res.locals.ledger;
-  if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const dump = {
-    app: 'homeledger', version: 1, exported_at: nowStr(),
-    ledger: get('SELECT * FROM ledgers WHERE id = ?', ledgerId),
-    accounts: all('SELECT * FROM accounts WHERE ledger_id = ?', ledgerId),
-    categories: all('SELECT * FROM categories WHERE ledger_id IS NULL OR ledger_id = ?', ledgerId),
-    tags: all('SELECT * FROM tags WHERE ledger_id = ?', ledgerId),
-    transactions: all('SELECT * FROM transactions WHERE ledger_id = ?', ledgerId),
-    splits: all('SELECT * FROM splits WHERE ledger_id = ?', ledgerId),
-    budgets: all('SELECT * FROM budgets WHERE ledger_id = ?', ledgerId),
-    recurring_rules: all('SELECT * FROM recurring_rules WHERE ledger_id = ?', ledgerId),
-    subscriptions: all('SELECT * FROM subscriptions WHERE ledger_id = ?', ledgerId),
-    goals: all('SELECT * FROM goals WHERE ledger_id = ?', ledgerId),
-    debts: all('SELECT * FROM debts WHERE ledger_id = ?', ledgerId),
-  };
-  const name = `账本数据_${ledger.name}_${todayStr()}.json`;
-  auth.audit(req, 'export.json', { ledgerId, detail: `导出账本「${ledger.name}」的 JSON（流水 ${dump.transactions.length} 笔）` });
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
-  res.send(JSON.stringify(dump, null, 2));
+  const name = `账本数据_${ledger.name}_${todayStr()}_不含回收站.json`;
+  const tables = [
+    ['accounts', 'SELECT * FROM accounts WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['categories', 'SELECT * FROM categories WHERE (ledger_id IS NULL OR ledger_id = ?) AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['tags', 'SELECT * FROM tags WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['transactions', 'SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['splits', 'SELECT * FROM splits WHERE ledger_id = ? AND id > ? AND (transaction_id IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.id = splits.transaction_id AND t.deleted_at IS NULL)) ORDER BY id LIMIT ?', [ledgerId]],
+    ['budgets', 'SELECT * FROM budgets WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['recurring_rules', 'SELECT * FROM recurring_rules WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['subscriptions', 'SELECT * FROM subscriptions WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['goals', 'SELECT * FROM goals WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['debts', 'SELECT * FROM debts WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+  ];
+  let txnCount = 0;
+  try {
+    const head = {
+      app: 'homeledger', version: 1, exported_at: nowStr(),
+      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊',
+      ledger: get('SELECT * FROM ledgers WHERE id = ?', ledgerId),
+    };
+    const headText = '{\n' + Object.entries(head)
+      .map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
+      .join(',\n');
+    // 响应头放在第一次写之前：前面若抛错（读库失败），还能干净地交给错误处理页
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
+    res.setHeader('X-Export-Scope', 'active-only');
+    if (!(await writeChunk(res, headText))) return;
+    for (const [key, sql, params] of tables) {
+      if (!(await writeChunk(res, `,\n  ${JSON.stringify(key)}: [`))) return;
+      let lastId = 0;
+      let first = true;
+      for (;;) {
+        const rows = all(sql, ...params, lastId, EXPORT_BATCH);
+        if (!rows.length) break;
+        const body = rows.map((r) => JSON.stringify(r)).join(',\n    ');
+        if (key === 'transactions') txnCount += rows.length;
+        lastId = Number(rows[rows.length - 1].id);
+        const alive = await writeChunk(res, `${first ? '\n    ' : ',\n    '}${body}`);
+        first = false;
+        if (!alive || rows.length < EXPORT_BATCH) break;
+      }
+      if (!(await writeChunk(res, first ? ']' : '\n  ]'))) return;
+    }
+    if (!(await writeChunk(res, '\n}\n'))) return;
+    if (!res.destroyed && !res.writableEnded) res.end();
+  } catch (e) {
+    if (!res.headersSent) return next(e);
+    res.destroy(e);
+  } finally {
+    auth.audit(req, 'export.json', { ledgerId, detail: `导出账本「${ledger.name}」的 JSON（流水 ${txnCount} 笔）` });
+  }
 });
 
 /**
@@ -697,12 +888,42 @@ function safeCopyDb(target) {
   if (Number(r.busy) === 1 || Number(r.log) !== Number(r.checkpointed)) {
     throw new Error('数据库正忙，备份未完成，请稍后重试');
   }
-  fs.copyFileSync(DB_FILE, target);
+  try {
+    fs.copyFileSync(DB_FILE, target);
+  } catch (e) {
+    // 拷到一半失败会留下半份库：当场删掉，别让它冒充备份留在 data 目录
+    try { fs.unlinkSync(target); } catch { /* ignore */ }
+    throw e;
+  }
 }
+
+/** 备份下载用的临时副本名：带随机后缀，并发请求不会互相覆盖 */
+const backupTempName = () => `backup-${todayStr()}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`;
+const BACKUP_TEMP_RE = /^backup-\d{4}-\d{2}-\d{2}-\d+(?:-[0-9a-f]{8})?\.db$/;
+
+/**
+ * 启动时清掉遗留的备份临时副本：进程若在「拷贝完成 → 下载结束 unlink」之间挂掉，
+ * data 目录里会留下一份完整的数据库副本。
+ * 只删 10 分钟以前的（正在下载的那份不能动），且只认临时副本的命名：
+ * pre-restore-* 是给用户留的安全备份、restore-pending.db 是待恢复库，一个都不能碰。
+ */
+function sweepBackupTemps() {
+  const STALE_MS = 10 * 60 * 1000;
+  try {
+    for (const f of fs.readdirSync(DATA_DIR)) {
+      if (!BACKUP_TEMP_RE.test(f)) continue;
+      const p = path.join(DATA_DIR, f);
+      try {
+        if (Date.now() - fs.statSync(p).mtimeMs > STALE_MS) fs.unlinkSync(p);
+      } catch { /* 删不掉就留到下次启动 */ }
+    }
+  } catch { /* 目录读不了不影响启动 */ }
+}
+sweepBackupTemps();
 
 /** 备份：下载 SQLite 数据库文件 */
 router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
-  const target = path.join(DATA_DIR, `backup-${todayStr()}-${Date.now()}.db`);
+  const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);
     auth.audit(req, 'backup.download');
@@ -716,8 +937,42 @@ router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) 
   }
 });
 
+/**
+ * 上传的库是否真的能用：先落成临时文件，再跑一次 PRAGMA quick_check。
+ * 只读连接优先；WAL 库缺 -shm/-wal 时只读打不开（合法备份会被误拒），临时副本上改用读写连接再验一次，
+ * 副本用完即删（连同它可能带出的 -wal / -shm）。
+ */
+function isHealthyDb(buf) {
+  const tmp = path.join(DATA_DIR, `restore-check-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
+  const runCheck = (opts) => {
+    const conn = new DatabaseSync(tmp, opts);
+    try {
+      const rows = conn.prepare('PRAGMA quick_check').all();
+      return rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok';
+    } finally {
+      try { conn.close(); } catch { /* ignore */ }
+    }
+  };
+  try {
+    fs.writeFileSync(tmp, buf);
+    try { return runCheck({ readOnly: true }); } catch { /* 只读打不开：换读写连接再验 */ }
+    try { return runCheck(undefined); } catch { return false; }
+  } finally {
+    for (const p of [tmp, `${tmp}-wal`, `${tmp}-shm`, `${tmp}-journal`]) {
+      try { fs.unlinkSync(p); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * 还原上传的体积上限（base64 比原文件大三成）：只对这个已鉴权的路由放宽。
+ * server.js 已把 /backup/restore 排除在全局 30MB 解析器之外，并在这个路由的鉴权之后挂了 64MB 的解析器；
+ * 这里再挂一个同上限的解析器兜底——万一前置那层被摘掉，本路由也不会退回「无上限」。
+ */
+const RESTORE_BODY_LIMIT = '64mb';
+
 /** 恢复：保存上传文件并替换数据库（需重启容器生效） */
-router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) => {
+router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, express.json({ limit: RESTORE_BODY_LIMIT }), (req, res) => {
   // 前端用 fetch 调用：接受 JSON 时直接返回结果，否则走原来的「提示 + 回跳」
   const wantsJson = (req.headers.accept || '').includes('application/json');
   const fail = (message) => (wantsJson
@@ -730,7 +985,9 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, (req, res) 
     if (buf.length < 100 || buf.slice(0, 15).toString('utf8') !== 'SQLite format 3') {
       return fail('文件不是有效的 SQLite 数据库');
     }
-    const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}.db`);
+    // 魔数对了不代表库能用：坏库当场拒，不能等重启后才发现（那时整个应用都起不来）
+    if (!isHealthyDb(buf)) return fail('数据库文件损坏或无法打开（完整性检查未通过）');
+    const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
     fs.writeFileSync(path.join(DATA_DIR, 'restore-pending.db'), buf);
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
@@ -784,12 +1041,23 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       res.flash('success', `${user.display_name} 已启用`);
       break;
     case 'reset': {
-      const pw = String(req.body.new_password || '').trim() || ('hl' + u.uid(8));
+      // 明文通道的密钥要先拿到：拿不到就不改密码，否则管理员永远看不到新口令
+      const key = onceKey();
+      if (!key) {
+        res.flash('error', '服务器缺少会话密钥（SESSION_SECRET），无法安全展示新口令，请先配置后重试');
+        break;
+      }
+      // 随机口令至少 16 位 base64url（约 96 bit）：原来的 8 位 36 字符集只有约 52 bit，扛不住离线爆破
+      const pw = String(req.body.new_password || '').trim() || ('hl' + crypto.randomBytes(12).toString('base64url'));
       run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), id);
       // 管理员重置密码：清掉该用户的登录会话与 API 令牌，避免旧凭据继续可用
       run('DELETE FROM sessions WHERE user_id = ?', id);
       auth.revokeUserTokens(id);
-      res.flash('success', `已重置 ${user.display_name} 的密码为：${pw}（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
+      // 新口令只经一次性加密 Cookie 交给下一次渲染（不写 session：明文不能落进 sessions 表）
+      setOnce(res, key, { kind: 'pw', name: user.display_name, pw });
+      // 另存一条不含口令的提示：改写 session 才会触发保存——重置自己时本会话已被上面的 DELETE 删掉，
+      // 不保存的话下一次请求就是未登录，新口令的明文永远没人看得到
+      res.flash('success', `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
       break;
     }
     case 'delete': {

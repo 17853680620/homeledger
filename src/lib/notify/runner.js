@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 账单小结的发送：到点检查、去重、渲染、逐渠道发送、留痕、站内通知。
- * 设置页的「立即发送」走同一个 sendDigest，只是不走去重。
+ * 设置页的「立即发送」走同一个 sendDigest，只是不走去重，但与调度共用同一把锁。
  */
 const { get, run, nowStr } = require('../../db');
 const auth = require('../auth');
@@ -54,6 +54,21 @@ async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNo
   return { freq, key: data.key, label: data.label, status, results, title: msg.title, text: msg.text };
 }
 
+/**
+ * 手动发送入口：与调度共用 running 这把锁。
+ * 不加锁的话，手动与调度（或两次手动）并发时 recordRun 的「读 attempts → 覆盖」会互相踩，
+ * 同一期还可能被发两次；串行重发不受影响（覆盖同一行、attempts 照常 +1）。
+ */
+async function sendNow(opts) {
+  if (running) throw new Error('已有小结正在发送，请稍后再试');
+  running = true;
+  try {
+    return await sendDigest(opts);
+  } finally {
+    running = false;
+  }
+}
+
 /** 调度入口：到点、该期没发过（或只失败过且没超重试上限）才发。同一时刻只跑一个。 */
 async function runDueDigests(now = new Date()) {
   if (running) return [];
@@ -76,4 +91,4 @@ async function runDueDigests(now = new Date()) {
   }
 }
 
-module.exports = { sendDigest, runDueDigests, statusOf, MAX_ATTEMPTS };
+module.exports = { sendDigest, sendNow, runDueDigests, statusOf, MAX_ATTEMPTS };

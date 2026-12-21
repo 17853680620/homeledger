@@ -3,10 +3,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const express = require('express');
-const { get, DATA_DIR, DB_FILE } = require('../db');
+const { all, get, DATA_DIR, DB_FILE } = require('../db');
 const auth = require('../lib/auth');
 const about = require('../lib/about');
-const att = require('../lib/attachments');
 
 const router = express.Router();
 
@@ -19,18 +18,26 @@ function safeSize(p) {
 }
 
 router.get('/about', auth.requireLogin, (req, res) => {
+  // 统计口径：只算当前用户能看到的账本。自助注册开着时任何登录用户都能打开这一页，
+  // 全库 COUNT 会把「这个站上一共记了多少笔、传了多少张图」直接告诉陌生人
+  const ledgerIds = all('SELECT ledger_id FROM ledger_members WHERE user_id = ?', req.session.userId)
+    .map((r) => Number(r.ledger_id));
+  const inLedgers = ledgerIds.length ? `ledger_id IN (${ledgerIds.map(() => '?').join(',')})` : '1 = 0';
+  const inLedgerIds = ledgerIds.length ? `id IN (${ledgerIds.map(() => '?').join(',')})` : '1 = 0';
   const stats = {
-    txns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0),
-    ledgers: Number(get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0),
-    attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
-    dataSize: safeSize(DB_FILE) + att.uploadsSize(),
+    txns: Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL AND ${inLedgers}`, ...ledgerIds)?.c || 0),
+    ledgers: ledgerIds.length,
+    attachments: Number(get(`SELECT COUNT(*) AS c FROM attachments WHERE ${inLedgers}`, ...ledgerIds)?.c || 0),
+    // 附件体积按可见账本的附件行求和；数据库文件大小是全站的，只给管理员
+    dataSize: Number(get(`SELECT COALESCE(SUM(size), 0) AS s FROM attachments WHERE ${inLedgers}`, ...ledgerIds)?.s || 0)
+      + (res.locals.isAdmin ? safeSize(DB_FILE) : 0),
   };
-  // 运行天数：从第一笔记账（或首个账本创建）算起（created_at 为本地时间）
+  // 运行天数：从自己第一笔记账（或自己第一个账本创建）算起（created_at 为本地时间）
   const first = get(
     `SELECT MIN(created_at) AS t FROM (
-       SELECT created_at FROM transactions UNION ALL
-       SELECT created_at FROM ledgers
-     )`
+       SELECT created_at FROM transactions WHERE ${inLedgers} UNION ALL
+       SELECT created_at FROM ledgers WHERE ${inLedgerIds}
+     )`, ...ledgerIds, ...ledgerIds
   );
   let days = 1;
   if (first && first.t) {

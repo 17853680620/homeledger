@@ -61,7 +61,7 @@ function buildImportPreview(ledgerId, parsed) {
       if (importer.isAutoCreatableAccount(cand)) { toNew = true; toName = cand; break; }
     }
     let status = 'matched';
-    if (!fromId && !fromNew) status = 'no-from'; // 付款账户推不出：不入库（不能拿默认账户顶）
+    if (!fromId && !fromNew) status = 'no-from'; // 付款账户推不出：提交时若选了默认账户会兜底入库，否则不入库
     else if (!toId && !toNew) status = 'unresolved';
     else if (fromId && toId && Number(toId) === Number(fromId)) status = 'same';
     else if (fromNew || toNew) status = 'new';

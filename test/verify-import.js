@@ -612,5 +612,43 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     JSON.stringify({ count: huge.preview.count, invalid: huge.preview.invalid }));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
+  /* ------------------------------ 解析层丢行要有计数 ------------------------------ */
+  // 列数 ≤2 或只剩分隔符的行原来被直接滤掉且完全不计数：现在要有 fileRows / dropped，并写进导入记录
+  const csvDropped = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-12-01,支出,10.00,丢行测试甲,支付宝,支付成功',
+    ',,,,',
+    '只有一列'
+  );
+  const droppedRun = await run(csvDropped);
+  check('预览：解析层丢掉的行有计数（fileRows=3 / dropped=2）',
+    droppedRun.preview.ok && droppedRun.preview.fileRows === 3 && droppedRun.preview.dropped === 2
+      && droppedRun.preview.count === 1 && droppedRun.preview.invalid === 0 && droppedRun.preview.skipped === 0,
+    JSON.stringify({ fileRows: droppedRun.preview.fileRows, dropped: droppedRun.preview.dropped, count: droppedRun.preview.count }));
+  const droppedMsg = droppedRun.commit && droppedRun.commit.jobId
+    ? String(one(db, 'SELECT message FROM import_jobs WHERE id = ?', droppedRun.commit.jobId).message || '')
+    : '';
+  check('提交：解析层的行数写进导入记录（格式丢弃 2 行）',
+    !!droppedRun.commit && droppedRun.commit.ok && droppedRun.commit.imported === 1 && droppedMsg.includes('格式丢弃 2 行'),
+    `${JSON.stringify(droppedRun.commit)} / ${droppedMsg}`);
+
+  /* ------------------------------ 已删的导入行不被重导复活 ------------------------------ */
+  // 用户删过某笔导入行后重导同一份文件：已软删的导入行也要算进重复指纹，否则等于把删掉的行再入库一遍
+  const csvResurrect = csv(
+    '日期,收/支,金额,交易对方,收/付款方式,状态',
+    '2026-12-02,支出,11.00,复活测试甲,支付宝,支付成功'
+  );
+  const firstRun = await run(csvResurrect);
+  const resurrectRow = one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND merchant = '复活测试甲' ORDER BY id DESC LIMIT 1", ledgerId);
+  await admin.post(`/transactions/${resurrectRow.id}/delete`, { _json: '1' });
+  const inTrash = cnt('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NOT NULL', Number(resurrectRow.id)) === 1;
+  const againRun = await run(csvResurrect);
+  check('删过某笔导入行后重导同一份文件：已删的行不会再入库一遍',
+    firstRun.commit && firstRun.commit.imported === 1 && inTrash
+      && againRun.commit && againRun.commit.imported === 0 && againRun.commit.skipped === 1
+      && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '复活测试甲' AND deleted_at IS NULL", ledgerId) === 0,
+    JSON.stringify({ first: firstRun.commit, again: againRun.commit, inTrash }));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

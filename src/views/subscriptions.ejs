@@ -6,10 +6,55 @@
 %>
 
 <div class="notice info mb16">
-  管好每一个「自动续费」：软件、会员、云盘、服务器……填一次，之后到期自动记账、到期前提醒你，
+  管好每一个「自动续费」：填一次，之后到期自动记账、到期前提醒你，
   还能一眼看出<b>每月固定被扣走多少钱</b>、哪些该退了。
   <span class="muted">与「周期账单」的区别：周期账单管房租工资等任意固定收支，这里专门管订阅制消费。</span>
 </div>
+
+<% if (backlog && backlog.length) { %>
+  <div class="card mb16" id="sub-backlog">
+    <div class="card-head">
+      <h2>有 <%= backlog.length %> 项已过期未处理</h2>
+      <span class="tiny muted">共 <%= backlog.reduce(function (n, b) { return n + b.periods; }, 0) %> 期还没记账</span>
+    </div>
+    <div class="notice warn small mb12">
+      下面这些订阅的扣费日已经过了，但还没有记账。后台定时任务也会自动补记积压的期数（一次最多补 <%= catchupMax %> 期，
+      超出的期数会直接跳到下一次并提醒）；想自己控制节奏，就点每项的「补记一期」，一次只补最早的那一期。
+    </div>
+    <% backlog.forEach(function (b) { %>
+      <div class="row between small" style="padding:8px 0;border-bottom:1px dashed var(--border);gap:12px;flex-wrap:wrap">
+        <div>
+          <div>
+            <%= b.icon %> <b><%= b.name %></b>
+            <% if (b.plan) { %><span class="muted">· <%= b.plan %></span><% } %>
+            <span class="chip warn" style="margin-left:6px">已过期 <%= b.periods %> 期</span>
+            <% if (b.blocked === 'fx') { %><span class="chip warn">外币 <%= b.currency %></span><% } %>
+          </div>
+          <div class="tiny muted mt8">
+            过期日 <%= b.dueFrom %><%= b.periods > 1 ? ' ~ ' + b.dueTo : '' %>
+            · 每期 <%= helpers.money(b.amount_cents, b.currency) %>
+            · <%= b.cycleLabel %>
+            <% if (b.autoNote) { %> · <%= b.autoNote %><% } %>
+          </div>
+          <% if (b.blockedReason) { %>
+            <div class="tiny mt8" style="color:var(--warn)"><%= b.blockedReason %></div>
+          <% } %>
+        </div>
+        <div>
+          <% if (b.canCharge && canWrite(ledger && ledger.role)) { %>
+            <form method="post" action="/subscriptions/<%= b.id %>/charge" style="display:inline" data-confirm="补记「<%= b.name %>」<%= b.dueFrom %> 这一期（<%= helpers.money(b.amount_cents, b.currency) %>）？">
+              <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <input type="hidden" name="date" value="<%= b.dueFrom %>">
+              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">补记一期</button>
+            </form>
+          <% } else if (!b.canCharge) { %>
+            <a class="btn btn-sm btn-ghost btn-xs" href="/subscriptions/<%= b.id %>/edit">去处理</a>
+          <% } %>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+<% } %>
 
 <div class="grid grid-4 mb16">
   <div class="stat">
@@ -41,8 +86,8 @@
     <% if (!sums.items.length) { %>
       <div class="card">
         <div class="empty">
-          <span class="big">🧾</span>还没有订阅
-          <div class="small mt8">在右侧添加，例如「Netflix 每月 15 号 45 元」，或点上方常用服务快选</div>
+          还没有订阅
+          <div class="small mt8">在右侧添加，或点上方常用服务快选</div>
         </div>
       </div>
     <% } %>
@@ -87,7 +132,7 @@
             <% if (it.annual_cents && it.cycle !== 'monthly') { %><span>全年 <%= helpers.fmtAmount(it.annual_cents) %></span><% } %>
           </div>
 
-          <% if (it.note) { %><div class="tiny muted mt8">📝 <%= it.note %></div><% } %>
+          <% if (it.note) { %><div class="tiny muted mt8"><%= it.note %></div><% } %>
 
           <div class="row tiny mt12" style="gap:12px;flex-wrap:wrap">
             <form method="post" action="/subscriptions/<%= it.id %>/charge" style="display:inline" data-confirm="立即给「<%= it.name %>」扣费一期并记一笔流水？">
@@ -168,19 +213,19 @@
           </div>
           <div class="field" style="flex:1">
             <label for="f-name">订阅名称</label>
-            <input type="text" name="name" value="<%= val('name', '') %>" placeholder="例如：Netflix" required id="f-name">
+            <input type="text" name="name" value="<%= val('name', '') %>" required id="f-name">
           </div>
         </div>
 
         <div class="field">
           <label for="f-plan">套餐 / 说明（选填）</label>
-          <input type="text" name="plan" value="<%= val('plan', '') %>" placeholder="例如：高级会员 · 4 人共享" id="f-plan">
+          <input type="text" name="plan" value="<%= val('plan', '') %>" id="f-plan">
         </div>
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
             <label for="f-amount">每期金额</label>
-            <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" value="<%= s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '' %>" placeholder="45.00" required id="f-amount">
+            <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '' %>" required id="f-amount">
           </div>
           <div class="field" style="flex:0 0 92px">
             <label for="f-currency">币种</label>
@@ -210,8 +255,8 @@
             <input type="number" name="anchor_day" min="1" max="31" value="<%= val('anchor_day', Number(today.slice(8, 10))) %>" id="f-anchor_day">
           </div>
           <div class="field" style="flex:0 0 92px">
-            <label for="f-anchor_month">年付月份</label>
-            <input type="number" name="anchor_month" min="1" max="12" value="<%= val('anchor_month', '') %>" placeholder="选填" id="f-anchor_month">
+            <label for="f-anchor_month">年付月份（选填）</label>
+            <input type="number" name="anchor_month" min="1" max="12" value="<%= val('anchor_month', '') %>" id="f-anchor_month">
           </div>
         </div>
 
@@ -223,7 +268,8 @@
           <div class="field" style="flex:0 0 110px">
             <label for="f-status">状态</label>
             <select name="status" id="f-status">
-              <% [['active','生效中'],['trial','试用中'],['paused','已暂停']].forEach(function(c){ %>
+              <%# 必须有 canceled：编辑页对所有状态都开放，缺这一项时已取消的订阅会被浏览器默认选中「生效中」，保存后静默复活 %>
+              <% [['active','生效中'],['trial','试用中'],['paused','已暂停'],['canceled','已取消']].forEach(function(c){ %>
                 <option value="<%= c[0] %>" <%= val('status', 'active') === c[0] ? 'selected' : '' %>><%= c[1] %></option>
               <% }); %>
             </select>
@@ -263,13 +309,13 @@
         </div>
 
         <div class="field">
-          <label for="f-vendor_url">管理页地址（选填）</label>
-          <input type="text" name="vendor_url" value="<%= val('vendor_url', '') %>" placeholder="https://... 方便一键去取消订阅" id="f-vendor_url">
+          <label for="f-vendor_url">管理页地址 <span class="muted tiny">（选填；填了可在卡片上一键跳转去取消订阅）</span></label>
+          <input type="text" name="vendor_url" value="<%= val('vendor_url', '') %>" id="f-vendor_url">
         </div>
 
         <div class="field">
           <label for="f-note">备注（选填）</label>
-          <input type="text" name="note" value="<%= val('note', '') %>" placeholder="例如：与家人共享，AA 后每人 22.5" id="f-note">
+          <input type="text" name="note" value="<%= val('note', '') %>" id="f-note">
         </div>
 
         <div class="row">
@@ -283,7 +329,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function () {
   // 常用服务快选：点一下带出名称 / 图标 / 周期
   var form = document.getElementById('sub-form');
@@ -293,7 +339,7 @@
       form.querySelector('[name=name]').value = btn.dataset.name || '';
       form.querySelector('[name=icon]').value = btn.dataset.icon || '🧾';
       form.querySelector('[name=cycle]').value = btn.dataset.cycle || 'monthly';
-      form.querySelector('[name=amount]').focus();
+      // 不自动 focus：手机上点完快选会弹键盘把面板顶掉一半（用户明确要求）
     });
   });
 })();

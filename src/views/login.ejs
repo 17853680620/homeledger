@@ -1,4 +1,4 @@
-<h1 style="font-size:18px;margin-bottom:6px">欢迎回来</h1>
+<h1 class="auth-title">欢迎回来</h1>
 <p class="muted small mb16">请使用你的账号密码登录</p>
 
 <% if (error) { %>
@@ -10,7 +10,7 @@
   <input type="hidden" name="next" value="<%= next %>">
   <div class="field">
     <label for="f-username">用户名</label>
-    <input type="text" name="username" value="<%= username || '' %>" autocomplete="username" autofocus required id="f-username">
+    <input type="text" name="username" value="<%= username || '' %>" autocomplete="username" required id="f-username">
   </div>
   <div class="field">
     <label for="f-password">密码</label>

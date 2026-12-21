@@ -38,8 +38,7 @@
 
 <% if (!aiReady) { %>
   <div class="notice info mb16 row">
-    <span>🤖</span>
-    <span class="spacer">还没有配置 AI 模型，截图记账目前只能使用内置规则解析。<a href="/settings#ai">去配置 →</a></span>
+    <span class="spacer">还没有配置 AI 模型，AI 记账目前只能识别文字（内置规则解析），读不了截图。<a href="/settings#ai">去配置 →</a></span>
   </div>
 <% } %>
 
@@ -79,7 +78,7 @@
         <span class="muted small"><%= monthLabel %></span>
       </div>
       <% if (!donutItems.length) { %>
-        <div class="empty"><span class="big">📊</span>本月还没有支出记录</div>
+        <div class="empty">本月还没有支出记录</div>
       <% } else { %>
         <div class="row" style="gap:20px;align-items:flex-start;flex-wrap:wrap">
           <div style="flex:0 0 200px">
@@ -108,7 +107,7 @@
       </div>
       <div class="row">
         <a class="btn btn-primary btn-block" href="/transactions/new">＋ 记一笔</a>
-        <a class="btn" href="/ai">🤖 截图记账</a>
+        <a class="btn" href="/ai"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg> AI 记账</a>
       </div>
     </div>
 
@@ -129,7 +128,7 @@
         <a class="btn btn-sm btn-ghost" href="/budgets">管理 →</a>
       </div>
       <% if (!budgets.length) { %>
-        <div class="empty" style="padding:20px 8px"><span class="big">🎯</span>还没有设置预算<div class="small mt8"><a href="/budgets">创建一个预算</a>，超支时会自动提醒你</div></div>
+        <div class="empty" style="padding:20px 8px">还没有设置预算<div class="small mt8"><a href="/budgets">创建一个预算</a>，超支时会自动提醒你</div></div>
       <% } else { %>
         <% budgets.forEach(function(b){ %>
           <div class="mb12">
@@ -153,8 +152,8 @@
     <div class="card">
       <div class="card-head"><h2>订阅扣费</h2><a class="btn btn-sm btn-ghost" href="/subscriptions">管理 →</a></div>
       <% if (!subs || !subs.live.length) { %>
-        <div class="empty" style="padding:20px 8px"><span class="big">🧾</span>还没有订阅
-          <div class="small mt8">把 Netflix、云盘、服务器这类自动续费登记进来，<a href="/subscriptions">现在添加</a></div>
+        <div class="empty" style="padding:20px 8px">还没有订阅
+          <div class="small mt8">把会自动续费的订阅登记进来，<a href="/subscriptions">现在添加</a></div>
         </div>
       <% } else { %>
         <div class="row between small">

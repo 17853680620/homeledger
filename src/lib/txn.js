@@ -350,10 +350,14 @@ function insertTransaction(ledgerId, userId, d) {
  * @param {object} d 表单数据
  */
 function createTransaction(ledgerId, userId, d) {
-  const id = insertTransaction(ledgerId, userId, d);
-  recalcBalances(ledgerId);
-  syncDebts(ledgerId);
-  return id;
+  // 插入、余额重算、借贷台账同步必须同生共死：原来三步各自提交，中途抛错会留下
+  // 「流水在、余额或借贷台账停在旧值」，调用方看到的却是失败。批量路径（createTransactions）一直是这么包的
+  return tx(() => {
+    const id = insertTransaction(ledgerId, userId, d);
+    recalcBalances(ledgerId);
+    syncDebts(ledgerId);
+    return id;
+  });
 }
 
 /**
@@ -399,37 +403,41 @@ function updateTransaction(id, ledgerId, d) {
   const txnDate = resolveTxnDate(d.txn_date, old.txn_date);
   const merchant = normalizeMerchant(type, d.merchant);
   assertSplits(amount, d.splits);
-  run(
-    `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
-       to_account_id=?, category_id=?, txn_date=?, note=?, merchant=?, status=?, is_reimbursable=?,
-       updated_at=? WHERE id=?`,
-    type, amount, currency, rate, base,
-    accountId, toAccountId,
-    categoryId,
-    txnDate,
-    d.note ? String(d.note).slice(0, 300) : null,
-    merchant,
-    d.status === 'pending' ? 'pending' : 'cleared',
-    d.is_reimbursable ? 1 : 0,
-    nowStr(), id
-  );
-  applyTags(id, ledgerId, d.tags, true);
-  if (d.splits && d.splits.length) saveSplits(ledgerId, id, old.group_id, d.splits);
-  // 表单把分摊人全删了（splits 为空数组）：旧分摊要真的清掉，否则下次打开编辑页又出现
-  else if (Array.isArray(d.splits) && old.group_id) {
-    run('DELETE FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ?', old.group_id, ledgerId, id);
-    run('UPDATE transactions SET group_id = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  }
-  // 核销手工台账的还款流水被改：金额变了按差额回滚台账余额，类型不再是还款就整笔回滚
-  const wasRepay = old.type === 'repay_receive' || old.type === 'repay_pay';
-  if (wasRepay && old.related_id) {
-    const isRepay = type === 'repay_receive' || type === 'repay_pay';
-    if (!isRepay) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents));
-    else if (Number(old.amount_base_cents) !== Number(base)) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents) - Number(base));
-  }
-  recalcBalances(ledgerId);
-  syncDebts(ledgerId);
-  return id;
+  // 从第一次写入起全部同生共死：改流水、换标签、改分摊、回滚手工台账、余额与台账重算。
+  // 原来这些各自提交，中途抛错会留下「流水改了、余额或借贷台账停在旧值」
+  return tx(() => {
+    run(
+      `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
+         to_account_id=?, category_id=?, txn_date=?, note=?, merchant=?, status=?, is_reimbursable=?,
+         updated_at=? WHERE id=?`,
+      type, amount, currency, rate, base,
+      accountId, toAccountId,
+      categoryId,
+      txnDate,
+      d.note ? String(d.note).slice(0, 300) : null,
+      merchant,
+      d.status === 'pending' ? 'pending' : 'cleared',
+      d.is_reimbursable ? 1 : 0,
+      nowStr(), id
+    );
+    applyTags(id, ledgerId, d.tags, true);
+    if (d.splits && d.splits.length) saveSplits(ledgerId, id, old.group_id, d.splits);
+    // 表单把分摊人全删了（splits 为空数组）：旧分摊要真的清掉，否则下次打开编辑页又出现
+    else if (Array.isArray(d.splits) && old.group_id) {
+      run('DELETE FROM splits WHERE group_id = ? AND ledger_id = ? AND transaction_id = ?', old.group_id, ledgerId, id);
+      run('UPDATE transactions SET group_id = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
+    }
+    // 核销手工台账的还款流水被改：金额变了按差额回滚台账余额，类型不再是还款就整笔回滚
+    const wasRepay = old.type === 'repay_receive' || old.type === 'repay_pay';
+    if (wasRepay && old.related_id) {
+      const isRepay = type === 'repay_receive' || type === 'repay_pay';
+      if (!isRepay) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents));
+      else if (Number(old.amount_base_cents) !== Number(base)) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents) - Number(base));
+    }
+    recalcBalances(ledgerId);
+    syncDebts(ledgerId);
+    return id;
+  });
 }
 
 /**
@@ -464,11 +472,16 @@ function markDeleted(id, ledgerId) {
 }
 
 function softDelete(id, ledgerId) {
-  if (!markDeleted(id, ledgerId)) return false;
-  // 分摊明细随交易留着：这里硬删的话，「恢复」后 AA 分摊就永久丢了（列表与报表都不读已删交易的分摊）
-  recalcBalances(ledgerId);
-  syncDebts(ledgerId);
-  return true;
+  // 打标记、余额重算、借贷台账同步同生共死：与 createTransaction / updateTransaction 同一口径。
+  // 批量路径 bulkDelete 自己包了 tx（先全部打标记、最后只重算一次），单笔这里也得包，否则中途抛错会留下
+  // 「流水已删、余额或台账停在旧值」
+  return tx(() => {
+    if (!markDeleted(id, ledgerId)) return false;
+    // 分摊明细随交易留着：这里硬删的话，「恢复」后 AA 分摊就永久丢了（列表与报表都不读已删交易的分摊）
+    recalcBalances(ledgerId);
+    syncDebts(ledgerId);
+    return true;
+  });
 }
 
 function bulkDelete(ids, ledgerId) {
@@ -488,33 +501,130 @@ function bulkDelete(ids, ledgerId) {
  * 恢复软删的流水（只动本账本、只动确实处于已删除状态的）。
  * 被恢复的报销入账要把它报销过的支出重新标为已报销，否则原支出永远停在待报销
  * @param {Array<number>} ids
- * @returns {number} 实际恢复的条数
+ * @returns {{n:number, dangling:number}} 实际恢复的条数；dangling = 其中账户或分类已被删掉的条数
  */
 function restoreTransactions(ids, ledgerId) {
   let n = 0;
+  let dangling = 0;
   tx(() => {
+    const restoredReimburses = [];
     for (const raw of ids || []) {
       const id = Number(raw);
-      const t = get('SELECT id, type, related_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+      const t = get('SELECT id, type, related_id, amount_base_cents, account_id, to_account_id, category_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
       if (!t) continue;
       // 恢复也要动 updated_at：否则变更轮询看不到「已删除 → 又回来了」
       run('UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), id, ledgerId);
-      if (t.type === 'reimburse') {
-        run(
-          `UPDATE transactions SET reimbursed_at = ?, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
-             AND reimbursed_at IS NULL AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
-          nowStr(), nowStr(), ledgerId, id, ...EXPENSE_TYPES
-        );
-      }
+      // 报销入账的重标放到本批全部恢复之后再做（见循环后）：重标 SQL 只认未删除的支出，
+      // 同批里「先恢复报销入账、后恢复它报销的那笔支出」时，在循环里重标会被跳过
+      if (t.type === 'reimburse') restoredReimburses.push(id);
       // 恢复的是核销手工台账的还款流水：台账余额要再减回去（删的时候加回去过）
       adjustManualDebt(ledgerId, t, -Number(t.amount_base_cents));
+      // 账户 / 分类在它躺在回收站期间被删了（删除守卫现在只统计未删除的流水，所以这是可能的）：
+      // 恢复后是空引用 —— 列表显示「未指定账户」、余额不计入，但不崩、用户也能改回去。
+      // 不阻断恢复（阻断就永远恢复不了了），如实数出来交给调用方提示
+      if ((t.account_id && !get('SELECT 1 AS x FROM accounts WHERE id = ?', t.account_id))
+        || (t.to_account_id && !get('SELECT 1 AS x FROM accounts WHERE id = ?', t.to_account_id))
+        || (t.category_id && !get('SELECT 1 AS x FROM categories WHERE id = ?', t.category_id))) dangling++;
       n++;
+    }
+    // 重标已报销：此时本批要恢复的支出都已回到未删除状态，结果与传入顺序无关
+    for (const id of restoredReimburses) {
+      run(
+        `UPDATE transactions SET reimbursed_at = ?, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
+           AND reimbursed_at IS NULL AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
+        nowStr(), nowStr(), ledgerId, id, ...EXPENSE_TYPES
+      );
     }
     // 必须重算：软删时余额与借贷台账已按「已删除」重算过，只把 deleted_at 清空会让余额与流水对不上
     recalcBalances(ledgerId);
     syncDebts(ledgerId);
   });
-  return n;
+  return { n, dangling };
+}
+
+/**
+ * 硬删时分批处理的数量：清空回收站一次能传进来几千个 id，一条 SQL 里塞几千个 IN (?,?,…) 占位符
+ * 会让 SQL 文本暴涨，而 db.js 的预编译缓存是按 SQL 文本做键的（上限 500 条），大文本会把缓存挤掉
+ */
+const PURGE_CHUNK = 200;
+
+/** 把数组切成每段 size 个的小段 */
+function chunkOf(list, size) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+/**
+ * 硬删一批**已确认属于本账本回收站**的流水行：断引用 → 摘附件 → 删标签与分摊 → 最后删流水行。
+ * 附件的磁盘文件**不在这里删**（见 purgeTransactions：事务提交后才删，否则回滚会留下「行还在、文件没了」）。
+ * @param {Array<{id:number, type:string}>} rows 已查出来的待删行
+ * @returns {string[]} 一并摘掉的账单截图相对路径
+ */
+function purgeRows(ledgerId, rows) {
+  const rowIds = rows.map((r) => Number(r.id));
+  const rowPh = rowIds.map(() => '?').join(',');
+  // 报销入账被彻底删掉：它报销过的支出回到待报销并断掉 related_id。
+  // 只认支出类：related_id 还可能是指向 debts 的手工核销（id 与流水 id 各占一套号），撞车时不能误清
+  for (const r of rows) {
+    if (r.type !== 'reimburse') continue;
+    run(
+      `UPDATE transactions SET reimbursed_at = NULL, related_id = NULL, updated_at = ?
+         WHERE ledger_id = ? AND related_id = ? AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
+      nowStr(), ledgerId, r.id, ...EXPENSE_TYPES
+    );
+  }
+  // 附件：事务内只删行并收集路径（按账本过滤，不跨账本），文件提交后再删
+  const files = attach.detachByTxnIds(ledgerId, rowIds);
+  run(`DELETE FROM transaction_tags WHERE transaction_id IN (${rowPh})`, ...rowIds);
+  // 分摊明细按 transaction_id 删：saveSplits 保证一组明细只属于一笔流水，
+  // 按 group_id 删反而可能把同组里别的流水的明细一起删掉
+  run(`DELETE FROM splits WHERE transaction_id IN (${rowPh})`, ...rowIds);
+  run(`DELETE FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL AND id IN (${rowPh})`, ledgerId, ...rowIds);
+  return files;
+}
+
+/**
+ * 彻底删除（硬删）一批**已经在回收站里**的流水，连同挂在它身上的标签、分摊明细、附件（库里的行与磁盘上的文件）。
+ *
+ * 只动本账本、且确实处于已软删状态的行，其余（别的账本、还没进回收站、已不存在）一律跳过，
+ * 所以重复 purge 同一批 id 是幂等的，不会报错也不会误删活着的流水。
+ *
+ * 为什么硬删时**不**再回退一次报销状态与手工台账余额：软删（markDeleted）时这两件事已经做完了
+ * （报销入账被删 → 它报销过的支出回到待报销；核销手工台账的还款被删 → 台账余额加回去），
+ * 这里再回退一次就是双倍回退——同一笔还款回退两次，手工台账余额会被顶回本金，账面与实际核销对不上。
+ * 硬删阶段要补的只有「断引用」：被删的报销入账如果还被支出用 related_id 指着，那些支出要回到待报销
+ * 并清掉 related_id（软删只清了未删除的那些，躺在回收站里的支出还指着它），否则留下指向不存在行的悬空引用。
+ *
+ * @param {Array<number>} ids 要彻底删除的流水 id（去重、非法值丢弃）
+ * @param {number} ledgerId 只处理这个账本
+ * @returns {{n:number, attachments:number, skipped:number}} n = 真正删掉的流水数；attachments = 一并删掉的账单截图数；skipped = 不在回收站 / 不属于本账本 / 已不存在的 id 数
+ */
+function purgeTransactions(ids, ledgerId) {
+  const wanted = [...new Set((ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+  let n = 0;
+  const files = [];
+  // 整批同生共死：删流水、删从属数据、断引用、重算余额与台账要么都成、要么都不成
+  tx(() => {
+    for (const chunk of chunkOf(wanted, PURGE_CHUNK)) {
+      const ph = chunk.map(() => '?').join(',');
+      const rows = all(
+        `SELECT id, type FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL AND id IN (${ph})`,
+        ledgerId, ...chunk
+      );
+      if (!rows.length) continue;
+      files.push(...purgeRows(ledgerId, rows));
+      n += rows.length;
+    }
+    if (n) {
+      // 余额与自动借贷台账都是按流水推出来的：硬删之后必须重算，保证与剩下的流水一致
+      recalcBalances(ledgerId);
+      syncDebts(ledgerId);
+    }
+  });
+  // 事务已提交才删磁盘文件：反过来（先删文件）的话，回滚会留下「行还在、文件没了」
+  for (const rel of files) attach.unlinkRel(rel);
+  return { n, attachments: files.length, skipped: wanted.length - n };
 }
 
 /** 报销：把若干笔尚未报销过的支出标记为已报销，并生成一笔报销入账（已报销过的不再重复入账） */
@@ -862,7 +972,7 @@ module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
   pickAccount, pickCategory, buildWhere,
   listTransactions, groupByDate, getTransaction,
-  createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, markReimbursed,
+  createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
   baseCurrency, assertCurrencyRate, typeKind, isValidDate,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,

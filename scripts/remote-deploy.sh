@@ -27,7 +27,10 @@ ROLLBACK_HEALTH_TRIES="${ROLLBACK_HEALTH_TRIES:-20}"
 
 # 部署互斥锁必须落在部署目录里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，
 # 那个容器没挂 /tmp → 锁落进容器私有 /tmp = 每次全新容器 = 并发部署各拿各的锁 = 互斥失效
-# （mm-studio 2026-11-17 因此出过一次服务下线事故）。第一道保险是 Jenkinsfile 的 disableConcurrentBuilds()。
+# （mm-studio 2026-11-17 因此出过一次服务下线事故）。
+# 第一道保险是**共享库 release-pipeline** 的 `options { disableConcurrentBuilds() }`
+# （在库里，不在本仓库的 Jenkinsfile 里）；这里是第二道 —— flock 不可用时默认中止部署
+# （只有显式 DEPLOY_LOCK_ALLOW_NO_FLOCK=1 才放行），宁可不上线也不并发重建。
 DEPLOY_LOCK="${DEPLOY_LOCK:-${SERVICE_DIR}/.deploy.lock}"
 DEPLOY_LOCK_WAIT="${DEPLOY_LOCK_WAIT:-900}"
 DEPLOY_LOCK_REQUIRE_SHARED="${DEPLOY_LOCK_REQUIRE_SHARED:-1}"
@@ -121,6 +124,11 @@ PREV_SHA="${PREV_TAG##*-}"
 if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
   if service_ok; then
     log "同一版本已部署且服务健康（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
+    # ⚠️ 跳过时**不要**把本次 TAG 写进 .deploy-state：它同时是下次部署失败时的自动回滚基准（PREV_TAG）。
+    #   跳过意味着容器没换，线上跑的仍是 ${PREV_TAG}；把没部署过的 ${TAG} 写进去，
+    #   下次部署失败就会「回滚」到一个从未跑过的镜像（Harbor 里拉得到，但线上从没验证过它）。
+    #   版本一致性与冒烟都按 sha 比对（scripts/verify_deploy_state.sh / scripts/smoke.sh），
+    #   同一个提交只差构建号算通过，所以不写状态文件也不会假红。
     docker compose ps | sed 's/^/    /'
     exit 0
   fi

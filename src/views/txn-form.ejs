@@ -65,7 +65,7 @@
           <label>金额</label>
           <div class="amount-input">
             <span class="cur">¥</span>
-            <input type="text" name="amount" id="f-amount" inputmode="decimal" value="<%= amountValue %>" placeholder="0.00" required autocomplete="off">
+            <input type="text" name="amount" id="f-amount" inputmode="decimal" value="<%= amountValue %>" required autocomplete="off">
           </div>
         </div>
 
@@ -105,18 +105,18 @@
 
         <div class="field">
           <label for="f-merchant">商家 / 对方 <span class="muted tiny">（借贷时的对方姓名很关键）</span></label>
-          <input type="text" name="merchant" value="<%= t.merchant || '' %>" placeholder="例如：肯德基 / 张三 / 房东" id="f-merchant">
+          <input type="text" name="merchant" value="<%= t.merchant || '' %>" id="f-merchant">
         </div>
 
         <div class="field">
           <label for="f-note">备注</label>
-          <textarea name="note" rows="2" placeholder="补充说明，例如：和同事聚餐" id="f-note"><%= t.note || '' %></textarea>
+          <textarea name="note" rows="2" id="f-note"><%= t.note || '' %></textarea>
         </div>
 
         <div class="row wrap" style="gap:12px">
           <div class="field" style="flex:1;min-width:150px">
-            <label for="f-tags">标签</label>
-            <input type="text" name="tags" value="<%= t.tag_names || '' %>" placeholder="多个用空格分隔" id="f-tags">
+            <label for="f-tags">标签 <span class="muted tiny">（多个用空格分隔）</span></label>
+            <input type="text" name="tags" value="<%= t.tag_names || '' %>" id="f-tags">
           </div>
           <div class="field" style="flex:1;min-width:150px">
             <label for="f-status">状态</label>
@@ -158,8 +158,8 @@
         <div id="split-rows">
           <% (splitRows || []).forEach(function(s){ %>
             <div class="row split-row mb8">
-              <input type="text" name="split_name" value="<%= s.member_name || '' %>" placeholder="成员" style="flex:1">
-              <input type="text" name="split_amount" inputmode="decimal" value="<%= s.share_cents ? (s.share_cents/100).toFixed(2) : '' %>" placeholder="金额" style="flex:1">
+              <input type="text" name="split_name" value="<%= s.member_name || '' %>" aria-label="分摊人" style="flex:1">
+              <input type="text" name="split_amount" inputmode="decimal" value="<%= s.share_cents ? (s.share_cents/100).toFixed(2) : '' %>" aria-label="分摊金额" style="flex:1">
               <button type="button" class="btn btn-sm btn-ghost del-split">✕</button>
             </div>
           <% }); %>
@@ -182,7 +182,7 @@
           <div class="cat-section <%= kind === catKind ? '' : 'hidden' %>" data-cat-kind="<%= kind %>">
             <div class="type-tabs mb12" style="background:transparent;border:0;padding:0;gap:6px">
               <% (kind === 'expense' ? form.expenseTree : form.incomeTree).forEach(function(root, idx){ %>
-                <span class="chip cat-parent" data-target="root-<%= kind %>-<%= root.id %>" style="cursor:pointer"><%= root.icon %> <%= root.name %></span>
+                <span class="chip cat-parent" style="cursor:pointer"><%= root.icon %> <%= root.name %></span>
               <% }); %>
             </div>
             <div class="scroll-x" style="max-height:460px;overflow-y:auto">
@@ -232,7 +232,7 @@
 <% if (mode === 'edit' && typeof images !== 'undefined' && images.length) { %>
   <div class="card" id="txn-images">
     <div class="card-head">
-      <h2>📎 关联账单截图（<%= images.length %>）</h2>
+      <h2>关联账单截图（<%= images.length %>）</h2>
       <a class="btn btn-sm btn-ghost" href="/attachments">全部截图 →</a>
     </div>
     <div class="gallery">
@@ -248,7 +248,7 @@
   </div>
 <% } %>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   // 类型相关的字段显隐（服务端已渲染，JS 仅做交互增强）
   var curType = <%- helpers.jsonForScript(cur) %>;
@@ -258,9 +258,6 @@
   function applyType(type){
     document.querySelectorAll('[data-for-type]').forEach(function(el){
       el.classList.toggle('hidden', !el.dataset.forType.split(',').includes(type));
-    });
-    document.querySelectorAll('[data-not-type]').forEach(function(el){
-      el.classList.toggle('hidden', el.dataset.notType.split(',').includes(type));
     });
     var catWrap = document.getElementById('f-cat-wrap');
     if (catWrap) catWrap.classList.toggle('hidden', type === 'transfer' || type === 'adjust');

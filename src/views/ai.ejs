@@ -12,7 +12,7 @@
     <div class="card">
       <div class="card-head"><h2>识别历史</h2><a class="btn btn-sm btn-ghost" href="/attachments">全部 →</a></div>
       <% if (!recent.length) { %>
-        <div class="empty" style="padding:18px"><span class="big">🖼️</span>还没有识别过的截图</div>
+        <div class="empty" style="padding:18px">还没有识别过的截图</div>
       <% } %>
       <div class="gallery">
         <% recent.forEach(function(a){ %>
@@ -34,7 +34,7 @@
       <ol class="small muted" style="padding-left:18px;line-height:2">
         <li>在上面直接<b>说</b>（按住说话可以语音）、<b>发截图</b>或<b>拍照</b>，识别结果会先列出来</li>
         <li>核对无误后点「确认记入」才入账；开了「识别后自动入库」就直接入账</li>
-        <li>没配置模型时用内置规则引擎（纯离线）；配置后用视觉模型读图</li>
+        <li>未配置模型时只能识别文字（内置规则解析，纯离线），读不了截图；配置后用视觉模型读图</li>
       </ol>
       <details class="mt12">
         <summary class="small muted" style="cursor:pointer">我的截图去了哪里？</summary>

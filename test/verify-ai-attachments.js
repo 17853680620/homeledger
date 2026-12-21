@@ -203,10 +203,11 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   check('交易编辑页显示关联截图', res.status === 200 && /关联账单截图/.test(res.text), `HTTP ${res.status}`);
   check('交易编辑页内嵌图片地址', res.text.includes(imgPath), imgPath);
   res = await req('GET', '/transactions');
-  // 只断言整页任意位置有 📎 等于没断言（前面的步骤已经造了多笔带图流水）：
-  // 必须确认这个角标就在目标记录那一行里
+  // 只断言整页任意位置有附件角标等于没断言（前面的步骤已经造了多笔带图流水）：
+  // 必须确认这个角标就在目标记录那一行里。角标是线性 SVG 纸夹（title="已关联账单截图"），不是 emoji
   const rowHtml = res.text.split('<div class="txn ').find((seg) => seg.includes(`data-del-txn="${txnId}"`)) || '';
-  check('交易列表在该笔记录行内显示 📎 标记', /📎/.test(rowHtml), `txn=${txnId} 行内命中=${/📎/.test(rowHtml)}`);
+  const hasClip = /title="已关联账单截图"/.test(rowHtml);
+  check('交易列表在该笔记录行内显示附件角标', hasClip, `txn=${txnId} 行内命中=${hasClip}`);
 
   /* ⑨ 网页端截图记账链路（/api/ai/chat → /api/ai/confirm）同样要保存并关联 */
   r = await req('GET', '/settings');
@@ -248,6 +249,15 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   check('伪装成 png 的 HTML 被拒且不落盘',
     bad.status === 400 && /图片内容无法识别/.test(bad.json.error || '') && uploadFiles().length === filesBeforeFake,
     `HTTP ${bad.status} ${JSON.stringify(bad.json).slice(0, 120)}`);
+
+  /* ⑪ 一张好图 + 一张坏图：坏图只进警告，不再整单 400（原来第 1 张已落盘却返回 400，文件与 attachments 行要等定期清理） */
+  const filesBeforeMixed = uploadFiles().length;
+  const mixed = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'ok.png' }, { dataUrl: fake, name: 'evil.png' }], text: '' });
+  check('好图 + 坏图：不再整单 400，好图正常留档',
+    mixed.status === 200 && (mixed.json.images || []).length === 1,
+    `HTTP ${mixed.status} images=${(mixed.json.images || []).length}`);
+  check('坏图只进警告', (mixed.json.warnings || []).some((w) => /图片保存失败/.test(w)), JSON.stringify(mixed.json.warnings || []));
+  check('只有好图落盘', uploadFiles().length === filesBeforeMixed + 1, `${filesBeforeMixed} → ${uploadFiles().length}`);
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   stub.close();

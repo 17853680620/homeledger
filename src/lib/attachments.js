@@ -287,6 +287,31 @@ function removeById(ledgerId, id) {
   return true;
 }
 
+/**
+ * 按流水批量摘掉附件：**只删库里的行并返回相对路径，磁盘文件由调用方在事务提交后再删**。
+ * 不能在事务里用 removeById（先删文件再删行）：后续步骤抛错回滚时，会留下「行还在、文件没了」。
+ * @param {number} ledgerId
+ * @param {Array<number>} txnIds
+ * @returns {string[]} 被摘掉的附件相对路径（相对 uploads 根目录）
+ */
+function detachByTxnIds(ledgerId, txnIds) {
+  const ids = (txnIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0);
+  if (!ids.length) return [];
+  const ph = ids.map(() => '?').join(',');
+  const rows = all(`SELECT id, rel_path FROM attachments WHERE ledger_id = ? AND txn_id IN (${ph})`, Number(ledgerId), ...ids);
+  if (!rows.length) return [];
+  run(`DELETE FROM attachments WHERE ledger_id = ? AND txn_id IN (${ph})`, Number(ledgerId), ...ids);
+  return rows.map((r) => String(r.rel_path));
+}
+
+/** 删掉 uploads 下的一个相对路径文件（带目录穿越校验；文件本就不存在不算错） */
+function unlinkRel(relPath) {
+  const root = path.resolve(uploadsRoot());
+  const abs = path.resolve(root, String(relPath));
+  if (!abs.startsWith(root + path.sep)) return false;
+  try { fs.unlinkSync(abs); return true; } catch { return false; }
+}
+
 /** uploads 目录占用（字节）。目录固定为 uploads 根目录，sub 只在递归时由 readdir 得到的子目录名拼接 */
 function uploadsSize(sub = '') {
   const dir = path.join(uploadsRoot(), sub);
@@ -306,5 +331,5 @@ module.exports = {
   signPath, verifyPath, signedUrl, serveUploads, SIGNED_URL_TTL_SEC,
   saveDataUrlImage, linkImagesToTxns,
   listByTxnIds, listByTxn, countByTxnIds, attachCounts,
-  getById, resolveFile, removeById,
+  getById, resolveFile, removeById, detachByTxnIds, unlinkRel,
 };

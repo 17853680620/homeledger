@@ -18,7 +18,7 @@
  * 所有金额单位为「分」。
  */
 const { all, run, tx, nowStr, todayStr } = require('../db');
-const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
+const { notify, ledgerWriterIds, alreadyNotified, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
 
@@ -71,6 +71,24 @@ function advance(dateStr, sub = {}) {
   const targetMonth = (monthIdx % 12) + 1; // 1-12
   const day = Math.min(anchorDay, lastDayOf(targetYear, targetMonth));
   return `${targetYear}-${u.pad(targetMonth)}-${u.pad(day)}`;
+}
+
+/**
+ * 从 next_charge_at 起逐期推进到 today 为止的每一个计划扣费日（只算日期、不写库）。
+ * 口径与 runDue 的补扣循环一致：next_charge_at <= today 就算到期，所以「今天扣费」也算一期。
+ * @param {object} sub 订阅行（含 cycle / cycle_n / anchor_day）
+ * @param {string} today YYYY-MM-DD
+ * @returns {string[]} 每一期的计划扣费日，最早的一期在最前
+ */
+function dueDates(sub, today) {
+  const dates = [];
+  let d = String(sub.next_charge_at || '').slice(0, 10);
+  // 坏数据（推进后日期不变）不至于把循环拖死：与 scheduler.duePeriods 同样用 500 期封顶
+  for (let guard = 0; d && d <= today && guard < 500; guard++) {
+    dates.push(d);
+    d = advance(d, sub);
+  }
+  return dates;
 }
 
 /**
@@ -191,6 +209,59 @@ function overview(ledgerId) {
   };
 }
 
+/**
+ * 积压清单：扣费日已经过了、却还没有记账的订阅。
+ * 判定口径与 runDue 完全一致（status IN ('active','trial') + next_charge_at <= today + 账本未归档），
+ * 差别只在不写库、不补扣——把「后台正在补什么」摆到页面上，让用户看得见、也能自己控制节奏。
+ * @param {number} ledgerId
+ * @param {string} [today] YYYY-MM-DD
+ * @returns {object[]} 每项带期数、每期金额、后台会不会自动补记、补不了的原因
+ */
+function backlog(ledgerId, today = todayStr()) {
+  const rows = all(
+    `SELECT s.* FROM subscriptions s
+     JOIN ledgers l ON l.id = s.ledger_id
+     WHERE s.ledger_id = ? AND s.status IN ('active','trial') AND s.next_charge_at <= ? AND l.is_archived = 0
+     ORDER BY s.next_charge_at, s.id`,
+    Number(ledgerId), today
+  );
+  const base = txn.baseCurrency();
+  return rows.map((sub) => {
+    const dates = dueDates(sub, today);
+    const currency = String(sub.currency || base).toUpperCase();
+    // 与 charge() 抛出的两种拒绝原因一一对应：外币不能折算（FX_UNSUPPORTED）、没选扣费账户（NO_ACCOUNT）
+    const blocked = currency !== base ? 'fx' : (!sub.account_id ? 'no_account' : null);
+    const autoRenew = !!Number(sub.auto_renew);
+    return {
+      id: Number(sub.id),
+      name: sub.name,
+      icon: sub.icon,
+      plan: sub.plan,
+      amount_cents: Number(sub.amount_cents) || 0,
+      currency,
+      cycleLabel: cycleLabel(sub.cycle, sub.cycle_n),
+      statusLabel: statusLabel(sub.status),
+      // 最早那期（补记一期就补它）与最后一期
+      dueFrom: dates[0] || String(sub.next_charge_at || '').slice(0, 10),
+      dueTo: dates[dates.length - 1] || String(sub.next_charge_at || '').slice(0, 10),
+      periods: dates.length,
+      autoRenew,
+      blocked,
+      canCharge: !blocked,
+      blockedReason: blocked === 'fx'
+        ? `外币订阅（${currency}）：订阅没有汇率字段，系统不会按 1:1 折算成本位币（${base}），后台自动补记会失败并提醒。请手动记一笔带汇率的流水，或把金额改成本位币后再补记。`
+        : blocked === 'no_account'
+          ? '没选扣费账户：后台自动补记会失败并提醒（扣出来的流水不会改变任何账户余额）。请先编辑订阅补上账户。'
+          : '',
+      // 后台会不会自己补：未开自动记账的只提醒；开了的按 MAX_CATCHUP 补，超出的期数会跳到下一次并提醒
+      autoNote: blocked ? ''
+        : autoRenew
+          ? `后台会自动补记（一次最多补 ${MAX_CATCHUP} 期，超出的期数会跳到下一次并提醒）。`
+          : '未开启「到期自动记账」：后台只提醒，不会自动补记。',
+    };
+  });
+}
+
 /** 单个订阅的历史扣费流水 */
 function chargesOf(ledgerId, subId, limit = 12) {
   return all(
@@ -202,6 +273,20 @@ function chargesOf(ledgerId, subId, limit = 12) {
 }
 
 /* --------------------------------- 扣费记账 -------------------------------- */
+
+/**
+ * 余额重算失败留痕：流水与下次扣费日已经提交，账户余额却停在旧值。
+ * 原来这里静默吞掉异常，账实不符没人知道。控制台 + 审计表各留一条，只记订阅 id / 账本 id /
+ * 扣费日与原因，不带用户账本内容；不抛错，免得一次重算失败把整个调度任务打断。
+ */
+function noteRecalcFailed(sub, when, e) {
+  const reason = String((e && e.message) || e || '未知错误').split('\n')[0].slice(0, 200);
+  console.error(`[subscriptions] 订阅 ${sub.id}（账本 ${sub.ledger_id}，扣费日 ${when}）记账后余额重算失败：${reason}`);
+  audit(null, 'subscription.recalc_failed', {
+    entity: 'subscription', entityId: Number(sub.id), ledgerId: Number(sub.ledger_id),
+    detail: `扣费日 ${when} 记账后余额重算失败：${reason}`,
+  });
+}
 
 /**
  * 扣一笔订阅费用，生成交易
@@ -246,7 +331,7 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
     return Number(info.lastInsertRowid);
   });
   if (!silent) {
-    try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch { /* 余额重算失败不影响记账 */ }
+    try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, date, e); }
   }
   return txnId;
 }
@@ -286,11 +371,13 @@ function runDue(today = todayStr()) {
     let cursor = sub.next_charge_at;
     let guard = 0;
     let charged = false;
+    let chargedN = 0;
     try {
       while (cursor <= today && guard < MAX_CATCHUP) {
         charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
         stat.charged++;
         charged = true;
+        chargedN++;
         cursor = advance(cursor, sub);
         guard++;
       }
@@ -303,7 +390,7 @@ function runDue(today = todayStr()) {
       // 补记中途失败：前面几期已经入账（charge 里是各自提交的事务），余额必须在这里重算，
       // 否则会一直停在旧值，账实不符
       if (charged) {
-        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch { /* ignore */ }
+        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
       }
       const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
       if (!alreadyNotified(key)) {
@@ -325,8 +412,11 @@ function runDue(today = todayStr()) {
       }
       continue;
     }
+    // 停机过久：最多补记 MAX_CATCHUP 期，其余直接推到未来，避免补记一大堆。
+    // 被跳过的期间必须留痕：钱没扣、扣费日却跳过去了，用户只看到余额跳变，不知道少扣了哪几期
+    let skippedFrom = null;
     if (cursor <= today) {
-      // 停机过久：直接推到未来，避免补记一大堆
+      skippedFrom = cursor;
       while (cursor <= today && guard++ < 500) cursor = advance(cursor, sub);
     }
     // 试用到期当天转正
@@ -337,7 +427,23 @@ function runDue(today = todayStr()) {
     }
     if (charged) {
       run('UPDATE subscriptions SET next_charge_at = ?, status = ? WHERE id = ?', cursor, status, sub.id);
-      try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch { /* ignore */ }
+      try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
+    }
+    if (skippedFrom) {
+      // 去重键按「被跳过的期间范围」算而不是按今天：积压跨天再补扣时，同一批期间不会重复提醒，
+      // 也不会因为今天的键已存在就把后面批次的提醒静默吞掉（周期账单侧踩过这个坑）
+      const key = `sub-catchup:${sub.id}:${skippedFrom}~${cursor}`;
+      if (!alreadyNotified(key)) {
+        for (const uid of ledgerWriterIds(sub.ledger_id)) {
+          notify(uid, {
+            kind: 'warn', ledgerId: sub.ledger_id,
+            title: `订阅补扣有跳期：${sub.name}`,
+            body: `已补记 ${chargedN} 期；${skippedFrom} 起的其余到期期数未补记，下次扣费已推到 ${cursor}，请核对是否需要手动补记 |${key}`,
+            link: '/subscriptions',
+          });
+          stat.notified++;
+        }
+      }
     }
   }
   return stat;
@@ -459,11 +565,11 @@ function createSubscription(ledgerId, body, userId) {
 }
 
 module.exports = {
-  CYCLE_MONTHS, CYCLE_LABEL, CYCLE_UNIT, STATUS_LABEL,
+  CYCLE_MONTHS, CYCLE_LABEL, CYCLE_UNIT, STATUS_LABEL, MAX_CATCHUP,
   cycleOf, cycleLabel, statusLabel,
   DAY_RE, buildSubscription, createSubscription,
-  advance, firstChargeDate, daysUntil, lastDayOf,
+  advance, firstChargeDate, daysUntil, lastDayOf, dueDates,
   annualCents, monthlyCents,
-  decorate, overview, chargesOf,
+  decorate, overview, backlog, chargesOf,
   charge, runDue, checkReminders,
 };

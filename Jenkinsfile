@@ -20,11 +20,16 @@ releasePipeline(
   // 非 main 分支必须人工确认（防手动构建把分支发到生产）
   branchGate: true,
   // 静态检查 / 测试 / 安全扫描：本项目自己的 npm 脚本（容器里先 npm ci）
-  staticCheck:  [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
-  tests:        [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm ci --no-audit --no-fund && npm run test'],
-  securityScan: [image:   'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', cmd: 'npm audit --omit=dev --audit-level=high'],
-  // ⚠️ 新工具接入期：只告警、不拦发布
-  securityWarnOnly: true,
+  // 镜像钉 sha256（可复现）；三个 spec 共用同一个 npm 缓存卷：库支持 `spec.volumes`（→ `docker run -v <卷>:<路径>`，
+  // mm-studio #813 实测），依赖不再每次全量下载；package.json / 锁文件有更新时只补那一个包。
+  staticCheck:  [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
+  tests:        [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run test'],
+  securityScan: [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm audit --omit=dev --audit-level=high'],
+  // 安全扫描现在是**硬闸门**：高危漏洞会拦住发布（之前接入期只告警）。
+  // 现状 `npm audit --omit=dev --audit-level=high` 是 0 漏洞，所以不会立刻拦；
+  // 以后出现高危漏洞时，构建会红 —— 这是有意的：宁可发不出去，也不要带着已知高危上线。
+  // ⚠️ 如果哪天被这个闸门卡住又必须发版，临时改回 true 并在当天修掉。
+  securityWarnOnly: false,
   // staging：独立目录 / 容器名 / 端口 / data（SQLite 单文件，绝不能与生产共用）
   staging: [
     name:       'nas-staging',

@@ -55,4 +55,13 @@ const asrStreamLimit = middleware({
   message: '语音数据太频繁，请稍后再试',
 });
 
-module.exports = { hit, middleware, aiLimit, asrStreamLimit };
+/**
+ * 匿名入口（登录 / 注册 / 初始化）的洪水闸门：按来源 IP 的固定窗口计数，必须挂在这些路由的最前面。
+ * 它们的共同点是未认证就能触发一次 scrypt（N=16384，约 16MB 内存 + 数十毫秒），解析包体与鉴权都拦不住洪水。
+ * 家庭自用 30 次/分钟绰绰有余；「猜密码」仍由 auth.js 里按「IP + 用户名」的锁定负责，两者不互相替代。
+ * 单独导出 key 与阈值（而不是中间件）：超限时要渲染对应页面而不是回 JSON，由路由自己决定怎么拒。
+ */
+const anonFlood = { max: 30, windowMs: 60 * 1000 };
+const anonFloodKey = (req) => `anon:${req.ip || 'unknown'}`;
+
+module.exports = { hit, middleware, aiLimit, asrStreamLimit, anonFlood, anonFloodKey };

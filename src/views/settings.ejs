@@ -18,7 +18,7 @@
           <% if (helpers.avatarUrl(user)) { %>
             <img id="avatarPreview" class="avatar" src="<%= helpers.avatarUrl(user) %>" alt="" style="width:52px;height:52px;flex:0 0 52px;font-size:18px">
           <% } else { %>
-            <span id="avatarPreview" class="avatar" style="background:<%= user.avatar_color %>;width:52px;height:52px;flex:0 0 52px;font-size:18px"><%= helpers.initials(user.display_name) %></span>
+            <span id="avatarPreview" class="avatar" style="<%= helpers.avatarStyle(user.avatar_color) %>;width:52px;height:52px;flex:0 0 52px;font-size:18px"><%= helpers.initials(user.display_name) %></span>
           <% } %>
           <div style="margin-top:6px">
             <button class="btn btn-sm" type="button" id="avatarPick">换头像</button>
@@ -69,7 +69,7 @@
 
 <div class="card" id="ai" data-tab="ai">
   <div class="card-head">
-    <h2>🤖 AI 截图记账</h2>
+    <h2>AI 记账</h2>
     <span class="chip <%= aiReady ? 'income' : '' %>"><%= aiReady ? '已配置' : '未配置' %></span>
   </div>
 
@@ -77,11 +77,7 @@
     <div class="notice">AI 配置属于系统级设置，只有管理员可以修改。当前模型：<b><%= aiReady ? cfg.model : '未配置' %></b></div>
   <% } else { %>
     <div class="notice info mb16">
-      <b>推荐几个可直接用的接口（均为 OpenAI 兼容）：</b><br>
-      · <b>智谱 GLM</b>（有免费视觉模型）：<span class="mono">https://open.bigmodel.cn/api/paas/v4</span> · 模型 <span class="mono">glm-4v-flash</span><br>
-      · <b>阿里通义千问</b>：<span class="mono">https://dashscope.aliyuncs.com/compatible-mode/v1</span> · 模型 <span class="mono">qwen-vl-max</span><br>
-      · <b>DeepSeek</b>（纯文本，无视觉）：<span class="mono">https://api.deepseek.com/v1</span> · 模型 <span class="mono">deepseek-chat</span><br>
-      · <b>NAS 本地 Ollama</b>（数据不出局域网）：<span class="mono">http://你的NAS地址:11434/v1</span> · 模型 <span class="mono">qwen2.5vl:7b</span>
+      接口只要是 <b>OpenAI 兼容</b>的就能用（云服务商或 NAS 本地模型都行）。要读截图，模型得支持图片（视觉）。
     </div>
 
     <form method="post" action="/settings/ai">
@@ -89,12 +85,12 @@
       <div class="row wrap" style="gap:12px">
         <div class="field" style="flex:2;min-width:250px">
           <label for="ai-base-url">接口地址（Base URL）</label>
-          <input type="text" name="ai.base_url" id="ai-base-url" value="<%= cfg.baseUrl %>" placeholder="https://open.bigmodel.cn/api/paas/v4">
-          <div class="help">末尾不要带 /chat/completions，系统会自动补全</div>
+          <input type="text" name="ai.base_url" id="ai-base-url" value="<%= cfg.baseUrl %>">
+          <div class="help">填模型服务商的 OpenAI 兼容接口地址（Base URL），在服务商的文档或控制台里取。末尾不要带 /chat/completions，系统会自动补全</div>
         </div>
         <div class="field" style="flex:1;min-width:220px">
           <label for="ai-model">模型名称</label>
-          <input type="text" name="ai.model" id="ai-model" value="<%= cfg.model %>" placeholder="glm-4v-flash" autocomplete="off">
+          <input type="text" name="ai.model" id="ai-model" value="<%= cfg.model %>" autocomplete="off">
           <div class="row wrap mt8" style="gap:6px;align-items:center">
             <button class="btn btn-sm" type="button" id="ai-models-btn">获取可用模型</button>
             <select id="ai-model-select" class="hidden" style="max-width:280px"></select>
@@ -108,9 +104,8 @@
       <div class="field">
         <label>API Key</label>
         <%# 注意：真实 Key 与掩码都不回填到 value，避免用户只是改了别的字段却在保存时把掩码当成 Key 提交 %>
-        <input type="password" name="ai.api_key" id="ai-api-key" value=""
-               placeholder="<%= hasApiKey ? '已保存 API Key —— 留空即保持不变，要更换请直接粘贴新的' : '粘贴你的 API Key（本地 Ollama / 局域网模型可留空）' %>"
-               autocomplete="new-password">
+        <input type="password" name="ai.api_key" id="ai-api-key" value="" autocomplete="new-password">
+        <div class="help">粘贴服务商发给你的 API Key；本地 Ollama / 局域网模型可以留空。</div>
         <% if (hasApiKey) { %>
           <div class="help">已保存 Key。此输入框故意不回填，留空保存 = 继续使用原 Key；勾选下方可清除。</div>
           <label class="check mt8"><input type="checkbox" name="clear_api_key" value="1"> 清除已保存的 API Key（改用本地 / 局域网模型时可勾选）</label>
@@ -128,8 +123,8 @@
       </div>
       <div class="field" style="max-width:300px">
         <label for="f-ai.asr_model">语音转文字模型</label>
-        <input type="text" name="ai.asr_model" value="<%= asr.model %>" id="f-ai.asr_model" placeholder="asr-1.0" autocomplete="off">
-        <div class="help">录音转文字用同一个接口与 Key（MiniMax 是 <span class="mono">/speech_to_text</span> + <span class="mono">asr-1.0</span>）：App 里系统语音不可用时，录音会上传给它转写。</div>
+        <input type="text" name="ai.asr_model" value="<%= asr.model %>" id="f-ai.asr_model" autocomplete="off">
+        <div class="help">填服务商语音转文字接口的模型名（从服务商文档里取）。录音转文字用同一个接口与 Key：App 里系统语音不可用时，录音会上传给它转写。</div>
       </div>
       <div class="row wrap mb12" style="gap:18px;align-items:center">
         <label class="check"><input type="checkbox" name="ai.asr_enabled" value="1" <%= asr.enabled ? 'checked' : '' %>> 启用语音转文字</label>
@@ -137,7 +132,7 @@
       </div>
       <div class="field" style="max-width:420px">
         <label for="f-ai.asr_stream_url">本地流式识别地址（自建服务）</label>
-        <input type="text" name="ai.asr_stream_url" value="<%= asr.streamUrl %>" id="f-ai.asr_stream_url" placeholder="ws://homeledger-asr:6006" autocomplete="off">
+        <input type="text" name="ai.asr_stream_url" value="<%= asr.streamUrl %>" id="f-ai.asr_stream_url" autocomplete="off">
         <div class="help">自建的流式识别服务（sherpa-onnx）：按住说话时边说边出字，音频不出 NAS。没开或连不上时，自动退回「每 2 秒把已录的整段上传转写」。</div>
       </div>
       <div class="row wrap mb12" style="gap:18px;align-items:center">
@@ -155,7 +150,7 @@
       <div class="row">
         <button class="btn btn-primary" type="submit">保存配置</button>
         <button class="btn" type="button" id="ai-test-btn">测试连接</button>
-        <a class="btn btn-ghost" href="/ai">去试试截图记账 →</a>
+        <a class="btn btn-ghost" href="/ai">去试试 AI 记账 →</a>
       </div>
       <div id="ai-test-result"></div>
     </form>
@@ -164,7 +159,7 @@
 
 <div class="card" id="api" data-tab="api">
   <div class="card-head">
-    <h2>🔑 开放 API（小龙虾 / 自动化）</h2>
+    <h2>开放 API（小龙虾 / 自动化）</h2>
     <span class="chip"><%= apiTokens.length %> 个令牌</span>
   </div>
 
@@ -178,7 +173,7 @@
   <form method="post" action="/settings/api-tokens" class="row mb12" style="gap:12px">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="field" style="flex:1;min-width:180px;margin:0">
-      <input type="text" name="name" placeholder="令牌名称（如：小龙虾）" maxlength="30" required>
+      <input type="text" name="name" aria-label="令牌名称" maxlength="30" required>
     </div>
     <div class="field" style="flex:0 0 150px;margin:0">
       <select name="scope" aria-label="令牌权限">
@@ -233,14 +228,14 @@
 
 <div class="card" id="mcp" data-tab="mcp">
   <div class="card-head">
-    <h2>🔌 MCP 接入（AI 助手）</h2>
+    <h2>MCP 接入（AI 助手）</h2>
     <span class="chip <%= mcp.enabled ? 'income' : '' %>"><%= mcp.enabled ? '已启用' : '未启用' %></span>
   </div>
 
   <% if (newToken && newToken.via === 'mcp') { %><%- include('partials/new-token') %><% } %>
 
   <div class="notice info mb12">
-    把记账工具通过 MCP 端点开放给 AI 助手（如腾讯云 Octop），助手就能在你的账本里记账、查流水。
+    把记账工具通过 MCP 端点开放给 AI 助手，助手就能在你的账本里记账、查流水。
   </div>
   <div class="notice warn mb12">
     <b>⚠️ 谁能给助手发消息，就能用它记账、看到最近流水和余额。</b>只接入你信任的助手；令牌单独签发，不用时及时吊销。
@@ -331,7 +326,7 @@
     <div class="help">复制的是一段 JSON：url 已按当前页面地址填好，headers 里的令牌是占位符，粘贴后换成上面签发的令牌。</div>
   </div>
 
-  <script>
+  <script nonce="<%= cspNonce %>">
   (function () {
     // 端点地址按当前页面地址拼，不写死域名
     var endpoint = location.origin + '/api/open/mcp';
@@ -381,7 +376,7 @@
 <% if (isAdmin) { %>
 <div class="card" id="notify" data-tab="notify">
   <div class="card-head">
-    <h2>🔔 通知推送（账单小结）</h2>
+    <h2>通知推送（账单小结）</h2>
     <span class="chip <%= notify.ready ? 'income' : '' %>"><%= notify.ready ? '已启用' : '未启用' %></span>
   </div>
   <div class="notice small mb12">
@@ -446,7 +441,7 @@
       </div>
       <div class="field" style="flex:2;min-width:200px">
         <label for="notify-email-host">服务器</label>
-        <input type="text" name="notify.email.host" id="notify-email-host" value="<%= notify.cfg.email.host %>" placeholder="smtp.qq.com" autocomplete="off">
+        <input type="text" name="notify.email.host" id="notify-email-host" value="<%= notify.cfg.email.host %>" autocomplete="off">
       </div>
       <div class="field" style="flex:0 0 110px">
         <label for="notify-email-port">端口</label>
@@ -459,12 +454,12 @@
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:1;min-width:200px">
         <label for="notify-email-user">发件邮箱</label>
-        <input type="text" name="notify.email.user" id="notify-email-user" value="<%= notify.cfg.email.user %>" placeholder="xxx@qq.com" autocomplete="off">
+        <input type="text" name="notify.email.user" id="notify-email-user" value="<%= notify.cfg.email.user %>" autocomplete="off">
       </div>
       <div class="field" style="flex:1;min-width:200px">
         <label for="notify-email-pass">授权码</label>
-        <input type="password" name="notify.email.pass" id="notify-email-pass" value="" autocomplete="new-password"
-               placeholder="<%= notify.has.emailPass ? '已保存 —— 留空保持不变' : '邮箱的 SMTP 授权码（不是登录密码）' %>">
+        <input type="password" name="notify.email.pass" id="notify-email-pass" value="" autocomplete="new-password">
+        <div class="help">填邮箱的 SMTP 授权码（不是登录密码），在邮箱设置里开启 SMTP 后生成。<%= notify.has.emailPass ? '已保存授权码：留空保存即保持不变。' : '' %></div>
         <% if (notify.has.emailPass) { %>
           <label class="check mt8"><input type="checkbox" name="clear_email_pass" value="1"> 清除已保存的授权码</label>
         <% } %>
@@ -476,8 +471,8 @@
     </div>
     <div class="field">
       <label for="notify-email-to">收件人（多个用逗号分隔，最多 10 个）</label>
-      <input type="text" name="notify.email.to" id="notify-email-to" value="<%= notify.cfg.email.to %>" placeholder="xxx@qq.com, yyy@163.com" autocomplete="off">
-      <div class="help">家宽 IP 直发基本进垃圾箱，请填邮箱服务商的 SMTP（QQ 邮箱是 smtp.qq.com:465 + 授权码）。</div>
+      <input type="text" name="notify.email.to" id="notify-email-to" value="<%= notify.cfg.email.to %>" autocomplete="off">
+      <div class="help">家宽 IP 直发基本进垃圾箱，请填邮箱服务商提供的 SMTP 服务器、端口与授权码（不要用登录密码）。</div>
     </div>
 
     <div class="divider"></div>
@@ -488,17 +483,17 @@
       </div>
       <div class="field" style="flex:2;min-width:240px">
         <label for="notify-feishu-webhook">Webhook 地址</label>
-        <input type="text" name="notify.feishu.webhook" id="notify-feishu-webhook" value="" autocomplete="off"
-               placeholder="<%= notify.has.feishuWebhook ? '已保存 —— 留空保持不变' : 'https://open.feishu.cn/open-apis/bot/v2/hook/…' %>">
+        <input type="text" name="notify.feishu.webhook" id="notify-feishu-webhook" value="" autocomplete="off">
+        <div class="help">在飞书群的群机器人设置里添加自定义机器人后，把它的 Webhook 地址粘贴到这里。<%= notify.has.feishuWebhook ? '已保存地址：留空保存即保持不变。' : '' %></div>
         <% if (notify.has.feishuWebhook) { %>
           <label class="check mt8"><input type="checkbox" name="clear_feishu_webhook" value="1"> 清除已保存的地址</label>
         <% } %>
       </div>
       <div class="field" style="flex:1;min-width:200px">
         <label for="notify-feishu-secret">加签密钥（机器人没开加签可留空）</label>
-        <input type="password" name="notify.feishu.secret" id="notify-feishu-secret" value="" autocomplete="new-password"
-               placeholder="<%= notify.has.feishuSecret ? '已保存 —— 留空保持不变' : '选填' %>">
+        <input type="password" name="notify.feishu.secret" id="notify-feishu-secret" value="" autocomplete="new-password">
         <% if (notify.has.feishuSecret) { %>
+          <div class="help">已保存密钥：留空保存即保持不变。</div>
           <label class="check mt8"><input type="checkbox" name="clear_feishu_secret" value="1"> 清除已保存的密钥</label>
         <% } %>
       </div>
@@ -512,8 +507,8 @@
       </div>
       <div class="field" style="flex:2;min-width:260px">
         <label for="notify-webhook-url">地址（POST JSON {title, body, type}）</label>
-        <input type="text" name="notify.webhook.url" id="notify-webhook-url" value="" autocomplete="off"
-               placeholder="<%= notify.has.webhookUrl ? '已保存 —— 留空保持不变' : 'https://…（指向 apprise-api 的 /notify/<tag> 就能用它的 100+ 渠道）' %>">
+        <input type="text" name="notify.webhook.url" id="notify-webhook-url" value="" autocomplete="off">
+        <div class="help">填一个能接收 POST JSON 的地址；指向 apprise-api 的 /notify/&lt;tag&gt; 就能复用它的上百个渠道。<%= notify.has.webhookUrl ? '已保存地址：留空保存即保持不变。' : '' %></div>
         <% if (notify.has.webhookUrl) { %>
           <label class="check mt8"><input type="checkbox" name="clear_webhook_url" value="1"> 清除已保存的地址</label>
         <% } %>
@@ -613,7 +608,7 @@
 
   <div class="card">
     <div class="card-head">
-      <h2>🛠️ 用户管理</h2>
+      <h2>用户管理</h2>
       <span class="muted small">共 <%= admin.users.length %> 个账号</span>
     </div>
     <div class="scroll-x">
@@ -624,7 +619,7 @@
             <tr>
               <td>
                 <div class="row">
-                  <span class="avatar" style="background:<%= u2.avatar_color %>;width:26px;height:26px;flex:0 0 26px;font-size:11px"><%= helpers.initials(u2.display_name) %></span>
+                  <span class="avatar" style="<%= helpers.avatarStyle(u2.avatar_color) %>;width:26px;height:26px;flex:0 0 26px;font-size:11px"><%= helpers.initials(u2.display_name) %></span>
                   <div>
                     <b><%= u2.display_name %></b>
                     <div class="tiny muted mono">@<%= u2.username %></div>
@@ -679,7 +674,7 @@
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>📜 操作审计日志</h2><span class="muted small">最近 60 条</span></div>
+    <div class="card-head"><h2>操作审计日志</h2><span class="muted small">最近 60 条</span></div>
     <% if (!admin.audits.length) { %>
       <div class="empty" style="padding:20px">暂无日志</div>
     <% } else { %>
@@ -729,7 +724,7 @@
   <pre id="speechDiagOut" class="hidden" style="white-space:pre-wrap;word-break:break-all;background:var(--card-2);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;line-height:1.7;margin:12px 0 0"></pre>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function () {
   // app.js 是 defer 加载的，这里等 DOMContentLoaded 之后再接事件，否则 window.hlSpeechDiag 还没定义
   function init() {
@@ -761,7 +756,7 @@
 })();
 </script>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   var tabs = Array.prototype.slice.call(document.querySelectorAll('.tabs a'));
   var panels = Array.prototype.slice.call(document.querySelectorAll('[data-tab]'));

@@ -2,10 +2,50 @@
   周期账单适合房租、工资、会员订阅、房贷等固定收支。开启「自动记账」后，到期当天系统会自动生成记录；关闭则只提醒你手动确认。
 </div>
 
+<% if (backlog && backlog.length) { %>
+  <div class="card mb16" id="rec-backlog">
+    <div class="card-head">
+      <h2>有 <%= backlog.length %> 项已过期未处理</h2>
+      <span class="tiny muted">共 <%= backlog.reduce(function (n, b) { return n + b.periods; }, 0) %> 期还没记账</span>
+    </div>
+    <div class="notice warn small mb12">
+      下面这些周期账单的执行日已经过了，但还没有记账。后台定时任务也会自动补记积压的期数（超出单次上限的会被跳过并提醒）；
+      想自己控制节奏，就点每项的「补记一期」，一次只补最早的那一期。
+    </div>
+    <% backlog.forEach(function (b) { %>
+      <div class="row between small" style="padding:8px 0;border-bottom:1px dashed var(--border);gap:12px;flex-wrap:wrap">
+        <div>
+          <div>
+            <b><%= b.name %></b>
+            <span class="chip warn" style="margin-left:6px">已过期 <%= b.periods %> 期</span>
+          </div>
+          <div class="tiny muted mt8">
+            过期日 <%= b.dueFrom %><%= b.periods > 1 ? ' ~ ' + b.dueTo : '' %>
+            · 每期 <%= helpers.fmtAmount(b.amount) %>
+            <% if (b.autoNote) { %> · <%= b.autoNote %><% } %>
+          </div>
+          <% if (b.blockedReason) { %>
+            <div class="tiny mt8" style="color:var(--warn)"><%= b.blockedReason %></div>
+          <% } %>
+        </div>
+        <div>
+          <% if (b.canPost && canWrite(ledger && ledger.role)) { %>
+            <form method="post" action="/recurring/<%= b.id %>/run" style="display:inline" data-confirm="补记「<%= b.name %>」<%= b.dueFrom %> 这一期（<%= helpers.fmtAmount(b.amount) %>）？">
+              <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <input type="hidden" name="period" value="<%= b.dueFrom %>">
+              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">补记一期</button>
+            </form>
+          <% } %>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+<% } %>
+
 <div class="grid grid-main">
   <div>
     <% if (!rules.length) { %>
-      <div class="card"><div class="empty"><span class="big">🔁</span>还没有周期账单<div class="small mt8">在右侧添加，例如「每月 1 号 房租 3500」</div></div></div>
+      <div class="card"><div class="empty">还没有周期账单<div class="small mt8">在右侧添加</div></div></div>
     <% } %>
     <% rules.forEach(function(r){ %>
       <div class="card">
@@ -69,7 +109,7 @@
         </div>
         <div class="field">
           <label for="f-name">名称</label>
-          <input type="text" name="name" placeholder="例如：房租" required id="f-name">
+          <input type="text" name="name" required id="f-name">
         </div>
 
         <div class="field">
@@ -81,7 +121,7 @@
                 <option value="income">收入</option>
                 <option value="transfer">转账</option>
               </select>
-              <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位，如 1,234.56）" required placeholder="金额" style="flex:0 0 88px">
+              <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required aria-label="金额" style="flex:0 0 88px">
               <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">支·<%= c.path %></option><% } }); %>
@@ -130,7 +170,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   var form = document.getElementById('rec-form');
   var wrap = document.getElementById('rec-items');
@@ -153,6 +193,11 @@
     var clone = first.cloneNode(true);
     // 追加的行保持可选：服务端本来就跳过没填金额的行，留着 required 会逼用户填个假金额（反而多建一条明细）
     clone.querySelectorAll('input').forEach(function(i){ i.value = ''; i.removeAttribute('required'); });
+    // cloneNode 只复制属性、不复制用户改过的选中态：下拉会退回第一项（用户选了「收入」克隆出来还是「支出」）
+    first.querySelectorAll('select').forEach(function(sel){
+      var twin = clone.querySelector('select[name="' + sel.name + '"]');
+      if (twin && sel.selectedIndex >= 0) twin.selectedIndex = sel.selectedIndex;
+    });
     wrap.appendChild(clone);
     syncRow(clone);
   });
@@ -168,8 +213,7 @@
         if (btn.dataset.categoryId) row.querySelector('[name=item_category_id]').value = btn.dataset.categoryId;
         syncRow(row);
       }
-      var amount = form.querySelector('[name=item_amount]');
-      if (amount) amount.focus();
+      // 不自动 focus：手机上点完快选会弹键盘把面板顶掉一半（用户明确要求）
     });
   });
 })();

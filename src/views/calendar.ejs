@@ -27,7 +27,7 @@
         <% cells.forEach(function(c){ %>
           <% if (!c) { %><div class="cal-cell empty"></div><% } else { %>
             <a class="cal-cell active <%= c.date === today ? 'today' : '' %> <%= c.date === selected ? 'selected' : '' %>" href="/calendar?month=<%= month %>&date=<%= c.date %>"
-               style="text-decoration:none;color:inherit;<%= c.count ? 'background:rgba(245,34,45,' + (0.04 + Math.min(c.expense / (maxExpense || 1), 1) * 0.14).toFixed(3) + ')' : '' %>">
+               style="text-decoration:none;color:inherit;<%= c.count ? 'background:' + charts.heatBackground(Math.min(c.expense / (maxExpense || 1), 1)) : '' %>">
               <span class="d"><%= c.day %></span>
               <% if (c.expense) { %><span class="e">-<%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span><% } %>
               <% if (c.income) { %><span class="i">+<%= helpers.fmtAmount(c.income, 2) %></span><% } %>
@@ -59,7 +59,7 @@
         <a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a>
       </div>
       <% if (!selectedRows.length) { %>
-        <div class="empty" style="padding:22px 8px"><span class="big">📭</span>这天还没有记录</div>
+        <div class="empty" style="padding:22px 8px">这天还没有记录</div>
       <% } else { %>
         <%
           // 明细行的颜色与符号按资金方向走（内核 decorate 给的 t.flow），与交易列表同一套映射；

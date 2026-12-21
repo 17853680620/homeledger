@@ -1,12 +1,12 @@
 <div class="card" style="max-width:520px;margin:40px auto">
   <div class="empty" style="padding-bottom:8px">
-    <span class="big">😵</span>
+    
     <h1 style="margin-bottom:8px"><%= title %></h1>
     <p class="muted"><%= message %></p>
   </div>
   <div class="row" style="justify-content:center;margin-top:16px">
-    <%# 直接打开错误页时没有上一页可退，javascript: 链接点了没反应；改成真按钮，没有历史就回总览 %>
-    <button class="btn" type="button" onclick="history.length > 1 ? history.back() : (location.href = '/')">返回上一页</button>
+    <%# 直接打开错误页时没有上一页可退，就回总览。行为由 app.js 按 data-go-back 绑定（不放内联 onclick，CSP 不放行 script-src-attr） %>
+    <button class="btn" type="button" data-go-back>返回上一页</button>
     <a class="btn btn-primary" href="/">回到总览</a>
   </div>
 </div>

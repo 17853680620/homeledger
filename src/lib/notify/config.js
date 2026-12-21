@@ -4,7 +4,7 @@
  * 密钥（邮箱授权码、飞书 webhook 与加签密钥、webhook 地址）读取时原样返回，
  * 写回时「留空 = 保持不变」，勾选清除才清空。
  */
-const { get, getSetting, setSetting } = require('../../db');
+const { get, getSetting, setSetting, tx } = require('../../db');
 const u = require('../util');
 
 const FREQS = ['weekly', 'monthly', 'quarterly', 'yearly'];
@@ -114,7 +114,8 @@ function validate(body, before) {
 }
 
 /**
- * 校验并写回配置。失败抛错（消息给用户看），不写半份。
+ * 校验并写回配置。失败抛错（消息给用户看），不写半份：
+ * 校验全部在写入前做完，写入本身放在一个事务里，中途出错整体回滚。
  * @param {object} body 设置页表单
  */
 function saveNotifyConfig(body = {}) {
@@ -155,7 +156,10 @@ function saveNotifyConfig(body = {}) {
     ['notify.webhook.enabled', on('notify.webhook.enabled')],
     ['notify.webhook.url', secret('notify.webhook.url', 'clear_webhook_url', before.webhook.url)],
   ];
-  for (const [key, value] of writes) setSetting(key, value);
+  // 一次事务写完：中途 DB 报错整体回滚，不会留下「渠道开了一半」的中间状态
+  tx(() => {
+    for (const [key, value] of writes) setSetting(key, value);
+  });
   return getNotifyConfig();
 }
 

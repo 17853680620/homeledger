@@ -3,17 +3,32 @@
 #
 # 为什么不让库直接 curl 目标机的 health：Jenkins 跑在容器里，`http://127.0.0.1:5111/healthz`
 # 在容器里指向的是 Jenkins 自己（假绿）。所以这里自己来，**全程只读**（不改配置、不重启容器）：
-#   1) 容器 running + healthy（镜像自带 HEALTHCHECK，探容器内的 /healthz）；
-#   2) 再从**宿主侧**打一次 /healthz —— 用 **host 网络的帮手容器**（与 scripts/deploy.sh 同一套）。
+#   1) 跑的就是本次构建的镜像：仓库必须是 `${IMAGE}`，tag 的 **sha 部分**必须等于本次 TAG 的 sha 部分
+#      （同一个提交重复构建时 remote-deploy.sh 会跳过重启，容器仍跑上一个构建号，镜像内容一致 → 不该红；
+#        不同提交 = 部署没生效 / 已回滚 → 红）；
+#   2) 容器 running + healthy（镜像自带 HEALTHCHECK，探容器内的 /healthz）；
+#   3) 再从**宿主侧**打一次 /healthz —— 用 **host 网络的帮手容器**（与 scripts/deploy.sh 同一套）。
 #      ⚠️ 不要靠"容器默认网关 = 宿主地址"去推算：容器里的 awk 不认十六进制网关
 #      （`printf "%d", "0xAC"` → 0）→ 算出 `0.0.0.0`（mm-studio Build 818 就是这么假红的）。
 #
-# 环境变量：SMOKE_TARGET=nas|nas-staging（库注入；没给就两个都验）。
+# 环境变量（库注入，**全部必填**；缺一个就红 —— 无法判定 ≠ 通过）：
+#   IMAGE / TAG   本次构建的镜像与版本（库在「构建产物」stage 里设 env.IMAGE / env.TAG）
+#   SMOKE_TARGET  nas | nas-staging（库：staging 段用 staging.name，生产段用 params.TARGET）
 # 失败即红（回滚是 remote-deploy.sh 的职责，这里不重复做）。
 set -uo pipefail
 
 log() { printf '[smoke] %s\n' "$*"; }
 fail() { printf '[smoke][FAIL] %s\n' "$*" >&2; exit 1; }
+
+# ---------- 必填校验（fail-closed）----------
+# ⚠️ 不再有 all/both 缺省：默认把生产与 staging 串在一起验，staging 冒烟会被生产状态拖累
+#    （反之亦然），而且验错了对象也看不出来 → 缺省与未知值一律红。
+[ -n "${IMAGE:-}" ] || fail "没有注入 IMAGE → 无法判定容器跑的是不是本次构建的镜像"
+[ -n "${TAG:-}" ] || fail "没有注入 TAG → 无法判定容器跑的是不是本次构建的镜像"
+case "${SMOKE_TARGET:-}" in
+  nas | nas-staging) ;;
+  *) fail "SMOKE_TARGET 必填且只能是 nas / nas-staging（收到 '${SMOKE_TARGET:-<空>}'）" ;;
+esac
 
 # host 网络的帮手容器（带 curl）：整个脚本共用一个，退出时删掉
 HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
@@ -25,15 +40,31 @@ trap 'docker rm -f "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
 
 # check <容器名> <宿主端口> <标签>
 check() {
-  local name="$1" port="$2" label="$3" i status health out ok=0
+  local name="$1" port="$2" label="$3" i status health img out ok=0
 
+  # ① 跑的就是本次构建的镜像 —— 部署失败已回滚、或被别的构建覆盖时，这里红（而不是照样绿）
+  img="$(docker inspect -f '{{.Config.Image}}' "$name" 2>/dev/null || true)"
+  [ -n "$img" ] || fail "${label}：${name} 容器不存在（docker inspect 拿不到）"
+  img_repo="${img%:*}"; img_tag="${img##*:}"
+  [ "$img_repo" = "$IMAGE" ] || fail "${label}：${name} 跑的是 ${img}，不是本项目的镜像 ${IMAGE}"
+  # 比 sha 而不是完整 tag：同一个提交重复构建（webhook + SCM 轮询）时 remote-deploy.sh 会跳过重启，
+  # 容器仍跑上一个构建号，但镜像内容与本次完全一致 —— 这时判失败会把「线上挂着时重跑同一提交」这条救火路径堵死。
+  [ "${img_tag##*-}" = "${TAG##*-}" ] \
+    || fail "${label}：${name} 跑的是 ${img}，不是本次构建的 ${IMAGE}:${TAG}（部署没生效 / 已回滚）"
+  log "✓ ${label}：${name} 运行镜像 = ${img}"
+
+  # ② 容器 running + healthy
   for i in $(seq 1 20); do
     out=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
-      "$name" 2>/dev/null || echo 'missing missing')
+      "$name" 2>/dev/null || echo 'missing none')
     status=${out%% *}
     health=${out##* }
-    if [ "$status" = running ] && { [ "$health" = healthy ] || [ "$health" = none ]; }; then
-      log "✓ ${label}：${name} running/${health}（第 ${i} 次）"
+    [ "$status" != missing ] || fail "${label}：${name} 容器不见了（docker inspect 拿不到）"
+    # 没有健康状态 = 镜像/编排没配 HEALTHCHECK → 重试也没用，直接红：
+    # 否则 deploy 的健康检查与这里都只剩「running」一个判据，HEALTHCHECK 被去掉就再也发现不了。
+    [ "$health" != none ] || fail "${label}：${name} 没有健康状态（没配 HEALTHCHECK）→ 要求 running/healthy，判失败"
+    if [ "$status" = running ] && [ "$health" = healthy ]; then
+      log "✓ ${label}：${name} running/healthy（第 ${i} 次）"
       ok=1
       break
     fi
@@ -42,6 +73,7 @@ check() {
   done
   [ "$ok" = 1 ] || fail "${label}：${name} 重试 20 次后仍不是 running/healthy（最后 ${status}/${health}）"
 
+  # ③ 宿主侧再打一次 /healthz（兜底：容器内探针只看得到容器自己）
   ok=0
   for i in $(seq 1 10); do
     if docker exec "$SMOKE_C" curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${port}/healthz"; then
@@ -55,10 +87,10 @@ check() {
   [ "$ok" = 1 ] || fail "${label}：/healthz 从宿主侧 10 次都不通（127.0.0.1:${port}）"
 }
 
-case "${SMOKE_TARGET:-all}" in
-  nas)         check homeledger 5111 "生产" ;;
+case "$SMOKE_TARGET" in
+  nas) check homeledger 5111 "生产" ;;
   nas-staging) check homeledger-staging 5211 "staging" ;;
-  all|both)    check homeledger 5111 "生产"; check homeledger-staging 5211 "staging" ;;
+  # 上面已校验过；留这一条只为防「上面改了、这里忘了改」时静默通过
   *) fail "未知 SMOKE_TARGET=${SMOKE_TARGET}（应为 nas / nas-staging）" ;;
 esac
 

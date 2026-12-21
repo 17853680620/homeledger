@@ -4,7 +4,7 @@
  *
  * 覆盖：窗口内放行 / 超限拒绝 / 不同 key 互不影响 / 窗口过期重新放行 / 中间件 429
  */
-const { hit, middleware } = require('../src/lib/ratelimit');
+const { hit, middleware, anonFlood, anonFloodKey } = require('../src/lib/ratelimit');
 
 let pass = 0;
 let fail = 0;
@@ -47,6 +47,16 @@ function check(name, ok, detail = '') {
   check('超限时返回 429 且不 next',
     nexted === false && status === 429 && !!payload && payload.ok === false && payload.error === '太频繁',
     `status=${status} payload=${JSON.stringify(payload)}`);
+
+  /* 匿名入口洪水闸门（登录 / 注册 / 初始化）：按来源 IP 分桶，阈值由路由读取后传给 hit */
+  check('匿名闸门按来源 IP 分桶',
+    anonFloodKey({ ip: '198.51.100.7' }) === anonFloodKey({ ip: '198.51.100.7' })
+    && anonFloodKey({ ip: '198.51.100.7' }) !== anonFloodKey({ ip: '198.51.100.8' }));
+  const floodKey = `anon-flood-${Date.now()}`;
+  const withinWindow = Array.from({ length: anonFlood.max }, () => hit(floodKey, anonFlood.max, anonFlood.windowMs)).every(Boolean);
+  check(`匿名闸门窗口内放行 ${anonFlood.max} 次，第 ${anonFlood.max + 1} 次被拒`,
+    withinWindow && hit(floodKey, anonFlood.max, anonFlood.windowMs) === false,
+    `max=${anonFlood.max} windowMs=${anonFlood.windowMs}`);
 
   console.log(`\n=== 限流器自检：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);

@@ -48,12 +48,19 @@ const shift = (days) => {
  * 收尾：先关掉进程内的数据库句柄，再删掉自建的测试库目录。
  * 留着的话，Jenkinsfile 的「测试」与「构建」阶段共用工作区，这份测试库会被带进 docker build 上下文
  * （.dockerignore 只排除了 data）。删不掉只提示，不让套件变红。
+ * 幂等：正常收尾已经显式调过一次，退出钩子再调一次时不能重复关库（否则多打一条 WARN）
  */
+let subDataDirCleaned = false;
 function cleanupSubDataDir() {
+  if (subDataDirCleaned) return;
+  subDataDirCleaned = true;
   try { db.db.close(); } catch (e) { console.log(`  WARN  关闭测试库句柄失败：${e.message}`); }
   try { fs.rmSync(SUB_DATA_DIR, { recursive: true, force: true }); }
   catch (e) { console.log(`  WARN  清理测试库目录失败：${SUB_DATA_DIR}（${e.message}）`); }
 }
+// 任何提前退出（HTTP 段登录失败、断言中断、未捕获异常）都要收尾：
+// 原来登录失败那条路径直接 process.exit(1)，data-verify-sub/ 会留在工作区
+process.on('exit', cleanupSubDataDir);
 
 /* ============================ A. 进程内逻辑 ============================ */
 
@@ -268,6 +275,73 @@ check('订阅扣费计入账户余额（支出为负）', accBalance === -totalE
 check('订阅流水可通过 source 筛选出一条 SQL 查出来',
   db.all("SELECT id FROM transactions WHERE ledger_id = ? AND source = 'subscription'", ledgerId).length >= 5);
 
+/* --- 积压清单：口径与调度器一致、只读不写、逐期可数 --- */
+const backlogLedgerId = Number(db.createDefaultLedger(uid, '积压清单测试'));
+const backlogAccountId = Number(db.get('SELECT id FROM accounts WHERE ledger_id = ? LIMIT 1', backlogLedgerId).id);
+const firstDue = shift(-40);
+const anchorOfFirst = Number(firstDue.slice(8, 10));
+const secondDue = subs.advance(firstDue, { cycle: 'monthly', cycle_n: 1, anchor_day: anchorOfFirst });
+const thirdDue = subs.advance(secondDue, { cycle: 'monthly', cycle_n: 1, anchor_day: anchorOfFirst });
+const dueList = [firstDue, secondDue, thirdDue].filter((d) => d <= today);
+
+const idBacklog = addSub({
+  ledger_id: backlogLedgerId, account_id: backlogAccountId, name: '积压清单订阅',
+  amount_cents: 1200, next_charge_at: firstDue, anchor_day: anchorOfFirst,
+});
+const idBacklogFx = addSub({
+  ledger_id: backlogLedgerId, account_id: backlogAccountId, name: '积压外币订阅',
+  amount_cents: 999, currency: 'USD', next_charge_at: firstDue, anchor_day: anchorOfFirst,
+});
+const idBacklogFuture = addSub({
+  ledger_id: backlogLedgerId, account_id: backlogAccountId, name: '未过期订阅',
+  amount_cents: 500, next_charge_at: shift(3), anchor_day: anchorOfFirst,
+});
+const idBacklogPaused = addSub({
+  ledger_id: backlogLedgerId, account_id: backlogAccountId, name: '已暂停的过期订阅',
+  amount_cents: 500, status: 'paused', next_charge_at: firstDue, anchor_day: anchorOfFirst,
+});
+
+const backlogList = subs.backlog(backlogLedgerId, today);
+check('积压清单只列已过期未处理的订阅（到期项 + 外币项）',
+  backlogList.length === 2 && backlogList.every((b) => b.id === idBacklog || b.id === idBacklogFx)
+  && !backlogList.some((b) => b.id === idBacklogFuture || b.id === idBacklogPaused),
+  backlogList.map((b) => `${b.name}×${b.periods}期`).join(' / '));
+const backlogItem = backlogList.find((b) => b.id === idBacklog);
+check('积压清单的期数按调度器口径逐期推进到今天',
+  backlogItem.periods === dueList.length && backlogItem.dueFrom === firstDue && backlogItem.dueTo === dueList[dueList.length - 1],
+  `期数 ${backlogItem.periods}（期望 ${dueList.length}），${backlogItem.dueFrom} ~ ${backlogItem.dueTo}`);
+check('积压清单带每期金额并说明后台会自动补记',
+  backlogItem.amount_cents === 1200 && backlogItem.canCharge === true && /后台会自动补记/.test(backlogItem.autoNote),
+  `${backlogItem.amount_cents} 分 / ${backlogItem.autoNote}`);
+const backlogFxItem = backlogList.find((b) => b.id === idBacklogFx);
+check('外币积压项标明是外币、说明为什么补不了，且不给补记入口',
+  backlogFxItem.blocked === 'fx' && backlogFxItem.canCharge === false && backlogFxItem.currency === 'USD'
+  && /外币订阅（USD）/.test(backlogFxItem.blockedReason) && /不会按 1:1 折算/.test(backlogFxItem.blockedReason)
+  && /后台自动补记会失败/.test(backlogFxItem.blockedReason),
+  backlogFxItem.blockedReason);
+check('算积压清单不写库、不扣费',
+  Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', backlogLedgerId).c) === 0
+  && db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idBacklog).next_charge_at === firstDue);
+
+/* 补记一期的语义：按这一期自己的计划日期入账，扣费日只推进一个周期 */
+subs.charge(db.get('SELECT * FROM subscriptions WHERE id = ?', idBacklog), uid, { date: firstDue });
+const afterOne = db.get('SELECT * FROM subscriptions WHERE id = ?', idBacklog);
+check('补记一期：按该期日期入账、扣费日只推进一个周期',
+  afterOne.next_charge_at === secondDue
+  && db.get('SELECT txn_date FROM transactions WHERE subscription_id = ? ORDER BY id LIMIT 1', idBacklog).txn_date === firstDue
+  && subs.dueDates(afterOne, today).length === dueList.length - 1,
+  `${afterOne.next_charge_at} / 剩 ${subs.dueDates(afterOne, today).length} 期`);
+
+/* 没有过期项 / 归档账本：清单为空（页面据此整块不显示） */
+const cleanLedgerId = Number(db.createDefaultLedger(uid, '无积压账本'));
+const cleanAccountId = Number(db.get('SELECT id FROM accounts WHERE ledger_id = ? LIMIT 1', cleanLedgerId).id);
+addSub({
+  ledger_id: cleanLedgerId, account_id: cleanAccountId, name: '还没到期的订阅',
+  amount_cents: 300, next_charge_at: shift(5), anchor_day: anchorOfFirst,
+});
+check('没有过期项的账本不产生积压清单', subs.backlog(cleanLedgerId, today).length === 0);
+check('归档账本不列积压（与调度器口径一致）', subs.backlog(archivedLedgerId, today).length === 0);
+
 /* ============================ B. HTTP 端到端 ============================ */
 
 const BASE = 'http://127.0.0.1:8099';
@@ -420,6 +494,26 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('取消后进入「已取消」分组', r.text.includes('已取消（1）'), '期望「已取消（1）」');
   check('取消后仍保留历史扣费可查', (await req('GET', `/subscriptions/${idAdobe}/edit`)).text.includes('订阅扣费'));
 
+  // 编辑已取消的订阅：状态不能被悄悄改回生效（旧代码只认 trial/active/paused，提交 canceled 会被当成 active 写回）
+  const editForm = {
+    name: 'Adobe 全家桶', icon: '🎨', plan: '摄影计划', amount: '888.00', currency: 'CNY',
+    cycle: 'yearly', cycle_n: '1', anchor_month: '11', anchor_day: '20', next_charge_at: yearlyDate,
+    reminder_days: '5', auto_renew: '1', account_id: httpAccountId, note: '年付比月付便宜',
+  };
+  r = await req('GET', `/subscriptions/${idAdobe}/edit`);
+  const editCanceled = await req('POST', `/subscriptions/${idAdobe}`, { form: { _csrf: csrfOf(r.text), ...editForm, status: 'canceled' } });
+  r = await req('GET', '/subscriptions');
+  check('编辑已取消的订阅（提交 canceled）：更新成功且仍是「已取消」',
+    editCanceled.status === 302 && r.text.includes('订阅已更新') && r.text.includes('已取消（1）'),
+    `HTTP ${editCanceled.status} / 期望「已取消（1）」`);
+  // 编辑时没提交 status：保留原值（原来缺省成 active，只改个备注就把已取消的订阅改回生效、重新进扣费调度）
+  r = await req('GET', `/subscriptions/${idAdobe}/edit`);
+  const editNoStatus = await req('POST', `/subscriptions/${idAdobe}`, { form: { _csrf: csrfOf(r.text), ...editForm } });
+  r = await req('GET', '/subscriptions');
+  check('编辑时没提交 status：更新成功且保留「已取消」（不被写回生效）',
+    editNoStatus.status === 302 && r.text.includes('订阅已更新') && r.text.includes('已取消（1）'),
+    `HTTP ${editNoStatus.status} / 期望「已取消（1）」`);
+
   /* 统计卡数值 */
   r = await req('GET', '/subscriptions');
   check('统计卡包含每月/每年合计与本月待扣',
@@ -447,6 +541,97 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('删除后该订阅的操作入口消失（不再出现在列表）', !r.text.includes(`/subscriptions/${idAdobe}/charge`));
   const txnStill = await req('GET', '/transactions?source=subscription');
   check('删除订阅不影响已生成的流水', txnStill.text.includes('Adobe 全家桶'));
+
+  /* ---------------- 积压清单：订阅页 ---------------- */
+  // 走到这里还没有任何过期订阅：整块不该出现
+  r = await req('GET', '/subscriptions');
+  check('没有过期项时订阅页不显示积压清单',
+    !r.text.includes('id="sub-backlog"') && !r.text.includes('项已过期未处理'));
+
+  // 扣费日 = 今天：按调度器口径（next_charge_at <= 今天）就是「已过期 1 期」
+  const anchorToday = String(Number(today.slice(8, 10)));
+  const csrfBacklog = csrfOf(r.text);
+  await req('POST', '/subscriptions', { form: {
+    _csrf: csrfBacklog, name: '积压测试订阅', icon: '🧾', amount: '12.00', currency: 'CNY',
+    cycle: 'monthly', cycle_n: '1', anchor_day: anchorToday, next_charge_at: today,
+    status: 'active', reminder_days: '3', auto_renew: '1', account_id: httpAccountId,
+  } });
+  await req('POST', '/subscriptions', { form: {
+    _csrf: csrfBacklog, name: '积压外币订阅', icon: '💵', amount: '9.99', currency: 'USD',
+    cycle: 'monthly', cycle_n: '1', anchor_day: anchorToday, next_charge_at: today,
+    status: 'active', reminder_days: '3', auto_renew: '1', account_id: httpAccountId,
+  } });
+
+  r = await req('GET', '/subscriptions');
+  const subBlock = r.text.includes('id="sub-backlog"') ? r.text.slice(r.text.indexOf('id="sub-backlog"')) : '';
+  check('有过期项时订阅页顶部出现积压清单（条数正确）',
+    !!subBlock && subBlock.includes('有 2 项已过期未处理'), subBlock ? '已出现' : '整块缺失');
+  check('清单列出名称、过期日、已过期期数与每期金额',
+    subBlock.includes('积压测试订阅') && subBlock.includes(`过期日 ${today}`)
+    && subBlock.includes('已过期 1 期') && subBlock.includes('12.00'));
+  check('清单说明后台也会自动补记',
+    subBlock.includes('后台定时任务也会自动补记') && subBlock.includes('一次最多补 6 期'));
+  check('外币积压项标明是外币并说明为什么补不了',
+    subBlock.includes('外币 USD') && subBlock.includes('外币订阅（USD）')
+    && subBlock.includes('不会按 1:1 折算') && subBlock.includes('后台自动补记会失败'));
+  check('外币积压项不给「补记一期」入口（只有本位币那项有）',
+    (subBlock.match(/>补记一期</g) || []).length === 1);
+
+  const idBacklogHttp = (subBlock.match(/action="\/subscriptions\/(\d+)\/charge"/) || [])[1];
+  const dueDateHttp = (subBlock.match(/name="date" value="([^"]+)"/) || [])[1];
+  check('清单里的「补记一期」走现有立即扣费路由，并带上最早那期的日期',
+    !!idBacklogHttp && dueDateHttp === today && subBlock.includes(`/subscriptions/${idBacklogHttp}/charge`),
+    `${idBacklogHttp} / ${dueDateHttp}`);
+
+  const catchUp = await req('POST', `/subscriptions/${idBacklogHttp}/charge`, { form: { _csrf: csrfOf(r.text), date: dueDateHttp } });
+  check('手动补记一期返回 302', catchUp.status === 302, `HTTP ${catchUp.status}`);
+  r = await req('GET', '/subscriptions');
+  check('补记后提示补的是哪一期、积压是否清空',
+    r.text.includes(`已补记 ${today} 这一期`) && r.text.includes('积压已清空'));
+  const backlogEdit = await req('GET', `/subscriptions/${idBacklogHttp}/edit`);
+  const nextAfterCatch = (backlogEdit.text.match(/name="next_charge_at" value="([^"]+)"/) || [])[1];
+  check('补记一期只推进一个周期（扣费日落到下个周期）',
+    !!nextAfterCatch && nextAfterCatch > today, nextAfterCatch);
+  const subTxnsAfter = await req('GET', '/transactions?source=subscription');
+  check('补记的流水按该期自己的计划日期入账',
+    backlogEdit.text.includes('历史扣费记录') && backlogEdit.text.includes(today)
+    && subTxnsAfter.text.includes('积压测试订阅'));
+
+  // 页面过期后的补记请求：后台可能已经自动补记过，按旧日期补会重复扣一期
+  const beforeStale = txnCount((await req('GET', '/transactions?source=subscription')).text);
+  const stale = await req('POST', `/subscriptions/${idBacklogHttp}/charge`, { form: { _csrf: csrfOf(r.text), date: shift(-1) } });
+  const stalePage = await req('GET', '/subscriptions');
+  const afterStale = txnCount((await req('GET', '/transactions?source=subscription')).text);
+  check('带旧日期的补记请求被拒绝：提示刷新、不重复入账',
+    stale.status === 302 && stalePage.text.includes('扣费日已经变了') && afterStale === beforeStale,
+    `HTTP ${stale.status} / 流水 ${beforeStale} → ${afterStale}`);
+
+  /* ---------------- 积压清单：周期账单页 ---------------- */
+  r = await req('GET', '/recurring');
+  check('没有过期规则时周期账单页不显示积压清单', !r.text.includes('id="rec-backlog"'));
+  await req('POST', '/recurring', { form: {
+    _csrf: csrfOf(r.text), name: '积压测试账单', item_type: 'expense', item_amount: '88.00',
+    item_account_id: httpAccountId, frequency: 'monthly', interval_n: '1',
+    next_run_at: today, auto_post: '1',
+  } });
+  r = await req('GET', '/recurring');
+  const recBlock = r.text.includes('id="rec-backlog"') ? r.text.slice(r.text.indexOf('id="rec-backlog"')) : '';
+  check('有过期规则时周期账单页顶部出现积压清单（名称 / 过期日 / 期数 / 每期金额）',
+    !!recBlock && recBlock.includes('有 1 项已过期未处理') && recBlock.includes('积压测试账单')
+    && recBlock.includes(`过期日 ${today}`) && recBlock.includes('已过期 1 期') && recBlock.includes('88.00'));
+  check('周期账单清单说明后台也会自动补记', recBlock.includes('后台定时任务也会自动补记'));
+
+  const idRecHttp = (recBlock.match(/action="\/recurring\/(\d+)\/run"/) || [])[1];
+  const recPeriod = (recBlock.match(/name="period" value="([^"]+)"/) || [])[1];
+  const recRun = await req('POST', `/recurring/${idRecHttp}/run`, { form: { _csrf: csrfOf(r.text), period: recPeriod } });
+  r = await req('GET', '/recurring');
+  check('周期账单「补记一期」走现有立即记账路由，入账后积压清空',
+    recRun.status === 302 && r.text.includes(`已补记 ${today} 这一期`) && r.text.includes('积压已清空')
+    && !r.text.includes('id="rec-backlog"'), `HTTP ${recRun.status}`);
+
+  const recStale = await req('POST', `/recurring/${idRecHttp}/run`, { form: { _csrf: csrfOf(r.text), period: shift(-1) } });
+  r = await req('GET', '/recurring');
+  check('带旧日期的周期账单补记请求被拒绝', recStale.status === 302 && r.text.includes('积压已经变了'), `HTTP ${recStale.status}`);
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败\n`);
   cleanupSubDataDir();

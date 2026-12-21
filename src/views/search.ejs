@@ -18,7 +18,7 @@
     <div class="inline-form">
     <div class="field" style="flex:2;min-width:180px">
       <label for="f-q">关键词</label>
-      <input type="search" name="q" value="<%= f.keyword %>" placeholder="备注 / 商家 / 分类 / 金额" autofocus id="f-q">
+      <input type="search" name="q" value="<%= f.keyword %>" id="f-q">
     </div>
     <div class="field"><label for="f-type">类型</label><select name="type" id="f-type">
       <option value="">全部</option>
@@ -42,9 +42,12 @@
       <option value="">全部来源</option>
       <option value="manual" <%= f.source === 'manual' ? 'selected' : '' %>>手动记账</option>
       <option value="ai_screenshot" <%= f.source === 'ai_screenshot' ? 'selected' : '' %>>AI 截图</option>
-      <option value="ai_text" <%= f.source === 'ai_text' ? 'selected' : '' %>>AI 文字</option>
+      <option value="ai_chat" <%= f.source === 'ai_chat' ? 'selected' : '' %>>AI 助手</option>
       <option value="import" <%= f.source === 'import' ? 'selected' : '' %>>账单导入</option>
       <option value="recurring" <%= f.source === 'recurring' ? 'selected' : '' %>>周期账单</option>
+      <option value="subscription" <%= f.source === 'subscription' ? 'selected' : '' %>>订阅扣费</option>
+      <option value="api_open" <%= f.source === 'api_open' ? 'selected' : '' %>>开放 API</option>
+      <option value="api_open_ai" <%= f.source === 'api_open_ai' ? 'selected' : '' %>>开放 API · AI 识别</option>
     </select></div>
     </div>
     <div class="inline-form mt12">
@@ -81,7 +84,7 @@
 <% } else { %>
   <div class="card">
     <div class="empty">
-      <span class="big">🔍</span>
+      
       输入关键词或选择条件开始搜索
       <div class="small mt8">支持按备注、商家、分类名、金额搜索，也可以组合日期与金额区间</div>
     </div>

@@ -171,9 +171,11 @@ router.post('/notifications/read-all', auth.requireLogin, (req, res) => {
 });
 
 router.post('/notifications/:id/read', auth.requireLogin, (req, res) => {
-  run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', Number(req.params.id), req.session.userId);
-  const n = get('SELECT link FROM notifications WHERE id = ? AND user_id = ?', Number(req.params.id), req.session.userId);
-  res.redirect(n?.link || '/notifications');
+  const id = Number(req.params.id);
+  run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', id, req.session.userId);
+  const n = get('SELECT link FROM notifications WHERE id = ? AND user_id = ?', id, req.session.userId);
+  // link 是库里的值（现在都是硬编码站内路径，但以后出现用户可控的 link 就是开放重定向）：只放行站内相对路径
+  res.redirect(auth.safeNext(n?.link) || '/notifications');
 });
 
 module.exports = router;

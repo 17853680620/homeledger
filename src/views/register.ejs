@@ -1,4 +1,4 @@
-<h1 style="font-size:18px;margin-bottom:6px">创建账号</h1>
+<h1 class="auth-title">创建账号</h1>
 <p class="muted small mb16">注册后会自动为你创建一个默认账本</p>
 
 <% if (error) { %>
@@ -9,7 +9,7 @@
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <div class="field">
     <label for="f-username">用户名</label>
-    <input type="text" name="username" value="<%= form.username || '' %>" required autofocus id="f-username">
+    <input type="text" name="username" value="<%= form.username || '' %>" required id="f-username">
     <div class="help">3–32 位，字母、数字、下划线、点、@ 或短横线</div>
   </div>
   <div class="field">

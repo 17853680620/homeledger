@@ -1,33 +1,52 @@
+<%
+  // 功能亮点图标表：键名对应 src/lib/about.js 的 FEATURES[].ico。
+  // 统一 24 视框、2px 线宽、无填充、颜色跟文字走（线性图标，不在数据里塞 emoji）
+  const ICON = {
+    ai: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>',
+    mic: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/><path d="M9 21h6"/></svg>',
+    wave: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></svg>',
+    bell: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.5V11a6 6 0 1 0-12 0v5.5L4.5 18.5h15z"/><path d="M10 21h4"/></svg>',
+    receipt: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6"/><path d="M9 12h6"/></svg>',
+    repeat: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>',
+    pie: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 12V3.5"/><path d="M12 12l6 6"/></svg>',
+    swap: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13"/><path d="M14 5l3 3-3 3"/><path d="M20 16H7"/><path d="M10 13l-3 3 3 3"/></svg>',
+    download: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="M8 11l4 4 4-4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>',
+    code: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l-4 4 4 4"/><path d="M16 8l4 4-4 4"/><path d="M13.5 5l-3 14"/></svg>',
+    card: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M7 15h3"/></svg>',
+    trash: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg>',
+  };
+%>
 <div class="about-hero card">
   <div class="about-hero-main">
-    <div class="brand-logo" style="width:56px;height:56px;font-size:28px;border-radius:15px">📒</div>
+    <div class="brand-logo about-logo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8.5L19 7.5V21H6z"/><path d="M14.5 3v4.5H19"/><path d="M9.5 12h6"/><path d="M9.5 16h4"/></svg></div>
     <div>
-      <div class="row" style="gap:10px;flex-wrap:wrap">
-        <h2 style="font-size:20px"><%= app.name %></h2>
+      <div class="row wrap">
+        <h2 class="about-name"><%= app.name %></h2>
         <span class="chip primary">v<%= version %></span>
-        <% changelog.forEach(function(c){ if (c.tag) { %><span class="chip"><%= c.tag %></span><% } }); %>
+        <%# 只标当前版本：把每条带 tag 的版本都渲染出来，v1.3.0 旁边会同时出现「当前版本」和「首发版本」 %>
+        <% if (changelog[0] && changelog[0].tag) { %><span class="chip"><%= changelog[0].tag %></span><% } %>
       </div>
       <div class="muted" style="margin-top:4px"><%= app.slogan %></div>
       <div class="small muted" style="margin-top:8px;max-width:640px"><%= app.description %></div>
     </div>
   </div>
   <div class="grid grid-4 about-stats">
-    <div class="stat"><div class="label">📒 记录笔数</div><div class="value"><%= stats.txns %></div></div>
-    <div class="stat"><div class="label">📚 账本数</div><div class="value"><%= stats.ledgers %></div></div>
-    <div class="stat"><div class="label">📅 陪伴天数</div><div class="value"><%= stats.days %></div></div>
-    <div class="stat"><div class="label">💾 数据体积</div><div class="value"><%= stats.sizeLabel %></div></div>
+    <div class="stat"><div class="label">记录笔数</div><div class="value"><%= stats.txns %></div></div>
+    <div class="stat"><div class="label">账本数</div><div class="value"><%= stats.ledgers %></div></div>
+    <div class="stat"><div class="label">陪伴天数</div><div class="value"><%= stats.days %></div></div>
+    <div class="stat"><div class="label">数据体积</div><div class="value"><%= stats.sizeLabel %></div></div>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>✨ 功能亮点</h2></div>
-  <div class="grid grid-3 about-features">
+  <div class="card-head"><h2>功能亮点</h2></div>
+  <div class="grid grid-2 about-features">
     <% features.forEach(function(f){ %>
       <div class="about-feature">
-        <div class="ico"><%= f.ico %></div>
+        <%- ICON[f.ico] || '' %>
         <div>
           <b><%= f.title %></b>
-          <div class="small muted" style="margin-top:2px"><%= f.desc %></div>
+          <div class="small muted"><%= f.desc %></div>
         </div>
       </div>
     <% }); %>
@@ -35,7 +54,7 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>💡 提功能需求</h2></div>
+  <div class="card-head"><h2>提功能需求</h2></div>
   <div class="about-feedback">
     <div class="about-fb-text">
       <div>在使用中遇到不顺手的地方，或者想到新功能，欢迎到 GitHub 提 Issue：</div>
@@ -46,22 +65,22 @@
       </ul>
     </div>
     <% if (issuesUrl) { %>
-      <a class="btn btn-primary" href="<%= issuesUrl %>" target="_blank" rel="noopener">🐙 去 GitHub 提需求 / 报 Bug</a>
+      <a class="btn btn-primary" href="<%= issuesUrl %>" target="_blank" rel="noopener">去 GitHub 提需求 / 报 Bug</a>
     <% } else { %>
-      <span class="btn" style="opacity:.55;cursor:not-allowed" title="仓库地址无效">🐙 去 GitHub 提需求 / 报 Bug</span>
+      <span class="btn" style="opacity:.55;cursor:not-allowed" title="仓库地址无效">去 GitHub 提需求 / 报 Bug</span>
       <div class="tiny muted" style="margin-top:6px">仓库地址无效：请检查 <b>src/lib/about.js</b> 的 <code>GITHUB_REPO</code> 或环境变量 <code>HOMELEDGER_GITHUB_REPO</code>。</div>
     <% } %>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>🕘 版本日志</h2></div>
+  <div class="card-head"><h2>版本日志</h2></div>
   <div class="about-timeline">
     <% changelog.forEach(function(c){ %>
       <div class="tl-item">
         <div class="tl-dot"></div>
-        <div class="tl-body">
-          <div class="row" style="gap:8px;flex-wrap:wrap">
+        <div>
+          <div class="row wrap">
             <b>v<%= c.version %></b>
             <span class="tiny muted"><%= c.date %></span>
             <% if (c.tag) { %><span class="chip primary"><%= c.tag %></span><% } %>
@@ -77,19 +96,19 @@
 
 <div class="grid grid-2">
   <div class="card">
-    <div class="card-head"><h2>🧱 技术栈</h2></div>
-    <div class="row wrap" style="gap:8px">
+    <div class="card-head"><h2>技术栈</h2></div>
+    <div class="row wrap">
       <% tech.forEach(function(t){ %>
         <span class="chip" title="<%= t.desc %>"><b><%= t.name %></b>&nbsp;<span class="tiny muted"><%= t.desc %></span></span>
       <% }); %>
     </div>
     <div class="notice info small" style="margin-top:12px">
-      🔒 数据与隐私：所有账目、附件仅存储在本机数据目录（<% if (envInfo.dataDir) { %><code><%= envInfo.dataDir %></code><% } else { %>仅管理员可见<% } %>），不上传任何第三方服务器；AI 功能仅在管理员主动配置模型后按需调用。
+      数据与隐私：所有账目、附件仅存储在本机数据目录（<% if (envInfo.dataDir) { %><code><%= envInfo.dataDir %></code><% } else { %>仅管理员可见<% } %>），不上传任何第三方服务器；AI 功能仅在管理员主动配置模型后按需调用。
     </div>
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>⚙️ 运行环境</h2><span class="muted small">点击展开/收起</span></div>
+    <div class="card-head"><h2>运行环境</h2><span class="muted small">点击展开/收起</span></div>
     <details>
       <summary class="small muted" style="cursor:pointer">技术细节（Node / 数据目录 / 运行时长）</summary>
       <table class="table small" style="margin-top:10px">
@@ -102,8 +121,8 @@
         </tbody>
       </table>
     </details>
-    <div class="small muted" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
-      由 <b><%= app.author %></b> 维护 · <%= app.aiNote %>
+    <div class="small muted about-foot">
+      由 <b><%= app.author %></b> 维护
     </div>
   </div>
 </div>

@@ -27,6 +27,11 @@ process.env.DATA_DIR = dir;
 
 const db = require('../src/db');
 db.init();
+// 跑完即删：先关库句柄（Windows 上文件被占用时删不掉），再删目录。删不掉也不影响结果
+process.on('exit', () => {
+  try { db.db.close(); } catch { /* 已关闭 */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 留给系统清理 */ }
+});
 const ai = require('../src/lib/ai');
 
 let pass = 0, fail = 0;

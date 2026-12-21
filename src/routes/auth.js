@@ -3,6 +3,7 @@
 const express = require('express');
 const { get, run, nowStr, getSetting } = require('../db');
 const auth = require('../lib/auth');
+const ratelimit = require('../lib/ratelimit');
 const util = require('../lib/util');
 
 const router = express.Router();
@@ -12,6 +13,18 @@ function registerOpen() {
   return String(getSetting('site.allow_register', 'false')) === 'true';
 }
 
+/**
+ * 匿名入口（登录 / 注册 / 初始化）的洪水闸门：按来源 IP 的固定窗口计数，超限就不进处理函数。
+ * 必须是这些路由的第一道：它们的共同点是未认证就能触发一次 scrypt（N=16384，约 16MB 内存 + 数十毫秒），
+ * 解析包体与鉴权都拦不住洪水，只有把计数放在算哈希之前才行。
+ * @param {(req:object, res:object)=>void} refuse 超限时的响应（回 429 并渲染对应页面）
+ */
+const floodGuard = (refuse) => (req, res, next) => {
+  const { max, windowMs } = ratelimit.anonFlood;
+  if (ratelimit.hit(ratelimit.anonFloodKey(req), max, windowMs)) return next();
+  return refuse(req, res);
+};
+
 /* ---------------------------------- 登录 ---------------------------------- */
 
 router.get('/login', (req, res) => {
@@ -19,7 +32,18 @@ router.get('/login', (req, res) => {
   res.render('login', { title: '登录', next: auth.safeNext(req.query.next) || '/', layout: 'layout-blank', error: null, username: '', allowRegister: registerOpen() });
 });
 
-router.post('/login', (req, res) => {
+const loginFlooded = (req, res) => res.status(429).render('login', {
+  title: '登录', next: auth.safeNext(req.body?.next) || '/', layout: 'layout-blank',
+  username: String(req.body?.username || '').trim(), allowRegister: registerOpen(),
+  error: '登录尝试过于频繁，请稍后再试。',
+});
+
+router.post('/login', floodGuard(loginFlooded), (req, res, next) => {
+  // 密码校验改成异步 scrypt：处理器里出现 await 后，抛错不会再被 Express 4 捕获，这里统一转给错误中间件
+  loginHandler(req, res).catch(next);
+});
+
+async function loginHandler(req, res) {
   const username = String(req.body.username || '').trim();
   const password = String(req.body.password || '');
   const next = auth.safeNext(req.body.next) || '/';
@@ -29,7 +53,7 @@ router.post('/login', (req, res) => {
   // 否则知道用户名的人连续试错 10 次就能把账号（含管理员）锁死 10 分钟，且本人没有解锁通道
   const locked = auth.tooManyAttempts(req, username, maxFail);
   const user = get('SELECT * FROM users WHERE username = ?', username);
-  const passwordOk = !!user && user.status === 'active' && auth.verifyPassword(password, user.password_hash);
+  const passwordOk = !!user && user.status === 'active' && await auth.verifyPasswordAsync(password, user.password_hash);
   if (!passwordOk) {
     if (locked) {
       return res.status(429).render('login', {
@@ -38,7 +62,7 @@ router.post('/login', (req, res) => {
       });
     }
     auth.recordFailure(req, username, maxFail);
-    auth.audit(req, 'login.fail', { entity: 'user', detail: username });
+    auth.auditLoginFailure(req, username);
     return res.status(401).render('login', {
       title: '登录', next, layout: 'layout-blank', username, allowRegister: registerOpen(),
       error: '用户名或密码不正确。',
@@ -59,7 +83,7 @@ router.post('/login', (req, res) => {
     auth.audit(req, 'login.success', { entity: 'user', entityId: Number(user.id) });
     req.session.save(() => res.redirect(next));
   });
-});
+}
 
 router.post('/logout', auth.requireLogin, (req, res) => {
   auth.audit(req, 'logout');
@@ -82,7 +106,16 @@ router.get('/register', (req, res) => {
   res.render('register', { title: '注册', layout: 'layout-blank', error: null, form: {} });
 });
 
-router.post('/register', (req, res) => {
+const registerFlooded = (req, res) => res.status(429).render('register', {
+  title: '注册', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。',
+  form: {
+    username: String(req.body?.username || '').trim(),
+    display_name: String(req.body?.display_name || '').trim(),
+    email: String(req.body?.email || '').trim(),
+  },
+});
+
+router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   if (String(getSetting('site.allow_register', 'false')) !== 'true') {
     return res.status(403).render('error', { title: '注册已关闭', message: '本站未开放自助注册。' });
   }
@@ -98,33 +131,83 @@ router.post('/register', (req, res) => {
   if (password !== password2) return fail('两次输入的密码不一致。');
   if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
 
-  const info = run(
-    'INSERT INTO users (username, email, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,0,?)',
-    username, email, auth.hashPassword(password), displayName.slice(0, 30), util.colorFor(username), nowStr()
-  );
-  const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
-  auth.audit(req, 'user.register', { entity: 'user', entityId: info.lastInsertRowid, detail: username });
-  req.session.regenerate((err) => {
-    if (err) return res.redirect('/login');
-    req.session.userId = info.lastInsertRowid;
-    req.session.ledgerId = ledgerId;
-    req.session.csrf = util.uid(40);
-    req.session.flash = { type: 'success', message: '注册成功，已为你创建默认账本与账户。' };
-    req.session.save(() => res.redirect('/'));
-  });
+  // 哈希异步算（匿名入口不能同步跑 scrypt）；算完再查一次重名——异步窗口里可能被并发注册占了名字
+  auth.hashPasswordAsync(password).then((hash) => {
+    if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
+    const info = run(
+      'INSERT INTO users (username, email, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,0,?)',
+      username, email, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
+    );
+    const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
+    auth.audit(req, 'user.register', { entity: 'user', entityId: info.lastInsertRowid, detail: username });
+    req.session.regenerate((err) => {
+      if (err) return res.redirect('/login');
+      req.session.userId = info.lastInsertRowid;
+      req.session.ledgerId = ledgerId;
+      req.session.csrf = util.uid(40);
+      req.session.flash = { type: 'success', message: '注册成功，已为你创建默认账本与账户。' };
+      req.session.save(() => res.redirect('/'));
+    });
+  }).catch(next);
 });
 
 /* -------------------------------- 首次初始化 ------------------------------- */
 
+/**
+ * 初始化窗口只对「本机 / 内网直连」开放。
+ * 部署完管理员还没初始化时，谁先访问 /setup 谁就是管理员；域名经反代公网可达时，第一个访客直接拿到 is_admin=1。
+ * 取舍（最小可行，不引入新配置项）：
+ *   1) 配了 ADMIN_USER / ADMIN_PASSWORD 就直接关闭向导——管理员由 server.js 的 bootstrapAdmin 创建，
+ *      即使库里的用户被清空也不允许再从页面上认领一个管理员；
+ *   2) 只接受 loopback / 私网来源，并且请求不能带反代转发头。
+ *      反代和 NAS 同机、又没开 TRUST_PROXY 时，所有公网访客的 req.ip 都是 127.0.0.1，光看 IP 拦不住；
+ *      带 X-Forwarded-* / Forwarded 就说明请求经过反代，一律拒绝。
+ *      代价：初始化必须直连 NAS 端口（http://<设备IP>:5111）或走环境变量，不能经反代域名完成——初始化只有一次，值得。
+ */
+function isPrivateSource(ip) {
+  const v = String(ip || '').replace(/^::ffff:/i, '');
+  if (/^127\./.test(v) || /^10\./.test(v) || /^192\.168\./.test(v)) return true;
+  if (/^172\.(?:1[6-9]|2\d|3[01])\./.test(v)) return true;
+  return v === '::1' || /^f[cd][0-9a-f]{2}:/i.test(v) || /^fe80:/i.test(v);
+}
+
+function setupAllowed(req) {
+  if (String(process.env.ADMIN_USER || '').trim() && process.env.ADMIN_PASSWORD) return false;
+  const h = req.headers || {};
+  if (h['x-forwarded-for'] || h['x-forwarded-proto'] || h['x-forwarded-host'] || h['x-real-ip'] || h.forwarded) return false;
+  return isPrivateSource(req.ip);
+}
+
+function setupDenied(res) {
+  const envConfigured = !!(String(process.env.ADMIN_USER || '').trim() && process.env.ADMIN_PASSWORD);
+  return res.status(403).render('error', {
+    title: '初始化已锁定',
+    message: envConfigured
+      ? '已配置 ADMIN_USER / ADMIN_PASSWORD：管理员由服务端启动时自动创建，初始化向导已关闭，请直接登录。'
+      : '为防止公网访客认领管理员，初始化只能在 NAS 本机或局域网直连（http://<设备IP>:端口，不经过反向代理）时进行；也可以设置 ADMIN_USER / ADMIN_PASSWORD 环境变量后重启，由服务端自动创建管理员。',
+  });
+}
+
 router.get('/setup', (req, res) => {
   const hasUser = Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0;
   if (hasUser) return res.redirect('/login');
+  if (!setupAllowed(req)) return setupDenied(res);
   res.render('setup', { title: '初始化', layout: 'layout-blank', error: null, form: {} });
 });
 
-router.post('/setup', (req, res) => {
+const setupFlooded = (req, res) => res.status(429).render('setup', {
+  title: '初始化', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。',
+  form: {
+    username: String(req.body?.username || '').trim(),
+    display_name: String(req.body?.display_name || '').trim(),
+    site_name: String(req.body?.site_name || '').trim(),
+  },
+});
+
+router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
   const hasUser = Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0;
   if (hasUser) return res.redirect('/login');
+  if (!setupAllowed(req)) return setupDenied(res);
   const username = String(req.body.username || '').trim();
   const displayName = String(req.body.display_name || '').trim() || username;
   const password = String(req.body.password || '');
@@ -136,20 +219,24 @@ router.post('/setup', (req, res) => {
   if (password.length < 8) return fail('管理员密码至少 8 位，建议包含字母与数字。');
   if (password !== password2) return fail('两次输入的密码不一致。');
 
-  const info = run(
-    'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
-    username, auth.hashPassword(password), displayName.slice(0, 30), util.colorFor(username), nowStr()
-  );
-  const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
-  if (siteName) require('../db').setSetting('site.name', siteName.slice(0, 20));
-  auth.audit(req, 'setup.done', { entity: 'user', entityId: info.lastInsertRowid });
-  req.session.regenerate((err) => {
-    if (err) return res.redirect('/login');
-    req.session.userId = info.lastInsertRowid;
-    req.session.ledgerId = ledgerId;
-    req.session.csrf = util.uid(40);
-    req.session.save(() => res.redirect('/'));
-  });
+  // 哈希异步算；算完再确认一次没人抢先初始化（并发提交时第二个请求必须失败，不能出现两个管理员）
+  auth.hashPasswordAsync(password).then((hash) => {
+    if (Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0) return res.redirect('/login');
+    const info = run(
+      'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
+      username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
+    );
+    const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
+    if (siteName) require('../db').setSetting('site.name', siteName.slice(0, 20));
+    auth.audit(req, 'setup.done', { entity: 'user', entityId: info.lastInsertRowid });
+    req.session.regenerate((err) => {
+      if (err) return res.redirect('/login');
+      req.session.userId = info.lastInsertRowid;
+      req.session.ledgerId = ledgerId;
+      req.session.csrf = util.uid(40);
+      req.session.save(() => res.redirect('/'));
+    });
+  }).catch(next);
 });
 
 /* ------------------------------- 账本切换 / 邀请 ------------------------------ */

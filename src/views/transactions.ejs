@@ -1,11 +1,15 @@
 <%
+  // 筛选项 → URL 参数名。keyword 必须映射成 q：服务端读的是 req.query.q（见 routes/transactions.js），
+  // 不映射的话翻页 / 点任何 chip 都会把搜索词丢掉（原来就是这样丢的）
+  var QS_KEY = { categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', keyword: 'q' };
   var qs = function(extra){
     var o = Object.assign({}, f, extra || {});
     var parts = [];
     Object.keys(o).forEach(function(k){
+      // pageSize 是服务端写死的 40：带上只会污染地址栏，改了也不生效
+      if (k === 'pageSize') return;
       if (o[k] === '' || o[k] === null || o[k] === undefined) return;
-      var key = k === 'categoryId' ? 'category_id' : k === 'accountId' ? 'account_id' : k === 'memberId' ? 'member_id' : k === 'tagId' ? 'tag_id' : k;
-      parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(o[k]));
+      parts.push(encodeURIComponent(QS_KEY[k] || k) + '=' + encodeURIComponent(o[k]));
     });
     return parts.length ? '?' + parts.join('&') : '';
   };
@@ -33,9 +37,16 @@
     <a class="chip <%= f.kind === 'income' ? 'primary' : '' %>" href="/transactions<%= qs({ kind:'income', type:'', page:1 }) %>">只看收入</a>
     <a class="chip <%= f.type === 'transfer' ? 'primary' : '' %>" href="/transactions<%= qs({ type:'transfer', kind:'', page:1 }) %>">只看转账</a>
     <a class="chip <%= f.reimbursable === 'yes' ? 'primary' : '' %>" href="/transactions<%= qs({ reimbursable:'yes', page:1 }) %>">待报销</a>
-    <a class="chip <%= f.source === 'ai_screenshot' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'ai_screenshot', page:1 }) %>">AI 记账</a>
+    <%# 站内 AI 记账现在一律写 source='ai_chat'（助手面板文字 / 语音 / 截图都走它），ai_screenshot 只有历史数据会有；
+        服务端 source 是单值等值匹配，所以两个来源各给一个 chip，想合并成一个得先让服务端支持多值。
+        api_open / api_open_ai 是开放 API 与 MCP 记入的（微信记账走的就是这条路），漏了它们这些流水在筛选里就是隐形的 %>
+    <a class="chip <%= f.source === 'ai_screenshot' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'ai_screenshot', page:1 }) %>">AI 截图</a>
+    <a class="chip <%= f.source === 'ai_chat' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'ai_chat', page:1 }) %>">AI 助手</a>
     <a class="chip <%= f.source === 'import' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'import', page:1 }) %>">导入</a>
+    <a class="chip <%= f.source === 'recurring' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'recurring', page:1 }) %>">周期账单</a>
     <a class="chip <%= f.source === 'subscription' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'subscription', page:1 }) %>">订阅</a>
+    <a class="chip <%= f.source === 'api_open' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'api_open', page:1 }) %>">开放 API</a>
+    <a class="chip <%= f.source === 'api_open_ai' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'api_open_ai', page:1 }) %>">开放 API · AI</a>
   </div>
 
   <form method="get" action="/transactions" class="inline-form">
@@ -50,10 +61,10 @@
     <input type="hidden" name="tag_id" value="<%= f.tagId || '' %>">
     <% if (f.tagId) { %>
       <%# 标签筛选是 URL 带进来的，页面上原本没有任何提示，用户会以为看到的是全部流水 %>
-      <div class="field"><a class="chip primary" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选">🏷️ <%= tagFilterName %> ✕</a></div>
+      <div class="field"><a class="chip primary" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选"><%= tagFilterName %> ✕</a></div>
     <% } %>
     <div class="field" style="flex:1;min-width:150px">
-      <input type="search" name="q" value="<%= f.keyword %>" placeholder="搜索备注 / 商家 / 分类 / 金额">
+      <input type="search" name="q" value="<%= f.keyword %>" aria-label="搜索备注、商家、分类或金额">
     </div>
     <div class="field"><select name="type">
       <option value="">全部类型</option>
@@ -107,8 +118,8 @@
     <span class="small">结余 <b class="amount <%= (result.sum.income - result.sum.expense) >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(result.sum.income - result.sum.expense) %></b></span>
   </div>
   <div class="row" style="gap:8px">
-    <a class="btn btn-sm btn-ghost" href="/transactions/trash">🗑️ 回收站</a>
-    <a class="btn btn-sm" href="/export">📤 导出</a>
+    <a class="btn btn-sm btn-ghost" href="/transactions/trash">回收站</a>
+    <a class="btn btn-sm" href="/export">导出</a>
   </div>
 </div>
 
@@ -145,7 +156,7 @@
         <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
       </select>
       <button class="btn btn-sm" name="action" value="category" type="submit">应用</button>
-      <input type="text" name="tag" placeholder="标签名" style="width:110px">
+      <input type="text" name="tag" aria-label="标签名" style="width:110px">
       <button class="btn btn-sm" name="action" value="tag" type="submit">加标签</button>
       <button class="btn btn-sm" name="action" value="reimbursable" type="submit">标记待报销</button>
       <select name="account_id" style="width:auto">

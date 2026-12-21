@@ -1,5 +1,5 @@
 <div class="row between mb12">
-  <div class="muted small">账本用于分隔不同用途的账目，例如「家庭」「旅行」「工作室」。每个账本可邀请成员共同记账。</div>
+  <div class="muted small">账本用于分隔不同用途的账目。每个账本可邀请成员共同记账。</div>
   <a class="btn btn-primary btn-sm" href="#new-ledger">＋ 新建账本</a>
 </div>
 
@@ -59,10 +59,11 @@
         </form>
         <% if (l.role === 'owner') { %>
           <div class="divider"></div>
-          <form method="post" action="/ledgers/<%= l.id %>/delete" data-confirm="⚠️ 危险操作：将永久删除账本「<%= l.name %>」及其全部记录、账户、预算、附件，且不可恢复！确定继续吗？">
+          <form method="post" action="/ledgers/<%= l.id %>/delete" data-confirm="⚠️ 危险操作：将永久删除账本「<%= l.name %>」及其全部记录、账户、预算、附件，且不可恢复！需输入账本名称「<%= l.name %>」确认，确定继续吗？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <label class="tiny muted" for="f-confirm-<%= l.id %>">输入账本名称「<%= l.name %>」以确认</label>
             <div class="row wrap" style="gap:8px">
-              <input type="text" name="confirm" placeholder="输入账本名称「<%= l.name %>」以确认" style="flex:1;min-width:180px">
+              <input type="text" name="confirm" id="f-confirm-<%= l.id %>" style="flex:1;min-width:180px">
               <button class="btn btn-sm btn-danger" type="submit">永久删除该账本</button>
             </div>
           </form>
@@ -80,7 +81,7 @@
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:2;min-width:160px">
         <label for="f-name-2">账本名称</label>
-        <input type="text" name="name" placeholder="例如：家庭账本 / 2026 装修" required id="f-name-2">
+        <input type="text" name="name" required id="f-name-2">
       </div>
       <div class="field" style="flex:1;min-width:120px">
         <label for="f-kind-2">用途</label>
@@ -95,10 +96,10 @@
       <div class="field" style="flex:0 0 80px"><label for="f-icon-2">图标</label><input type="text" name="icon" value="📒" id="f-icon-2"></div>
       <div class="field" style="flex:1;min-width:100px">
         <label for="f-currency-2">币种</label>
-        <select name="currency" id="f-currency-2"><option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="HKD">HKD</option></select>
+        <select name="currency" id="f-currency-2"><% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>"><%= c %></option><% }); %></select>
       </div>
     </div>
-    <div class="field"><label for="f-note-2">备注</label><input type="text" name="note" placeholder="可选" id="f-note-2"></div>
+    <div class="field"><label for="f-note-2">备注</label><input type="text" name="note" id="f-note-2"></div>
     <div class="row">
       <label class="check"><input type="checkbox" name="with_default_accounts" value="1" checked> 自动创建默认账户（现金 / 支付宝 / 微信 / 银行卡 / 信用卡）</label>
       <span class="spacer"></span>
@@ -107,7 +108,7 @@
   </form>
 </div>
 
-<script>
+<script nonce="<%= cspNonce %>">
 (function(){
   document.querySelectorAll('.ledger-edit-form').forEach(function(el){
     if (!el.classList.contains('hidden')) el.scrollIntoView({ block:'center' });

@@ -13,12 +13,16 @@
  *   · 小结：预览页含金额与分类；发送后回环服务收到正文、digest_runs 留痕、站内通知 +1；重发 attempts 递增；
  *     渠道全关时只落站内（inapp）；没配模型时如实标注「AI 小结未生成」
  *   · 审计：改设置 / 发测试 / 手动发送都写审计
+ *   · 账户账单日 / 还款日提醒（进程内独立库 + 固定日期注入）：到期前 N 天发、同一期不重复、
+ *     已停用与没填的账户不发、跨月去重键按还款日所在的年-月
  */
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const path = require('node:path');
 const {
-  BASE, requireAdminPassword, check, summary, makeClient, openDb, one,
+  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, many,
 } = require('./lib/harness');
 const period = require('../src/lib/notify/period');
 const feishu = require('../src/lib/notify/channels/feishu');
@@ -121,6 +125,119 @@ function form(o = {}) {
     ...(o.clearEmailPass ? { clear_email_pass: '1' } : {}),
     ...(o.clearFeishuWebhook ? { clear_feishu_webhook: '1' } : {}),
   };
+}
+
+/* ---------------- 还款日 / 账单日提醒（进程内：独立库 + 固定日期注入） ---------------- */
+// 这段不碰服务端实例那份库：先把 DATA_DIR 指到自己的独立目录再 require src/db
+// （harness 在文件顶部已经把服务端的 DATA_DIR 读进常量，openDb() 照旧连服务端那份）。
+// 日期一律注入固定值，不依赖跑测当天。
+const INPROC_DATA_DIR = path.join(__dirname, '..', 'data-verify-notify');
+process.env.DATA_DIR = INPROC_DATA_DIR;
+fs.rmSync(INPROC_DATA_DIR, { recursive: true, force: true });
+
+let inprocDb = null;
+let inprocCleaned = false;
+function cleanupInprocDataDir() {
+  if (inprocCleaned) return;
+  inprocCleaned = true;
+  try { if (inprocDb) inprocDb.db.close(); } catch (e) { console.log(`  WARN  关闭测试库句柄失败：${e.message}`); }
+  try { fs.rmSync(INPROC_DATA_DIR, { recursive: true, force: true }); } catch (e) { console.log(`  WARN  清理测试库目录失败：${e.message}`); }
+}
+// 任何提前退出（登录失败、断言中断、未捕获异常）都要收尾，别把测试库留在工作区（会被带进 docker 构建上下文）
+process.on('exit', cleanupInprocDataDir);
+
+const dbInproc = require('../src/db');
+inprocDb = dbInproc;
+const schedInproc = require('../src/lib/scheduler');
+const authInproc = require('../src/lib/auth');
+
+console.log(`\n=== 还款日 / 账单日提醒（进程内，固定日期）===\n`);
+try {
+  dbInproc.init();
+  const inprocUser = Number(dbInproc.run(
+    'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
+    'cardday', authInproc.hashPassword(crypto.randomBytes(12).toString('hex')), '提醒测试', '#4f7cff', dbInproc.nowStr()
+  ).lastInsertRowid);
+  const inprocLedger = Number(dbInproc.createDefaultLedger(inprocUser, '提醒测试'));
+
+  const addAccount = (o = {}) => {
+    const d = {
+      ledger_id: inprocLedger, name: '测试卡', type: 'credit', icon: '💳', currency: 'CNY',
+      initial_cents: 0, balance_cents: 0, credit_limit: null, bill_day: null, due_day: null, is_archived: 0, ...o,
+    };
+    return Number(dbInproc.run(
+      `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
+        bill_day, due_day, include_in_net, is_archived, sort_order, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,1,?,50,?)`,
+      d.ledger_id, d.name, d.type, d.icon, d.currency, d.initial_cents, d.balance_cents, d.credit_limit,
+      d.bill_day, d.due_day, d.is_archived, dbInproc.nowStr()
+    ).lastInsertRowid);
+  };
+
+  const accDue = addAccount({ name: '招行信用卡', balance_cents: -123456, credit_limit: 2000000, due_day: 25 });
+  const accFar = addAccount({ name: '还早的卡', balance_cents: -50000, due_day: 5 });
+  const accArchived = addAccount({ name: '已停用的卡', balance_cents: -50000, due_day: 25, bill_day: 20, is_archived: 1 });
+  const accNoDue = addAccount({ name: '没填还款日的卡', balance_cents: -50000 });
+  const accBill = addAccount({ name: '消费信贷账户', type: 'consumer_credit', balance_cents: -80000, bill_day: 15 });
+  const accCross = addAccount({ name: '跨月还款的卡', balance_cents: -30000, due_day: 2 });
+
+  const REF = '2026-03-22';
+  const notifCount = (key) => Number(dbInproc.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%${key}%`).c);
+  const notifRow = (key) => dbInproc.get('SELECT * FROM notifications WHERE body LIKE ? ORDER BY id LIMIT 1', `%${key}%`);
+
+  /* --- 纯函数：下一个「几号」落在哪天 --- */
+  check('还款日推算：3/22 的 25 号 → 3/25', schedInproc.nextDayOfMonth(REF, 25) === '2026-03-25', schedInproc.nextDayOfMonth(REF, 25));
+  check('还款日推算：3/30 的 2 号 → 4/2（跨月）', schedInproc.nextDayOfMonth('2026-03-30', 2) === '2026-04-02', schedInproc.nextDayOfMonth('2026-03-30', 2));
+  check('还款日推算：12/31 的 1 号 → 次年 1/1（跨年）', schedInproc.nextDayOfMonth('2026-12-31', 1) === '2027-01-01', schedInproc.nextDayOfMonth('2026-12-31', 1));
+  check('还款日推算：31 号遇 2 月收敛到当月最后一天', schedInproc.nextDayOfMonth('2026-02-27', 31) === '2026-02-28', schedInproc.nextDayOfMonth('2026-02-27', 31));
+
+  /* --- 还款日提醒 --- */
+  const due1 = schedInproc.checkDueDays(REF);
+  check('到期前 3 天内发还款提醒', due1 === 1 && notifCount(`card-due:${accDue}:2026-03`) === 1, `本次 ${due1} 条`);
+  const dueRow = notifRow(`card-due:${accDue}:2026-03`);
+  check('提醒写清账户 / 哪一天 / 多少钱（金额走 fmtAmount）并带 /accounts 链接',
+    !!dueRow && String(dueRow.title).includes('招行信用卡') && String(dueRow.body).includes('2026-03-25')
+    && String(dueRow.body).includes('1,234.56') && String(dueRow.body).includes('20,000.00') && dueRow.link === '/accounts',
+    dueRow ? `${dueRow.title} / ${dueRow.body}` : '没发通知');
+
+  const due2 = schedInproc.checkDueDays(REF);
+  const due3 = schedInproc.checkDueDays('2026-03-24');
+  const due4 = schedInproc.checkDueDays('2026-03-25');
+  check('同一期不重复发（当天 / 前一天 / 还款日当天各再跑一次）',
+    due2 === 0 && due3 === 0 && due4 === 0 && notifCount(`card-due:${accDue}:2026-03`) === 1,
+    `重复 ${due2}/${due3}/${due4} 条`);
+
+  check('已停用的账户不发还款提醒', notifCount(`card-due:${accArchived}:`) === 0, `命中 ${notifCount(`card-due:${accArchived}:`)} 条`);
+  check('due_day 为空的账户不发还款提醒', notifCount(`card-due:${accNoDue}:`) === 0, `命中 ${notifCount(`card-due:${accNoDue}:`)} 条`);
+  check('离还款日还早的账户不打扰', notifCount(`card-due:${accFar}:`) === 0, `命中 ${notifCount(`card-due:${accFar}:`)} 条`);
+
+  /* --- 跨月：去重键按还款日所在的年-月，不是今天的月份 --- */
+  const cross1 = schedInproc.checkDueDays('2026-03-30');
+  check('跨月：3/30 提醒 4/2 的还款，去重键用 4 月',
+    cross1 === 1 && notifCount(`card-due:${accCross}:2026-04`) === 1 && notifCount(`card-due:${accCross}:2026-03`) === 0,
+    `本次 ${cross1} 条 / 4 月 ${notifCount(`card-due:${accCross}:2026-04`)} 条 / 3 月 ${notifCount(`card-due:${accCross}:2026-03`)} 条`);
+  const cross2 = schedInproc.checkDueDays('2026-03-31');
+  const cross3 = schedInproc.checkDueDays('2026-04-01');
+  check('跨月：同一期（4/2）换一天再跑也不重复',
+    cross2 === 0 && cross3 === 0 && notifCount(`card-due:${accCross}:2026-04`) === 1,
+    `重复 ${cross2}/${cross3} 条`);
+
+  /* --- 账单日提醒 --- */
+  const bill0 = schedInproc.checkBillDays('2026-03-13');
+  check('账单日还差两天不提醒', bill0 === 0 && notifCount(`card-bill:${accBill}:`) === 0, `本次 ${bill0} 条`);
+  const bill1 = schedInproc.checkBillDays('2026-03-14');
+  const billRow = notifRow(`card-bill:${accBill}:2026-03`);
+  check('账单日前一天提醒核对账单',
+    bill1 === 1 && !!billRow && String(billRow.body).includes('2026-03-15') && String(billRow.body).includes('800.00')
+    && billRow.link === '/accounts',
+    billRow ? `${billRow.title} / ${billRow.body}` : '没发通知');
+  const bill2 = schedInproc.checkBillDays('2026-03-15');
+  check('账单日当天不重复提醒（当期只发一次）', bill2 === 0 && notifCount(`card-bill:${accBill}:2026-03`) === 1, `重复 ${bill2} 条`);
+  check('没填账单日 / 已停用的账户不发账单提醒',
+    notifCount(`card-bill:${accDue}:`) === 0 && notifCount(`card-bill:${accArchived}:`) === 0,
+    `没填 ${notifCount(`card-bill:${accDue}:`)} 条 / 停用 ${notifCount(`card-bill:${accArchived}:`)} 条`);
+} catch (e) {
+  check('还款日 / 账单日提醒段能跑完', false, e && e.message ? e.message : String(e));
 }
 
 (async () => {
@@ -312,6 +429,16 @@ function form(o = {}) {
   check('改设置 / 发测试 / 手动发送都写审计',
     auditCount('settings.notify') >= 1 && auditCount('notify.test') >= 1 && auditCount('notify.send') >= 1,
     `settings=${auditCount('settings.notify')} test=${auditCount('notify.test')} send=${auditCount('notify.send')}`);
+
+  /* ---------------- 管理员重置密码：明文只给一次，且不落 sessions 表 ---------------- */
+  // 放在最后：重置会清掉 bob 的会话与令牌，后面的用例不再用他
+  const bobId = Number(one(db, 'SELECT id FROM users WHERE username = ?', bobName).id);
+  const resetRes = await admin.post(`/admin/users/${bobId}`, { action: 'reset' });
+  const newPw = (resetRes.text.match(/的密码为：([A-Za-z0-9_-]{16,})/) || [])[1] || '';
+  check('重置密码后明文口令展示给管理员一次', !!newPw, newPw ? `长度 ${newPw.length}` : '页面上没有口令');
+  check('随机口令至少 16 位 base64url（≈96 bit）', newPw.length >= 16, `长度 ${newPw.length}`);
+  check('口令明文不进 sessions 表',
+    !!newPw && !many(db, 'SELECT data FROM sessions').some((s) => String(s.data || '').includes(newPw)), '');
 
   await http1.close();
   await smtp.close();

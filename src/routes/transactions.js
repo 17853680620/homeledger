@@ -92,6 +92,25 @@ router.get('/trash', auth.requireLogin, (req, res) => {
   res.render('trash', { title: '回收站', activeNav: 'transactions', result });
 });
 
+/**
+ * 清空回收站：把当前账本**全部**已软删的流水彻底删除（不只是当前页），走内核的 purgeTransactions，
+ * 标签 / 分摊 / 附件（行与磁盘文件）、报销对的悬空引用、余额与借贷台账都一起处理。
+ * 鉴权与 /transactions/bulk 同口径：登录 + 当前账本可写。
+ */
+router.post('/trash/empty', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  // 只取当前账本的回收站：别的账本里躺着的记录一条都不碰
+  const ids = all('SELECT id FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL', ledgerId).map((r) => Number(r.id));
+  const { n, attachments } = txn.purgeTransactions(ids, ledgerId);
+  auth.audit(req, 'txn.trash_empty', { entity: 'transaction', ledgerId, detail: `清空回收站 ${n} 笔` });
+  if (!n) {
+    res.flash('error', '回收站已经是空的');
+  } else {
+    res.flash('success', `已清空回收站：彻底删除 ${n} 笔记录` + (attachments ? `（含 ${attachments} 张账单截图）` : ''));
+  }
+  res.redirect(auth.safeNext(req.body.back) || '/transactions/trash');
+});
+
 /* --------------------------------- 记一笔 --------------------------------- */
 
 /**
@@ -205,6 +224,11 @@ router.post('/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res
 
 /* --------------------------------- 批量操作 -------------------------------- */
 
+/**
+ * 批量操作：单笔的创建 / 修改 / 删除都写审计，批量没有的话最重的写操作反而留不下痕迹，
+ * 所以每个分支成功后各写一条（只记笔数与动作，审计失败不影响主流程）。
+ * 越权防护靠两点：内核函数一律带 ledgerId，路由自己的 SQL 一律带 AND ledger_id = ?。
+ */
 router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const ids = [].concat(req.body.ids || []).map(Number).filter(Boolean);
@@ -218,6 +242,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   switch (action) {
     case 'delete': {
       const n = txn.bulkDelete(ids, ledgerId);
+      auth.audit(req, 'txn.bulk_delete', { entity: 'transaction', ledgerId, detail: `批量删除 ${n} 笔` });
       res.flash('success', `已删除 ${n} 笔记录`);
       break;
     }
@@ -231,6 +256,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       const mismatch = picked.filter((r) => { const k = txn.typeKind(r.type); return k && k !== c.kind; }).length;
       if (mismatch) { res.flash('error', `所选分类与其中 ${mismatch} 笔记录的类型不匹配，未修改`); break; }
       run(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND id IN (${placeholders})`, cid, require('../db').nowStr(), ledgerId, ...ids);
+      auth.audit(req, 'txn.bulk_category', { entity: 'transaction', ledgerId, detail: `批量改分类 ${cid}，${ids.length} 笔` });
       res.flash('success', `已修改 ${ids.length} 笔的分类`);
       break;
     }
@@ -238,12 +264,14 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       const tag = String(req.body.tag || '').trim();
       if (!tag) { res.flash('error', '请输入标签名'); break; }
       for (const id of ids) txn.applyTags(id, ledgerId, tag, false);
+      auth.audit(req, 'txn.bulk_tag', { entity: 'transaction', ledgerId, detail: `批量加标签「${tag}」，${ids.length} 笔` });
       res.flash('success', `已为 ${ids.length} 笔添加标签「${tag}」`);
       break;
     }
     case 'reimburse': {
       try {
         const r = txn.markReimbursed(ids, ledgerId, req.session.userId, txn.pickAccount(ledgerId, req.body.account_id));
+        auth.audit(req, 'txn.bulk_reimburse', { entity: 'transaction', entityId: r.txnId, ledgerId, detail: `批量报销 ${r.count} 笔，入账 ${(r.total / 100).toFixed(2)}` });
         res.flash('success', `已标记 ${r.count} 笔为已报销，生成入账 ${(r.total / 100).toFixed(2)}`);
       } catch (e) {
         res.flash('error', e.message);
@@ -257,13 +285,29 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
         `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND type IN (${expenseMarks}) AND id IN (${placeholders})`,
         require('../db').nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...ids
       ).changes;
+      auth.audit(req, 'txn.bulk_reimbursable', { entity: 'transaction', ledgerId, detail: `批量标记待报销 ${n} 笔` });
       res.flash('success', `已标记 ${n} 笔为待报销`);
       break;
     }
     case 'restore': {
       // 走内核：恢复的同时重算余额与借贷台账，并处理「恢复报销入账时把原支出重新标为已报销」
-      const n = txn.restoreTransactions(ids, ledgerId);
-      res.flash('success', `已恢复 ${n} 笔记录`);
+      const { n, dangling } = txn.restoreTransactions(ids, ledgerId);
+      auth.audit(req, 'txn.bulk_restore', { entity: 'transaction', ledgerId, detail: `批量恢复 ${n} 笔` });
+      // 账户 / 分类在回收期间被删掉的：恢复后是空引用，如实告诉用户去补一下（不阻断，否则永远恢复不了）
+      res.flash('success', dangling
+        ? `已恢复 ${n} 笔记录；其中 ${dangling} 笔的账户或分类已被删除，请到明细里补选`
+        : `已恢复 ${n} 笔记录`);
+      break;
+    }
+    case 'purge': {
+      // 彻底删除只吃回收站里的行：内核按 ledgerId + deleted_at IS NOT NULL 过滤，
+      // 重复提交同一批 id（网络重放 / 手抖点两次）不会报错，也不会误删活着的流水
+      const { n, attachments, skipped } = txn.purgeTransactions(ids, ledgerId);
+      auth.audit(req, 'txn.purge', { entity: 'transaction', ledgerId, detail: `彻底删除 ${n} 笔` });
+      if (!n) { res.flash('error', '所选记录不在回收站里：只有已删除的记录才能彻底删除'); break; }
+      res.flash('success', `已彻底删除 ${n} 笔记录`
+        + (attachments ? `（含 ${attachments} 张账单截图）` : '')
+        + (skipped ? `；另有 ${skipped} 笔不在回收站，已跳过` : ''));
       break;
     }
     default:

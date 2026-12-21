@@ -4,7 +4,7 @@
  * 与开放 API / MCP（routes/openapi.js）共用，校验与写入只此一份。
  * 失败一律抛错，消息就是给调用方看的说明。
  */
-const { get, run, nowStr, todayStr } = require('../db');
+const { get, run, tx, nowStr, todayStr } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
 const sch = require('./scheduler');
@@ -174,27 +174,30 @@ function settleDebt(ledgerId, id, body = {}, userId) {
   const amount = input === null ? balance : input;
   if (!amount) throw new Error('金额无效');
 
-  // 内核会先校验再写入（日期无效、借贷缺商家等）：失败原样抛出，调用方负责告诉用户
-  txn.createTransaction(ledgerId, userId, {
-    type: d.direction === 'receivable' ? 'repay_receive' : 'repay_pay',
-    amount_cents: amount,
-    account_id: body.account_id || d.account_id,
-    txn_date: body.date || todayStr(),
-    merchant: d.counterparty,
-    note: (d.direction === 'receivable' ? '收回借款 · ' : '偿还借款 · ') + d.counterparty,
-    source: 'manual',
-    // 手工台账由下面自己核销：带上 related_id，内核的 syncDebts 才会跳过这笔还款，
-    // 否则手工台账与自动汇总台账并存时，同一笔还款会被核销两次、应收合计少减一倍
-    related_id: d.note !== '系统自动汇总' ? d.id : null,
+  // 流水与台账核销必须同生共死：原来先写流水再改台账，中间抛错会留下「流水在、台账没核销」
+  return tx(() => {
+    // 内核会先校验再写入（日期无效、借贷缺商家等）：失败原样抛出，调用方负责告诉用户
+    txn.createTransaction(ledgerId, userId, {
+      type: d.direction === 'receivable' ? 'repay_receive' : 'repay_pay',
+      amount_cents: amount,
+      account_id: body.account_id || d.account_id,
+      txn_date: body.date || todayStr(),
+      merchant: d.counterparty,
+      note: (d.direction === 'receivable' ? '收回借款 · ' : '偿还借款 · ') + d.counterparty,
+      source: 'manual',
+      // 手工台账由下面自己核销：带上 related_id，内核的 syncDebts 才会跳过这笔还款，
+      // 否则手工台账与自动汇总台账并存时，同一笔还款会被核销两次、应收合计少减一倍
+      related_id: d.note !== '系统自动汇总' ? d.id : null,
+    });
+    // 优先核销手工台账
+    const newBalance = Math.max(0, Number(d.balance_cents) - amount);
+    if (d.note !== '系统自动汇总') {
+      run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ?', newBalance, newBalance <= 0 ? 'closed' : 'open', id);
+    } else {
+      txn.syncDebts(ledgerId);
+    }
+    return { id: Number(id), amount, balance: newBalance, direction: d.direction, counterparty: d.counterparty };
   });
-  // 优先核销手工台账
-  const newBalance = Math.max(0, Number(d.balance_cents) - amount);
-  if (d.note !== '系统自动汇总') {
-    run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ?', newBalance, newBalance <= 0 ? 'closed' : 'open', id);
-  } else {
-    txn.syncDebts(ledgerId);
-  }
-  return { id: Number(id), amount, balance: newBalance, direction: d.direction, counterparty: d.counterparty };
 }
 
 /* -------------------------------- 储蓄目标 -------------------------------- */
@@ -225,7 +228,7 @@ function createGoal(ledgerId, body = {}) {
 }
 
 /**
- * 存入 / 取出（取出填负数）。先建流水再建进度：反过来建流水失败时进度已经改了，两边对不上。
+ * 存入 / 取出（取出填负数）。流水与进度放在同一个事务里：任何一边写失败都整体回滚，两边不会对不上。
  * @returns {{id: number, name: string, saved: number, status: string, justDone: boolean}} justDone = 这次刚达成
  */
 function depositGoal(ledgerId, id, body = {}, userId) {
@@ -240,21 +243,24 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   if (delta < 0 && -delta > current) {
     throw new Error(`取出金额不能超过已存金额（当前已存 ${u.money(current)}）`);
   }
-  if (body.create_txn) {
-    // 内核会先校验再写入（缺账户等）：失败原样抛出，调用方负责告诉用户
-    txn.createTransaction(ledgerId, userId, {
-      type: delta > 0 ? 'expense' : 'income',
-      amount_cents: Math.abs(delta),
-      account_id: body.account_id || g.account_id || null,
-      txn_date: todayStr(),
-      note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
-      source: 'manual',
-    });
-  }
-  const saved = current + delta;
-  const status = saved >= Number(g.target_cents) ? 'done' : 'active';
-  run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
-  return { id: Number(g.id), name: g.name, saved, status, justDone: status === 'done' && g.status !== 'done' };
+  // 流水与目标进度必须同生共死：任何一边写失败都要整体回滚，否则进度和流水对不上
+  return tx(() => {
+    if (body.create_txn) {
+      // 内核会先校验再写入（缺账户等）：失败原样抛出，调用方负责告诉用户
+      txn.createTransaction(ledgerId, userId, {
+        type: delta > 0 ? 'expense' : 'income',
+        amount_cents: Math.abs(delta),
+        account_id: body.account_id || g.account_id || null,
+        txn_date: todayStr(),
+        note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
+        source: 'manual',
+      });
+    }
+    const saved = current + delta;
+    const status = saved >= Number(g.target_cents) ? 'done' : 'active';
+    run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
+    return { id: Number(g.id), name: g.name, saved, status, justDone: status === 'done' && g.status !== 'done' };
+  });
 }
 
 module.exports = { clampAlertPct, createBudget, createRecurring, settleDebt, createGoal, depositGoal };

@@ -623,6 +623,16 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const restoredR = await admin.post('/transactions/bulk', { action: 'restore', ids: [r2.id], back: '/transactions' });
   check('恢复报销入账后原支出重新标为已报销',
     restoredR.status === 200 && restoredR.text.includes('已恢复') && !!reimbursedAt(), `HTTP ${restoredR.status} / ${reimbursedAt()}`);
+  // 同批恢复「报销入账 + 它报销的那笔支出」：结果不能取决于传入顺序。
+  // 重标 SQL 只认未删除的支出——先恢复报销入账、后恢复那笔支出时，重标必须在本批恢复完之后再做，
+  // 否则那笔支出停在待报销、报销入账却已回账。!beforeBoth 是防空过：删掉报销入账后必须真的回到待报销
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [r2.id], back: '/transactions' });
+  const beforeBoth = reimbursedAt();
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [rExpId], back: '/transactions' });
+  const bothRestored = await admin.post('/transactions/bulk', { action: 'restore', ids: [r2.id, rExpId], back: '/transactions' });
+  check('同批恢复报销入账与原支出（报销入账在前）：原支出仍标为已报销',
+    bothRestored.status === 200 && !beforeBoth && !!reimbursedAt(),
+    `HTTP ${bothRestored.status} / 删后 ${beforeBoth} → 恢复后 ${reimbursedAt()}`);
 
   /* ------------------------------ 批量写入（K9） ------------------------------ */
   // 只读连接之外再按 DATA_DIR 开一个内核连接（与示例约定一致），直接验证导出的 createTransactions
@@ -674,6 +684,138 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('站点本位币为 USD 时网页不传币种按 USD 入账（不被外币门禁拦下）',
     usdTxn.status === 200 && !!usdRow && usdRow.currency === 'USD' && Number(usdRow.rate) === 1 && Number(usdRow.amount_base_cents) === 1000,
     `HTTP ${usdTxn.status} ${JSON.stringify(usdRow)}`);
+
+  /* ------------------------------ 回收站：彻底删除 / 清空 ------------------------------ */
+  // 回收站里的行以前永远删不掉。补上「彻底删除所选」与「清空回收站」之后，硬删必须把标签 / 分摊 / 附件
+  // （库里的行与磁盘上的文件）一起清掉、断掉报销对里的悬空 related_id，并重算余额；
+  // 重复 purge 同一批 id 要幂等；清空只影响当前账本；活着的流水不能被硬删。
+  // 期望余额按 db.js recalcBalances 的口径只读计算：初始余额 + 未删除流水对该账户的影响
+  const expectedBalance = () => {
+    const initial = Number(one(db, 'SELECT initial_cents AS c FROM accounts WHERE id = ?', accId).c);
+    let sum = 0;
+    for (const t of many(db, 'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId)) {
+      for (const e of dbw.txnEffects(t)) if (Number(e.accountId) === accId) sum += Number(e.delta);
+    }
+    return initial + sum;
+  };
+
+  // ① 带标签与分摊的一笔
+  const purgeTxn = await admin.req('POST', '/transactions', {
+    form: {
+      _csrf: admin.csrf, _json: '1', type: 'expense', amount: '66.00', account_id: accId, category_id: catId, txn_date: today,
+      note: '彻底删除测试', tags: '彻底删标签A 彻底删标签B', split_name: ['甲', '乙'], split_amount: ['33.00', '33.00'],
+    },
+  });
+  const purgeId = Number((purgeTxn.json && purgeTxn.json.id) || 0);
+  check('创建带标签与分摊的流水', !!(purgeTxn.json && purgeTxn.json.ok && purgeId), JSON.stringify(purgeTxn.json));
+  check('标签与分摊明细已写入',
+    count('SELECT COUNT(*) AS c FROM transaction_tags WHERE transaction_id = ?', purgeId) === 2
+    && count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', purgeId) === 2,
+    `标签 ${count('SELECT COUNT(*) AS c FROM transaction_tags WHERE transaction_id = ?', purgeId)} / 分摊 ${count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', purgeId)}`);
+
+  // ② 带账单截图的一笔：截图走网页端 AI 入口留档，再确认入库并关联（文件与 attachments 行都由服务端写）
+  const shotScan = await admin.postJson('/api/ai/chat', { images: [{ dataUrl: TINY_PNG, name: 'purge.png' }], text: '' });
+  const shotImg = (shotScan.json && shotScan.json.images && shotScan.json.images[0]) || {};
+  const shotImgId = Number(shotImg.id || 0);
+  check('留档一张待关联的账单截图', !!shotImgId && !!shotImg.rel, JSON.stringify(shotScan.json && shotScan.json.images));
+  const shotConfirm = await admin.postJson('/api/ai/confirm', {
+    items: [{ type: 'expense', amount_cents: 1234, account_id: accId, category_id: catId, txn_date: today, note: '彻底删除带图' }],
+    image_ids: [shotImgId], source: 'ai_screenshot',
+  });
+  const shotTxnId = Number((shotConfirm.json && shotConfirm.json.ids && shotConfirm.json.ids[0]) || 0);
+  check('截图已关联到新流水',
+    !!shotTxnId && count('SELECT COUNT(*) AS c FROM attachments WHERE id = ? AND txn_id = ?', shotImgId, shotTxnId) === 1,
+    JSON.stringify(shotConfirm.json));
+  const shotFile = uploadFiles().find((f) => f.endsWith(String(shotImg.rel || '___none___').split('/').pop()));
+  check('截图文件已落盘', !!shotFile, String(shotImg.rel || ''));
+
+  // 两笔都软删进回收站，再彻底删除
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [purgeId, shotTxnId], back: '/transactions/trash' });
+  check('两笔都进了回收站',
+    count('SELECT COUNT(*) AS c FROM transactions WHERE id IN (?, ?) AND deleted_at IS NOT NULL', purgeId, shotTxnId) === 2);
+  const balBeforePurge = balance();
+  const filesBeforePurge = uploadFiles().length;
+  const purge = await admin.post('/transactions/bulk', { action: 'purge', ids: [purgeId, shotTxnId], back: '/transactions/trash' });
+  check('彻底删除所选成功', purge.status === 200 && purge.text.includes('已彻底删除 2 笔'), `HTTP ${purge.status}`);
+  check('流水行真的没了', count('SELECT COUNT(*) AS c FROM transactions WHERE id IN (?, ?)', purgeId, shotTxnId) === 0);
+  check('标签行一并删除', count('SELECT COUNT(*) AS c FROM transaction_tags WHERE transaction_id = ?', purgeId) === 0);
+  check('分摊明细一并删除', count('SELECT COUNT(*) AS c FROM splits WHERE transaction_id = ?', purgeId) === 0);
+  check('附件行一并删除', count('SELECT COUNT(*) AS c FROM attachments WHERE id = ?', shotImgId) === 0);
+  check('截图文件已从磁盘删除',
+    uploadFiles().length === filesBeforePurge - 1 && (!shotFile || !fs.existsSync(shotFile)),
+    `${filesBeforePurge} → ${uploadFiles().length}`);
+  check('硬删后余额与剩余流水一致（余额已重算）', balance() === expectedBalance(), `${balance()} vs ${expectedBalance()}`);
+  check('硬删不改变余额（回收站里的行本来就不计入）', balance() === balBeforePurge, `${balBeforePurge} → ${balance()}`);
+
+  // 幂等：同一批 id 再彻底删除一次不报错，也不会误伤别的行
+  const purgeAgain = await admin.post('/transactions/bulk', { action: 'purge', ids: [purgeId, shotTxnId], back: '/transactions/trash' });
+  check('重复彻底删除同一批 id 不报错（已不存在的行跳过）',
+    purgeAgain.status === 200 && !purgeAgain.text.includes('已彻底删除')
+    && count('SELECT COUNT(*) AS c FROM transactions WHERE id IN (?, ?)', purgeId, shotTxnId) === 0,
+    `HTTP ${purgeAgain.status}`);
+
+  // 误伤防护：彻底删除只吃回收站里的行，活着的流水不能被硬删
+  const liveTxn = await createTxn({ type: 'expense', amount: '9.00', note: '不该被彻底删除' });
+  const liveTxnId = Number((liveTxn.json && liveTxn.json.id) || 0);
+  const livePurge = await admin.post('/transactions/bulk', { action: 'purge', ids: [liveTxnId], back: '/transactions' });
+  check('彻底删除拒绝未进回收站的流水',
+    livePurge.status === 200 && count('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NULL', liveTxnId) === 1,
+    `HTTP ${livePurge.status}`);
+
+  // 报销对：报销入账被彻底删除后，它报销过的支出要回到待报销并断掉 related_id（否则留下指向不存在行的悬空引用）。
+  // 顺序很关键：先软删支出、再软删报销入账 —— 软删报销入账只清「未删除」的支出，回收站里那笔支出还指着它
+  const linkOf = (id) => one(db, 'SELECT reimbursed_at, related_id FROM transactions WHERE id = ?', id) || {};
+  const rExpP = await createTxn({ type: 'expense', amount: '77.00', is_reimbursable: '1', note: '彻底删除报销支出' });
+  const rExpPId = Number((rExpP.json && rExpP.json.id) || 0);
+  await admin.post('/transactions/bulk', { action: 'reimburse', ids: [rExpPId], account_id: accId, back: '/transactions' });
+  const rPId = Number((one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND type = 'reimburse' ORDER BY id DESC LIMIT 1", ledgerId) || {}).id || 0);
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [rExpPId], back: '/transactions/trash' });
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [rPId], back: '/transactions/trash' });
+  const beforePurgeR = linkOf(rExpPId);
+  await admin.post('/transactions/bulk', { action: 'purge', ids: [rPId], back: '/transactions/trash' });
+  const afterPurgeR = linkOf(rExpPId);
+  check('彻底删除报销入账：回收站里那笔支出回到待报销且 related_id 清空（不留悬空引用）',
+    !!beforePurgeR.reimbursed_at && Number(beforePurgeR.related_id) === rPId
+    && count('SELECT COUNT(*) AS c FROM transactions WHERE id = ?', rPId) === 0
+    && !afterPurgeR.reimbursed_at && afterPurgeR.related_id === null,
+    `${JSON.stringify(beforePurgeR)} → ${JSON.stringify(afterPurgeR)}`);
+
+  // 同上，但支出是活着的：软删报销入账只清了报销状态，related_id 要到硬删时才断
+  const rExpQ = await createTxn({ type: 'expense', amount: '55.00', is_reimbursable: '1', note: '彻底删除报销支出Q' });
+  const rExpQId = Number((rExpQ.json && rExpQ.json.id) || 0);
+  await admin.post('/transactions/bulk', { action: 'reimburse', ids: [rExpQId], account_id: accId, back: '/transactions' });
+  const rQId = Number((one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND type = 'reimburse' ORDER BY id DESC LIMIT 1", ledgerId) || {}).id || 0);
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [rQId], back: '/transactions/trash' });
+  const qBefore = linkOf(rExpQId);
+  await admin.post('/transactions/bulk', { action: 'purge', ids: [rQId], back: '/transactions/trash' });
+  const qAfter = linkOf(rExpQId);
+  check('彻底删除报销入账：活着的支出仍是待报销，related_id 不再指向已删的流水',
+    !qBefore.reimbursed_at && Number(qBefore.related_id) === rQId && !qAfter.reimbursed_at && qAfter.related_id === null,
+    `${JSON.stringify(qBefore)} → ${JSON.stringify(qAfter)}`);
+
+  // 清空回收站：只清当前账本，别的账本回收站里的行一条都不动
+  await admin.post('/ledgers', { name: '清空回收站对照账本', kind: 'travel', currency: 'CNY', with_default_accounts: '1' });
+  const otherLedgerId = Number((one(db, "SELECT id FROM ledgers WHERE name = '清空回收站对照账本'") || {}).id || 0);
+  const otherAcc = Number((one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', otherLedgerId) || {}).id || 0);
+  const otherTxn = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '3.00', account_id: otherAcc, txn_date: today, note: '别的账本回收站' },
+  });
+  const otherTxnId = Number((otherTxn.json && otherTxn.json.id) || 0);
+  await admin.post('/transactions/bulk', { action: 'delete', ids: [otherTxnId], back: '/transactions' });
+  await admin.post('/ledgers/switch', { ledger_id: ledgerId, back: '/' });
+  const mineA = await createTxn({ type: 'expense', amount: '11.00', note: '待清空A' });
+  const mineB = await createTxn({ type: 'expense', amount: '22.00', note: '待清空B' });
+  const mineIds = [Number((mineA.json && mineA.json.id) || 0), Number((mineB.json && mineB.json.id) || 0)];
+  await admin.post('/transactions/bulk', { action: 'delete', ids: mineIds, back: '/transactions/trash' });
+  const empty = await admin.post('/transactions/trash/empty', { back: '/transactions/trash' });
+  check('清空回收站成功', empty.status === 200 && empty.text.includes('已清空回收站'), `HTTP ${empty.status}`);
+  check('当前账本回收站已清空',
+    count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL', ledgerId) === 0);
+  check('别的账本回收站里的行没被动',
+    count('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NOT NULL', otherTxnId) === 1);
+  check('活着的流水没被清空波及',
+    count('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NULL', liveTxnId) === 1);
+  check('清空后余额仍与剩余流水一致', balance() === expectedBalance(), `${balance()} vs ${expectedBalance()}`);
 
   db.close();
   process.exit(summary('记账内核与规划功能'));

@@ -5,16 +5,20 @@
  */
 const { esc, fmtAmount, relDate } = require('./util');
 
+// 颜色一律走 CSS 变量，图表才能跟着深浅主题走：
+// 写死十六进制的话，深色主题下环形图中心的数字（--chart-text-strong）几乎看不见。
+// ⚠️ 变量只能出现在 style 里 —— SVG 的 fill/stroke **属性**不认 var()，所以下面所有颜色都写成 style。
 const C = {
-  grid: '#eceff4',
-  axis: '#98a2b3',
-  text: '#667085',
-  textStrong: '#1f2937',
-  // 收支语义色必须与 app.css 的 --income / --expense / --primary 同值：
-  // 原来图表用 #52c41a、列表金额用 #16a34a，同一页上的「收入」是两种绿
-  income: '#16a34a',
-  expense: '#f5222d',
-  primary: '#4f7cff',
+  grid: 'var(--chart-grid)',
+  axis: 'var(--chart-axis)',
+  text: 'var(--chart-text)',
+  textStrong: 'var(--chart-text-strong)',
+  // 收支语义色与 app.css 的 --income / --expense / --primary 同源（原来图表用 #52c41a、列表金额用 #16a34a，
+  // 同一页上的「收入」是两种绿）
+  income: 'var(--income)',
+  expense: 'var(--expense)',
+  primary: 'var(--primary)',
+  warn: 'var(--warn)',
 };
 
 function nf(n, d = 2) {
@@ -68,8 +72,8 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
     const val = max - (max * i) / 4;
-    s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${C.grid}" stroke-width="1"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" fill="${C.axis}" text-anchor="end">${nf(val, val >= 1000 ? 0 : 0)}</text>`;
+    s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}" stroke-width="1"/>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, val >= 1000 ? 0 : 0)}</text>`;
   }
   // 柱子
   labels.forEach((lab, i) => {
@@ -81,22 +85,22 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
       const h = max > 0 ? (v / max) * innerH : 0;
       const y = padT + innerH - h;
       if (h > 0.5) {
-        s += `<rect x="${x0.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${esc(se.color)}"><title>${esc(se.name)} ${esc(lab)}：${nf(v)}${esc(valueUnit)}</title></rect>`;
+        s += `<rect x="${x0.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" style="fill:${esc(se.color)}"><title>${esc(se.name)} ${esc(lab)}：${nf(v)}${esc(valueUnit)}</title></rect>`;
       } else {
-        s += `<rect x="${x0.toFixed(1)}" y="${(padT + innerH - 1.5).toFixed(1)}" width="${barW.toFixed(1)}" height="1.5" rx="0.75" fill="${esc(se.color)}" opacity="0.25"/>`;
+        s += `<rect x="${x0.toFixed(1)}" y="${(padT + innerH - 1.5).toFixed(1)}" width="${barW.toFixed(1)}" height="1.5" rx="0.75" style="fill:${esc(se.color)}" opacity="0.25"/>`;
       }
       x0 += barW + gap;
     });
     if (i % labelStep === 0) {
-      s += `<text x="${cx.toFixed(1)}" y="${H - 10}" font-size="${fs}" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
+      s += `<text x="${cx.toFixed(1)}" y="${H - 10}" font-size="${fs}" style="fill:${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
     }
   });
   // 图例
   if (showLegend) {
     let lx = padL;
     series.forEach((se) => {
-      s += `<rect x="${lx}" y="10" width="10" height="10" rx="2" fill="${esc(se.color)}"/>`;
-      s += `<text x="${lx + 15}" y="19" font-size="12" fill="${C.text}">${esc(se.name)}</text>`;
+      s += `<rect x="${lx}" y="10" width="10" height="10" rx="2" style="fill:${esc(se.color)}"/>`;
+      s += `<text x="${lx + 15}" y="19" font-size="12" style="fill:${C.text}">${esc(se.name)}</text>`;
       lx += 15 + se.name.length * 12 + (compact ? 14 : 22);
     });
   }
@@ -132,15 +136,15 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
   s += `<defs>`;
   series.forEach((se, si) => {
     s += `<linearGradient id="${gradientIds[si]}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="${esc(se.color)}" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="${esc(se.color)}" stop-opacity="0.02"/></linearGradient>`;
+      <stop offset="0%" style="stop-color:${esc(se.color)};stop-opacity:.28"/>
+      <stop offset="100%" style="stop-color:${esc(se.color)};stop-opacity:.02"/></linearGradient>`;
   });
   s += `</defs>`;
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
     const val = max - (span * i) / 4;
-    s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${C.grid}"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" fill="${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
+    s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}"/>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
   }
   series.forEach((se, si) => {
     const pts = se.data.map((v, i) => [xAt(i), yAt(v)]);
@@ -149,19 +153,20 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
     if (fill) {
       s += `<path d="${d} L${pts[pts.length - 1][0].toFixed(1)},${(padT + innerH).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + innerH).toFixed(1)} Z" fill="url(#${gradientIds[si]})"/>`;
     }
-    s += `<path d="${d}" fill="none" stroke="${esc(se.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    s += `<path d="${d}" fill="none" style="stroke:${esc(se.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
     pts.forEach((p, i) => {
-      s += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.8" fill="#fff" stroke="${esc(se.color)}" stroke-width="2"><title>${esc(se.name)} ${esc(labels[i])}：${nf(se.data[i])}${esc(valueUnit)}</title></circle>`;
+      // 数据点的白底要跟着主题走：写死 #fff 的话深色主题下会是一个刺眼的白点
+      s += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.8" style="fill:var(--card);stroke:${esc(se.color)}" stroke-width="2"><title>${esc(se.name)} ${esc(labels[i])}：${nf(se.data[i])}${esc(valueUnit)}</title></circle>`;
     });
   });
   labels.forEach((lab, i) => {
     if (n > labelEvery && i % 2 !== 0 && i !== n - 1) return;
-    s += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" font-size="${fs}" fill="${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
+    s += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" font-size="${fs}" style="fill:${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
   });
   let lx = padL;
   series.forEach((se) => {
-    s += `<line x1="${lx}" y1="14" x2="${lx + 14}" y2="14" stroke="${esc(se.color)}" stroke-width="2.5" stroke-linecap="round"/>`;
-    s += `<text x="${lx + 19}" y="18" font-size="12" fill="${C.text}">${esc(se.name)}</text>`;
+    s += `<line x1="${lx}" y1="14" x2="${lx + 14}" y2="14" style="stroke:${esc(se.color)}" stroke-width="2.5" stroke-linecap="round"/>`;
+    s += `<text x="${lx + 19}" y="18" font-size="12" style="fill:${C.text}">${esc(se.name)}</text>`;
     lx += 19 + se.name.length * 12 + (compact ? 14 : 20);
   });
   s += `</svg>`;
@@ -178,13 +183,13 @@ function donutChart(items = [], { size = 200, thickness = 26, centerTitle = '', 
   let offset = 0;
   let s = `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" style="display:block">`;
   if (total <= 0) {
-    s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${C.grid}" stroke-width="${thickness}"/>`;
+    s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${C.grid}" stroke-width="${thickness}"/>`;
   } else {
     items.forEach((it) => {
       const v = Math.abs(Number(it.value) || 0);
       if (v <= 0) return;
       const len = (v / total) * circ;
-      s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${esc(it.color)}"
+      s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${esc(it.color)}"
         stroke-width="${thickness}" stroke-dasharray="${(len - 2).toFixed(2)} ${(circ - len + 2).toFixed(2)}"
         stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" stroke-linecap="butt">
         <title>${esc(it.name)}：${nf(v)}${esc(valueUnit)}（${((v / total) * 100).toFixed(1)}%）</title></circle>`;
@@ -192,10 +197,10 @@ function donutChart(items = [], { size = 200, thickness = 26, centerTitle = '', 
     });
   }
   if (centerValue) {
-    s += `<text x="${cx}" y="${cy - 2}" font-size="16" font-weight="700" fill="${C.textStrong}" text-anchor="middle">${esc(centerValue)}</text>`;
+    s += `<text x="${cx}" y="${cy - 2}" font-size="16" font-weight="700" style="fill:${C.textStrong}" text-anchor="middle">${esc(centerValue)}</text>`;
   }
   if (centerTitle) {
-    s += `<text x="${cx}" y="${cy + 16}" font-size="11" fill="${C.axis}" text-anchor="middle">${esc(centerTitle)}</text>`;
+    s += `<text x="${cx}" y="${cy + 16}" font-size="11" style="fill:${C.axis}" text-anchor="middle">${esc(centerTitle)}</text>`;
   }
   s += `</svg>`;
   return s;
@@ -238,6 +243,21 @@ function rankBars(items = [], { valueUnit = '', max: maxOverride = null } = {}) 
 /* ------------------------------ 日历热力图（记账日历） ---------------------------- */
 
 /**
+ * 支出色阶（返回不透明度）：HTML 日历格与 SVG 热力图必须共用同一条，
+ * 否则同一份数据在同一个页面上会呈现两种深浅。颜色统一走 CSS 变量 --expense，不写死 rgba。
+ * @param {number} intensity 0–1（当天支出 ÷ 本月最大日支出）
+ */
+function heatAlpha(intensity) {
+  const i = Math.min(Math.max(Number(intensity) || 0, 0), 1);
+  return Number((0.06 + i * 0.16).toFixed(3));
+}
+
+/** HTML 元素用的同一条色阶：color-mix 混 --expense（app.css 已全面使用 color-mix） */
+function heatBackground(intensity) {
+  return `color-mix(in srgb, var(--expense) ${(heatAlpha(intensity) * 100).toFixed(1)}%, transparent)`;
+}
+
+/**
  * @param {object} o
  * @param {string} o.month  YYYY-MM
  * @param {Array<{date:string,income:number,expense:number,count:number}>} o.days
@@ -256,7 +276,7 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
 
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">`;
   ['日', '一', '二', '三', '四', '五', '六'].forEach((wd, i) => {
-    s += `<text x="${i * cell + cell / 2}" y="12" font-size="12" fill="${C.axis}" text-anchor="middle">${wd}</text>`;
+    s += `<text x="${i * cell + cell / 2}" y="12" font-size="12" style="fill:${C.axis}" text-anchor="middle">${wd}</text>`;
   });
   for (let i = 0; i < startWd + total; i++) {
     const col = i % 7, row = Math.floor(i / 7);
@@ -268,13 +288,16 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
     const dateStr = `${month}-${String(dayNum).padStart(2, '0')}`;
     const d = map.get(dateStr) || { expense: 0, income: 0, count: 0 };
     const intensity = Math.min((d.expense || 0) / maxExpense, 1);
-    const bg = d.expense > 0 ? `rgba(245,34,45,${(0.06 + intensity * 0.16).toFixed(3)})` : '#fafbfc';
+    // 有支出的格子走 --expense + 不透明度（与 HTML 日历格同一条色阶），没支出的保持卡片底色
+    const fillCss = d.expense > 0
+      ? `fill:var(--expense);fill-opacity:${heatAlpha(intensity)}`
+      : 'fill:var(--card-2)';
     const isToday = dateStr === today;
-    s += `<rect x="${x}" y="${y0}" width="${w}" height="${h}" rx="8" fill="${bg}" stroke="${isToday ? C.primary : '#eef1f5'}" stroke-width="${isToday ? 1.6 : 1}"/>`;
-    s += `<text x="${x + 9}" y="${y0 + 17}" font-size="12" font-weight="600" fill="${isToday ? C.primary : '#475467'}">${dayNum}</text>`;
+    s += `<rect x="${x}" y="${y0}" width="${w}" height="${h}" rx="8" style="${fillCss};stroke:${isToday ? C.primary : C.grid}" stroke-width="${isToday ? 1.6 : 1}"/>`;
+    s += `<text x="${x + 9}" y="${y0 + 17}" font-size="12" font-weight="600" style="fill:${isToday ? C.primary : C.text}">${dayNum}</text>`;
     if (d.count > 0) {
-      s += `<text x="${x + 9}" y="${(y0 + h - 18).toFixed(1)}" font-size="10.5" fill="${C.expense}" font-weight="600">-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}</text>`;
-      if (d.income > 0) s += `<text x="${x + 9}" y="${(y0 + h - 6).toFixed(1)}" font-size="10.5" fill="${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
+      s += `<text x="${x + 9}" y="${(y0 + h - 18).toFixed(1)}" font-size="10.5" style="fill:${C.expense}" font-weight="600">-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}</text>`;
+      if (d.income > 0) s += `<text x="${x + 9}" y="${(y0 + h - 6).toFixed(1)}" font-size="10.5" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
     }
     s += `<title>${relDate(dateStr)} 支出 ${fmtAmount(d.expense)} 收入 ${fmtAmount(d.income)} 共 ${d.count} 笔</title>`;
   }
@@ -287,8 +310,8 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
 function progressBar(used, total, { color = C.primary, height = 8, warn = false } = {}) {
   const p = total > 0 ? Math.min((used / total) * 100, 100) : 0;
   const over = used > total;
-  const c = over || warn ? C.expense : p > 80 ? '#fa8c16' : color;
+  const c = over || warn ? C.expense : p > 80 ? C.warn : color;
   return `<div class="progress" style="height:${height}px"><i style="width:${p.toFixed(1)}%;background:${esc(c)}"></i></div>`;
 }
 
-module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, calendarHeatmap, progressBar, niceMax, COLORS: C };
+module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, calendarHeatmap, progressBar, niceMax, heatAlpha, heatBackground, COLORS: C };
