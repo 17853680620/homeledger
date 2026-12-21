@@ -141,7 +141,7 @@ function loginKey(req, username) {
   // 只用 req.ip：是否信任反向代理由 TRUST_PROXY 决定，不能让请求头直接决定限流键
   return `${req.ip || 'unknown'}|${String(username || '').toLowerCase()}`;
 }
-function tooManyAttempts(req, username, max = 10) {
+function tooManyAttempts(req, username) {
   const k = loginKey(req, username);
   const rec = attempts.get(k);
   if (!rec) return 0;
@@ -214,6 +214,7 @@ setInterval(() => {
  */
 function safeNext(target, host = null) {
   const s = String(target || '').trim();
+  // eslint-disable-next-line no-control-regex -- 目的就是拦控制字符（防开放重定向 / 头注入），不是误报
   if (!s || /[\x00-\x1f\x7f\\]/.test(s)) return '';
   if (s.startsWith('/') && !s.startsWith('//')) return s;
   if (host) {

@@ -17,9 +17,9 @@ async function postJson(url, body, timeoutMs = 15000) {
     try { json = JSON.parse(text); } catch { /* 不是 JSON 就只看状态码 */ }
     return { ok: res.ok, status: res.status, json };
   } catch (e) {
-    if (e && e.name === 'AbortError') throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+    if (e && e.name === 'AbortError') throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`, { cause: e });
     // fetch 的 message 不含 URL；带上 cause 的错误码方便排查（如 ECONNREFUSED / ENOTFOUND）
-    throw new Error(`网络错误（${(e && e.cause && e.cause.code) || (e && e.name) || 'unknown'}）`);
+    throw new Error(`网络错误（${(e && e.cause && e.cause.code) || (e && e.name) || 'unknown'}）`, { cause: e });
   } finally {
     clearTimeout(timer);
   }

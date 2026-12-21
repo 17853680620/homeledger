@@ -416,7 +416,7 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
 
   /* ------------------------------ 账户解析：精确匹配优先 ------------------------------ */
   // 通用账户「信用卡」是「中国银行信用卡(4773)」的子串：按遍历顺序先命中就会把具体卡的流水全抢走
-  const csr = await admin.post('/accounts', { name: '中国银行信用卡(4773)', type: 'credit' });
+  await admin.post('/accounts', { name: '中国银行信用卡(4773)', type: 'credit' });
   const specificId = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '中国银行信用卡(4773)'", ledgerId).id);
   const genericId = accId('信用卡');
   const csvCard = csv(

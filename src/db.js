@@ -751,7 +751,7 @@ function seedExchangeRates() {
 }
 
 /** 为新账本创建默认账户 */
-function createDefaultAccounts(ledgerId, currency = 'CNY', userId) {
+function createDefaultAccounts(ledgerId, currency = 'CNY') {
   const presets = [
     ['现金', 'cash', '💵'],
     ['支付宝', 'virtual', '📱'],
@@ -787,7 +787,7 @@ function createDefaultLedger(userId, displayName) {
     `${displayName}的账本`, 'personal', getSetting('site.currency', 'CNY'), '📒', '#4f7cff', userId, '注册时自动创建', nowStr()
   ).lastInsertRowid;
   addLedgerMember(id, userId, 'owner');
-  createDefaultAccounts(id, getSetting('site.currency', 'CNY'), userId);
+  createDefaultAccounts(id, getSetting('site.currency', 'CNY'));
   return id;
 }
 

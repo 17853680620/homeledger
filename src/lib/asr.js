@@ -107,7 +107,7 @@ async function transcribe({ dataUrl, language = 'zh' }) {
     try { data = JSON.parse(raw); } catch { throw new Error('语音识别服务返回的内容无法解析'); }
     return String((data && data.text) || '').trim();
   } catch (e) {
-    if (e && e.name === 'AbortError') throw new Error(`语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`);
+    if (e && e.name === 'AbortError') throw new Error(`语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`, { cause: e });
     throw e;
   } finally {
     clearTimeout(timer);

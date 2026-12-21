@@ -55,13 +55,13 @@ function loadDraft(id, ledgerId, userId) {
   // 已确认过的草稿：原样返回上次的结果（网络抖动重试、模型不确定有没有成功都会走到这里），
   // 原来直接报错，模型只能重新识别一遍再确认，同一批账单就入库了两遍
   if (row.used_at) {
-    let result = null;
+    let result;
     try { result = row.result ? JSON.parse(row.result) : null; } catch { result = null; }
     return { alreadyConfirmed: true, result };
   }
   if (row.expires_at < nowStr()) throw badRequest('草稿已过期，请重新识别');
   let items;
-  let imageIds = [];
+  let imageIds;
   try {
     items = JSON.parse(row.items);
     imageIds = JSON.parse(row.image_ids || '[]');
@@ -78,11 +78,6 @@ function markDraftUsed(id, result) {
 
 function hashToken(plain) {
   return crypto.createHash('sha256').update(String(plain)).digest('hex');
-}
-
-/** 生成新令牌：hl_ + 24 字节随机数的 base64url（约 32 字符） */
-function mintToken() {
-  return 'hl_' + crypto.randomBytes(24).toString('base64url');
 }
 
 /* ------------------------------- 鉴权中间件 ------------------------------- */
@@ -105,7 +100,7 @@ function requireToken(req, res, next) {
   // 只读令牌只校验成员关系：它本来就不写账，成员被降为只读后仍该能查账（写请求由下面的中间件按 scope 拦）
   const bound = Number(row.ledger_id);
   const readOnly = row.scope === 'read';
-  let ledgerId = 0;
+  let ledgerId;
   if (bound) {
     const member = get('SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?', bound, row.user_id);
     if (!member || (!readOnly && !auth.canWrite(member.role))) {
@@ -1194,7 +1189,7 @@ function listOpenRecurring(ledgerId) {
   const nameOf = (list, id) => list.find((x) => Number(x.id) === Number(id))?.name || null;
   const pathOf = (id) => cats.find((x) => Number(x.id) === Number(id))?.path || null;
   return rows.map((r) => {
-    let payload = null;
+    let payload;
     try { payload = JSON.parse(r.payload); } catch { payload = null; }
     return {
       id: Number(r.id),

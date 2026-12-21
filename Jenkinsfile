@@ -20,10 +20,19 @@ releasePipeline(
   // 非 main 分支必须人工确认（防手动构建把分支发到生产）
   branchGate: true,
   // 静态检查 / 测试 / 安全扫描：本项目自己的 npm 脚本（容器里先 npm ci）
-  // 镜像钉 sha256（可复现）；三个 spec 共用同一个 npm 缓存卷：库支持 `spec.volumes`（→ `docker run -v <卷>:<路径>`，
+  // 镜像钉 sha256（可复现）；各 spec 共用同一个 npm 缓存卷：库支持 `spec.volumes`（→ `docker run -v <卷>:<路径>`，
   // mm-studio #813 实测），依赖不再每次全量下载；package.json / 锁文件有更新时只补那一个包。
-  staticCheck:  [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
-  tests:        [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run test'],
+  staticCheck:  [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run lint && npm run test:static'],
+  // 测试分两段（库支持 List：每段一个独立容器）：
+  //   1) 16 个 HTTP 套件（912 断言）—— 逻辑、数据、接口；
+  //   2) 前端冒烟：真浏览器把 23 个页面各走一遍 —— 抓模板渲染错 / 静态资源 404 / 运行期 JS 异常 / CSP 拦截。
+  //      这些 HTTP 套件一个都抓不到：页面返回 200 不等于浏览器里是好的。
+  //      ⚠️ 镜像 tag 必须与 package.json 里的 playwright 版本一致（对不上 launch 直接失败）；
+  //      浏览器已在镜像里（/ms-playwright），不需要再 `npx playwright install`。
+  tests: [
+    [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run test'],
+    [image: 'mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm ci --no-audit --no-fund && npm run smoke:browser'],
+  ],
   securityScan: [image: 'node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e', volumes: ['homeledger-npm-cache:/root/.npm'], cmd: 'npm audit --omit=dev --audit-level=high'],
   // 安全扫描现在是**硬闸门**：高危漏洞会拦住发布（之前接入期只告警）。
   // 现状 `npm audit --omit=dev --audit-level=high` 是 0 漏洞，所以不会立刻拦；

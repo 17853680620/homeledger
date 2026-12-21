@@ -1,7 +1,7 @@
 'use strict';
 /** 报表与图表 */
 const express = require('express');
-const { all, get, todayStr } = require('../db');
+const { get, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const u = require('../lib/util');

@@ -810,7 +810,7 @@
     } finally {
       clearTimeout(timer);
     }
-    let data = null;
+    let data;
     try { data = await res.json(); } catch (e) { data = { ok: false, error: '服务器返回异常（' + res.status + '）' }; }
     if (!res.ok && !data.error) data.error = '请求失败（' + res.status + '）';
     return data;
@@ -932,13 +932,13 @@
         const res = await postJson('/api/import/preview', { dataUrl, fileName: file.name });
         if (!res.ok) throw new Error(res.error);
         state.token = res.token;
-        renderPreview(res, file.name);
+        renderPreview(res);
       } catch (e) {
         preview.innerHTML = '<div class="flash error">解析失败：' + esc(e.message) + '</div>';
       }
     }
 
-    function renderPreview(res, fileName) {
+    function renderPreview(res) {
       let html = '<div class="card">';
       html += '<div class="card-head"><h2>解析结果</h2><span class="chip primary">' + esc(res.sourceLabel) + '</span>' +
         '<span class="chip">编码 ' + esc(res.encoding) + '</span><span class="chip">共 ' + res.count + ' 条</span></div>';

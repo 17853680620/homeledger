@@ -120,9 +120,9 @@ function firstChargeDate({ cycle, cycle_n, anchor_month, anchor_day, startFrom =
   return date;
 }
 
-/** 距某日还有几天（负数为已过） */
-function daysUntil(dateStr) {
-  const t = new Date(`${todayStr()}T00:00:00`);
+/** 距某日还有几天（负数为已过）；today 省略时按当天算 */
+function daysUntil(dateStr, today = todayStr()) {
+  const t = new Date(`${today}T00:00:00`);
   const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
   if (Number.isNaN(d.getTime())) return null;
   return Math.round((d - t) / 86400000);
@@ -458,7 +458,7 @@ function checkReminders(today = todayStr()) {
   );
   let n = 0;
   for (const sub of items) {
-    const days = daysUntil(sub.next_charge_at);
+    const days = daysUntil(sub.next_charge_at, today);
     const ahead = Math.max(0, Number(sub.reminder_days) || 0);
     if (days !== null && days >= 0 && days <= ahead) {
       const key = `sub:${sub.id}:${sub.next_charge_at}`;
@@ -475,7 +475,7 @@ function checkReminders(today = todayStr()) {
       }
     }
     if (sub.trial_ends_on) {
-      const tDays = daysUntil(sub.trial_ends_on);
+      const tDays = daysUntil(sub.trial_ends_on, today);
       if (tDays !== null && tDays >= 0 && tDays <= 3) {
         const key = `subtrial:${sub.id}:${sub.trial_ends_on}`;
         if (!alreadyNotified(key)) {

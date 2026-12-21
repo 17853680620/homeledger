@@ -70,7 +70,7 @@ function inflate(buf, entry) {
   try {
     return zlib.inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES });
   } catch (e) {
-    throw new Error(`xlsx 条目解压失败或超过 ${MAX_ENTRY_BYTES / 1048576}MB 上限：${entry.name}`);
+    throw new Error(`xlsx 条目解压失败或超过 ${MAX_ENTRY_BYTES / 1048576}MB 上限：${entry.name}`, { cause: e });
   }
 }
 
@@ -119,7 +119,7 @@ function parseSheet(xml, shared) {
       const inner = cm[2] || '';
       const ref = (attrs.match(/\sr="([A-Z]+)\d+"/) || [])[1];
       const type = (attrs.match(/\st="([^"]+)"/) || [])[1];
-      let value = '';
+      let value;
       if (type === 's') {
         const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
         value = v === undefined ? '' : (shared[Number(v)] ?? '');

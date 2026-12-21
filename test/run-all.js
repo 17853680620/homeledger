@@ -139,7 +139,7 @@ function rmDirWithRetry(dir, attempts = 5) {
       },
       stdio: ['ignore', logFd, logFd],
     });
-    let res = { suite, ok: false, pass: null, fail: null, tail: '未执行', out: '' };
+    let res;
     try {
       await healthz(HEALTH_TIMEOUT_MS);
       // DATA_DIR 必须同步传给套件进程：部分套件（如 ai-attachments）要读服务端的上传目录核对落盘文件

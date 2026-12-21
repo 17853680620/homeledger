@@ -42,7 +42,7 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
     .filter((b) => b.is_active && b.scope === 'overall' && b.period === 'monthly')
     .reduce((s, b) => s + Number(b.amount_cents), 0);
   res.render('budgets', {
-    title: '预算管理', activeNav: 'budgets', budgets, form: fd.txFormData(ledgerId, req.session.userId),
+    title: '预算管理', activeNav: 'budgets', budgets, form: fd.txFormData(ledgerId),
     overall, totalBudget, month,
   });
 });
@@ -261,7 +261,7 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
      FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
   ).map((r) => {
-    let payload = null;
+    let payload;
     try { payload = JSON.parse(r.payload); } catch { payload = null; }
     const items = sch.ruleItems(payload);
     const cats = fd.flatCategories(ledgerId);
@@ -289,7 +289,7 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
   const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
     title: '周期账单', activeNav: 'recurring', rules, presets, backlog,
-    form: fd.txFormData(ledgerId, req.session.userId), today,
+    form: fd.txFormData(ledgerId), today,
   });
 });
 
@@ -319,7 +319,7 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   const ledgerId = Number(res.locals.ledger.id);
   const r = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!r) { res.flash('error', '规则不存在'); return res.redirect('/recurring'); }
-  let payload = null;
+  let payload;
   try { payload = JSON.parse(r.payload); } catch { payload = null; }
   const items = sch.ruleItems(payload);
   if (!items.length) { res.flash('error', '这条规则没有可记账的明细，请删除后重新创建'); return res.redirect('/recurring'); }
@@ -386,7 +386,7 @@ router.get('/debts', auth.requireLogin, (req, res) => {
   const payable = open.filter((d) => d.direction === 'payable').reduce((s, d) => s + Number(d.balance_cents), 0);
   res.render('debts', {
     title: '借贷台账', activeNav: 'debts', debts, receivable, payable,
-    form: fd.txFormData(ledgerId, req.session.userId), today: todayStr(),
+    form: fd.txFormData(ledgerId), today: todayStr(),
   });
 });
 
@@ -472,7 +472,7 @@ router.get('/goals', auth.requireLogin, (req, res) => {
       needPerMonth: daysLeft && daysLeft > 0 ? Math.ceil((target - saved) / Math.max(1, daysLeft / 30)) : null,
     };
   });
-  res.render('goals', { title: '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId, req.session.userId) });
+  res.render('goals', { title: '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId) });
 });
 
 router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {

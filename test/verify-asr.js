@@ -16,7 +16,7 @@
  */
 const http = require('node:http');
 const {
-  BASE, requireAdminPassword, check, summary, makeClient, openDb, one,
+  requireAdminPassword, check, summary, makeClient, openDb, one,
 } = require('./lib/harness');
 
 const TITLE = '语音转文字（/api/ai/asr）';

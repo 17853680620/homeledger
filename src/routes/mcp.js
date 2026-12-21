@@ -43,7 +43,6 @@ function failResult(e) {
   });
 }
 const runTool = (fn) => { try { return toolResult(fn()); } catch (e) { return failResult(e); } };
-const runToolAsync = async (fn) => { try { return toolResult(await fn()); } catch (e) { return failResult(e); } };
 
 /** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
 const READ_ONLY_TOOLS = new Set([

@@ -538,7 +538,7 @@ router.post('/ledgers', auth.requireLogin, (req, res) => {
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
   addLedgerMember(info.lastInsertRowid, req.session.userId, 'owner');
-  if (req.body.with_default_accounts !== '0') createDefaultAccounts(info.lastInsertRowid, currency, req.session.userId);
+  if (req.body.with_default_accounts !== '0') createDefaultAccounts(info.lastInsertRowid, currency);
   req.session.ledgerId = info.lastInsertRowid;
   auth.audit(req, 'ledger.create', { entity: 'ledger', entityId: info.lastInsertRowid, detail: name });
   res.flash('success', `账本「${name}」已创建`);
@@ -730,7 +730,7 @@ router.get('/export', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const form = fd.txFormData(ledgerId, req.session.userId);
+  const form = fd.txFormData(ledgerId);
   const years = all(
     "SELECT DISTINCT substr(txn_date,1,4) AS y FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY y DESC",
     ledgerId

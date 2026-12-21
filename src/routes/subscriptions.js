@@ -8,7 +8,6 @@ const auth = require('../lib/auth');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
-const txn = require('../lib/txn');
 
 const router = express.Router();
 

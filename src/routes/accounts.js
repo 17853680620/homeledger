@@ -154,7 +154,7 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
     + refCount('SELECT COUNT(*) AS c FROM debts WHERE ledger_id = ? AND account_id = ?')
     + refCount('SELECT COUNT(*) AS c FROM goals WHERE ledger_id = ? AND account_id = ?');
   for (const r of all('SELECT payload FROM recurring_rules WHERE ledger_id = ?', ledgerId)) {
-    let payload = null;
+    let payload;
     try { payload = JSON.parse(r.payload); } catch { payload = null; }
     const items = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.items) ? payload.items : []);
     for (const it of items) {
@@ -204,7 +204,7 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
     sort: 'date_desc',
   };
   const result = txn.listTransactions(ledgerId, f);
-  const form = fd.txFormData(ledgerId, req.session.userId);
+  const form = fd.txFormData(ledgerId);
   res.render('account-detail', {
     title: `账户 · ${acc.name}`, activeNav: 'accounts', acc, f, result,
     groups: txn.groupByDate(result.rows), form,

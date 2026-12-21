@@ -380,7 +380,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const bk = await admin.get('/backup/db');
   const bkFile = path.join(os.tmpdir(), `hl-backup-${Date.now()}.db`);
   fs.writeFileSync(bkFile, bk.buf);
-  let bkFound = -1;
+  let bkFound;
   try {
     const bdb = new DatabaseSync(bkFile, { readOnly: true });
     bkFound = Number(one(bdb, 'SELECT COUNT(*) AS c FROM transactions WHERE note = ?', marker).c);

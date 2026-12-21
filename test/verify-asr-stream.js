@@ -17,7 +17,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const {
-  BASE, requireAdminPassword, check, summary, makeClient, openDb, one,
+  requireAdminPassword, check, summary, makeClient, openDb, one,
 } = require('./lib/harness');
 
 const TITLE = '本地流式识别（/api/ai/asr/stream）';

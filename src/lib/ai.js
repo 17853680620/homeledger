@@ -385,7 +385,7 @@ function parseDateWords(text, today = todayStr()) {
   // 月不在 1–12 或日不在该月范围内的候选项不算日期，继续往下匹配。
   const year = Number(today.slice(0, 4));
   const pad = (n) => String(n).padStart(2, '0');
-  for (const m of s.matchAll(/(20\d{2})[-\/年](\d{1,2})[-\/月](\d{1,2})|(\d{1,2})月(\d{1,2})[日号]?/g)) {
+  for (const m of s.matchAll(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})|(\d{1,2})月(\d{1,2})[日号]?/g)) {
     const hasYear = m[1] !== undefined;
     const y = hasYear ? Number(m[1]) : year;
     const mo = Number(hasYear ? m[2] : m[4]);
@@ -471,7 +471,7 @@ function parseTextByRules(text, { today = todayStr() } = {}) {
 }
 
 function cleanMerchant(line) {
-  let s = String(line)
+  const s = String(line)
     .replace(/(?:¥|￥|RMB|CNY)\s*[\d,]+(?:\.\d{1,2})?/gi, ' ')
     .replace(/[\d,]+(?:\.\d{1,2})?\s*(?:元|块钱|块|圆)/g, ' ')
     .replace(/(今天|昨天|前天|昨晚|今早|刚刚|刚才|上午|下午|晚上|中午)/g, ' ')
@@ -995,7 +995,7 @@ async function listModels(override = {}) {
     models.sort((a, b) => a.id.localeCompare(b.id));
     return { baseUrl, count: models.length, models };
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('获取模型列表超时，请检查接口地址是否可达');
+    if (e.name === 'AbortError') throw new Error('获取模型列表超时，请检查接口地址是否可达', { cause: e });
     throw e;
   } finally {
     clearTimeout(timer);

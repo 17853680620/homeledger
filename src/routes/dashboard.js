@@ -12,7 +12,7 @@ const router = express.Router();
 
 /* -------------------------------- 首页仪表盘 ------------------------------- */
 
-router.get('/', auth.requireLogin, (req, res, next) => {
+router.get('/', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) {
     return res.render('no-ledger', { title: '开始使用', activeNav: 'home' });
@@ -149,7 +149,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
     title: '搜索与筛选', activeNav: 'search', f, result, hasQuery,
-    form: fd.txFormData(ledgerId, req.session.userId),
+    form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),
   });
 });

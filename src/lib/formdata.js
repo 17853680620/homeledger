@@ -50,7 +50,7 @@ function tags(ledgerId) {
 }
 
 /** 记一笔页面所需的全部下拉数据 */
-function txFormData(ledgerId, userId) {
+function txFormData(ledgerId) {
   const cats = flatCategories(ledgerId);
   return {
     expenseCats: cats.filter((c) => c.kind === 'expense'),

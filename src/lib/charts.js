@@ -3,7 +3,7 @@
  * 服务端 SVG 图表引擎
  * 全部图表在服务端渲染成内联 SVG：无需前端图表库、无外网依赖、NAS 离线可用
  */
-const { esc, fmtAmount, relDate } = require('./util');
+const { esc, relDate } = require('./util');
 
 // 颜色一律走 CSS 变量，图表才能跟着深浅主题走：
 // 写死十六进制的话，深色主题下环形图中心的数字（--chart-text-strong）几乎看不见。
@@ -264,7 +264,6 @@ function heatBackground(intensity) {
  */
 function calendarHeatmap({ month, days = [], today = '' } = {}) {
   const { firstWeekday, daysInMonth, fmtAmount } = require('./util');
-  const [y, m] = month.split('-').map(Number);
   const total = daysInMonth(month);
   const startWd = firstWeekday(month);
   const maxExpense = Math.max(...days.map((d) => d.expense || 0), 1);

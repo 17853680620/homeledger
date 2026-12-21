@@ -244,7 +244,7 @@ const archivedLedgerId = Number(db.createDefaultLedger(uid, '归档账本'));
 const archivedAccountId = Number(db.get('SELECT id FROM accounts WHERE ledger_id = ? LIMIT 1', archivedLedgerId).id);
 db.run('UPDATE ledgers SET is_archived = 1 WHERE id = ?', archivedLedgerId);
 const idArchDue = addSub({ ledger_id: archivedLedgerId, account_id: archivedAccountId, name: '归档到期订阅', amount_cents: 1500, next_charge_at: shift(-1), anchor_day: 1 });
-const idArchSoon = addSub({ ledger_id: archivedLedgerId, account_id: archivedAccountId, name: '归档即将扣费', amount_cents: 1500, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
+addSub({ ledger_id: archivedLedgerId, account_id: archivedAccountId, name: '归档即将扣费', amount_cents: 1500, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
 const statArchived = subs.runDue(today);
 check('归档账本的订阅不被自动扣费',
   Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE subscription_id = ?', idArchDue).c) === 0 && statArchived.charged === 0,

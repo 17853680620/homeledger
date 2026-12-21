@@ -7,7 +7,7 @@
  * 自动识别编码、自动映射分类与账户、自动去重
  */
 const { all, run, tx, nowStr, recalcBalances, ACCOUNT_TYPE_MAP } = require('../db');
-const { parseAmountToCents, safeCents, inferAccountType } = require('./util');
+const { safeCents, inferAccountType } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
 const txn = require('./txn');
 const xlsx = require('./xlsx');
@@ -158,11 +158,11 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
 function normalizeDate(v) {
   const s = String(v || '').trim();
   let y, mo, d;
-  let m = s.match(/(20\d{2})[-\/年.](\d{1,2})[-\/月.](\d{1,2})/);
+  let m = s.match(/(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
   if (m) {
     [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   } else {
-    m = s.match(/(\d{1,2})[-\/](\d{1,2})[-\/](20\d{2})/);
+    m = s.match(/(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/);
     if (!m) return null;
     [y, mo, d] = [Number(m[3]), Number(m[1]), Number(m[2])];
   }
@@ -361,9 +361,9 @@ function neutralSides(rec) {
   const pay = rec.account_guessed ? null : (rec.account_hint || null);
   const text = `${rec.kind_hint || ''} ${rec.category_hint || ''} ${rec.note || ''}`;
   const product = (text.match(PRODUCT_RE) || [])[0] || null;
-  const fromWord = (text.match(/来自\s*([^\s，,、\-]+)/) || [])[1] || null;
+  const fromWord = (text.match(/来自\s*([^\s，,、-]+)/) || [])[1] || null;
   // 「已到账 / 资金已到账」是状态不是目标账户：照原样会把「账」当成账户名建出来
-  const toWord = (text.match(/到(?!账|帐)\s*([^\s，,、\-]+)/) || [])[1] || null;
+  const toWord = (text.match(/到(?!账|帐)\s*([^\s，,、-]+)/) || [])[1] || null;
   // 「转入到 X」里既有「转入」又有「到」：先判转入，否则会被当成转出
   if (product && /转入|购买|来自/.test(text)) return { from: fromWord || pay, to: [product] };
   if (product && /转出|提现|到/.test(text)) {

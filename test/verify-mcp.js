@@ -627,7 +627,7 @@ async function callTool(token, name, args) {
 
   /* --------------------------- 大请求体只在鉴权之后解析 --------------------------- */
   // 不带令牌发 31MB（超过全局 30MB 上限）：应当被 401 拒绝，而不是先完整读入解析再说 413（限流在鉴权之后，拦不住这种请求）
-  let noAuthBig = 'fetch 失败';
+  let noAuthBig;
   try {
     const r = await fetch(new URL('/api/open/mcp', BASE), {
       method: 'POST',
@@ -739,7 +739,7 @@ async function callTool(token, name, args) {
 
   /* ------------------- 审计第二批：包体 / 条数上限 / 变更轮询盲区 ------------------- */
   // 整个 /api/open 都在鉴权之后才读包体：无令牌的 31MB 请求不能先被全局 30MB 解析器读进来
-  let noAuthBigOther = 'fetch 失败';
+  let noAuthBigOther;
   try {
     const r = await fetch(new URL('/api/open/transactions', BASE), {
       method: 'POST',

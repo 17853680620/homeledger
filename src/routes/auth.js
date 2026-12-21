@@ -51,7 +51,7 @@ async function loginHandler(req, res) {
 
   // 锁定只拦「猜密码」：先验密码，对的一律放行。
   // 否则知道用户名的人连续试错 10 次就能把账号（含管理员）锁死 10 分钟，且本人没有解锁通道
-  const locked = auth.tooManyAttempts(req, username, maxFail);
+  const locked = auth.tooManyAttempts(req, username);
   const user = get('SELECT * FROM users WHERE username = ?', username);
   const passwordOk = !!user && user.status === 'active' && await auth.verifyPasswordAsync(password, user.password_hash);
   if (!passwordOk) {
