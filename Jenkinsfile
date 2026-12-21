@@ -1,142 +1,42 @@
-// 家账簿 HomeLedger 流水线 —— Jenkins(NAS) 构建 → 本机 Harbor → 就地部署 NAS
+// 家账簿 HomeLedger 发布流水线 —— 走**共享库** `release-pipeline`
+// （检出 → 静态检查 → 测试 → 构建产物 → 安全扫描 → 推制品库 → 部署 staging → 冒烟（staging）
+//   → 分支闸门 → 人工审批 → 部署 → 冒烟（生产）→ 版本一致性校验 → 通知）。
 //
-// 沿用 mm-studio 的成熟套路（webhook 秒级触发 + SCM 轮询兜底 + 不可变 tag + 失败自动回滚 + 禁止并发），
-// 差异只有三点：
-//   ① 只部署 NAS 一处（/volume1/docker/homeledger，就地，不搬家）；
-//   ② 没有数据库迁移与多角色 worker；
-//   ③ 不在流水线里跑测试：静态自检与全部回归套件本地跑（`node test/selfcheck-static.js`、
-//      `node test/run-all.js`，本机约 1 分钟），流水线只做构建 → 推 Harbor → 部署。
-//      兜底只剩部署时的健康检查与失败自动回滚（挡得住「起不来」，挡不住「功能坏了」）。
-pipeline {
-  agent any
+// 行为都在库里（`git@github.com:17853680620/release-pipeline.git`），这里只声明**这个项目的配置**。
+// 与另外两个项目的差别只有配置：单台 NAS 目标机；没有在途付费作业 / 数据库迁移（所以那两个开关不开）；
+// 静态检查 / 测试 / 安全扫描用本项目自己的 npm 脚本，在 node 容器里跑。
+//
+// ⚠️ staging 与生产**四样都不同**（目录 / 容器名 / 端口 / data 卷）—— 见 `deploy/staging/docker-compose.yaml` 顶部注释。
+@Library('release-pipeline') _
 
-  parameters {
-    gitParameter(name: 'BRANCH',
-                 type: 'PT_BRANCH',
-                 defaultValue: 'origin/main',
-                 branchFilter: '.*',
-                 quickFilterEnabled: true,
-                 description: '选择要发布的分支')
-    booleanParam(name: 'CONFIRM_DEPLOY', defaultValue: false, description: '部署前人工确认（仅手动发布勾选，轮询构建勿开）')
-    booleanParam(name: 'DRY_RUN', defaultValue: false, description: '只构建不部署')
-  }
-
-  options {
-    timestamps()
-    timeout(time: 30, unit: 'MINUTES')
-    buildDiscarder(logRotator(numToKeepStr: '30'))
-    skipDefaultCheckout()
-    // webhook 与 SCM 轮询同时触发 → 两个构建并发重建容器 → 旧容器退出、新容器停在 Created → 服务下线。
-    // 目标机侧还有 flock 互斥做第二道保险（见 scripts/remote-deploy.sh）。
-    disableConcurrentBuilds()
-  }
-
-  environment {
-    // 推送前用凭据库里的 harbor-homeledger 显式登录，并放进临时凭据目录：
-    // 不依赖也不改动 Jenkins 默认的 ~/.docker/config.json（那份是所有流水线共用的，别的登录会把它冲掉）
-    REGISTRY = '127.0.0.1:5000'
-    REPO     = 'homeledger/app'
-    SERVICE  = 'homeledger'
-  }
-
-  stages {
-
-    stage('检出') {
-      steps {
-        script {
-          checkout scmGit(
-            branches: [[name: params.BRANCH ?: 'origin/main']],
-            userRemoteConfigs: [[
-              url: 'git@github.com:17853680620/homeledger.git',
-              credentialsId: 'github-account-key'
-            ]],
-            extensions: [
-              [$class: 'CleanBeforeCheckout'],
-              // 浅克隆：CI 只需要 tip 那一个提交，整仓历史从 GitHub 拉在当前链路上太慢
-              [$class: 'CloneOption', shallow: true, depth: 1, noTags: true]
-            ]
-          )
-        }
-        sh 'git rev-parse --short=7 HEAD'
-      }
-    }
-
-    stage('构建并推送') {
-      steps {
-        script {
-          env.GITSHA = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
-          env.TAG = "${env.BUILD_NUMBER}-${env.GITSHA}"
-          env.IMAGE = "${REGISTRY}/${REPO}"
-        }
-        sh '''
-          set -eu
-          echo "[build] ${IMAGE}:${TAG} (branch=${BRANCH})"
-          # 构建重试：镜像源偶发抖动会让整条流水线挂，同一个镜像稍后又拉得下来 → 多给几次机会
-          for attempt in 1 2 3 4; do
-            if docker build --network host -t "${IMAGE}:${TAG}" -f Dockerfile . ; then
-              break
-            fi
-            if [ "$attempt" = "4" ]; then
-              echo "[build] 四次都失败，放弃"
-              exit 1
-            fi
-            echo "[build] 第 ${attempt} 次失败，等 $((attempt * 30))s 重试（镜像源抖动）"
-            sleep $((attempt * 30))
-          done
-        '''
-        // 推送前显式登录 Harbor（凭据库里的 harbor-homeledger：家账簿自己的机器人），并放进临时凭据目录。
-        // Jenkins 默认的 ~/.docker/config.json 是所有流水线共用的，别的流水线或手工登录会把它冲掉
-        // （2026-12-15 发生过：条目被换成 mm-studio 的机器人，homeledger 推送被拒）
-        withCredentials([usernamePassword(credentialsId: 'harbor-homeledger',
-                                          usernameVariable: 'HARBOR_USER',
-                                          passwordVariable: 'HARBOR_PASS')]) {
-          sh '''
-            set -eu
-            DOCKER_CONFIG="$(mktemp -d)"
-            export DOCKER_CONFIG
-            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-            printf '%s' "$HARBOR_PASS" | docker login "${REGISTRY}" -u "$HARBOR_USER" --password-stdin
-            docker push "${IMAGE}:${TAG}"
-          '''
-        }
-      }
-    }
-
-    stage('部署确认') {
-      when { expression { params.CONFIRM_DEPLOY } }
-      steps {
-        // 超时自动拒绝：防轮询误触发时无限等待占住 executor
-        timeout(time: 10, unit: 'MINUTES') {
-          input message: "确认发布 ${IMAGE}:${TAG} → NAS（会重建 homeledger 容器，数据卷不动）？", ok: '发布'
-        }
-      }
-    }
-
-    stage('部署') {
-      when { expression { !params.DRY_RUN } }
-      steps {
-        // 拉镜像同样显式登录 Harbor（与推送用同一个机器人）：帮手容器不再读 Jenkins 共用的 ~/.docker/config.json，
-        // 别的流水线一登录就会把那份文件里的条目冲掉（2026-12-15 推送因此失败过一次）
-        withCredentials([usernamePassword(credentialsId: 'harbor-homeledger',
-                                          usernameVariable: 'HARBOR_USER',
-                                          passwordVariable: 'HARBOR_PASS')]) {
-          sh '''
-            set -eu
-            export IMAGE TAG SERVICE
-            export SERVICE_DIR_OVERRIDE="${WORKSPACE}/deploy"
-            export DEPLOY_ROOT=/volume1/docker
-            export HEALTH_URL='http://127.0.0.1:5111/healthz'
-            echo "=== 部署到 NAS（${DEPLOY_ROOT}/${SERVICE}）==="
-            bash scripts/deploy.sh
-          '''
-        }
-      }
-    }
-  }
-
-  post {
-    success { echo "✅ homeledger(${BRANCH}) 部署成功：${IMAGE}:${TAG}（DRY_RUN=${DRY_RUN}）" }
-    failure  { echo '❌ 流水线失败。若在「构建」阶段：看上面 [build] 段的报错（不会部署）。若在「部署」阶段：remote-deploy.sh 已自动回滚（首次部署则还原部署前的 compose），看构建日志里 [remote-deploy] 段。' }
-    always   { cleanWs(notFailBuild: true) }
-  }
-}
+releasePipeline(
+  service: 'homeledger',
+  repo:    'homeledger/app',
+  harbor:  'harbor-homeledger',
+  targets: [[name: 'nas', root: '/volume1/docker', health: 'http://127.0.0.1:5111/healthz']],
+  timeoutMinutes: 30,
+  // 非 main 分支必须人工确认（防手动构建把分支发到生产）
+  branchGate: true,
+  // 静态检查 / 测试 / 安全扫描：本项目自己的 npm 脚本（容器里先 npm ci）
+  staticCheck:  [image: 'node:22-slim', cmd: 'npm ci --no-audit --no-fund && npm run test:static'],
+  tests:        [image: 'node:22-slim', cmd: 'npm ci --no-audit --no-fund && npm run test'],
+  securityScan: [image: 'node:22-slim', cmd: 'npm audit --omit=dev --audit-level=high'],
+  // ⚠️ 新工具接入期：只告警、不拦发布
+  securityWarnOnly: true,
+  // staging：独立目录 / 容器名 / 端口 / data（SQLite 单文件，绝不能与生产共用）
+  staging: [
+    name:       'nas-staging',
+    root:       '/volume1/docker',
+    health:     'http://127.0.0.1:5211/healthz',
+    service:    'homeledger-staging',
+    composeDir: 'deploy/staging',
+  ],
+  // 冒烟：容器 running/healthy + 从宿主侧再打一次 /healthz（库不默认 curl —— Jenkins 在容器里）
+  smoke:  [script: 'scripts/smoke.sh'],
+  // 版本一致性：部署目录里的 .deploy-state 必须等于本次构建的 TAG（只读）
+  verifyVersions: 'scripts/verify_deploy_state.sh',
+  // 通知：成功 / 有告警 / 失败 / 中止都往 wxpush 发一条微信（地址在 Jenkins 凭据里，不进 git）
+  notify: [webhookCredential: 'wxpush-webhook'],
+  // ⚠️ 首次接入共享库：只构建不部署，验通后把这一行删掉
+  dryRunDefault: true,
+)

@@ -4,3 +4,5 @@
 *.sh text eol=lf
 Jenkinsfile text eol=lf
 deploy/*.yaml text eol=lf
+# staging 的 compose 在子目录里（deploy/staging/）—— `deploy/*.yaml` 匹配不到，别漏了
+deploy/**/*.yaml text eol=lf
