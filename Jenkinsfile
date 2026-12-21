@@ -70,9 +70,16 @@ pipeline {
         sh '''
           set -eu
           echo "[test] 在 ${NODE_IMAGE} 容器里跑静态自检 + 全部回归套件"
-          WORKSPACE_ON_HOST="${JENKINS_HOME_ON_HOST:-/volume1/docker/jenkins/jenkins_home}/workspace/${JOB_NAME}"
+          JENKINS_HOME_ON_HOST="${JENKINS_HOME_ON_HOST:-/volume1/docker/jenkins/jenkins_home}"
+          WORKSPACE_ON_HOST="${JENKINS_HOME_ON_HOST}/workspace/${JOB_NAME}"
+          # npm 下载缓存放宿主机：依赖只在第一次下载，之后的构建直接用缓存里的包。
+          # 目录要在宿主机上建——agent 自己跑在容器里，宿主机路径在那边根本不存在
+          NPM_CACHE_ON_HOST="${JENKINS_HOME_ON_HOST}/npm-cache"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "${JENKINS_HOME_ON_HOST}:/jenkins-home" "${NODE_IMAGE}" sh -c 'mkdir -p /jenkins-home/npm-cache'
           docker run --rm --name "homeledger-ci-${BUILD_NUMBER}" \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+            -v "${NPM_CACHE_ON_HOST}:/tmp/npm-cache" \
             -v "${WORKSPACE_ON_HOST}:/w" -w /w "${NODE_IMAGE}" sh -c '
               set -eu
               npm ci --no-audit --no-fund
