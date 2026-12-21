@@ -37,6 +37,9 @@ releasePipeline(
   verifyVersions: 'scripts/verify_deploy_state.sh',
   // 通知：成功 / 有告警 / 失败 / 中止都往 wxpush 发一条微信（地址在 Jenkins 凭据里，不进 git）
   notify: [webhookCredential: 'wxpush-webhook'],
-  // ⚠️ 首次接入共享库：只构建不部署，验通后把这一行删掉
-  dryRunDefault: true,
+  // ⚠️ 这里**不要**再写 `dryRunDefault: true` —— 那是首次接入共享库时用的「强制只构建不部署」，
+  //    已验通（#98 / #100）后删掉；留着的话每次推送都只构建、不上线。
+  //
+  // ⚠️ 去掉之后**下一个构建仍是 dry run**：Jenkins 在调度构建时就取好了参数值（用 job 里存的旧定义
+  //    DRY_RUN=true），要等一个**成功的**构建把 job 的默认值改回 false → 所以"去掉保护"要推两次才真部署。
 )
