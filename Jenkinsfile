@@ -7,6 +7,8 @@
 // 静态检查 / 测试 / 安全扫描用本项目自己的 npm 脚本，在 node 容器里跑。
 //
 // ⚠️ staging 与生产**四样都不同**（目录 / 容器名 / 端口 / data 卷）—— 见 `deploy/staging/docker-compose.yaml` 顶部注释。
+//    部署顺序（库保证）：部署 staging → 冒烟（staging）→ 分支闸门 → 部署生产 → 冒烟（生产）→ 版本一致性 → 微信通知。
+//    staging 环境（目录 / data / .env）已建好；生产容器全程不动。
 @Library('release-pipeline') _
 
 releasePipeline(
