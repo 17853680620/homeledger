@@ -411,7 +411,16 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const expJson = await admin.get('/export/json');
   let dumped = null;
   try { dumped = JSON.parse(expJson.text); } catch { /* 非 JSON */ }
-  check('导出 JSON 写审计', expJson.status === 200 && !!dumped && Array.isArray(dumped.transactions) && auditCount('export.json') >= 1, `HTTP ${expJson.status}`);
+  // 审计是在响应结束**之后**（路由的 finally）写的：客户端收完 body 时服务端可能还没落库，
+  // NAS 上磁盘一忙就会抢跑 —— 这里有界地等一下再判定，别把时序当回归（构建 #107 假红过一次）
+  let expAudit = 0;
+  for (let i = 0; i < 20 && !expAudit; i++) {
+    expAudit = auditCount('export.json');
+    if (!expAudit) await new Promise((r) => setTimeout(r, 100));
+  }
+  check('导出 JSON 写审计',
+    expJson.status === 200 && !!dumped && Array.isArray(dumped.transactions) && expAudit >= 1,
+    `HTTP ${expJson.status} / body 是 JSON=${!!dumped} / transactions 是数组=${Array.isArray(dumped && dumped.transactions)} / 审计 ${expAudit} 条`);
   // 本位币那一段现在直接写库构造状态（已有流水时设置页会拒绝改币种），这里单独存一次站点设置来验审计
   await admin.post('/settings/site', { 'site.currency': 'CNY', 'site.allow_register': '1' });
   check('改站点设置写审计', auditCount('settings.site') >= 1, `审计 ${auditCount('settings.site')} 条`);
