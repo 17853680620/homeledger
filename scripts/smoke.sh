@@ -33,10 +33,10 @@ esac
 # host 网络的帮手容器（带 curl）：整个脚本共用一个，退出时删掉
 HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
 SMOKE_C="mmci-smoke-$$"
-docker rm -f "$SMOKE_C" >/dev/null 2>&1 || true
+docker rm -f -v "$SMOKE_C" >/dev/null 2>&1 || true
 docker run -d --name "$SMOKE_C" --network host --entrypoint sleep "$HELPER_IMAGE" 600 >/dev/null \
   || fail "起不了 host 网络的帮手容器（${HELPER_IMAGE}）"
-trap 'docker rm -f "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -f -v "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
 
 # check <容器名> <宿主端口> <标签>
 check() {
