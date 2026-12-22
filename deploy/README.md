@@ -69,13 +69,17 @@ cat .deploy-state
 **不含版本信息**，单独拿它 `docker compose up -d` 会因为缺 `IMAGE`/`TAG` 直接报错。
 首次部署（还没有 `.deploy-state`）时没有可回滚的版本，只能手动指定一个 Harbor 里已有的 tag。
 
-## staging（`/volume1/docker/homeledger-staging`）—— 流水线已不再部署
+## staging —— 已整个删除（2026-12-22）
 
-2026-12-22 起本项目**不发布预发布环境**（用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage。
-NAS 上这套环境（目录 / 容器 / 端口 5211 / 独立 `data/` 与 `.env`）**仍然在，流水线不再碰它** —— 容器会停在最后一次部署的镜像上，不会再更新。
-要恢复：把 `Jenkinsfile` 里注释掉的 `staging:` 段打开即可（compose 源仍是仓库的 `deploy/staging/docker-compose.yaml`）。
+用户 2026-12-22 明确「当前项目不用发布 staging 预发布环境」，随后要求「整个删掉」：
 
-下面这张对照表留着，是因为**万一手动去起 staging，四样必须都不同**（少一样就是拿 staging 覆盖生产）：
+- `Jenkinsfile` 不配 `staging:` 段 → 库跳过「部署 staging / 冒烟（staging）」两个 stage（构建 #106 实测两段都是 `skipped due to when conditional`）
+- NAS 上 `/volume1/docker/homeledger-staging`（目录 + 容器 `homeledger-staging` + 网络 `homeledger-staging_default` + 它自己的 `data/` 与 `.env`，共 360K）已删除
+- 仓库里的 `deploy/staging/docker-compose.yaml` 也一并删了
+
+要恢复：`Jenkinsfile` 里 `staging:` 段上方写了三步（从 git 历史取回 compose 文件 → 在 NAS 重建目录 / `data/` / `.env` → 打开配置）。库那边不用改。
+
+下面这张对照表留着，是因为**万一以后再起 staging，四样必须都不同**（少一样就是拿 staging 覆盖生产）：
 
 | 条目 | 生产 | staging |
 |---|---|---|
@@ -105,6 +109,6 @@ echo 'RUN_AS_USER=1000:1000' | sudo tee -a /volume1/docker/homeledger/.env
 
 - 只写 `RUN_AS_USER`、不改属主 → 容器以 UID 1000 跑，对着 `root:root` 的 `./data` 写不进去，**启动直接失败**
 - 只改属主、不写 `RUN_AS_USER` → 容器仍以 root 跑，加固没生效（白改）
-- staging（`deploy/staging/docker-compose.yaml`）同一套约定；**流水线已不部署 staging**，这段只在手动起 staging 时才用得上 —— 各自的 `data/` 各自 `chown`，别把 staging 的 data 指到生产目录
+- 以后若再起 staging：同一套约定，各自的 `data/` 各自 `chown`，**别把 staging 的 data 指到生产目录**
 - 改完请在 NAS 上确认一次：`docker compose ps` 起来是 `Up ... (healthy)`，且 `/healthz` 200 —— 写不进去时容器会直接退出，不会"看起来正常"
 

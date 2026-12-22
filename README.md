@@ -413,7 +413,7 @@ homeledger/
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署 / smoke.sh 部署后冒烟 / verify_deploy_state.sh 版本一致性校验
-├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ README.md 部署目录说明；staging/docker-compose.yaml 保留但流水线已不再使用
+├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ README.md 部署目录说明
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
 ├── Jenkinsfile             # 唯一的 CI/CD：只声明本项目配置，流程行为在共享库 release-pipeline
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
@@ -456,7 +456,7 @@ NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.co
 
 检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：16 个套件 / 912 断言；再 `npm run smoke:browser`：真浏览器走 23 个页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
 
-- **不发布 staging**（2026-12-22 起，用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage（`when { expression { staging && !dryRun } }`）。NAS 上的 `/volume1/docker/homeledger-staging` 环境仍在，流水线不再碰它；要恢复就把 `Jenkinsfile` 里注释掉的 `staging:` 段打开
+- **不发布 staging**（2026-12-22 起，用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage（`when { expression { staging && !dryRun } }`）。NAS 上的 `/volume1/docker/homeledger-staging` 环境（目录 / 容器 / 端口 5211 / 自己的 data）与仓库里的 `deploy/staging/docker-compose.yaml` **已整个删除**；要恢复见 `Jenkinsfile` 里 `staging:` 段上方的注释
 - 静态检查 / 第一段测试 / 安全扫描在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），第二段浏览器冒烟在 `mcr.microsoft.com/playwright` 镜像里跑（浏览器已在镜像里）；任何一段失败就中止、不部署
 - **安全扫描是硬闸门**：出现 high 级别漏洞时构建会红、不会发版。真被卡住又必须发版时，临时把 `Jenkinsfile` 的 `securityWarnOnly` 改回 `true`，并在当天把漏洞修掉
 - **冒烟**（`scripts/smoke.sh`）全程只读，三条判据缺一即红：跑的是本项目镜像且 tag 的 **sha 部分**等于本次构建（部署没生效 / 已回滚 / 被别的构建覆盖都会红）；容器 `running` + `healthy`（没配 HEALTHCHECK 直接红，不拿 running 充数）；再从宿主侧打一次 `/healthz`（Jenkins 在容器里，`127.0.0.1` 指向的是它自己，所以借 host 网络的帮手容器打）。`IMAGE` / `TAG` / `SMOKE_TARGET` 由库注入，缺一个就红（无法判定 ≠ 通过）

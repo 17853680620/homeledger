@@ -9,7 +9,8 @@
 // ⚠️ **本项目不发布 staging**（2026-12-22 用户明确）：不配 `staging:` 段，库就把「部署 staging」「冒烟（staging）」
 //    两个 stage 直接跳过（库里是 `when { expression { staging && !dryRun } }`，没有就跳过、不假装有）。
 //    代价：生产部署前没有预演 —— 静态检查 + 16 套件 + 浏览器冒烟 + 生产冒烟就是全部闸门。
-//    NAS 上的 `/volume1/docker/homeledger-staging` 环境仍然在（流水线不再碰它），要恢复见下方注释。
+//    NAS 上的 staging 环境（`/volume1/docker/homeledger-staging` 目录 + 容器 + 端口 5211）**已整个删除**，
+//    仓库里的 `deploy/staging/docker-compose.yaml` 也一并删了；要恢复见下方注释。
 @Library('release-pipeline') _
 
 releasePipeline(
@@ -41,8 +42,9 @@ releasePipeline(
   // ⚠️ 如果哪天被这个闸门卡住又必须发版，临时改回 true 并在当天修掉。
   securityWarnOnly: false,
   // ⚠️ **不配 `staging:`** —— 本项目不发预发布环境（见文件头）。
-  //    要恢复就把下面这段打开（NAS 的 `/volume1/docker/homeledger-staging` 目录 / data / .env 仍在，
-  //    端口 5211，compose 源是仓库的 `deploy/staging/docker-compose.yaml`）：
+  //    要恢复得三步一起做：① 从 git 历史取回 `deploy/staging/docker-compose.yaml`；
+  //    ② 在 NAS 上重建 `/volume1/docker/homeledger-staging`（目录 + 自己的 `data/` + 独立 `.env`，端口 5211）；
+  //    ③ 打开下面这段配置。库那边不用改。
   //    staging: [
   //      name:       'nas-staging',
   //      root:       '/volume1/docker',
