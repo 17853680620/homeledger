@@ -413,7 +413,7 @@ homeledger/
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
 ├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署 / smoke.sh 部署后冒烟 / verify_deploy_state.sh 版本一致性校验
-├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ staging/docker-compose.yaml（staging）+ README.md 部署目录说明
+├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ README.md 部署目录说明；staging/docker-compose.yaml 保留但流水线已不再使用
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
 ├── Jenkinsfile             # 唯一的 CI/CD：只声明本项目配置，流程行为在共享库 release-pipeline
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
@@ -429,8 +429,10 @@ homeledger/
 改完代码提交前跑一遍（每个套件自动起独立实例、独立数据目录，互不污染）：
 
 ```bash
-npm test                       # 全量 16 个套件 / 848 断言，全绿即通过
+npm run lint                   # ESLint（扁平配置，服务端 / 浏览器分开），0 违规即通过
+npm test                       # 全量 16 个套件 / 912 断言，全绿即通过
 node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用 / 遗留文件与忽略规则（等价于 npm run test:static）
+npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把 23 个页面各走一遍（首次要 npx playwright install chromium）
 ```
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
@@ -447,14 +449,15 @@ HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js
 ### NAS 自动部署（Jenkins）
 
 NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.com:17853680620/release-pipeline.git`）：
-**流程行为都在库里，仓库里的 `Jenkinsfile` 只声明这个项目的配置**（服务名、Harbor 仓库、目标机、静态检查 / 测试 / 安全扫描用哪个 npm 脚本、staging、冒烟脚本、版本一致性脚本、通知凭据）。
+**流程行为都在库里，仓库里的 `Jenkinsfile` 只声明这个项目的配置**（服务名、Harbor 仓库、目标机、静态检查 / 测试 / 安全扫描用哪个 npm 脚本、冒烟脚本、版本一致性脚本、通知凭据；**不配 `staging:` —— 本项目不发预发布环境**）。
 要改流程去改共享库；只改本项目就改 `Jenkinsfile`。
 
 阶段顺序（库保证）：
 
-检出 → 静态检查（`npm run test:static`）→ 测试（`npm run test`：16 个套件 / 848 断言）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 部署 staging（`/volume1/docker/homeledger-staging`，端口 5211，自己的 `data/` 与 `.env`）→ 冒烟 staging（`scripts/smoke.sh`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（同一个 `scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
+检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：16 个套件 / 912 断言；再 `npm run smoke:browser`：真浏览器走 23 个页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
 
-- 静态检查 / 测试 / 安全扫描都在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），失败就中止、不部署
+- **不发布 staging**（2026-12-22 起，用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage（`when { expression { staging && !dryRun } }`）。NAS 上的 `/volume1/docker/homeledger-staging` 环境仍在，流水线不再碰它；要恢复就把 `Jenkinsfile` 里注释掉的 `staging:` 段打开
+- 静态检查 / 第一段测试 / 安全扫描在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），第二段浏览器冒烟在 `mcr.microsoft.com/playwright` 镜像里跑（浏览器已在镜像里）；任何一段失败就中止、不部署
 - **安全扫描是硬闸门**：出现 high 级别漏洞时构建会红、不会发版。真被卡住又必须发版时，临时把 `Jenkinsfile` 的 `securityWarnOnly` 改回 `true`，并在当天把漏洞修掉
 - **冒烟**（`scripts/smoke.sh`）全程只读，三条判据缺一即红：跑的是本项目镜像且 tag 的 **sha 部分**等于本次构建（部署没生效 / 已回滚 / 被别的构建覆盖都会红）；容器 `running` + `healthy`（没配 HEALTHCHECK 直接红，不拿 running 充数）；再从宿主侧打一次 `/healthz`（Jenkins 在容器里，`127.0.0.1` 指向的是它自己，所以借 host 网络的帮手容器打）。`IMAGE` / `TAG` / `SMOKE_TARGET` 由库注入，缺一个就红（无法判定 ≠ 通过）
 - **版本一致性**（`scripts/verify_deploy_state.sh`）也只读：部署目录里的 `.deploy-state` 必须与本次构建是**同一个提交**（比 TAG 里的 sha 部分，不是完整 TAG —— 同一个提交重复构建时 `remote-deploy.sh` 会跳过重启，容器与状态文件仍停在上一个构建号，镜像内容一致，不该判红）；不是同一个提交判 1，读不到状态文件或没注入 TAG 判 2（无法判定 ≠ 通过）

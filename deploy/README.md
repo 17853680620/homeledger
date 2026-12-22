@@ -22,7 +22,7 @@
 |---|---|
 | `scripts/deploy.sh` | Jenkins 侧编排：暂存 compose 与本 README、起帮手容器、显式登录 Harbor、备份旧 compose |
 | `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`** |
-| `scripts/smoke.sh` | 部署后冒烟（**只读**），三条判据缺一即红：① 跑的是本项目镜像且 tag 的 sha 部分等于本次构建（部署没生效 / 已回滚会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红）；③ 从宿主侧再打一次 `/healthz`。staging 与生产各跑一次 |
+| `scripts/smoke.sh` | 部署后冒烟（**只读**），三条判据缺一即红：① 跑的是本项目镜像且 tag 的 sha 部分等于本次构建（部署没生效 / 已回滚会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红）；③ 从宿主侧再打一次 `/healthz`。**只在生产跑一次**（流水线已不发布 staging） |
 | `scripts/verify_deploy_state.sh` | 版本一致性（**只读**）：部署目录的 `.deploy-state` 必须与本次构建是**同一个提交**（比 sha 部分，不是完整 TAG —— 同 sha 重复构建会跳过重启，状态文件仍停在上一个构建号，镜像内容一致不算红）；不是同一个提交判 1，读不到或没注入 TAG 判 2 |
 
 流程本身在**共享库 `release-pipeline`**（`git@github.com:17853680620/release-pipeline.git`）：阶段顺序、触发与并发控制都在库里，仓库的 `Jenkinsfile` 只声明这个项目的配置。
@@ -69,9 +69,13 @@ cat .deploy-state
 **不含版本信息**，单独拿它 `docker compose up -d` 会因为缺 `IMAGE`/`TAG` 直接报错。
 首次部署（还没有 `.deploy-state`）时没有可回滚的版本，只能手动指定一个 Harbor 里已有的 tag。
 
-## staging（`/volume1/docker/homeledger-staging`）
+## staging（`/volume1/docker/homeledger-staging`）—— 流水线已不再部署
 
-流水线在生产部署**之前**先发 staging —— 同一份镜像，但**四样都不同**（少一样就是拿 staging 覆盖生产）：
+2026-12-22 起本项目**不发布预发布环境**（用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage。
+NAS 上这套环境（目录 / 容器 / 端口 5211 / 独立 `data/` 与 `.env`）**仍然在，流水线不再碰它** —— 容器会停在最后一次部署的镜像上，不会再更新。
+要恢复：把 `Jenkinsfile` 里注释掉的 `staging:` 段打开即可（compose 源仍是仓库的 `deploy/staging/docker-compose.yaml`）。
+
+下面这张对照表留着，是因为**万一手动去起 staging，四样必须都不同**（少一样就是拿 staging 覆盖生产）：
 
 | 条目 | 生产 | staging |
 |---|---|---|
@@ -80,8 +84,6 @@ cat .deploy-state
 | 端口 | `5111` | `5211`（**只在内网**，没有公网入口 / Kuma 探针） |
 | 数据 | `data/`（SQLite `homeledger.db`） | 自己的 `data/`（**绝不能与生产共用** —— 单文件库，共用 = 直接写坏生产） |
 | `.env` | 生产密钥 | 独立随机密钥（`SESSION_SECRET` 与生产不同，否则两边 session 可互相伪造） |
-
-staging 的 compose 源是仓库的 `deploy/staging/docker-compose.yaml`（流水线同步过来，别手改）。
 
 ## 可选加固：让容器不以 root 运行
 
@@ -103,6 +105,6 @@ echo 'RUN_AS_USER=1000:1000' | sudo tee -a /volume1/docker/homeledger/.env
 
 - 只写 `RUN_AS_USER`、不改属主 → 容器以 UID 1000 跑，对着 `root:root` 的 `./data` 写不进去，**启动直接失败**
 - 只改属主、不写 `RUN_AS_USER` → 容器仍以 root 跑，加固没生效（白改）
-- staging（`deploy/staging/docker-compose.yaml`）同一套约定；要改就两边各自做，**各自的 `data/` 各自 `chown`，别把 staging 的 data 指到生产目录**
+- staging（`deploy/staging/docker-compose.yaml`）同一套约定；**流水线已不部署 staging**，这段只在手动起 staging 时才用得上 —— 各自的 `data/` 各自 `chown`，别把 staging 的 data 指到生产目录
 - 改完请在 NAS 上确认一次：`docker compose ps` 起来是 `Up ... (healthy)`，且 `/healthz` 200 —— 写不进去时容器会直接退出，不会"看起来正常"
 

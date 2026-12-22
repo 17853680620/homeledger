@@ -1,14 +1,15 @@
 // 家账簿 HomeLedger 发布流水线 —— 走**共享库** `release-pipeline`
-// （检出 → 静态检查 → 测试 → 构建产物 → 安全扫描 → 推制品库 → 部署 staging → 冒烟（staging）
-//   → 分支闸门 → 人工审批 → 部署 → 冒烟（生产）→ 版本一致性校验 → 通知）。
+// （检出 → 静态检查 → 测试 → 构建产物 → 安全扫描 → 推制品库 → 分支闸门 → 人工审批
+//   → 部署生产 → 冒烟（生产）→ 版本一致性校验 → 通知）。
 //
 // 行为都在库里（`git@github.com:17853680620/release-pipeline.git`），这里只声明**这个项目的配置**。
 // 与另外两个项目的差别只有配置：单台 NAS 目标机；没有在途付费作业 / 数据库迁移（所以那两个开关不开）；
 // 静态检查 / 测试 / 安全扫描用本项目自己的 npm 脚本，在 node 容器里跑。
 //
-// ⚠️ staging 与生产**四样都不同**（目录 / 容器名 / 端口 / data 卷）—— 见 `deploy/staging/docker-compose.yaml` 顶部注释。
-//    部署顺序（库保证）：部署 staging → 冒烟（staging）→ 分支闸门 → 部署生产 → 冒烟（生产）→ 版本一致性 → 微信通知。
-//    staging 环境（目录 / data / .env）已建好；生产容器全程不动。
+// ⚠️ **本项目不发布 staging**（2026-12-22 用户明确）：不配 `staging:` 段，库就把「部署 staging」「冒烟（staging）」
+//    两个 stage 直接跳过（库里是 `when { expression { staging && !dryRun } }`，没有就跳过、不假装有）。
+//    代价：生产部署前没有预演 —— 静态检查 + 16 套件 + 浏览器冒烟 + 生产冒烟就是全部闸门。
+//    NAS 上的 `/volume1/docker/homeledger-staging` 环境仍然在（流水线不再碰它），要恢复见下方注释。
 @Library('release-pipeline') _
 
 releasePipeline(
@@ -39,14 +40,16 @@ releasePipeline(
   // 以后出现高危漏洞时，构建会红 —— 这是有意的：宁可发不出去，也不要带着已知高危上线。
   // ⚠️ 如果哪天被这个闸门卡住又必须发版，临时改回 true 并在当天修掉。
   securityWarnOnly: false,
-  // staging：独立目录 / 容器名 / 端口 / data（SQLite 单文件，绝不能与生产共用）
-  staging: [
-    name:       'nas-staging',
-    root:       '/volume1/docker',
-    health:     'http://127.0.0.1:5211/healthz',
-    service:    'homeledger-staging',
-    composeDir: 'deploy/staging',
-  ],
+  // ⚠️ **不配 `staging:`** —— 本项目不发预发布环境（见文件头）。
+  //    要恢复就把下面这段打开（NAS 的 `/volume1/docker/homeledger-staging` 目录 / data / .env 仍在，
+  //    端口 5211，compose 源是仓库的 `deploy/staging/docker-compose.yaml`）：
+  //    staging: [
+  //      name:       'nas-staging',
+  //      root:       '/volume1/docker',
+  //      health:     'http://127.0.0.1:5211/healthz',
+  //      service:    'homeledger-staging',
+  //      composeDir: 'deploy/staging',
+  //    ],
   // 冒烟：容器 running/healthy + 从宿主侧再打一次 /healthz（库不默认 curl —— Jenkins 在容器里）
   smoke:  [script: 'scripts/smoke.sh'],
   // 版本一致性：部署目录里的 .deploy-state 必须等于本次构建的 TAG（只读）
