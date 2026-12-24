@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# 部署前**只读**预检：线上库里「NOT NULL 外键列」的悬空引用 —— 有就中止发布（exit 1，不部署）。
+#
+# 为什么：新版本启动时会补真外键（src/db.js 的 FOREIGN_KEYS），NOT NULL 列上的悬空行会让那批迁移当场中止
+# （或按 HL_FK_DROP_ORPHANS 静默删行）。先在部署前把这类行找出来，发布停在闸门这一步，而不是线上起不来才救火。
+#
+# 怎么读线上库（全程不写）：库在运行中的 `homeledger` 容器里（/data）。Jenkins 容器只挂了 jenkins_home 与
+# docker.sock、看不到 /volume1，迁移阶段也不注入 SSH（老端 SSH_* 都是空）→ 照 scripts/deploy.sh 的办法起一个
+# docker.sock 帮手容器，在里面 `docker exec -i homeledger node -`，检查脚本从 **stdin** 喂进去。
+# 不新开容器挂数据目录：线上是 WAL 库，另开只读连接容易踩权限 / 恢复问题。
+#
+# 检查逻辑从**库里自己的 schema** 推导（不 require ./src/db —— 那会跑 init() 写库）：
+#   sqlite_master 的表 → PRAGMA foreign_key_list(t) 拿外键 → PRAGMA table_info(t) 判该列是否 NOT NULL
+#   → 只对 NOT NULL 的外键列数悬空行：col IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent p WHERE p.<to> = t.col)
+#
+# 判定：容器不存在（首次部署）/ 存在但没在跑 → 跳过，exit 0；有悬空 → 打印 表.列、行数、rowid 样本（前 5）→ exit 1；
+#       预检本身做不下去（连不上 daemon / 库打不开）→ exit 2（无法判定 ≠ 通过，同样中止发布）。
+# 本地验证：PRECHECK_LOCAL_DB=<库文件> bash scripts/precheck-orphans.sh（检查脚本落地成临时 .js 后本地 node 跑，不走 docker）
+set -uo pipefail
+
+log() { printf '[precheck] %s\n' "$*"; }
+err() { printf '[precheck][ERROR] %s\n' "$*" >&2; }
+
+# ---- 检查脚本（Node）：既从 stdin 喂给 `docker exec -i … node -`，也能落地成文件本地 `node <文件>` 跑 ----
+CHECK_JS="$(cat <<'JS'
+'use strict';
+/**
+ * 悬空引用预检（只读）：从库自身的 schema 推导外键，统计 NOT NULL 外键列上的悬空行。
+ * 退出码：0 = 无悬空；1 = 有悬空；2 = 没法完成检查（库打不开 / 结构异常）。
+ */
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+
+const DB_FILE = process.env.PRECHECK_DB || path.join(process.env.DATA_DIR || '/data', 'homeledger.db');
+const SAMPLE_LIMIT = 5;
+const log = (msg) => console.log(`[precheck] ${msg}`);
+/** 标识符加引号（名字来自库自身，仍然转义，防止带引号的表名把 SQL 弄坏） */
+const q = (id) => `"${String(id).replace(/"/g, '""')}"`;
+
+function scan(db) {
+  const tables = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+  ).all().map((r) => r.name);
+  const findings = [];
+  const unchecked = [];
+  let checked = 0;
+
+  for (const table of tables) {
+    const fks = db.prepare(`PRAGMA foreign_key_list(${q(table)})`).all();
+    if (!fks.length) continue;
+    const cols = new Map(db.prepare(`PRAGMA table_info(${q(table)})`).all().map((c) => [c.name, c]));
+
+    // 复合外键在 foreign_key_list 里是同一个 id 的多行（seq 递增）：按 id 分组，只查单列外键
+    const groups = new Map();
+    for (const fk of fks) {
+      if (!groups.has(fk.id)) groups.set(fk.id, []);
+      groups.get(fk.id).push(fk);
+    }
+
+    for (const group of groups.values()) {
+      const label = `${table}.${group.map((fk) => fk.from).join('+')}`;
+      if (group.length > 1) { unchecked.push(`${label}（复合外键）`); continue; }
+
+      const fk = group[0];
+      const col = cols.get(fk.from);
+      if (!col || Number(col.notnull) !== 1) { unchecked.push(`${label}（列可空，按口径不查）`); continue; }
+      if (!tables.includes(fk.table)) { unchecked.push(`${label}（父表 ${fk.table} 不在库里）`); continue; }
+
+      // to 为空 = 引用父表主键；主键不是单列就无从判定
+      let parentCol = fk.to;
+      if (!parentCol) {
+        const pks = db.prepare(`PRAGMA table_info(${q(fk.table)})`).all().filter((c) => Number(c.pk) > 0);
+        if (pks.length !== 1) { unchecked.push(`${label}（父表主键不是单列）`); continue; }
+        parentCol = pks[0].name;
+      }
+
+      const where = `${q(table)}.${q(fk.from)} IS NOT NULL`
+        + ` AND NOT EXISTS (SELECT 1 FROM ${q(fk.table)} p WHERE p.${q(parentCol)} = ${q(table)}.${q(fk.from)})`;
+      const n = Number(db.prepare(`SELECT COUNT(*) AS c FROM ${q(table)} WHERE ${where}`).get().c);
+      checked++;
+      if (!n) continue;
+
+      const sample = db.prepare(
+        `SELECT rowid AS rid FROM ${q(table)} WHERE ${where} ORDER BY rowid LIMIT ${SAMPLE_LIMIT}`
+      ).all().map((r) => Number(r.rid));
+      findings.push({ label, parent: fk.table, parentCol, n, sample });
+    }
+  }
+  return { tables, checked, findings, unchecked };
+}
+
+function main() {
+  let db;
+  try {
+    // 只读打开 + query_only：无论 Node 版本认不认 readOnly，都写不进这个连接
+    db = new DatabaseSync(DB_FILE, { readOnly: true });
+    db.exec('PRAGMA query_only = ON;');
+    // WAL 库读 shm 时可能撞上应用正在 checkpoint：等 5 秒，别把「忙」当成「有悬空」
+    db.exec('PRAGMA busy_timeout = 5000;');
+  } catch (e) {
+    log(`✗ 只读打开 ${DB_FILE} 失败：${e.message}`);
+    return 2;
+  }
+
+  let result;
+  try {
+    result = scan(db);
+  } catch (e) {
+    log(`✗ 预检中断（库结构异常）：${e.message}`);
+    return 2;
+  } finally {
+    try { db.close(); } catch { /* 关闭失败不影响结论 */ }
+  }
+
+  const { tables, checked, findings, unchecked } = result;
+  log(`库 ${DB_FILE}：${tables.length} 张表，检查 ${checked} 条 NOT NULL 外键`
+    + (unchecked.length ? `；另有 ${unchecked.length} 条未检查：${unchecked.join('、')}` : ''));
+  if (checked === 0) {
+    // 不是错误：全新库本来就没有外键。但要说清「这次什么都没查」——
+    // 本预检看的是**库里现有**的外键，新加的外键要等那批迁移跑过才会被检查到。
+    log('⚠️ 库里没有 NOT NULL 外键 → 本次没有可检查项（新加的外键要等迁移跑过才会被检查到）');
+  }
+  if (!findings.length) {
+    log('✓ 没有悬空引用');
+    return 0;
+  }
+  for (const f of findings) {
+    log(`✗ ${f.label} → ${f.parent}.${f.parentCol} 悬空 ${f.n} 行`
+      + `（rowid 样本：${f.sample.join('、')}${f.n > f.sample.length ? ' …' : ''}）`);
+  }
+  log(`✗ 共 ${findings.length} 处悬空引用`);
+  return 1;
+}
+
+process.exitCode = main();
+JS
+)"
+
+JS_FILE="$(mktemp)" || { err "建临时文件失败"; exit 2; }
+trap 'rm -f "$JS_FILE"' EXIT
+printf '%s\n' "$CHECK_JS" > "$JS_FILE" || { err "写临时文件失败"; exit 2; }
+
+# ---- 本地验证入口（生产不注入这个变量，永远走下面的 docker 分支） ----
+if [ -n "${PRECHECK_LOCAL_DB:-}" ]; then
+  log "本地模式：检查 ${PRECHECK_LOCAL_DB}"
+  PRECHECK_DB="$PRECHECK_LOCAL_DB" node "$JS_FILE"
+  exit $?
+fi
+
+# ---- 线上：docker.sock 帮手容器里 docker exec 读运行中容器的库（照 scripts/deploy.sh 的写法） ----
+command -v docker >/dev/null 2>&1 || { err "没有 docker 命令，没法预检 → 中止发布"; exit 2; }
+# docker.sock 的属组（帮手容器靠它连宿主 daemon）；本地验证可用 DOCKER_GID 覆盖
+DOCKER_GID="${DOCKER_GID:-$(stat -c %g /var/run/docker.sock 2>/dev/null || true)}"
+[ -n "$DOCKER_GID" ] || { err "拿不到 /var/run/docker.sock 的属组（Jenkins 容器必须挂 docker.sock）→ 中止发布"; exit 2; }
+
+RC=0
+# 检查脚本走 stdin（`< "$JS_FILE"`）；帮手容器不挂部署目录 —— 读的是运行中容器里的库。
+# 退出码：0 = 无悬空；1 = 有悬空；2 = 预检做不下去；3 = 容器不存在 / 没在跑（跳过）。
+docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  jenkins-jenkins:latest sh -c '
+    set -eu
+    PS="$(docker ps -a --format "{{.Names}} {{.State}}")" \
+      || { echo "[precheck][ERROR] docker ps 失败（连不上宿主 daemon？）"; exit 2; }
+    LINE="$(printf "%s\n" "$PS" | grep -E "^homeledger " || true)"
+    if [ -z "$LINE" ]; then
+      echo "[precheck] 线上容器 homeledger 不存在（首次部署）→ 跳过预检"
+      exit 3
+    fi
+    STATE="${LINE#homeledger }"
+    if [ "$STATE" != "running" ]; then
+      echo "[precheck] 线上容器 homeledger 存在但没在运行（状态 ${STATE}）→ 跳过预检（部署阶段会处理）"
+      exit 3
+    fi
+    echo "[precheck] 容器 homeledger 在运行：docker exec 只读检查库外键悬空行…"
+    exec docker exec -i homeledger node -
+  ' < "$JS_FILE" || RC=$?
+
+case "$RC" in
+  0) log "✓ 预检通过：线上库没有悬空引用" ;;
+  3) log "预检已跳过（原因见上方），不拦发布"; RC=0 ;;
+  1) err "✗ 线上库有悬空引用 → 中止发布（不部署）" ;;
+  *) err "✗ 预检没法完成（退出码 ${RC}）→ 中止发布" ;;
+esac
+exit "$RC"

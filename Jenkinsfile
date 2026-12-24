@@ -56,6 +56,10 @@ releasePipeline(
   smoke:  [script: 'scripts/smoke.sh'],
   // 版本一致性：部署目录里的 .deploy-state 必须等于本次构建的 TAG（只读）
   verifyVersions: 'scripts/verify_deploy_state.sh',
+  migrations: 'scripts/precheck-orphans.sh',
+  // ⚠️ `rollbackOnFailure`（自动回滚）**这一批故意不配**：它从没真跑过，而这一批带着外键迁移（schema 1 → 2）。
+  //    同批上的话，第一次冒烟失败就会自动退回旧镜像 + schema 2 的库 —— 旧代码的删除路径会被外键拦住，
+  //    而构建日志会说「回滚成功」。等这一批线上稳定后再单独上（见 scripts/rollback.sh）。
   // 通知：成功 / 有告警 / 失败 / 中止都往 wxpush 发一条微信（地址在 Jenkins 凭据里，不进 git）
   notify: [webhookCredential: 'wxpush-webhook'],
   // ⚠️ 这里**不要**再写 `dryRunDefault: true` —— 那是首次接入共享库时用的「强制只构建不部署」，
