@@ -32,3 +32,7 @@ services:
     # 上限不是预留：平时不占，只是「不许超过」，跑飞了被内核 OOM 杀掉而不是拖垮宿主
     mem_limit: 1g
     cpus: 2.0
+    # 宿主机上的通用服务用这个别名访问（当前只有自建流式语音识别 ws://host.docker.internal:6006）：
+    # host-gateway = 容器所在网络的网关（也就是宿主机），**不依赖 NAS 的局域网 IP 变不变**
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
