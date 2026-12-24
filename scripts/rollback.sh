@@ -35,6 +35,7 @@ STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/${JOB_NAME}/.stage-rollback"
 
 mkdir -p "$STAGE_IN_CONTAINER"
 cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
+cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollback-schema.sh"
 
 # 帮手容器与 deploy.sh 同一套：同路径挂宿主目录 + docker.sock + host 网络 + compose 插件
 DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
@@ -73,6 +74,13 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
       exit 1
     fi
     echo \"[rollback] 当前=\${CUR_TAG:-<空>}  回滚到=\${PREV_TAG}\"
+    # 回滚只换镜像、不回库结构：库里已跑过更新的迁移时，回旧镜像会坏（见 check-rollback-schema.sh 头部）。
+    # 明确不安全就不回滚，保留失败版本让人工处理；读不到版本只警告、放行。
+    export PREV_TAG
+    if ! sh /staging/check-rollback-schema.sh; then
+      echo '[rollback][ERROR] schema 校验不通过：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）' >&2
+      exit 1
+    fi
     # 上一版的 compose：部署时备份过；没有备份就沿用现在的（compose 里的镜像是 \${IMAGE}:\${TAG} 变量，指向旧 tag 也能跑）
     if [ -f ./.docker-compose.yaml.bak ]; then
       cp ./.docker-compose.yaml.bak ./docker-compose.yaml

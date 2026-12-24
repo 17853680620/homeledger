@@ -85,6 +85,19 @@ check() {
     sleep 3
   done
   [ "$ok" = 1 ] || fail "${label}：/healthz 从宿主侧 10 次都不通（127.0.0.1:${port}）"
+
+  # ④ 启动日志里不能有「外键迁移失败」：迁移失败只打日志、应用照常启动（src/db.js 的设计取舍），
+  #    所以容器会 healthy、/healthz 会通，但库其实停在未迁移的结构上 —— 只有日志能看出来。
+  #    ⚠️ 读不到日志**不算红**（docker logs 偶发失败不该把一次正常部署判死），只警告；
+  #    真的看到失败标记才红。
+  if logs="$(docker logs --tail 200 "$name" 2>&1)"; then
+    if printf '%s' "$logs" | grep -q '外键迁移失败'; then
+      fail "${label}：${name} 启动日志里有「外键迁移失败」—— 库停在了未迁移的结构上（见 src/db.js 的迁移段与 deploy/README.md）"
+    fi
+    log "✓ ${label}：${name} 启动日志无迁移失败"
+  else
+    log "⚠ ${label}：读不到 ${name} 的日志（docker logs 失败），跳过这条判据"
+  fi
 }
 
 case "$SMOKE_TARGET" in
