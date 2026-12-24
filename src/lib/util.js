@@ -426,9 +426,12 @@ const AUDIT_ACTIONS = {
   'ai.chat': 'AI 助手对话',
   'attachment.delete': '删除附件',
   'ledger.create': '新建账本',
+  'ledger.update': '修改账本信息',
+  'ledger.archive': '归档 / 恢复账本',
   'ledger.delete': '删除账本',
   'ledger.join': '加入账本',
   'member.invite': '邀请成员',
+  'member.update': '修改成员权限',
   'member.remove': '移除成员',
   'import.commit': '导入账单',
   'export.csv': '导出 CSV',
@@ -455,6 +458,8 @@ const AUDIT_ACTIONS = {
   'subscription.charge': '订阅扣费',
   'subscription.cancel': '取消订阅',
   'subscription.delete': '删除订阅',
+  // 订阅扣费后余额重算失败（subscriptions.js 的 noteRecalcFailed 会写这条）：漏了标签审计页就显示英文动作名
+  'subscription.recalc_failed': '订阅扣费后余额重算失败',
 };
 const AUDIT_ENTITIES = {
   user: '用户',

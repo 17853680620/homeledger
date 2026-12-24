@@ -54,7 +54,7 @@ const READ_ONLY_TOOLS = new Set([
 
 /**
  * 工具定义：名字 → { annotations, description, inputSchema }，都不带请求身份，模块加载时构建一次。
- * 每请求重建 29 套 zod schema 与说明文字是纯浪费；注册时的过滤（只读令牌 / mcp.tools 白名单）
+ * 每请求重建 36 套 zod schema 与说明文字是纯浪费；注册时的过滤（只读令牌 / mcp.tools 白名单）
  * 仍在 createLedgerServer 里逐请求做，缓存里的定义只是「有哪些工具、各自长什么样」，绕不过那两道闸。
  */
 const TOOL_DEFS = {

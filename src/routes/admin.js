@@ -18,7 +18,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
 const { aiLimit } = require('../lib/ratelimit');
-const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools } = require('../lib/mcp-tools');
+const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, describeAllowedTools } = require('../lib/mcp-tools');
 const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
 const asrLib = require('../lib/asr');
@@ -144,6 +144,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
     };
   }
+  // 白名单与工具目录的差异：新增工具不会自动进已保存的白名单、下线的名字会被静默忽略，页面要说出来
+  const mcpDrift = describeAllowedTools(getSetting('mcp.tools', ''));
   res.render('settings', {
     title: '设置', activeNav: 'settings',
     // 真实 API Key 不进模板上下文：页面只需要知道「有没有存过」，值由服务端按需读取
@@ -162,8 +164,9 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // MCP 接入：总开关、当前允许清单（未设置时为全部工具名）、工具目录、名称以「MCP ·」开头的令牌
     mcp: {
       enabled: getSetting('mcp.enabled', 'false') === 'true',
-      tools: parseAllowedTools(getSetting('mcp.tools', '')),
+      tools: mcpDrift.enabled,
     },
+    mcpDrift,
     mcpToolCatalog: MCP_TOOLS,
     mcpTokens: apiTokens.filter((t) => String(t.name || '').startsWith(MCP_TOKEN_PREFIX)),
     // 通知推送（仅管理员）：配置已脱敏（密钥不回填），外加账本、渠道目录与最近发送记录
@@ -576,12 +579,19 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) { res.flash('error', '账本不存在'); return res.redirect('/ledgers'); }
+  const newName = String(req.body.name || l.name).slice(0, 30);
+  const newCurrency = String(req.body.currency || l.currency).slice(0, 8);
   run('UPDATE ledgers SET name=?, kind=?, currency=?, icon=?, color=?, note=?, sort_order=? WHERE id=?',
-    String(req.body.name || l.name).slice(0, 30), req.body.kind || l.kind,
-    String(req.body.currency || l.currency).slice(0, 8),
+    newName, req.body.kind || l.kind,
+    newCurrency,
     req.body.icon || l.icon, req.body.color || l.color,
     req.body.note ? String(req.body.note).slice(0, 200) : null,
     Number(req.body.sort_order) || l.sort_order, id);
+  // 账本信息改动要留痕（原来只有创建与删除有审计）：名称与币种会影响对账，单独点名
+  const changes = [];
+  if (newName !== l.name) changes.push(`名称「${l.name}」→「${newName}」`);
+  if (newCurrency !== l.currency) changes.push(`币种 ${l.currency} → ${newCurrency}`);
+  auth.audit(req, 'ledger.update', { ledgerId: id, entity: 'ledger', entityId: id, detail: changes.join('；') || '信息更新' });
   res.flash('success', '账本信息已更新');
   res.redirect('/ledgers');
 });
@@ -591,6 +601,7 @@ router.post('/ledgers/:id/archive', auth.requireLogin, auth.requireTargetLedgerM
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) return res.redirect('/ledgers');
   run('UPDATE ledgers SET is_archived = ? WHERE id = ?', l.is_archived ? 0 : 1, id);
+  auth.audit(req, 'ledger.archive', { ledgerId: id, entity: 'ledger', entityId: id, detail: l.is_archived ? '恢复' : '归档' });
   res.flash('success', l.is_archived ? '账本已恢复' : '账本已归档');
   res.redirect('/ledgers');
 });
@@ -706,7 +717,13 @@ router.post('/members/:id', auth.requireLogin, auth.requireLedgerManage, (req, r
   const role = ['viewer', 'member', 'admin'].includes(req.body.role) ? req.body.role : m.role;
   run('UPDATE ledger_members SET role = ?, nickname = ? WHERE id = ?', role, req.body.nickname ? String(req.body.nickname).slice(0, 20) : null, id);
   // 降为只读后，签发过的开放 API 令牌也要一并吊销
-  if (!auth.canWrite(role)) auth.revokeUserTokens(m.user_id, { ledgerId });
+  const revoked = !auth.canWrite(role);
+  if (revoked) auth.revokeUserTokens(m.user_id, { ledgerId });
+  // 权限变更要留痕（移除成员有审计、改角色原来没有）：降权会顺带吊销令牌，更要说清
+  auth.audit(req, 'member.update', {
+    ledgerId,
+    detail: `${m.user_id} 角色 ${m.role} → ${role}${revoked ? '（已吊销其开放 API 令牌）' : ''}`,
+  });
   res.flash('success', '成员权限已更新');
   res.redirect('/members');
 });
@@ -1008,7 +1025,7 @@ function isHealthyDb(buf) {
 
 /**
  * 还原上传的体积上限（base64 比原文件大三成）：只对这个已鉴权的路由放宽。
- * server.js 已把 /backup/restore 排除在全局 30MB 解析器之外，并在这个路由的鉴权之后挂了 64MB 的解析器；
+ * server.js 已把 /backup/restore 排除在全局 4MB 解析器之外，并在这个路由的鉴权之后挂了 64MB 的解析器；
  * 这里再挂一个同上限的解析器兜底——万一前置那层被摘掉，本路由也不会退回「无上限」。
  */
 const RESTORE_BODY_LIMIT = '64mb';

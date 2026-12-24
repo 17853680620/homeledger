@@ -65,4 +65,28 @@ function parseAllowedTools(raw) {
   return [...new Set(s.split(',').map((v) => v.trim()).filter((name) => ALL_TOOL_NAMES.includes(name)))];
 }
 
-module.exports = { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools };
+/**
+ * 允许清单与工具目录的差异（只读，给设置页提示用）。
+ * 白名单是「只允许勾选的」：目录里**新增**的工具不会自动进白名单，清单里**已经下线**的名字会被静默忽略。
+ * 两种情况都不报错，线上表现只是「助手比代码少几个工具」——所以要在设置页点名，否则没人对得上。
+ * @param {string} raw 站点设置 mcp.tools 的原始值
+ * @returns {{isAll: boolean, isNone: boolean, enabled: string[], unknown: string[], disabled: string[]}}
+ *   unknown = 清单里有、目录里已没有的名字；disabled = 目录里有、清单没放开的工具
+ *   （NO_TOOLS 是有意全禁，不算漂移，disabled 返回空数组）
+ */
+function describeAllowedTools(raw) {
+  const s = String(raw ?? '').trim();
+  const isAll = !s;
+  const isNone = s === NO_TOOLS;
+  const enabled = parseAllowedTools(raw);
+  const listed = isAll || isNone ? [] : [...new Set(s.split(',').map((v) => v.trim()).filter(Boolean))];
+  return {
+    isAll,
+    isNone,
+    enabled,
+    unknown: listed.filter((name) => !ALL_TOOL_NAMES.includes(name)),
+    disabled: isAll || isNone ? [] : ALL_TOOL_NAMES.filter((name) => !enabled.includes(name)),
+  };
+}
+
+module.exports = { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, parseAllowedTools, describeAllowedTools };

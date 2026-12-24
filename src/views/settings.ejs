@@ -253,6 +253,16 @@
         <% }); %>
       </div>
       <div class="help">取消勾选的工具不会出现在 tools/list 里，助手也就调不到。默认全选；一个都不勾等于全部禁用。</div>
+      <% if (mcpDrift && (mcpDrift.unknown.length || mcpDrift.disabled.length)) { %>
+        <div class="notice warn mb12">
+          <% if (mcpDrift.disabled.length) { %>
+            <div>目录里有 <%= mcpDrift.disabled.length %> 个工具没勾，助手调不到（这份清单是「只允许勾选的」，以后新加的工具不会自动进来）：<span class="mono"><%= mcpDrift.disabled.join('、') %></span>。要放开就勾上再保存。</div>
+          <% } %>
+          <% if (mcpDrift.unknown.length) { %>
+            <div>清单里有 <%= mcpDrift.unknown.length %> 个名字已经不在工具目录中，现在被忽略，保存后会清掉：<span class="mono"><%= mcpDrift.unknown.join('、') %></span></div>
+          <% } %>
+        </div>
+      <% } %>
     </div>
     <button class="btn btn-primary" type="submit"<%= isAdmin ? '' : ' disabled' %>>保存</button>
   </form>
