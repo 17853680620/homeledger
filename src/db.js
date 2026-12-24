@@ -719,6 +719,11 @@ function rebuildTableWithForeignKeys(table, specs) {
 }
 
 /**
+ * 本次启动的外键迁移是否失败过：失败时库保持原结构，下面的 schema 版本段不能把 user_version 写成「已到位」。
+ */
+let fkMigrationFailed = false;
+
+/**
  * 给存量库补上外键（幂等：已经加过的表直接跳过）。
  * 失败时整批回滚、库保持原结构，只打错误日志 —— 没有外键时应用照旧能跑，不能因为加约束把服务起不来。
  * @returns {boolean} 本次是否真的重建过表
@@ -744,6 +749,7 @@ function migrateForeignKeys() {
       for (const { table, specs } of pending) rebuildTableWithForeignKeys(table, specs);
     });
   } catch (e) {
+    fkMigrationFailed = true;
     console.error(`[db] 外键迁移失败，已整批回滚（库保持原结构，功能不受影响）：${e.message}`);
     return false;
   } finally {
@@ -788,12 +794,18 @@ migrateForeignKeys();
  * 要退到更早的版本得先在库里把外键拆掉。详见 deploy/README.md 的「手动回滚」一节。
  * 数据也不跟着回滚：迁移时清掉的悬空引用行不会自己回来。
  * 版本号只是给人和以后的迁移看的，真正决定要不要重建的是每张表的外键是否已经存在。
+ * ⚠️ 所以外键迁移失败时**不能**把 user_version 写成新版本：那会让「库比代码旧」这个判断永远失效，
+ * 以后没人知道这批迁移其实没跑成。失败就保持旧版本号，下次启动照旧重试（迁移本身是幂等的）。
  */
 const SCHEMA_VERSION = 2;
 const dbVersion = Number(get('PRAGMA user_version')?.user_version || 0);
 if (dbVersion < SCHEMA_VERSION) {
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-  console.log(`[db] schema 版本 ${dbVersion} → ${SCHEMA_VERSION}`);
+  if (fkMigrationFailed) {
+    console.warn(`[db] 外键迁移未完成，schema 版本保持 ${dbVersion}（不写成 ${SCHEMA_VERSION}）—— 下次启动会重试`);
+  } else {
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    console.log(`[db] schema 版本 ${dbVersion} → ${SCHEMA_VERSION}`);
+  }
 } else if (dbVersion > SCHEMA_VERSION) {
   console.warn(`[db] 库 schema 版本 ${dbVersion} 高于代码支持的 ${SCHEMA_VERSION}，请先升级代码`);
 }
