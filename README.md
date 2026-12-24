@@ -445,7 +445,7 @@ homeledger/
 npm run lint                   # ESLint（扁平配置，服务端 / 浏览器分开），0 违规即通过
 npm test                       # 先跑语音取消 / 跨会话的纯 node 单测，再跑全量 16 个套件，全绿即通过
 node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用 / 遗留文件与忽略规则（等价于 npm run test:static）
-npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把 25 个页面各走一遍，再真实提交一笔、批量删除一笔（首次要 npx playwright install chromium）
+npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把全部页面各走一遍，再真实提交一笔、批量删除一笔（首次要 npx playwright install chromium）
 ```
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
@@ -467,7 +467,7 @@ NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.co
 
 阶段顺序（库保证）：
 
-检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：16 个套件 / 912 断言；再 `npm run smoke:browser`：真浏览器走 23 个页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
+检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：3 个前置自检 + 全量套件全绿；再 `npm run smoke:browser`：真浏览器走一遍全部页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
 
 - **不发布 staging**（2026-12-22 起，用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage（`when { expression { staging && !dryRun } }`）。NAS 上的 `/volume1/docker/homeledger-staging` 环境（目录 / 容器 / 端口 5211 / 自己的 data）与仓库里的 `deploy/staging/docker-compose.yaml` **已整个删除**；要恢复见 `Jenkinsfile` 里 `staging:` 段上方的注释
 - 静态检查 / 第一段测试 / 安全扫描在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），第二段浏览器冒烟在 `mcr.microsoft.com/playwright` 镜像里跑（浏览器已在镜像里）；任何一段失败就中止、不部署

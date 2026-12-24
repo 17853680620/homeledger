@@ -144,9 +144,9 @@ app.use(parseBody(smallJson, jsonParser));
 // 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
 // 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持。
 // CSP 用每请求生成的 nonce：视图里有 11 处内联 <script> 与 jsonForScript 注入的数据脚本，
-// 用 'unsafe-inline' 等于把这层防护整个关掉，所以渲染时把 nonce 补到内联 <script> 上（见下面 res.render 包装）。
-//   · script-src-attr 放开内联事件处理器：error.ejs 的「返回上一页」与 layout.ejs 的账本切换各有一处，
-//     它们不吃 nonce，缺这条会直接失效；
+// 用 'unsafe-inline' 等于把这层防护整个关掉，所以内联 <script> 在模板里自带 nonce="<%= cspNonce %>"
+//（渲染出口**不能**自动补 —— 那样被注入的脚本也会被补上，等于不拦）。
+//   · 不写 script-src-attr：模板里的内联 onclick / onchange 已全部改成 app.js 按 data 属性绑定；
 //   · style-src 放开 'unsafe-inline'：模板里大量内联 style 属性；
 //   · img-src 带 data: / blob:：截图与头像预览、favicon 的 data: SVG；
 //   · 不写 frame-ancestors：显式写 * 会把 file: / 自定义 scheme 的宿主（如桌面端 WebView）排除在外，
