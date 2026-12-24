@@ -23,6 +23,9 @@ const { aiLimit, asrStreamLimit } = require('../lib/ratelimit');
 const router = express.Router();
 // 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
 const bigJson = express.json({ limit: '64mb' });
+// 流式分片：单段上限 2MB（见下面 chunk 分支），base64 之后约 2.7MB，留到 4MB。
+// 这条路径也在 SKIP_GLOBAL_BODY 里（全局解析器只有 4MB 且排在鉴权之前），所以必须自己挂一个。
+const streamJson = express.json({ limit: '4mb' });
 
 /* --------------------------------- 页面 ---------------------------------- */
 
@@ -184,13 +187,19 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
 
     const categories = fd.flatCategories(ledgerId);
     const accountList = fd.accounts(ledgerId);
-    // 规则引擎的识别项可能没有账户，自动落到账本第一个可用账户，保证确认后能直接入库
+    // 模型 / 规则引擎认不出付款账户时，暂填账本第一个可用账户，并**明说这是暂填的**：
+    // 原来静默兜底，草稿上看着像「认出来了」，用户点一下确认就把钱记到了别的账户上。
+    // 暂填的条目带 account_guessed 标记 —— 草稿卡片据此给出账户下拉让用户改；
+    // 「识别后自动入库」时直接跳过（不确定的账不能自动写进出账本）。
     const fallbackAccountId = accountList.length ? Number(accountList[0].id) : null;
+    const fallbackAccountName = accountList.length ? accountList[0].name : '';
     const items = result.items.map((it) => {
       const accountId = it.account_id || fallbackAccountId;
       return {
         ...it,
         account_id: accountId,
+        // 只要没解析出账户就是「没认出来」，不管有没有可暂填的账户（账本一个账户都没有时也要如实标出来）
+        account_guessed: !it.account_id,
         category_path: categories.find((c) => Number(c.id) === Number(it.category_id))?.path || (it.category_name || '未分类'),
         account_name_resolved: accountList.find((a) => Number(a.id) === Number(accountId))?.name || '',
         // 转账要把两端都显示出来，否则用户核对时看不到「钱搬到哪去」
@@ -199,15 +208,22 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
           : '',
       };
     });
+    const guessedCount = items.filter((it) => it.account_guessed).length;
 
     const autoSave = ai.getAiConfig().autoSave;
-    // 自动入库时丢掉把握不足的条目：不确定的账不能自动写进出账本。
-    // 出草稿（默认）时保留并带 low_confidence 标记，让用户对照原图核对后再点「确认记入」。
-    const usable = autoSave ? items.filter((it) => !it.low_confidence) : items;
-    const dropped = items.length - usable.length;
-    const extraWarnings = dropped
-      ? [`有 ${dropped} 笔识别把握不足，自动入库已跳过，请对照原图手动补录。`]
-      : [];
+    // 自动入库时丢掉把握不足、以及账户是暂填的条目：不确定的账不能自动写进出账本。
+    // 出草稿（默认）时保留并带 low_confidence / account_guessed 标记，让用户对照原图核对后再点「确认记入」。
+    const usable = autoSave ? items.filter((it) => !it.low_confidence && !it.account_guessed) : items;
+    const extraWarnings = [];
+    if (autoSave) {
+      const shaky = items.filter((it) => it.low_confidence).length;
+      if (shaky) extraWarnings.push(`有 ${shaky} 笔识别把握不足，自动入库已跳过，请对照原图手动补录。`);
+      if (guessedCount) extraWarnings.push(`有 ${guessedCount} 笔没认出付款账户，自动入库已跳过，请手动补录。`);
+    } else if (guessedCount) {
+      extraWarnings.push(fallbackAccountName
+        ? `有 ${guessedCount} 笔没认出付款账户，已暂填「${fallbackAccountName}」，请在草稿里核对或改选账户后再确认。`
+        : `有 ${guessedCount} 笔没认出付款账户，而这个账本还没有任何账户：请先到「账户」页建一个再确认。`);
+    }
     let created = [];
     let errors = [];
     if (autoSave) {
@@ -261,6 +277,8 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings],
       // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过
       low_confidence: result.low_confidence || [],
+      // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
+      accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
       images: saved,
     });
   } catch (e) {
@@ -290,7 +308,7 @@ router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, 
  * 本地流式识别（自建服务）的会话桥接：浏览器按住说话时每 250ms 送一段音频过来，
  * 这里转给流式服务并把最新的识别文本回给浏览器。op：start / chunk / finish / cancel。
  */
-router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, asrStreamLimit, async (req, res) => {
+router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, asrStreamLimit, streamJson, async (req, res) => {
   const body = req.body || {};
   const userId = req.session.userId;
   const op = String(body.op || '');
@@ -304,8 +322,9 @@ router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, as
     if (op === 'chunk') {
       const buf = Buffer.from(String(body.pcm || ''), 'base64');
       if (!buf.length) return res.status(400).json({ ok: false, error: '没有音频数据' });
-      // 一段 250ms 的 16kHz float32 约 16KB；超过 2MB 一定是前端出问题了，不往服务里塞
-      if (buf.length > 2 * 1024 * 1024) return res.status(400).json({ ok: false, error: '音频分片太大' });
+      // 一段 250ms 的 16kHz float32 约 16KB；会话建立慢时前端会把开头攒下的音频一次送来，
+      // 5 秒约 320KB —— 1MB 够用，再大就不是正常节奏了（配合 600 次/分的限流，也把灌内网服务的上限压一半）
+      if (buf.length > 1024 * 1024) return res.status(400).json({ ok: false, error: '音频分片太大' });
       return res.json({ ok: true, text: await asrStream.push(session, userId, buf) });
     }
     if (op === 'finish') return res.json({ ok: true, text: await asrStream.finish(session, userId) });

@@ -2,6 +2,7 @@
 /** 通知推送：保存设置、发测试、立即发送一期、预览。全部只给管理员（会往外部发消息）。 */
 const express = require('express');
 const auth = require('../lib/auth');
+const u = require('../lib/util');
 const cfgLib = require('../lib/notify/config');
 const channels = require('../lib/notify');
 const digest = require('../lib/notify/digest');
@@ -22,9 +23,23 @@ function describe(results) {
   }).join('；');
 }
 
-router.post('/settings/notify', admin, (req, res) => {
+router.post('/settings/notify', admin, async (req, res) => {
   try {
-    cfgLib.saveNotifyConfig(req.body || {});
+    // 管理员填的出站地址先过闸门：只加「挡云元数据 / 链路本地」这一层（不挡私网 —— 自建 SMTP 中继、
+    // apprise 都在局域网里）。协议是否合法仍交给 saveNotifyConfig 的 validate() 报它自己的文案，
+    // 这里不重复判定、也不抢它的错误消息。
+    // 留空 = 保持原值（见 saveNotifyConfig 的 secret()），所以只校验这次真填了的。
+    const b = req.body || {};
+    for (const k of ['notify.webhook.url', 'notify.feishu.webhook']) {
+      const v = String(b[k] == null ? '' : b[k]).trim();
+      if (!v) continue;
+      let hostname = '';
+      try { hostname = new URL(v).hostname; } catch { continue; } // 解析不了 → 交给 validate() 报「需以 http(s) 开头」
+      if (hostname) await u.assertSafeOutboundHost(hostname);
+    }
+    const host = String(b['notify.email.host'] == null ? '' : b['notify.email.host']).trim();
+    if (host) await u.assertSafeOutboundHost(host);
+    cfgLib.saveNotifyConfig(b);
     auth.audit(req, 'settings.notify', { detail: '通知推送设置' });
     res.flash('success', '通知设置已保存');
   } catch (e) {

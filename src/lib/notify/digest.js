@@ -6,7 +6,7 @@
 const { all, get } = require('../../db');
 const txn = require('../txn');
 const sch = require('../scheduler');
-const { fmtDate, periodRange, prevRange, periodLabel, isDue } = require('./period');
+const { fmtDate, periodRange, prevRange, periodLabel, isDue, isOverdue } = require('./period');
 
 /** 小结频率与预算周期一致时才比额度，否则拿月度额度去比一个季度就是误导 */
 const BUDGET_PERIOD = { weekly: 'weekly', monthly: 'monthly', yearly: 'yearly' };
@@ -85,4 +85,4 @@ function buildDigest(ledgerId, freq, ref = new Date()) {
   };
 }
 
-module.exports = { buildDigest, periodRange, prevRange, periodLabel, isDue, fmtDate };
+module.exports = { buildDigest, periodRange, prevRange, periodLabel, isDue, isOverdue, fmtDate };

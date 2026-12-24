@@ -283,6 +283,10 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
     run(`UPDATE categories SET is_archived = 1 WHERE id IN (${marks})`, ...family);
     res.flash('success', '该分类或它的子分类下已有记录，已改为「归档」不再出现在选择列表');
   } else {
+    // 订阅引用着这个分类时页面守卫不拦（它只查预算与流水），硬删分类会留下悬空的 subscriptions.category_id；
+    // 这条引用现在是 RESTRICT 外键，数据库会把删除直接挡下来。改成先解除引用：
+    // 悬空与 NULL 对上层完全等价（扣费写流水时 pickCategory 会把它当没有分类），对外行为不变。
+    run(`UPDATE subscriptions SET category_id = NULL WHERE category_id IN (${marks})`, ...family);
     run('DELETE FROM categories WHERE parent_id = ?', id);
     run('DELETE FROM categories WHERE id = ?', id);
     // 回收站里还有它的记录：删掉分类后恢复它们会变成「未分类」，如实说一声

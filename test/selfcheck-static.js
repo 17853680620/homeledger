@@ -9,7 +9,16 @@ const ok = (name, cond, detail) => out.push((cond ? 'PASS ' : 'FAIL ') + name + 
 
 // 1) 所有 EJS 模板可编译
 const viewsDir = path.join(ROOT, 'src', 'views');
-const views = fs.readdirSync(viewsDir).filter((f) => f.endsWith('.ejs'));
+// 递归扫（含 partials/）：早先只 readdirSync 一层，src/views/partials/*.ejs 从来没被编译检查过，
+// 那里面的模板坏了只会等页面渲染时才炸
+const views = [];
+(function walkEjs(dir) {
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, f.name);
+    if (f.isDirectory()) walkEjs(p);
+    else if (f.name.endsWith('.ejs')) views.push(path.relative(viewsDir, p).split(path.sep).join('/'));
+  }
+})(viewsDir);
 let ejsFail = 0;
 for (const v of views) {
   try {
@@ -20,6 +29,21 @@ for (const v of views) {
   }
 }
 ok(`全部 ${views.length} 个 EJS 模板编译通过`, ejsFail === 0);
+
+// 1b) 界面约定（用户 2026-12-20 明确）：输入框不许写 placeholder —— 界面不举示例、不要占位提示。
+//     占位提示会让用户把示例当成已填的值，也和「界面不举示例」的约定直接冲突，所以按静态断言守住：
+//     src/views 下（含 partials/）任何 .ejs 出现 placeholder= 即判失败
+{
+  const placeholderHits = [];
+  (function walkForPlaceholder(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walkForPlaceholder(p);
+      else if (f.name.endsWith('.ejs') && fs.readFileSync(p, 'utf8').includes('placeholder=')) placeholderHits.push(path.relative(ROOT, p));
+    }
+  })(viewsDir);
+  ok('src/views 下无 placeholder=（界面不举示例、输入框不要占位提示）', placeholderHits.length === 0, placeholderHits.join(', ') || '');
+}
 
 // 2) 所有 JS 语法检查：全仓库遍历（src + public + 根目录 server.js + test + scripts…），不设深度上限
 //    —— 早先 depth > 3 就 return，src/lib/notify/channels/*.js 这类第四层文件从来没被检查过

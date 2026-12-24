@@ -27,6 +27,9 @@ function parseRate(value) {
 function baseAmount(amount, rate) {
   const base = toBase(amount, rate);
   if (!Number.isSafeInteger(base)) throw new Error('折算金额无效');
+  // 汇率极小（如 0.0000001）会把非零金额四舍五入成 0，而 0 是安全整数、校验放行：
+  // 库里留着金额不为 0 的一行，报表与账户余额却都按 0 算，这笔钱就凭空消失了
+  if (amount !== 0 && base === 0) throw new Error('汇率过小：折算成本位币后金额为 0，请核对汇率');
   return base;
 }
 
@@ -300,6 +303,40 @@ function assertCategoryKind(type, categoryId) {
 }
 
 /**
+ * 落库一笔流水的唯一 SQL 入口：内核、账单导入、订阅扣费、周期账单自动记账、补记一期
+ * 五个写路径各自校验完自己的字段后都走这里 —— 列清单只此一份，以后加列不用改五处。
+ * 没传的列按 NULL / 缺省落库（各写路径原本就不写那些列），created_at / updated_at 一律由这里填。
+ * @param {object} row 只传本路径校验过的字段：type / amount_cents / currency / rate / account_id /
+ *   to_account_id / category_id / txn_date / note / merchant / status / is_reimbursable / related_id /
+ *   group_id / source / ai_json / subscription_id
+ * @returns {number} 新流水 id
+ */
+function insertTxnRow(ledgerId, userId, row) {
+  const amount = Number(row.amount_cents);
+  const rate = row.rate === undefined || row.rate === null ? 1 : Number(row.rate);
+  const now = nowStr();
+  const info = run(
+    `INSERT INTO transactions
+     (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
+      user_id, txn_date, note, merchant, status, is_reimbursable, related_id, group_id, source, ai_json,
+      subscription_id, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    Number(ledgerId), row.type, amount, row.currency, rate, baseAmount(amount, rate),
+    row.account_id ?? null, row.to_account_id ?? null, row.category_id ?? null,
+    Number(userId), row.txn_date, row.note ?? null, row.merchant ?? null,
+    row.status === 'pending' ? 'pending' : 'cleared',
+    row.is_reimbursable ? 1 : 0,
+    row.related_id == null ? null : Number(row.related_id),
+    row.group_id ?? null,
+    row.source || 'manual',
+    row.ai_json ?? null,
+    row.subscription_id == null ? null : Number(row.subscription_id),
+    now, now
+  );
+  return Number(info.lastInsertRowid);
+}
+
+/**
  * 校验 + 写入一笔交易（不重算余额与借贷台账）：单笔与批量写入共用这一份逻辑
  * @param {object} d 表单数据
  * @returns {number} 新流水 id
@@ -322,24 +359,19 @@ function insertTransaction(ledgerId, userId, d) {
   // 分摊必须在任何写入之前校验：插入后再抛错会留下半成品流水
   assertSplits(amount, d.splits);
 
-  const info = run(
-    `INSERT INTO transactions
-     (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-      user_id, txn_date, note, merchant, status, is_reimbursable, related_id, group_id, source, ai_json, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, type, amount, currency, rate, baseAmount(amount, rate), accountId, toAccountId,
-    categoryId, userId, txnDate,
-    d.note ? String(d.note).slice(0, 300) : null,
+  const id = insertTxnRow(ledgerId, userId, {
+    type, amount_cents: amount, currency, rate,
+    account_id: accountId, to_account_id: toAccountId, category_id: categoryId,
+    txn_date: txnDate,
+    note: d.note ? String(d.note).slice(0, 300) : null,
     merchant,
-    d.status === 'pending' ? 'pending' : 'cleared',
-    d.is_reimbursable ? 1 : 0,
-    d.related_id == null ? null : Number(d.related_id),
-    null, // 分账组号只由 saveSplits 生成，不接受客户端传值（见 saveSplits 的说明）
-    d.source || 'manual',
-    d.ai_json || null,
-    nowStr(), nowStr()
-  );
-  const id = info.lastInsertRowid;
+    status: d.status === 'pending' ? 'pending' : 'cleared',
+    is_reimbursable: d.is_reimbursable ? 1 : 0,
+    related_id: d.related_id,
+    // 不传 group_id：分账组号只由 saveSplits 生成，不接受客户端传值（见 saveSplits 的说明）
+    source: d.source || 'manual',
+    ai_json: d.ai_json || null,
+  });
   applyTags(id, ledgerId, d.tags);
   if (d.splits && d.splits.length) saveSplits(ledgerId, id, null, d.splits);
   return id;
@@ -374,7 +406,9 @@ function createTransactions(ledgerId, userId, list) {
   return tx(() => {
     (list || []).forEach((d, index) => {
       try {
-        ids.push(insertTransaction(ledgerId, userId, d));
+        // 逐笔套一层事务（内层是 SAVEPOINT）：insertTransaction 在 INSERT 之后还要写标签与分摊，
+        // 中途抛错时这一笔必须整体回滚 —— 否则行已落库却被记进 errors，调用方按「失败」重试就是重复入账
+        ids.push(tx(() => insertTransaction(ledgerId, userId, d)));
       } catch (e) {
         errors.push({ index, message: e.message });
       }
@@ -733,7 +767,10 @@ function syncDebts(ledgerId) {
     // 对手方统一 trim：还款时商家多一个空格，应收就不会减少、还款金额凭空消失
     const counterparty = String(t.merchant || '').trim() || '未指定';
     const key = `${t.type}|${counterparty}`;
-    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty, principal: 0, account_id: t.account_id, earliest: t.txn_date };
+    // 台账的 account_id 跟着流水的账户走，而流水躺在回收站里时账户是可以被硬删的（账户删除守卫只算未删除的流水），
+    // 恢复后 account_id 就悬空了；debts.account_id 是 RESTRICT 外键，悬空值会让这里的写入直接失败。
+    // 过一遍 pickAccount：悬空与 NULL 对上层完全等价（LEFT JOIN 与 pickAccount 都当它没有账户），不改变对外行为。
+    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty, principal: 0, account_id: pickAccount(ledgerId, t.account_id), earliest: t.txn_date };
     cur.principal += Number(t.amount_base_cents);
     if (t.txn_date < cur.earliest) cur.earliest = t.txn_date;
     map.set(key, cur);
@@ -854,11 +891,11 @@ function monthlyTrend(ledgerId, months = 6, ref = new Date()) {
 /** 按成员聚合 */
 function memberBreakdown(ledgerId, start, end) {
   return all(
-    `SELECT u.id, u.display_name AS name, u.avatar_color AS color,
+    `SELECT u.id, COALESCE(u.display_name, '已注销用户') AS name, COALESCE(u.avatar_color, '#9aa0a6') AS color,
        COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS expense,
        COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS income,
        COUNT(*) AS cnt
-     FROM transactions t JOIN users u ON u.id = t.user_id
+     FROM transactions t LEFT JOIN users u ON u.id = t.user_id
      WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
      GROUP BY u.id ORDER BY expense DESC`,
     ...EXPENSE_TYPES, ...INCOME_TYPES, ledgerId, start, end
@@ -885,15 +922,28 @@ function dailyBreakdown(ledgerId, start, end) {
  * 手工台账没有对应流水、账户余额没动，把它计进净资产会重复计算。
  */
 function debtNetAt(ledgerId, endDate = '9999-12-31') {
-  const rows = all(
-    `SELECT type, merchant, amount_base_cents, related_id FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date <= ?
-       AND type IN ('lend','borrow','repay_receive','repay_pay')`,
-    ledgerId, endDate
+  return debtNetFrom(
+    all(
+      `SELECT type, merchant, amount_base_cents, related_id, txn_date FROM transactions
+       WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date <= ?
+         AND type IN ('lend','borrow','repay_receive','repay_pay')`,
+      ledgerId, endDate
+    ),
+    endDate
   );
+}
+
+/**
+ * 借贷净额（应收 / 应付），按给定的一批借贷流水累计到 endDate（行里要带 txn_date）。
+ * 单独拆出来是为了让净资产曲线一次查完所有借贷流水、再按月切分，
+ * 而不是每个月份各扫一遍全表（12 个月就是 12 次全表扫）。
+ */
+function debtNetFrom(rows, endDate = '9999-12-31') {
   const principal = new Map();
   const paid = new Map();
   for (const t of rows) {
+    // 传入的行可能覆盖到 endDate 之后（净资产曲线就是这种用法），这里按日期切
+    if (String(t.txn_date || '') > endDate) continue;
     const cp = String(t.merchant || '').trim() || '未指定';
     const amount = Number(t.amount_base_cents) || 0;
     if (t.type === 'lend' || t.type === 'borrow') {
@@ -949,6 +999,12 @@ function netWorthTrend(ledgerId, months = 6) {
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1', ledgerId);
   const inNet = new Set(accounts.map((a) => Number(a.id)));
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
+  // 借贷流水一次查完，按月切分（原来每个月调一次 debtNetAt = 12 次全表扫）
+  const debtRows = all(
+    `SELECT type, merchant, amount_base_cents, related_id, txn_date FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('lend','borrow','repay_receive','repay_pay')`,
+    ledgerId
+  );
   const { txnEffects } = require('../db');
   const out = [];
   const lastMonth = list[list.length - 1];
@@ -962,7 +1018,7 @@ function netWorthTrend(ledgerId, months = 6) {
       for (const e of txnEffects(allTxns[idx])) if (inNet.has(e.accountId)) cum += e.delta;
       idx++;
     }
-    const debt = debtNetAt(ledgerId, end);
+    const debt = debtNetFrom(debtRows, end);
     out.push({ month: m, value: cum + debt.receivable - debt.payable });
   }
   return out;
@@ -972,6 +1028,8 @@ module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
   pickAccount, pickCategory, buildWhere,
   listTransactions, groupByDate, getTransaction,
+  // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
+  insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
   baseCurrency, assertCurrencyRate, typeKind, isValidDate,
   applyTags, saveSplits, splitsOf,

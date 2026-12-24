@@ -7,6 +7,13 @@
 
 <form method="post" action="/register">
   <input type="hidden" name="_csrf" value="<%= csrf %>">
+  <% if (typeof inviteRequired !== 'undefined' && inviteRequired) { %>
+  <div class="field">
+    <label for="f-invite_code">邀请码</label>
+    <input type="text" name="invite_code" autocomplete="off" required id="f-invite_code">
+    <div class="help">请输入管理员给的邀请码</div>
+  </div>
+  <% } %>
   <div class="field">
     <label for="f-username">用户名</label>
     <input type="text" name="username" value="<%= form.username || '' %>" required id="f-username">
@@ -14,12 +21,12 @@
   </div>
   <div class="field">
     <label for="f-display_name">昵称</label>
-    <input type="text" name="display_name" value="<%= form.display_name || '' %>" placeholder="例如：老王" id="f-display_name">
+    <input type="text" name="display_name" value="<%= form.display_name || '' %>" id="f-display_name">
   </div>
   <div class="field">
     <label for="f-password">密码</label>
     <input type="password" name="password" autocomplete="new-password" required id="f-password">
-    <div class="help">至少 6 位</div>
+    <div class="help">至少 8 位</div>
   </div>
   <div class="field">
     <label for="f-password2">确认密码</label>

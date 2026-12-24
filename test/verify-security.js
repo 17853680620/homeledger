@@ -12,6 +12,8 @@
  *   · 存储型 XSS：分类颜色、图标、标签颜色、订阅外链
  *   · 开放 API 令牌：降权、移出账本、用户被禁用后立即失效；只读成员不能签发
  *   · 开放重定向、CSRF、安全响应头、登录限流不被伪造的 X-Forwarded-For 绕过
+ *   · 自助注册邀请码闸门（环境变量 REGISTER_INVITE_CODE）：未启用时表单不出现邀请码、带错也照常注册；
+ *     启用时不带 / 带错 → 400 且库里没有新用户、带对 → 成功（启用这一档要带 REGISTER_INVITE_CODE 复跑才覆盖得到）
  */
 const crypto = require('node:crypto');
 const {
@@ -20,6 +22,10 @@ const {
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
+// 自助注册邀请码闸门由环境变量 REGISTER_INVITE_CODE 控制（见 src/routes/auth.js）。
+// run-all.js 的 NEUTRAL_ENV 不注入它，所以默认跑的是「未启用」这一档；单独复跑时带上这个变量
+// （服务实例与套件进程都继承宿主环境变量）才会覆盖到「设了邀请码」那几条断言。
+const INVITE_CODE = String(process.env.REGISTER_INVITE_CODE || '');
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA60e6kgAAAABJRU5ErkJggg==';
 
 (async () => {
@@ -41,12 +47,55 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const bobPw = crypto.randomBytes(12).toString('base64url');
   const bob = makeClient();
   await bob.get('/register');
-  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw });
+  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw, invite_code: INVITE_CODE });
   if (!check('自助注册第二个用户', reg.status === 200 && reg.text.includes('总览'), `HTTP ${reg.status}`)) {
     process.exit(summary('权限与安全'));
   }
   const bobId = Number(one(db, 'SELECT id FROM users WHERE username = ?', bobName).id);
   const bobLedger = Number(one(db, 'SELECT ledger_id AS l FROM ledger_members WHERE user_id = ? ORDER BY id LIMIT 1', bobId).l);
+
+  /* ------------------------------ 自助注册邀请码闸门 ------------------------------ */
+  // 闸门来自环境变量 REGISTER_INVITE_CODE（不是设置项）：未设 / 空串 = 不启用，设了值 = 注册必须带对邀请码。
+  // 上面「自助注册第二个用户」那条就是「未启用时注册照旧成功」的守卫；这里补表单与闸门本身的行为。
+  // 放在最前面：猜邀请码也要计 anonFlood（30 次/分钟/IP，与登录共用同一个计数键），别把额度留给后面的用例。
+  const gatePage = await makeClient().get('/register');
+  check(`注册页邀请码输入框${INVITE_CODE ? '出现（闸门启用）' : '不出现（闸门未启用）'}`,
+    gatePage.status === 200 && /name="invite_code"/.test(gatePage.text) === !!INVITE_CODE, `HTTP ${gatePage.status}`);
+
+  if (INVITE_CODE) {
+    const gatePw = crypto.randomBytes(12).toString('base64url');
+    const userExists = (name) => !!one(db, 'SELECT id AS i FROM users WHERE username = ?', name);
+    // invite 传 null = 表单里完全不带这个字段（区别于带空串）
+    const attempt = async (name, invite) => {
+      const c = makeClient();
+      await c.get('/register');
+      const form = { username: name, display_name: '闸门', password: gatePw, password2: gatePw };
+      if (invite !== null) form.invite_code = invite;
+      const r = await c.post('/register', form);
+      return { status: r.status, text: r.text, exists: userExists(name) };
+    };
+    const noCode = await attempt('gate_nocode_' + crypto.randomBytes(4).toString('hex'), null);
+    const wrong = await attempt('gate_wrong_' + crypto.randomBytes(4).toString('hex'), INVITE_CODE + 'x');
+    const right = await attempt('gate_ok_' + crypto.randomBytes(4).toString('hex'), INVITE_CODE);
+    check('启用闸门后不带邀请码：400、提示邀请码不对、库里没有该用户',
+      noCode.status === 400 && noCode.text.includes('邀请码不对') && !noCode.exists, `HTTP ${noCode.status} / 落库=${noCode.exists}`);
+    check('启用闸门后带错邀请码：400、提示邀请码不对、库里没有该用户',
+      wrong.status === 400 && wrong.text.includes('邀请码不对') && !wrong.exists, `HTTP ${wrong.status} / 落库=${wrong.exists}`);
+    check('启用闸门后带对邀请码：注册成功并落库',
+      right.status === 200 && right.text.includes('总览') && right.exists, `HTTP ${right.status} / 落库=${right.exists}`);
+    // 邀请码不回显、不进日志：两个 400 页面里都不能出现配置值或提交值
+    check('错误响应不回显邀请码',
+      !noCode.text.includes(INVITE_CODE) && !wrong.text.includes(INVITE_CODE) && !wrong.text.includes(INVITE_CODE + 'x'), '');
+  } else {
+    // 未启用：带一个错的邀请码也照常注册（闸门不启用时这个字段必须被完全忽略，行为与从前一致）
+    const freeName = 'gate_off_' + crypto.randomBytes(4).toString('hex');
+    const freePw = crypto.randomBytes(12).toString('base64url');
+    const c = makeClient();
+    await c.get('/register');
+    const r = await c.post('/register', { username: freeName, display_name: '无闸门', password: freePw, password2: freePw, invite_code: 'ignored-wrong-code' });
+    check('未启用闸门时带错邀请码也照常注册（该字段被完全忽略）',
+      r.status === 200 && !!one(db, 'SELECT id AS i FROM users WHERE username = ?', freeName), `HTTP ${r.status}`);
+  }
 
   /* ------------------------------ 账本越权 ------------------------------ */
   const rename = await bob.post(`/ledgers/${ledgerId}`, { name: '被篡改', kind: 'family', currency: 'CNY', icon: '📒', color: '#4f7cff' }, { noFollow: true });
@@ -240,7 +289,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const carolPw = crypto.randomBytes(12).toString('base64url');
   const carol = makeClient();
   await carol.get('/register');
-  const regC = await carol.post('/register', { username: carolName, display_name: '小张', password: carolPw, password2: carolPw });
+  const regC = await carol.post('/register', { username: carolName, display_name: '小张', password: carolPw, password2: carolPw, invite_code: INVITE_CODE });
   if (!check('注册非本账本用户 C', regC.status === 200, `HTTP ${regC.status}`)) {
     process.exit(summary('权限与安全'));
   }

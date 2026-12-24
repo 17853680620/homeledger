@@ -12,6 +12,7 @@
  *   · 正常链路：multipart 里的 model / response_format / file（字节与上传一致）、
  *     Authorization 与 language 请求头都对；返回的文本原样给调用方
  *   · 服务端错误映射：401 / 402 / 429 / 500 → 中文提示；响应里不带 Key
+ *   · 静音检测：整段几乎无声 → 返回空文本且不请求上游
  *   · 设置页能保存语音转文字的开关与模型名
  */
 const http = require('node:http');
@@ -23,8 +24,12 @@ const TITLE = '语音转文字（/api/ai/asr）';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
 
-/** 一个最小但合法的 WAV（16kHz 单声道 16bit，0.1 秒静音），返回 dataURL 与原始字节 */
-function tinyWav() {
+/**
+ * 一个最小但合法的 WAV（16kHz 单声道 16bit，0.1 秒），返回 dataURL 与原始字节。
+ * 默认带一段幅度 0.3 的正弦（RMS≈0.21）：服务端会先做静音检测，整段几乎无声的音频会被直接判
+ * 「没听清」不上传 —— 用纯静音当夹具的话，正常链路那条断言就测不到了。silent=true 才生成静音。
+ */
+function tinyWav({ silent = false } = {}) {
   const sr = 16000;
   const samples = sr / 10;
   const buf = Buffer.alloc(44 + samples * 2);
@@ -40,6 +45,10 @@ function tinyWav() {
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36);
   buf.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) {
+    const v = silent ? 0 : Math.sin(i / 20) * 0.3;
+    buf.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
+  }
   return { bytes: buf, dataUrl: `data:audio/wav;base64,${buf.toString('base64')}` };
 }
 
@@ -139,6 +148,15 @@ function startStubAsr() {
   check('上传的音频字节与收到的一致', !!seen.fileBytes && Buffer.compare(seen.fileBytes, wav.bytes) === 0,
     seen.fileBytes ? `${seen.fileBytes.length} 字节` : '没收到文件');
   check('带 Bearer 鉴权与 language 请求头', seen.auth === 'Bearer stub-key-123' && seen.language === 'zh', `${seen.auth.slice(0, 12)}… / ${seen.language}`);
+
+  /* ------------------------------ 静音检测 ------------------------------ */
+  // 整段几乎无声：服务端直接判「没听清」返回空串，**不请求上游**（省一次调用，也不会让模型对着静音幻听出字）
+  stub.seen.length = 0;
+  const quiet = await admin.postJson('/api/ai/asr', { audio: tinyWav({ silent: true }).dataUrl, language: 'zh' });
+  check('静音音频返回空文本且不请求上游',
+    quiet.status === 200 && quiet.json.ok === true && quiet.json.text === '' && stub.seen.length === 0,
+    `${JSON.stringify(quiet.json)} 上游请求数=${stub.seen.length}`);
+  stub.seen.length = 0;
 
   /* ------------------------------ 请求校验 ------------------------------ */
   const notAudio = await admin.postJson('/api/ai/asr', { audio: 'data:text/plain;base64,aGk=' });

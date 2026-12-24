@@ -79,4 +79,21 @@ function isDue(freq, now, cfg) {
   return now.getMonth() + 1 === f.month && now.getDate() === f.day;
 }
 
-module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue };
+/**
+ * 发送日已经过了吗（补发用）：进程在发送日那天没起来，这一期就永久漏发了，digest_runs 里也没有记录。
+ * 只补「本期」——periodRange(freq, now) 永远是上一期，历史各期不翻旧账：
+ *   周报补到本周日为止，月报补到月底为止，季报补到发送月（1/4/7/10 月）月底为止，年报补到今年年底为止。
+ * 已过设定时间才补：发送日当天还没到点不算漏。
+ */
+function isOverdue(freq, now, cfg) {
+  const [hh, mm] = String(cfg.time || '08:00').split(':').map(Number);
+  if (now.getHours() < hh || (now.getHours() === hh && now.getMinutes() < mm)) return false;
+  const f = cfg.freq[freq];
+  if (!f || !f.enabled) return false;
+  if (freq === 'weekly') return ((now.getDay() + 6) % 7) + 1 > f.weekday;
+  if (freq === 'monthly') return now.getDate() > f.day;
+  if (freq === 'quarterly') return [0, 3, 6, 9].includes(now.getMonth()) && now.getDate() > f.day;
+  return now.getMonth() + 1 > f.month || (now.getMonth() + 1 === f.month && now.getDate() > f.day);
+}
+
+module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue, isOverdue };

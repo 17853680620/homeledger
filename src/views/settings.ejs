@@ -56,7 +56,7 @@
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <div class="field"><label for="f-old_password">当前密码</label><input type="password" name="old_password" autocomplete="current-password" required id="f-old_password"></div>
       <div class="field"><label for="f-new_password">新密码</label><input type="password" name="new_password" autocomplete="new-password" required id="f-new_password">
-        <div class="help">至少 6 位，建议字母 + 数字混合</div></div>
+        <div class="help">至少 8 位，建议字母 + 数字混合</div></div>
       <div class="field"><label for="f-new_password2">确认新密码</label><input type="password" name="new_password2" autocomplete="new-password" required id="f-new_password2"></div>
       <button class="btn btn-primary" type="submit">修改密码</button>
     </form>
@@ -587,6 +587,7 @@
       </div>
     </div>
     <label class="check mb12"><input type="checkbox" name="site.allow_register" value="1" <%= settings['site.allow_register'] === 'true' ? 'checked' : '' %>> 开放自助注册（家庭使用建议关闭，改由邀请链接加入）</label>
+    <div class="help mb12">打开后任何人拿到网址都能注册。给部署目录的 <code>.env</code> 加 <code>REGISTER_INVITE_CODE=一串随机值</code> 可以再加一道邀请码闸门（注册时必须填对）；留空 = 不启用。</div>
     <button class="btn btn-primary" type="submit">保存设置</button>
   </form>
 </div>

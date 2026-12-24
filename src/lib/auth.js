@@ -22,6 +22,13 @@ function hashPassword(plain) {
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt}$${hash}`;
 }
 
+/**
+ * 用户不存在（或被禁用）时拿它顶上去跑一次等参数 scrypt。
+ * 不跑的话，「用户不存在」是微秒级、「用户存在」是数十毫秒，登录接口的耗时差足够把用户名枚举出来。
+ * 明文是随机串，没人能登进去，所以它只是一份用来消耗等量 CPU 的占位哈希。
+ */
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
+
 function verifyPassword(plain, stored) {
   try {
     const [alg, N, r, p, salt, hash] = String(stored).split('$');
@@ -516,12 +523,12 @@ function revokeUserTokens(userId, { ledgerId = null } = {}) {
 }
 
 module.exports = {
-  hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync,
+  hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, DUMMY_PASSWORD_HASH,
   USERNAME_RE, USERNAME_RULE,
   SqliteSessionStore,
   audit, auditLoginFailure, context, requireLogin, requireAdmin,
   membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,
-  csrfToken, csrfProtect, configureCsrf, safeNext,
+  csrfToken, csrfProtect, configureCsrf, safeNext, sameToken,
   revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
   notify, ledgerWriterIds, alreadyNotified,

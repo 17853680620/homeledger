@@ -145,7 +145,15 @@ router.get('/search', auth.requireLogin, (req, res) => {
     page: Number(req.query.page) || 1,
     pageSize: 30,
   };
-  const hasQuery = Object.values(f).some((v) => v !== '' && v !== null && v !== undefined && v !== 1 && v !== 30 && v !== 'date_desc');
+  // 「有没有传筛选条件」必须按字段判断，不能按值去猜默认值：原来写成 v !== 1 && v !== 30 && v !== 'date_desc'，
+  // 把 account_id=1 / category_id=1 / member_id=1 / tag_id=1 这些真实筛选也当成「没传」，
+  // 结果页只剩「输入关键词或选择条件开始搜索」—— 生产里唯一的成员就是 id=1，按成员筛选必然空白。
+  // page / pageSize 是分页不是筛选，不参与判定。
+  const hasQuery = Boolean(
+    f.keyword || f.type || f.categoryId !== null || f.accountId !== null || f.memberId !== null
+    || f.tagId !== null || f.source || f.from || f.to || f.minCents !== null || f.maxCents !== null
+    || f.sort !== 'date_desc'
+  );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
     title: '搜索与筛选', activeNav: 'search', f, result, hasQuery,

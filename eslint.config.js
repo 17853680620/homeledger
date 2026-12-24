@@ -18,7 +18,7 @@ const commonRules = {
 };
 
 module.exports = [
-  { ignores: ['node_modules/**', 'data*/**', 'dist/**', '.tmp/**', 'packaging/**'] },
+  { ignores: ['node_modules/**', 'data*/**', 'dist/**', '.tmp/**', 'packaging/**', 'fpk-work/**'] },
 
   // 服务端、脚本、测试：CommonJS + Node 全局
   {
@@ -27,6 +27,18 @@ module.exports = [
       ecmaVersion: 'latest',
       sourceType: 'commonjs',
       globals: { ...globals.node },
+    },
+    rules: commonRules,
+  },
+
+  // 前端冒烟：文件本身是 Node 脚本，但 Playwright 的 page.evaluate 回调是在浏览器里跑的（要用 document），
+  // 两套全局都得给，否则回调里的 document 会被判成未定义
+  {
+    files: ['test/frontend-smoke.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'commonjs',
+      globals: { ...globals.node, ...globals.browser },
     },
     rules: commonRules,
   },

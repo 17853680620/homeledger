@@ -70,19 +70,79 @@ function createBudget(ledgerId, body = {}) {
   return { id: Number(info.lastInsertRowid), name };
 }
 
+/**
+ * 改预算（PATCH 语义：没传的字段沿用原值）。
+ * 网页表单的「状态」下拉选「停用」时不提交值，由路由在调用前显式补成 0；
+ * 开放 API / MCP 不传就是保持原值。
+ * @returns {{id: number, name: string}}
+ */
+function updateBudget(ledgerId, id, body = {}) {
+  const b = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!b) throw new Error('预算不存在');
+  // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
+  const amount = body.amount ? u.positiveCents(body.amount) : Number(b.amount_cents);
+  if (!amount) throw new Error('预算金额须大于 0');
+  const scope = ['overall', 'category', 'account'].includes(body.scope) ? body.scope : b.scope;
+  // 范围没变就沿用原对象：只改金额不该因为没重传 category_id / account_id 被判成「没选分类 / 账户」
+  const categoryId = scope === 'category'
+    ? (body.category_id === undefined ? b.category_id : txn.pickCategory(ledgerId, body.category_id))
+    : null;
+  const accountId = scope === 'account'
+    ? (body.account_id === undefined ? b.account_id : txn.pickAccount(ledgerId, body.account_id))
+    : null;
+  // 同创建：选了「按分类 / 按账户」却没选具体对象，预算会静默变成总预算
+  if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
+    throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
+  }
+  const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : b.period;
+  const startDate = body.start_date === undefined ? b.start_date : (body.start_date || null);
+  const endDate = body.end_date === undefined ? b.end_date : (body.end_date || null);
+  // 编辑与创建同一口径：这次提交的日期必须真实存在（'2026-13-45' 会让 budgetPeriodRange 的区间查询永不命中，
+  // 已用金额恒为 0、永远不预警）。只校验本次提交的：没传就沿用原值，老数据里的坏日期不该让普通编辑改不动
+  for (const raw of [body.start_date, body.end_date]) {
+    if (raw !== undefined && raw && !txn.isValidDate(raw)) throw new Error('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）');
+  }
+  if (period === 'custom' && (!startDate || !endDate)) throw new Error('选了「自定义区间」就要填开始和结束日期');
+  const name = String(body.name || b.name).slice(0, 30);
+  run(
+    `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
+      rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=? AND ledger_id=?`,
+    name, scope, categoryId, accountId, period, amount,
+    // 编辑表单不提交 trigger_type / rollover：缺失时保留原值，
+    // 否则一次普通编辑就把收入型预算改成支出型、滚存静默清空
+    body.trigger_type === 'income' ? 'income' : (body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
+    body.rollover === undefined ? Number(b.rollover) : (body.rollover ? 1 : 0),
+    clampAlertPct(body.alert_pct, Number(b.alert_pct)),
+    startDate, endDate,
+    body.is_active === undefined ? Number(b.is_active) : (body.is_active ? 1 : 0),
+    b.id, ledgerId
+  );
+  return { id: Number(b.id), name };
+}
+
+/**
+ * 删预算。查不到返回 null（网页端重复提交仍提示「预算已删除」），开放 API / MCP 由调用方转成 404。
+ * @returns {{id: number, name: string}|null}
+ */
+function deleteBudget(ledgerId, id) {
+  const b = get('SELECT name FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!b) return null;
+  run('DELETE FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  return { id: Number(id), name: b.name };
+}
+
 /* -------------------------------- 周期账单 -------------------------------- */
 
 /** 一个周期账单最多的明细条数：到期自动记账会按明细条数一次性写流水，不能没有上限 */
 const MAX_RECURRING_ITEMS = 100;
 
 /**
- * 新建周期账单。明细里的账户 / 分类只接受本账本的；每项明细必须有账户，
+ * 明细校验（新建与编辑共用）：明细里的账户 / 分类只接受本账本的；每项明细必须有账户，
  * 转账还要有转入账户且两端不能是同一个（自动记账是直接写表的，得自己守住）。
- * @returns {{id: number, name: string, next: string}}
+ * @param {string} fallbackNote 明细没写备注时用的名字
+ * @returns {object[]} 可直接写进 payload 的明细
  */
-function createRecurring(ledgerId, body = {}, userId) {
-  const name = String(body.name || '').trim();
-  if (!name) throw new Error('请填写账单名称');
+function buildRecurringItems(ledgerId, body, fallbackNote) {
   const types = [].concat(body.item_type || []);
   const amounts = [].concat(body.item_amount || []);
   const cats = [].concat(body.item_category_id || []);
@@ -110,7 +170,7 @@ function createRecurring(ledgerId, body = {}, userId) {
       category_id: type === 'transfer' ? null : txn.pickCategory(ledgerId, cats[i]),
       account_id: txn.pickAccount(ledgerId, accs[i]),
       to_account_id: type === 'transfer' ? txn.pickAccount(ledgerId, toAccs[i]) : null,
-      note: String(notes[i] || name).slice(0, 200),
+      note: String(notes[i] || fallbackNote).slice(0, 200),
       // 表单没有币种选择：明细默认就是本位币
       currency: txn.baseCurrency(),
     });
@@ -123,6 +183,17 @@ function createRecurring(ledgerId, body = {}, userId) {
       ? '转账明细要同时选转出与转入账户，且不能是同一个账户'
       : '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
   }
+  return items;
+}
+
+/**
+ * 新建周期账单。
+ * @returns {{id: number, name: string, next: string}}
+ */
+function createRecurring(ledgerId, body = {}, userId) {
+  const name = String(body.name || '').trim();
+  if (!name) throw new Error('请填写账单名称');
+  const items = buildRecurringItems(ledgerId, body, name);
 
   const frequency = ['daily', 'weekly', 'monthly', 'yearly'].includes(body.frequency) ? body.frequency : 'monthly';
   // 夹住区间：interval_n 过大（如 1000000）会把下次执行日推到几万年外、规则永久停摆；
@@ -148,6 +219,65 @@ function createRecurring(ledgerId, body = {}, userId) {
     next, body.auto_post ? 1 : 0, nowStr()
   );
   return { id: Number(info.lastInsertRowid), name, next };
+}
+
+/**
+ * 改周期账单（PATCH 语义：没传的字段沿用原值；没传明细就整体保留原明细）。
+ * 自动记账（auto_post）只在网页端开启，这里不传就保持原值。
+ * @returns {{id: number, name: string, next: string}}
+ */
+function updateRecurring(ledgerId, id, body = {}, userId) {
+  const old = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!old) throw new Error('周期账单不存在');
+  let payload;
+  try { payload = JSON.parse(old.payload); } catch { payload = null; }
+  const name = String(body.name === undefined ? old.name : body.name || '').trim();
+  if (!name) throw new Error('请填写账单名称');
+  // 没传明细就原样保留（老规则可能是在「账户可留空」时建的，不重新过一遍校验）
+  const items = body.item_type === undefined ? sch.ruleItems(payload) : buildRecurringItems(ledgerId, body, name);
+  const frequency = body.frequency === undefined ? old.frequency : body.frequency;
+  if (!['daily', 'weekly', 'monthly', 'yearly'].includes(frequency)) {
+    throw new Error('频率不对：只能是 daily / weekly / monthly / yearly');
+  }
+  const intervalN = body.interval_n === undefined
+    ? Math.max(1, Number(old.interval_n) || 1)
+    : Math.max(1, Math.min(365, Number(body.interval_n) || 1));
+  const dayOfMonth = body.day_of_month === undefined
+    ? (old.day_of_month == null ? null : Number(old.day_of_month))
+    : (body.day_of_month ? Math.max(1, Math.min(31, Number(body.day_of_month) || 1)) : null);
+  // 显式提交的执行日只校验、不顺延：过去的日期是积压（网页端可补记），推走等于把没记的期数悄悄吞掉
+  // 没传就**不写这一列**：写回读到的旧值会把调度器刚推进的日期盖回去，同一期被自动记账两次
+  const keepNext = body.next_run_at === undefined;
+  let next = String(old.next_run_at || '').slice(0, 10) || todayStr();
+  if (!keepNext) {
+    const rawNext = String(body.next_run_at ?? '').trim();
+    if (!txn.isValidDate(rawNext)) throw new Error('下次执行日不对：请填真实存在的日期（YYYY-MM-DD）');
+    next = rawNext;
+  }
+  run(
+    `UPDATE recurring_rules SET name=?, payload=?, frequency=?, interval_n=?, day_of_month=?,
+     next_run_at = CASE WHEN ? = 1 THEN next_run_at ELSE ? END, auto_post=?
+     WHERE id=? AND ledger_id=?`,
+    name.slice(0, 40),
+    JSON.stringify({ items, user_id: payload && payload.user_id != null ? payload.user_id : userId }),
+    frequency, intervalN, dayOfMonth, keepNext ? 1 : 0, next,
+    body.auto_post === undefined ? Number(old.auto_post) : (body.auto_post ? 1 : 0),
+    old.id, ledgerId
+  );
+  // 返回库里真正的那一期：没写这一列时调度器可能已经把它推进了
+  const cur = get('SELECT next_run_at FROM recurring_rules WHERE id = ? AND ledger_id = ?', old.id, ledgerId);
+  return { id: Number(old.id), name, next: cur ? String(cur.next_run_at || '').slice(0, 10) : next };
+}
+
+/**
+ * 删周期账单。查不到返回 null（网页端重复提交仍提示「周期账单已删除」），开放 API / MCP 由调用方转成 404。
+ * @returns {{id: number, name: string}|null}
+ */
+function deleteRecurring(ledgerId, id) {
+  const r = get('SELECT name FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!r) return null;
+  run('DELETE FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  return { id: Number(id), name: r.name };
 }
 
 /* -------------------------------- 借贷核销 -------------------------------- */
@@ -228,6 +358,49 @@ function createGoal(ledgerId, body = {}) {
 }
 
 /**
+ * 改储蓄目标（PATCH 语义：没传的字段沿用原值）。已存金额只能走 depositGoal（它会一并记流水）。
+ * 目标金额变了就按新目标重算是否达成，否则「已存 ≥ 目标」的目标会一直停在「进行中」。
+ * @returns {{id: number, name: string}}
+ */
+function updateGoal(ledgerId, id, body = {}) {
+  const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!g) throw new Error('目标不存在');
+  const name = String(body.name === undefined ? g.name : body.name || '').trim();
+  const target = body.target_amount === undefined ? Number(g.target_cents) : u.positiveCents(body.target_amount);
+  if (!name || !target) throw new Error('请填写目标名称与目标金额（金额须大于 0）');
+  const targetDate = body.target_date === undefined
+    ? (g.target_date || null)
+    : (String(body.target_date ?? '').trim() || null);
+  // 只校验本次提交的日期：没传就沿用原值
+  if (body.target_date !== undefined && targetDate && !txn.isValidDate(targetDate)) {
+    throw new Error('目标日期不对：请填真实存在的日期（YYYY-MM-DD）');
+  }
+  const status = Number(g.saved_cents) >= target ? 'done' : 'active';
+  run(
+    'UPDATE goals SET name=?, icon=?, target_cents=?, account_id=?, target_date=?, status=?, note=? WHERE id=? AND ledger_id=?',
+    name.slice(0, 30),
+    u.safeIcon(body.icon === undefined ? g.icon : body.icon, '🎯'),
+    target,
+    body.account_id === undefined ? g.account_id : txn.pickAccount(ledgerId, body.account_id),
+    targetDate, status,
+    body.note === undefined ? g.note : (body.note ? String(body.note).slice(0, 200) : null),
+    g.id, ledgerId
+  );
+  return { id: Number(g.id), name };
+}
+
+/**
+ * 删储蓄目标。查不到返回 null（网页端重复提交仍提示「目标已删除」），开放 API / MCP 由调用方转成 404。
+ * @returns {{id: number, name: string}|null}
+ */
+function deleteGoal(ledgerId, id) {
+  const g = get('SELECT name FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!g) return null;
+  run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  return { id: Number(id), name: g.name };
+}
+
+/**
  * 存入 / 取出（取出填负数）。流水与进度放在同一个事务里：任何一边写失败都整体回滚，两边不会对不上。
  * @returns {{id: number, name: string, saved: number, status: string, justDone: boolean}} justDone = 这次刚达成
  */
@@ -263,4 +436,8 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   });
 }
 
-module.exports = { clampAlertPct, createBudget, createRecurring, settleDebt, createGoal, depositGoal };
+module.exports = {
+  clampAlertPct, createBudget, updateBudget, deleteBudget,
+  createRecurring, updateRecurring, deleteRecurring,
+  settleDebt, createGoal, updateGoal, deleteGoal, depositGoal,
+};

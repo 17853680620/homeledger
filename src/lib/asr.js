@@ -13,6 +13,10 @@ const ai = require('./ai');
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MODEL = 'asr-1.0';
+/** 与前端 public/js/app.js 的 ASR_SILENCE_RMS 同值：整段平均音量低于它就当没说话（模型对着静音会「幻听」出字） */
+const SILENCE_RMS = 0.008;
+/** 平台字节序：类型化数组直接读采样只在 little-endian 上与 WAV 的小端一致 */
+const IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 /** MiniMax 支持的容器：wav / aiff / flac / alac(m4a) / mp3 / aac / opus / ogg */
 const MIME_EXT = {
   'audio/wav': 'wav',
@@ -61,6 +65,58 @@ function parseAudio(dataUrl) {
   return { mime, ext, buf };
 }
 
+/**
+ * 整段音频的 RMS（0~1）。只认未压缩的 PCM / IEEE float（网页端上传的就是这种 WAV）；
+ * 解析不出来（不是 WAV、压缩格式、位深不支持）时返回 null = 判不了 —— 服务端没有解码器，
+ * 不能拿压缩字节乱算一个数出来当音量。
+ */
+function wavRms(buf) {
+  if (!buf || buf.length < 44) return null;
+  if (buf.toString('latin1', 0, 4) !== 'RIFF' || buf.toString('latin1', 8, 12) !== 'WAVE') return null;
+  let fmt = null;
+  let dataStart = -1;
+  let dataEnd = 0;
+  for (let off = 12; off + 8 <= buf.length;) {
+    const id = buf.toString('latin1', off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    const body = off + 8;
+    if (id === 'fmt ' && size >= 16 && body + 16 <= buf.length) {
+      fmt = { format: buf.readUInt16LE(body), channels: buf.readUInt16LE(body + 2), bits: buf.readUInt16LE(body + 14) };
+    } else if (id === 'data' && dataStart < 0) {
+      dataStart = body;
+      dataEnd = Math.min(buf.length, body + size);
+    }
+    off = body + size + (size % 2); // 块按偶数字节对齐
+  }
+  if (!fmt || !fmt.channels || dataStart < 0) return null;
+  const { format, bits } = fmt;
+  const bps = bits / 8;
+  if (!Number.isInteger(bps) || bps < 1) return null;
+  const count = Math.floor((dataEnd - dataStart) / bps);
+  if (count <= 0) return null;
+  // 数据区对齐且平台是小端时直接当类型化数组读：10MB 的录音用 Buffer 逐个读要一秒多
+  const aligned = IS_LE && (buf.byteOffset + dataStart) % bps === 0;
+  let sum = 0;
+  if (format === 1 && bits === 16 && aligned) {
+    const a = new Int16Array(buf.buffer, buf.byteOffset + dataStart, count);
+    for (let i = 0; i < count; i++) { const v = a[i] / 32768; sum += v * v; }
+  } else if (format === 3 && bits === 32 && aligned) {
+    const a = new Float32Array(buf.buffer, buf.byteOffset + dataStart, count);
+    for (let i = 0; i < count; i++) { const v = a[i]; sum += v * v; }
+  } else if (format === 1 && bits === 8) {
+    for (let p = dataStart; p < dataStart + count; p++) { const v = (buf[p] - 128) / 128; sum += v * v; }
+  } else if (format === 1 && bits === 16) {
+    for (let p = dataStart; p + 2 <= dataEnd; p += 2) { const v = buf.readInt16LE(p) / 32768; sum += v * v; }
+  } else if (format === 1 && bits === 24) {
+    for (let p = dataStart; p + 3 <= dataEnd; p += 3) { const v = buf.readIntLE(p, 3) / 8388608; sum += v * v; }
+  } else if (format === 1 && bits === 32) {
+    for (let p = dataStart; p + 4 <= dataEnd; p += 4) { const v = buf.readInt32LE(p) / 2147483648; sum += v * v; }
+  } else {
+    return null;
+  }
+  return Math.sqrt(sum / count);
+}
+
 function errorText(status, raw) {
   let msg = '';
   try { msg = (JSON.parse(raw) || {}).error?.message || ''; } catch { /* 不是 JSON 就只给状态码 */ }
@@ -76,7 +132,7 @@ function errorText(status, raw) {
 
 /**
  * @param {{dataUrl:string, language?:string}} o language 走请求头（zh / en …），留空为混合语言识别
- * @returns {Promise<string>} 识别出的文本（没人说话时是空串）
+ * @returns {Promise<string>} 识别出的文本（没人说话时是空串：服务端先按 RMS 判静音，命中的直接返回空串、不请求上游）
  */
 async function transcribe({ dataUrl, language = 'zh' }) {
   const cfg = getAsrConfig();
@@ -84,6 +140,10 @@ async function transcribe({ dataUrl, language = 'zh' }) {
   if (!cfg.url || !cfg.apiKey) throw new Error('还没配置模型接口或 API Key：到「设置 → AI 记账」填好再做语音识别');
   if (!ai.isHeaderSafe(cfg.apiKey)) throw new Error('API Key 含有非法字符（复制时可能带入了全角符号），请重新粘贴');
   const { mime, ext, buf } = parseAudio(dataUrl);
+  // 静音不上传：前端有 isSilent，但 App / 脚本 / 被改过的前端绕得过它。模型对着近乎无声的音频会「幻听」出字，
+  // 那些字会被当成用户真实输入填进输入框，开了自动入库就直接写进账本。判不了的格式（压缩音频）照常上传。
+  const rms = wavRms(buf);
+  if (rms !== null && rms < SILENCE_RMS) return '';
 
   const form = new FormData();
   form.append('model', cfg.model);
@@ -114,4 +174,4 @@ async function transcribe({ dataUrl, language = 'zh' }) {
   }
 }
 
-module.exports = { getAsrConfig, isReady, transcribe, parseAudio, MIME_EXT, MAX_AUDIO_BYTES };
+module.exports = { getAsrConfig, isReady, transcribe, parseAudio, wavRms, MIME_EXT, MAX_AUDIO_BYTES, SILENCE_RMS };

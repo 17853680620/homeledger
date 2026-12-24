@@ -10,6 +10,9 @@ const { DatabaseSync } = require('node:sqlite');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'homeledger.db');
 
+/** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
+const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
 
@@ -25,9 +28,6 @@ function nowStr(d = new Date()) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 const todayStr = () => nowStr().slice(0, 10);
-/** JS 布尔值不能直接绑定进 node:sqlite，统一转换 */
-const B = (v) => (v ? 1 : 0);
-const N = (v) => (v === undefined || v === null || v === '' ? null : v);
 
 /* ------------------------------ 预编译语句缓存 ------------------------------ */
 
@@ -57,12 +57,28 @@ const run = (sql, ...p) => {
   return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
 };
 /**
- * 事务嵌套深度。写入函数常在事务内被再次调用（如批量删除时逐笔重算余额），
- * 内层不再 BEGIN（SQLite 不允许嵌套开启事务），而是并入外层，随外层一起提交或回滚
+ * 事务嵌套深度。写入函数常在事务内被再次调用（如批量删除时逐笔重算余额）。
+ * SQLite 不允许嵌套 BEGIN，所以内层用 SAVEPOINT：内层抛错只回滚内层写下的行，
+ * 外层可以继续（批量写入逐笔失败时，不能把已经成功的那几笔也一起带走）。
+ * 内层抛错照样往外抛 —— 调用方不 catch 的话，外层仍然整体回滚，语义与原来一致。
  */
 let txDepth = 0;
 function tx(fn) {
-  if (txDepth > 0) return fn();
+  if (txDepth > 0) {
+    const name = `hl_sp_${txDepth}`;
+    db.exec(`SAVEPOINT ${name}`);
+    txDepth++;
+    try {
+      const r = fn();
+      db.exec(`RELEASE ${name}`);
+      return r;
+    } catch (e) {
+      try { db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); } catch { /* ignore */ }
+      throw e;
+    } finally {
+      txDepth--;
+    }
+  }
   db.exec('BEGIN');
   txDepth = 1;
   try {
@@ -409,15 +425,6 @@ CREATE TABLE IF NOT EXISTS ai_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_drafts_expires ON ai_drafts(expires_at);
 
-CREATE TABLE IF NOT EXISTS exchange_rates (
-  id     INTEGER PRIMARY KEY AUTOINCREMENT,
-  base   TEXT NOT NULL,
-  quote  TEXT NOT NULL,
-  rate   REAL NOT NULL,
-  noted_at TEXT NOT NULL,
-  UNIQUE(base, quote)
-);
-
 CREATE TABLE IF NOT EXISTS import_jobs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   ledger_id  INTEGER NOT NULL,
@@ -484,6 +491,11 @@ if (ensureColumn('api_tokens', 'scope', "TEXT NOT NULL DEFAULT 'write'")) migrat
 // 有了独立列就能走等值查询 + 索引；老数据的回填在下面单独做（要跑正则，SQLite 没有）
 if (ensureColumn('notifications', 'dedupe_key', 'TEXT')) migrated.push('notifications.dedupe_key');
 if (migrated.length) console.log(`[db] 已补齐字段：${migrated.join('、')}`);
+
+// 汇率表是死表：建了表、播了 10 条 2026 年的固定汇率种子，但全库没有任何 SELECT 读过它，
+// 汇率一直只能由用户手填（见 txn.assertCurrencyRate）。留着会让人以为多币种是自动换算的。
+// 2026-12-22 用户拍板删除：这里顺手把存量库里的表也清掉（老镜像回滚后会自己重建，不影响）。
+db.exec('DROP TABLE IF EXISTS exchange_rates;');
 // 订阅扣费生成的流水按订阅维度回查（必须在 ensureColumn 之后建索引）
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_subscription ON transactions(subscription_id);');
 
@@ -506,6 +518,245 @@ CREATE INDEX IF NOT EXISTS idx_import_jobs_ledger ON import_jobs(ledger_id);
 CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notifications(dedupe_key);
 `);
 
+/* ------------------------------ 真外键（结构兜底） ------------------------------ */
+
+/**
+ * 外键清单：[子表, 子列, 父表, ON DELETE 策略]。
+ *
+ * 建表时 `PRAGMA foreign_keys = ON` 一直是空转的：全库没有一条 REFERENCES 声明，删父行从不报错，
+ * 孤儿行只能等报表「静默少了几笔」时才被察觉（硬删用户留下悬空 transactions.user_id、删账本漏删
+ * ai_drafts / digest_runs / audit_logs 都真实发生过）。这里补上真约束，让数据库自己拦。
+ *
+ * 策略只按「现有删除路径已经怎么处理」来定，不改变对外行为：
+ *   · CASCADE  —— 现有路径已经显式删掉这些子行（删账本、彻底删除流水、硬删用户清会话/通知/草稿/令牌），
+ *     数据库再兜一层，漏删也不会留孤儿；
+ *   · RESTRICT —— 现有路径是「先把引用迁走再删父行」（硬删用户迁流水 / 分摊 / 附件 / 导入任务 / 订阅创建人），
+ *     或页面守卫「有引用就不能硬删」（账户 / 分类）：迁漏了、守卫漏了会当场报错，而不是静默留孤儿；
+ *   · SET NULL —— 父行没了子行也该留着：审计痕迹不能跟着用户消失，删订阅时已扣出来的流水不受影响。
+ *
+ * 拿不准、加了会改变现有行为的列没有加（transactions.account_id / to_account_id / category_id、
+ * ledgers.owner_id、ledger_invites.created_by / used_by、transactions.related_id、audit_logs.entity_id、
+ * group_id 这类多态或非行号列），理由见交付报告。
+ */
+const FOREIGN_KEYS = [
+  // —— 账本域：deleteLedgerCascade 已逐表显式删除
+  ['ledger_members', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['ledger_invites', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['accounts', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['categories', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['tags', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['transactions', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['splits', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['attachments', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['budgets', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['recurring_rules', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['goals', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['subscriptions', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['debts', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['notifications', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['digest_runs', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['audit_logs', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['ai_drafts', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['import_jobs', 'ledger_id', 'ledgers', 'CASCADE'],
+  ['api_tokens', 'ledger_id', 'ledgers', 'CASCADE'],
+  // —— 用户域：硬删用户前已迁走 / 删掉 / 吊销
+  ['sessions', 'user_id', 'users', 'CASCADE'],
+  ['ledger_members', 'user_id', 'users', 'CASCADE'],
+  ['notifications', 'user_id', 'users', 'CASCADE'],
+  ['ai_drafts', 'user_id', 'users', 'CASCADE'],
+  ['api_tokens', 'user_id', 'users', 'CASCADE'],
+  ['api_idempotency', 'token_id', 'api_tokens', 'CASCADE'],
+  ['audit_logs', 'user_id', 'users', 'SET NULL'],
+  ['transactions', 'user_id', 'users', 'RESTRICT'],
+  ['splits', 'user_id', 'users', 'RESTRICT'],
+  ['attachments', 'user_id', 'users', 'RESTRICT'],
+  ['import_jobs', 'user_id', 'users', 'RESTRICT'],
+  ['subscriptions', 'created_by_user_id', 'users', 'RESTRICT'],
+  // —— 流水从属：彻底删除（purgeTransactions）与删账本都已经在删它们
+  ['transaction_tags', 'transaction_id', 'transactions', 'CASCADE'],
+  ['splits', 'transaction_id', 'transactions', 'CASCADE'],
+  ['attachments', 'txn_id', 'transactions', 'CASCADE'],
+  // —— 账户 / 分类：页面守卫是「有引用就不能硬删，只能归档」，数据库再兜一层
+  ['budgets', 'account_id', 'accounts', 'RESTRICT'],
+  ['goals', 'account_id', 'accounts', 'RESTRICT'],
+  ['debts', 'account_id', 'accounts', 'RESTRICT'],
+  ['subscriptions', 'account_id', 'accounts', 'RESTRICT'],
+  ['budgets', 'category_id', 'categories', 'RESTRICT'],
+  ['subscriptions', 'category_id', 'categories', 'RESTRICT'],
+  ['categories', 'parent_id', 'categories', 'CASCADE'],
+  // —— 删订阅时已扣出来的流水不受影响
+  ['transactions', 'subscription_id', 'subscriptions', 'SET NULL'],
+  ['transaction_tags', 'tag_id', 'tags', 'CASCADE'],
+];
+
+/** 清单里的外键按表分组（重建按表做，一条外键都不能漏） */
+const FK_SPECS = FOREIGN_KEYS.map(([table, column, parent, onDelete]) => ({ table, column, parent, onDelete }));
+
+/** 某张表声明了、但库里还没建出来的外键（幂等判断用：已经加过的库重复启动直接跳过） */
+function missingForeignKeys(table, specs) {
+  const have = new Set(all(`PRAGMA foreign_key_list(${table})`).map((r) => `${r.from}|${r.table}`));
+  return specs.filter((s) => !have.has(`${s.column}|${s.parent}`));
+}
+
+/** 把 CREATE TABLE 的定义体按顶层逗号切开（括号与引号里的逗号不算分隔符） */
+function splitTopLevel(body) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let cur = '';
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) {
+        if (body[i + 1] === quote) cur += body[++i]; // 转义写法：连着两个
+        else quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; cur += ch; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+/**
+ * 在现有建表语句的列定义后面补上 REFERENCES 子句。
+ * 直接改库里的原建表语句（而不是另抄一份新结构）：保证除多出外键外，列、类型、默认值、约束逐字不变，
+ * 以后 ensureColumn 加的列也不会在重建时丢。
+ * @throws {Error} 清单里的列在建表语句里找不到时抛错（宁可整次迁移回滚，也不静默少加一条外键）
+ */
+function withForeignKeys(body, specs, table) {
+  const pending = new Map(specs.map((s) => [s.column, s]));
+  const items = splitTopLevel(body).map((item) => {
+    // 只有列定义以标识符开头；UNIQUE(...) / PRIMARY KEY (...) 这类表级约束首字符不是标识符 + 空白
+    const m = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s/.exec(item);
+    const spec = m ? pending.get(m[1]) : null;
+    if (!spec) return item;
+    pending.delete(m[1]);
+    return `${item.trimEnd()} REFERENCES ${spec.parent}(id) ON DELETE ${spec.onDelete}`;
+  });
+  if (pending.size) {
+    throw new Error(`表 ${table} 的建表语句里找不到列：${[...pending.keys()].join('、')}`);
+  }
+  return items.join(',');
+}
+
+/**
+ * 迁移前清掉悬空引用：按新外键逐条 DELETE / UPDATE，否则带着脏数据重建出来的库
+ * `PRAGMA foreign_key_check` 会一直报不一致，而这些行本来就是「指向不存在父行」的坏数据。
+ * 处理方式与外键语义保持一致：CASCADE 的子行跟着父行删；SET NULL 与「可空的 RESTRICT 列」置空（数据留着）；
+ * NOT NULL 的列（CASCADE / RESTRICT）没法置空，只能删行 —— 这是唯一会丢数据的分支：**默认中止整批迁移**，
+ * 确认这些行可以删掉、显式设了 HL_FK_DROP_ORPHANS 才删，并在日志里点名、留 rowid 样本。
+ * @returns {number} 清理的总行数
+ */
+function cleanOrphans(specs) {
+  let total = 0;
+  const notes = [];
+  for (const { table, column, parent, onDelete } of specs) {
+    const col = all(`PRAGMA table_info("${table}")`).find((r) => r.name === column);
+    if (!col) throw new Error(`表 ${table} 没有列 ${column}`);
+    const where = `"${column}" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "${parent}" p WHERE p.id = "${table}"."${column}")`;
+    const n = Number(get(`SELECT COUNT(*) AS c FROM "${table}" WHERE ${where}`)?.c || 0);
+    if (!n) continue;
+    if (onDelete === 'SET NULL' || (onDelete === 'RESTRICT' && Number(col.notnull) === 0)) {
+      run(`UPDATE "${table}" SET "${column}" = NULL WHERE ${where}`);
+      notes.push(`${table}.${column} 置空 ${n} 行`);
+    } else {
+      // 这一列是 NOT NULL：没法置空，加外键只能删掉这些行。删的是真实数据（流水 / 附件 / 导入记录），
+      // 而启动时自动删不可逆、删完也不重算账户余额 —— 所以默认中止整批迁移，由人决定；库保持原结构、照常能跑。
+      const sample = all(`SELECT rowid AS rid FROM "${table}" WHERE ${where} LIMIT 5`).map((r) => Number(r.rid));
+      const sampleText = `${sample.join('、')}${n > sample.length ? ' …' : ''}`;
+      if (!envBool('HL_FK_DROP_ORPHANS')) {
+        throw new Error(
+          `${table}.${column}（外键 ${onDelete}）有 ${n} 行指向已不存在的 ${parent}（rowid 示例：${sampleText}）` +
+          `—— 这一列是 NOT NULL，加外键只能删掉这些行。为免静默丢数据，本批迁移已中止（库保持原结构，功能不受影响，下次启动会再试）。` +
+          `先查清这些行：SELECT * FROM "${table}" WHERE "${column}" IS NOT NULL ` +
+          `AND NOT EXISTS (SELECT 1 FROM "${parent}" p WHERE p.id = "${table}"."${column}")；` +
+          `确认可以删掉再设 HL_FK_DROP_ORPHANS=true 重启`
+        );
+      }
+      run(`DELETE FROM "${table}" WHERE ${where}`);
+      notes.push(`${table}.${column} 删除 ${n} 行（HL_FK_DROP_ORPHANS 已开，rowid 示例：${sampleText}）`);
+    }
+    total += n;
+  }
+  console.log(`[db] 外键迁移：清理悬空引用 ${total} 行${notes.length ? `（${notes.join('；')}）` : ''}`);
+  return total;
+}
+
+/**
+ * 重建一张表以加上外键（SQLite 不支持 ALTER TABLE ... ADD CONSTRAINT）。
+ * 建新表 → 拷数据 → 删旧表 → 改名 → 补回索引与自增水位。
+ * 外键在迁移期间是关掉的（SQLite 官方要求），所以删旧表不会连带删掉子表数据。
+ */
+function rebuildTableWithForeignKeys(table, specs) {
+  const row = get(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table);
+  if (!row || !row.sql) throw new Error(`找不到表 ${table} 的建表语句`);
+  const indexes = all(`SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`, table);
+  const seq = get(`SELECT seq FROM sqlite_sequence WHERE name = ?`, table);
+  const open = row.sql.indexOf('(');
+  const close = row.sql.lastIndexOf(')');
+  const body = withForeignKeys(row.sql.slice(open + 1, close), specs, table);
+  const tail = row.sql.slice(close + 1);
+  const tmp = `${table}__fk_mig`;
+  db.exec(`DROP TABLE IF EXISTS ${tmp}`);
+  db.exec(`CREATE TABLE ${tmp} (${body})${tail}`);
+  const cols = tableColumns(table).map((c) => `"${c}"`).join(', ');
+  db.exec(`INSERT INTO ${tmp} (${cols}) SELECT ${cols} FROM ${table}`);
+  db.exec(`DROP TABLE ${table}`);
+  db.exec(`ALTER TABLE ${tmp} RENAME TO ${table}`);
+  for (const idx of indexes) db.exec(idx.sql);
+  // AUTOINCREMENT 的水位不能因为重建回退（否则删过的 id 会被重新用上）
+  if (seq) {
+    run('DELETE FROM sqlite_sequence WHERE name IN (?, ?)', table, tmp);
+    run('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', table, Number(seq.seq));
+  }
+}
+
+/**
+ * 给存量库补上外键（幂等：已经加过的表直接跳过）。
+ * 失败时整批回滚、库保持原结构，只打错误日志 —— 没有外键时应用照旧能跑，不能因为加约束把服务起不来。
+ * @returns {boolean} 本次是否真的重建过表
+ */
+function migrateForeignKeys() {
+  const byTable = new Map();
+  for (const spec of FK_SPECS) {
+    if (!byTable.has(spec.table)) byTable.set(spec.table, []);
+    byTable.get(spec.table).push(spec);
+  }
+  const pending = [];
+  for (const [table, specs] of byTable) {
+    if (missingForeignKeys(table, specs).length) pending.push({ table, specs });
+  }
+  if (!pending.length) return false;
+
+  console.log(`[db] 外键迁移：重建 ${pending.length} 张表（${pending.map((p) => p.table).join('、')}）`);
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('PRAGMA legacy_alter_table = ON;');
+  try {
+    tx(() => {
+      cleanOrphans(FK_SPECS);
+      for (const { table, specs } of pending) rebuildTableWithForeignKeys(table, specs);
+    });
+  } catch (e) {
+    console.error(`[db] 外键迁移失败，已整批回滚（库保持原结构，功能不受影响）：${e.message}`);
+    return false;
+  } finally {
+    db.exec('PRAGMA legacy_alter_table = OFF;');
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+  // 表结构变了：预编译语句缓存里的旧语句作废（node:sqlite 会自己重新 prepare，这里只是顺手清干净）
+  cache.clear();
+  return true;
+}
+
+migrateForeignKeys();
+
 /* --------------------------- 通知去重键回填 --------------------------- */
 
 /**
@@ -527,10 +778,18 @@ CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notifications(dedupe_key);
 /* --------------------------- schema 版本与启动巡检 --------------------------- */
 
 /**
- * 建表 / 补列 / 建索引都是幂等的，这里只把当前结构版本写进 user_version（改的是文件头，不动任何数据），
+ * 建表 / 补列 / 建索引 / 加外键都是幂等的，这里只把当前结构版本写进 user_version（改的是文件头，不动任何数据），
  * 供以后判断「库比代码旧」；不做降级：库版本比代码新时只打警告。
+ *
+ * 版本 2：给 22 张表补上真外键（见上面的 FOREIGN_KEYS），建表块本身不变 —— 老镜像回滚后
+ * `CREATE TABLE IF NOT EXISTS` 不会重建已存在的表，**外键会留在库里**。
+ * ⚠️ 所以回滚到不带外键的镜像不是「照旧能跑」：旧代码的删除路径会被外键拦住
+ * （硬删用户直接 `DELETE FROM users`、删账本的删表顺序与 RESTRICT 冲突）。记账 / 报表 / 导入导出不受影响，
+ * 要退到更早的版本得先在库里把外键拆掉。详见 deploy/README.md 的「手动回滚」一节。
+ * 数据也不跟着回滚：迁移时清掉的悬空引用行不会自己回来。
+ * 版本号只是给人和以后的迁移看的，真正决定要不要重建的是每张表的外键是否已经存在。
  */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const dbVersion = Number(get('PRAGMA user_version')?.user_version || 0);
 if (dbVersion < SCHEMA_VERSION) {
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -540,8 +799,8 @@ if (dbVersion < SCHEMA_VERSION) {
 }
 
 /**
- * 外键巡检（只读）：现有表没有任何 REFERENCES 声明，这里恒为空；
- * 留着是为了以后真加了外键时，存量库里的孤儿行能在启动时现形——只告警，不自动删数据。
+ * 外键巡检（只读）：迁移清完悬空引用后这里应当恒为空。
+ * 留着是为了以后新加外键、或有人绕过应用直接写库时，存量库里的不一致能在启动时现形——只告警，不自动删数据。
  */
 const fkViolations = all('PRAGMA foreign_key_check');
 if (fkViolations.length) console.warn(`[db] 外键巡检发现 ${fkViolations.length} 处不一致（只告警，未做任何修改）`);
@@ -627,9 +886,6 @@ const INCOME_SEED = [
 
 /* ---------------------------------- 系统设置 -------------------------------- */
 
-/** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
-const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
-
 const DEFAULT_SETTINGS = {
   'site.name': '家账簿',
   'site.currency': 'CNY',
@@ -654,11 +910,6 @@ function setSetting(key, value) {
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     key, String(value ?? '')
   );
-}
-function allSettings() {
-  const o = {};
-  for (const r of all('SELECT key, value FROM settings')) o[r.key] = r.value;
-  return o;
 }
 
 /* --------------------------------- 初始化逻辑 -------------------------------- */
@@ -733,21 +984,6 @@ function seedSettings() {
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
     if (get('SELECT key FROM settings WHERE key = ?', k) === undefined) setSetting(k, v);
   }
-}
-
-function seedExchangeRates() {
-  const c = get('SELECT COUNT(*) AS c FROM exchange_rates');
-  if (c && Number(c.c) > 0) return;
-  const list = [
-    ['USD', 'CNY', 7.15], ['EUR', 'CNY', 7.8], ['HKD', 'CNY', 0.92],
-    ['JPY', 'CNY', 0.047], ['GBP', 'CNY', 9.1], ['KRW', 'CNY', 0.0052],
-    ['SGD', 'CNY', 5.35], ['AUD', 'CNY', 4.7], ['CAD', 'CNY', 5.2], ['TWD', 'CNY', 0.22],
-  ];
-  tx(() => {
-    for (const [b, q, r] of list) {
-      run('INSERT OR REPLACE INTO exchange_rates (base, quote, rate, noted_at) VALUES (?,?,?,?)', b, q, r, todayStr());
-    }
-  });
 }
 
 /** 为新账本创建默认账户 */
@@ -874,20 +1110,22 @@ function init() {
     console.log(`[db] 已补齐系统分类 ${synced.length} 个：${synced.slice(0, 8).join('、')}${synced.length > 8 ? ' 等' : ''}`);
   }
   seedSettings();
-  seedExchangeRates();
   initialized = true;
   // 清理过期会话
   run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
 }
 
 module.exports = {
-  db, all, get, run, tx, prep,
-  DATA_DIR, DB_FILE, nowStr, todayStr, B, N,
-  tableColumns, ensureColumn,
+  db, all, get, run, tx,
+  DATA_DIR, DB_FILE, nowStr, todayStr,
+  // tableColumns：测试用它核对增量迁移（ensureColumn）有没有真的补上列
+  tableColumns,
+  // FOREIGN_KEYS：test/verify-fk.js 用它核对每一条外键都真的建出来了
+  FOREIGN_KEYS,
   ACCOUNT_TYPES, ACCOUNT_TYPE_MAP,
   TXN_TYPES, TXN_TYPE_MAP, PRIMARY_TXN_TYPES,
-  getSetting, setSetting, allSettings,
-  init, seedSystemCategories, syncSystemCategories,
+  getSetting, setSetting,
+  init,
   createDefaultLedger, createDefaultAccounts, addLedgerMember,
   txnEffects, recalcBalances,
 };

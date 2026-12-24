@@ -25,12 +25,13 @@ const cleanError = (e) => String((e && e.message) || '未知错误').slice(0, 20
  * 并发分发到渠道（各渠道互相独立，一个挂了不连累别的）。
  * @param {object} cfg getNotifyConfig() 的结果
  * @param {{title:string, text:string, html?:string, feishuPost?:Array}} msg
- * @param {{only?:string, force?:boolean}} [opts] only=只发某个渠道；force=测试时不管 enabled 开关
+ * @param {{only?:string|string[], force?:boolean}} [opts] only=只发某个（或某几个）渠道；force=测试时不管 enabled 开关
  * @returns {Promise<Array<{channel:string, ok:boolean, error?:string}>>}
  */
 async function dispatch(cfg, msg, opts = {}) {
+  const only = opts.only == null ? null : [].concat(opts.only);
   const targets = CHANNELS.filter((ch) => {
-    if (opts.only && ch.key !== opts.only) return false;
+    if (only && !only.includes(ch.key)) return false;
     if (!opts.force && !cfg[ch.key].enabled) return false;
     return true;
   });

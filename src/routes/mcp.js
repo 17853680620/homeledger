@@ -23,6 +23,8 @@ const isMcpEnabled = () => getSetting('mcp.enabled', 'false') === 'true';
 
 /** 分 → 元：模型看到的金额一律是元 */
 const yuan = (cents) => Number(cents || 0) / 100;
+/** 金额入参（元）：数字与字符串都收（模型两种都爱传），统一交给内核的解析函数 */
+const yuanField = (describe) => z.union([z.string(), z.number()]).describe(describe);
 /** 工具结果：数据以 JSON 文本返回给模型 */
 const toolResult = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const toolError = (data) => ({ ...toolResult(data), isError: true });
@@ -128,6 +130,8 @@ const TOOL_DEFS = {
       '流程固定两步：① 先用 confirm=false（默认）调用，拿到草稿与 draft_id，把草稿逐笔念给用户核对（type / date / amount / merchant / note / 分类，金额单位是元）；',
       '② 用户明确确认后，带 draft_id 再调用一次并传 confirm=true —— 入库的就是刚才念给用户看的那份内容，不会重新识别，草稿只能用一次（30 分钟内有效）。',
       '不带 draft_id 直接 confirm=true 会被拒绝：用户没确认过的内容不能入库。',
+      '草稿里没写付款账户的笔：确认时必须传 default_account（账户名），否则那几笔不会入库，会在 account_unresolved 里点名（可带同一个 draft_id 补上账户重试）。',
+      'auto_create_account 缺省 false：确认时不会按账户名新建账户，需要新建请显式传 true。',
       'save_images=true 时草稿阶段也把图片留档（入库时图片本来就会保存）。',
     ].join(''),
     inputSchema: z.object({
@@ -135,6 +139,8 @@ const TOOL_DEFS = {
       images: z.array(z.string()).max(6, '最多 6 张图片').optional().describe('账单截图：dataURL 字符串（data:image/...;base64,xxx）'),
       confirm: z.boolean().default(false).describe('false（默认）只返回草稿；用户确认后传 true 才入库'),
       draft_id: z.string().optional().describe('confirm=false 返回的草稿 id：带上它确认，就按那份草稿入库（不重新识别、只能用一次）'),
+      default_account: z.string().optional().describe('草稿里没写付款账户的笔落到这个账户（账户名）'),
+      auto_create_account: z.boolean().default(false).describe('true = 确认时按账户名新建不存在的账户；缺省不建，解析不到账户的那几笔不入库'),
       save_images: z.boolean().default(false).describe('草稿阶段是否也把图片留档'),
     }),
   },
@@ -255,7 +261,7 @@ const TOOL_DEFS = {
     description: [
       '改账户：只覆盖传了的字段，没传的保持原值（与网页端表单不同，这里是 PATCH 语义）。',
       'type / icon / name / credit_limit / bill_day / due_day / include_in_net / note 都能改；',
-      '改 initial_balance（期初余额）会重算账面余额——只想对齐实际余额请用 adjust_account_balance，它会留一笔「余额调整」流水。',
+      '改 initial_balance（期初余额）会重算账面余额——发现余额对不上应该补记漏掉的流水，而不是直接改余额。',
       '账户 id 先用 list_accounts 查。',
     ].join(''),
     inputSchema: z.object({
@@ -272,20 +278,6 @@ const TOOL_DEFS = {
       card_no: z.string().optional(),
       note: z.string().optional(),
       include_in_net: z.boolean().optional(),
-    }),
-  },
-  adjust_account_balance: {
-    annotations: { readOnlyHint: false, destructiveHint: true },
-    description: [
-      '把账户的账面余额对齐到实际值：差额记一笔「余额调整」流水（可审计，不进收支统计）。',
-      '对账发现余额不对时用它；不要用它来「改余额」——那应该补记漏掉的流水。',
-      '余额本来就一致时返回 adjusted=false，什么都不记。',
-    ].join(''),
-    inputSchema: z.object({
-      id: z.number().int().positive('id 必须是正整数'),
-      actual_balance: z.string().describe('实际余额（元），可为负'),
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional().describe('调整日期，缺省今天'),
-      note: z.string().optional(),
     }),
   },
   archive_account: {
@@ -311,7 +303,7 @@ const TOOL_DEFS = {
     ].join(''),
     inputSchema: z.object({
       name: z.string().min(1, '预算名称不能为空'),
-      amount: z.string().describe('额度（元）'),
+      amount: yuanField('额度（元）'),
       scope: z.enum(['overall', 'category', 'account']).default('overall'),
       category: z.string().optional().describe('分类名或完整路径（scope=category 时必填）'),
       account: z.string().optional().describe('账户名（scope=account 时必填）'),
@@ -320,6 +312,34 @@ const TOOL_DEFS = {
       end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       alert_pct: z.number().int().min(1).max(100).optional(),
     }),
+  },
+  update_budget: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改预算：只覆盖传了的字段，没传的保持原值（PATCH 语义）。预算 id 先用 list_budgets 查。',
+      'scope 改成 category / account 时必须同时给 category / account；period 改成 custom 时必须同时给 start_date 和 end_date。',
+      '起止日期必须是真实存在的日期（2026-13-45 这类会被拒）。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      name: z.string().optional(),
+      amount: yuanField('额度（元）').optional(),
+      scope: z.enum(['overall', 'category', 'account']).optional(),
+      category: z.string().optional().describe('分类名或完整路径'),
+      account: z.string().optional().describe('账户名'),
+      period: z.enum(['monthly', 'yearly', 'weekly', 'custom']).optional(),
+      start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      alert_pct: z.number().int().min(1).max(100).optional(),
+      trigger_type: z.enum(['expense', 'income']).optional().describe('支出型 / 收入型预算'),
+      rollover: z.boolean().optional().describe('是否滚存'),
+      is_active: z.boolean().optional().describe('false = 停用（不再预警）'),
+    }),
+  },
+  delete_budget: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '删除预算（只删这条预算规则，已记的流水不受影响）。删之前先用 list_budgets 确认 id。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
   },
   list_recurring: {
     annotations: { readOnlyHint: true },
@@ -331,23 +351,51 @@ const TOOL_DEFS = {
     description: [
       '新建周期账单（房租、工资、会员这类固定收支）。items 里每一项：type（expense / income / transfer）、amount（元）、category、account，转账还要 to_account；最多 100 项。',
       'frequency：daily / weekly / monthly / yearly；interval_n 是「每几期」（2 = 每两个月）。',
-      'auto_post 缺省 false（只提醒）：自动记账建错一条会每月自动记错账，要自动入账必须显式传 true，且每项明细都要有账户。',
+      '只提醒、不自动记账：到期自动记账只能在网页端开启（建错一条会每月自动记错账，智能体撤不回来）。',
     ].join(''),
     inputSchema: z.object({
       name: z.string().min(1, '账单名称不能为空'),
       frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
       interval_n: z.number().int().min(1).max(365).default(1),
       next_run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('下次执行日，缺省今天'),
-      auto_post: z.boolean().default(false).describe('true = 到期自动记账；缺省只提醒'),
       items: z.array(z.object({
         type: z.enum(['expense', 'income', 'transfer']).default('expense'),
-        amount: z.string().describe('金额（元）'),
+        amount: yuanField('金额（元）'),
         category: z.string().optional(),
         account: z.string().describe('账户名'),
         to_account: z.string().optional().describe('转入账户名；转账必填'),
         note: z.string().optional(),
       })).min(1, '至少一项明细').max(100, '一个周期账单最多 100 项明细'),
     }),
+  },
+  update_recurring: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改周期账单：只覆盖传了的字段，没传的保持原值（PATCH 语义）。规则 id 先用 list_recurring 查。',
+      '传了 items 就整体替换明细（每项的字段与 create_recurring 相同）；不传就保持原明细。',
+      'next_run_at 只校验不自动顺延：过去的日期是积压，改它之前先想清楚要不要补记。',
+      '自动记账开关不在这里：到期自动记账只能在网页端开启或关闭。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      name: z.string().optional(),
+      frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).optional(),
+      interval_n: z.number().int().min(1).max(365).optional().describe('每几期'),
+      next_run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('下次执行日'),
+      items: z.array(z.object({
+        type: z.enum(['expense', 'income', 'transfer']).default('expense'),
+        amount: yuanField('金额（元）'),
+        category: z.string().optional(),
+        account: z.string().describe('账户名'),
+        to_account: z.string().optional().describe('转入账户名；转账必填'),
+        note: z.string().optional(),
+      })).min(1, '至少一项明细').max(100, '一个周期账单最多 100 项明细').optional(),
+    }),
+  },
+  delete_recurring: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '删除周期账单（已按它记出来的流水不受影响）。删之前先用 list_recurring 确认 id。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
   },
   list_subscriptions: {
     annotations: { readOnlyHint: true },
@@ -358,15 +406,15 @@ const TOOL_DEFS = {
     annotations: { readOnlyHint: false, destructiveHint: false },
     description: [
       '新建订阅（Netflix、网盘会员这类订阅制消费）。amount 是每期金额（元），cycle：weekly / monthly / quarterly / half_yearly / yearly。',
-      'auto_renew 缺省 false（只提醒、不自动扣费）：自动扣费建错一条会每月自动记错账，要自动扣费必须显式传 true 并给 account。',
+      '只提醒、不自动扣费：到期自动扣费只能在网页端开启（建错一条会每月自动记错账，智能体撤不回来）。',
       '下次扣费日缺省今天；试用中（status=trial）请给 trial_ends_on。',
     ].join(''),
     inputSchema: z.object({
       name: z.string().min(1, '订阅名称不能为空'),
-      amount: z.string().describe('每期金额（元）'),
+      amount: yuanField('每期金额（元）'),
       cycle: z.enum(['weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']).default('monthly'),
       cycle_n: z.number().int().min(1).max(12).default(1).describe('每几期'),
-      account: z.string().optional().describe('扣费账户名（auto_renew=true 时必填）'),
+      account: z.string().optional().describe('扣费账户名'),
       category: z.string().optional(),
       plan: z.string().optional().describe('套餐说明'),
       icon: z.string().optional(),
@@ -374,9 +422,38 @@ const TOOL_DEFS = {
       next_charge_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       trial_ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       status: z.enum(['trial', 'active', 'paused']).default('active'),
-      auto_renew: z.boolean().default(false).describe('true = 到期自动扣费；缺省只提醒'),
       reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒，缺省 3'),
     }),
+  },
+  update_subscription: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改订阅：只覆盖传了的字段，没传的保持原值（PATCH 语义）。订阅 id 先用 list_subscriptions 查。',
+      'status 可以改成 paused / canceled 停掉扣费；自动扣费开关不在这里：到期自动扣费只能在网页端开启或关闭。',
+      '不传 next_charge_at 就原样保留（积压的期数不会被推走）；显式传一个过去的日期会按周期顺延到未来 —— 想保留积压就别传这个字段。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      name: z.string().optional(),
+      amount: yuanField('每期金额（元）').optional(),
+      cycle: z.enum(['weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']).optional(),
+      cycle_n: z.number().int().min(1).max(12).optional().describe('每几期'),
+      account: z.string().optional().describe('扣费账户名'),
+      category: z.string().optional(),
+      plan: z.string().optional().describe('套餐说明'),
+      icon: z.string().optional(),
+      currency: z.string().optional().describe('币种代码'),
+      next_charge_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      trial_ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      status: z.enum(['trial', 'active', 'paused', 'canceled']).optional(),
+      reminder_days: z.number().int().min(0).max(60).optional().describe('提前几天提醒'),
+      note: z.string().optional(),
+    }),
+  },
+  delete_subscription: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '删除订阅（已扣出来的流水不受影响）。删之前先用 list_subscriptions 确认 id。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
   },
   list_goals: {
     // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
@@ -389,13 +466,34 @@ const TOOL_DEFS = {
     description: '新建储蓄目标（target_amount 是目标金额，saved_amount 是已经存了多少，缺省 0）。建目标本身不产生流水。',
     inputSchema: z.object({
       name: z.string().min(1, '目标名称不能为空'),
-      target_amount: z.string().describe('目标金额（元）'),
-      saved_amount: z.string().optional().describe('已存金额（元），缺省 0'),
+      target_amount: yuanField('目标金额（元）'),
+      saved_amount: yuanField('已存金额（元），缺省 0').optional(),
       target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
       account: z.string().optional().describe('关联账户名（生成流水时用）'),
       icon: z.string().optional(),
       note: z.string().optional(),
     }),
+  },
+  update_goal: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: [
+      '改储蓄目标：只覆盖传了的字段，没传的保持原值（PATCH 语义）。目标 id 先用 list_goals 查。',
+      '已存金额不能在这里改：存入 / 取出用 deposit_goal。',
+    ].join(''),
+    inputSchema: z.object({
+      id: z.number().int().positive('id 必须是正整数'),
+      name: z.string().optional(),
+      target_amount: yuanField('目标金额（元）').optional(),
+      target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
+      account: z.string().optional().describe('关联账户名'),
+      icon: z.string().optional(),
+      note: z.string().optional(),
+    }),
+  },
+  delete_goal: {
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    description: '删除储蓄目标（已生成的流水不受影响）。删之前先用 list_goals 确认 id。',
+    inputSchema: z.object({ id: z.number().int().positive('id 必须是正整数') }),
   },
   deposit_goal: {
     annotations: { readOnlyHint: false, destructiveHint: true },
@@ -405,7 +503,7 @@ const TOOL_DEFS = {
     ].join(''),
     inputSchema: z.object({
       id: z.number().int().positive('id 必须是正整数'),
-      amount: z.string().describe('金额（元）；取出填负数'),
+      amount: yuanField('金额（元）；取出填负数'),
       create_txn: z.boolean().default(false).describe('是否同时生成流水'),
       account: z.string().optional().describe('流水记到哪个账户（create_txn=true 时用）'),
     }),
@@ -424,7 +522,7 @@ const TOOL_DEFS = {
     ].join(''),
     inputSchema: z.object({
       id: z.number().int().positive('id 必须是正整数'),
-      amount: z.string().optional().describe('核销金额（元）；留空 = 全额'),
+      amount: yuanField('核销金额（元）；留空 = 全额').optional(),
       account: z.string().optional().describe('钱进 / 出哪个账户（账户名），缺省用台账上记的账户'),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式必须是 YYYY-MM-DD').optional(),
     }),
@@ -461,12 +559,18 @@ const TOOL_DEFS = {
 };
 
 /**
+ * 不注入幂等键的工具：recognize_bill / import_bill 靠 draft_id / 预览令牌保证「只能用一次」
+ * （重复确认会原样回放上次结果），再给一个 idempotency_key 只会让模型以为可以随便重放。
+ */
+const NO_IDEMPOTENCY_KEY = new Set(['recognize_bill', 'import_bill']);
+
+/**
  * 写工具统一补一个幂等键字段：逐个 schema 手写容易漏，漏一个就有一个工具重试会重复写
  * （已经自己声明过的两个记账工具保留它们更具体的说明）。在模块加载时做一次，结果进缓存，
  * 请求路径上不再逐次 extend 共享对象。
  */
 function withIdempotencyKey(name, def) {
-  if (READ_ONLY_TOOLS.has(name) || !def.inputSchema || !def.inputSchema.shape) return def;
+  if (READ_ONLY_TOOLS.has(name) || NO_IDEMPOTENCY_KEY.has(name) || !def.inputSchema || !def.inputSchema.shape) return def;
   if (def.inputSchema.shape.idempotency_key) return def;
   return {
     ...def,
@@ -484,10 +588,12 @@ const TOOL_CONFIGS = Object.fromEntries(
 module.exports = ({
   createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
-  listOpenAccounts, createOpenAccount, updateOpenAccount, adjustOpenAccountBalance, archiveOpenAccount,
+  listOpenAccounts, createOpenAccount, updateOpenAccount, archiveOpenAccount,
   runOpenImport,
-  listOpenBudgets, createOpenBudget, listOpenRecurring, createOpenRecurring, listOpenSubscriptions, createOpenSubscription,
-  listOpenGoals, createOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
+  listOpenBudgets, createOpenBudget, updateOpenBudget, deleteOpenBudget,
+  listOpenRecurring, createOpenRecurring, updateOpenRecurring, deleteOpenRecurring,
+  listOpenSubscriptions, createOpenSubscription, updateOpenSubscription, deleteOpenSubscription,
+  listOpenGoals, createOpenGoal, updateOpenGoal, deleteOpenGoal, depositOpenGoal, listOpenDebts, settleOpenDebt,
   attachOpenImage, listOpenChanges,
 }) => {
   const router = express.Router();
@@ -562,6 +668,9 @@ module.exports = ({
         errors: out.errors,
         warnings: out.warnings,
         accounts_created: out.accounts_created,
+        // 没解析到付款账户而没入库的那几笔：补上 default_account 重试，或改用 record_transaction 补记
+        account_unresolved: out.account_unresolved || [],
+        ...(out.available_accounts ? { available_accounts: out.available_accounts } : {}),
       };
       // 一笔都没入库且有失败原因：按失败返回，别让模型把 created: 0 当成记好了
       // （草稿没作废，修正后可以带同一个 draft_id 重试）
@@ -588,7 +697,7 @@ module.exports = ({
 
     server.registerTool('update_transaction', TOOL_CONFIGS.update_transaction, async (args) => runTool(() => updateOpenTransaction(req, args.id, args)));
 
-    server.registerTool('delete_transaction', TOOL_CONFIGS.delete_transaction, async ({ id }) => runTool(() => deleteOpenTransaction(req, id)));
+    server.registerTool('delete_transaction', TOOL_CONFIGS.delete_transaction, async (args) => runTool(() => deleteOpenTransaction(req, args.id, args)));
 
     server.registerTool('list_accounts', TOOL_CONFIGS.list_accounts, async () => runTool(() => listOpenAccounts(ledgerId)));
 
@@ -596,27 +705,39 @@ module.exports = ({
 
     server.registerTool('update_account', TOOL_CONFIGS.update_account, async (args) => runTool(() => updateOpenAccount(req, args.id, args)));
 
-    server.registerTool('adjust_account_balance', TOOL_CONFIGS.adjust_account_balance, async (args) => runTool(() => adjustOpenAccountBalance(req, args.id, {
-      ...args, actual_balance: args.actual_balance, adjust_date: args.date, note: args.note,
-    })));
-
     server.registerTool('archive_account', TOOL_CONFIGS.archive_account, async (args) => runTool(() => archiveOpenAccount(req, args.id, !args.restore, args)));
 
     server.registerTool('list_budgets', TOOL_CONFIGS.list_budgets, async () => runTool(() => listOpenBudgets(ledgerId)));
 
     server.registerTool('create_budget', TOOL_CONFIGS.create_budget, async (args) => runTool(() => createOpenBudget(req, args)));
 
+    server.registerTool('update_budget', TOOL_CONFIGS.update_budget, async (args) => runTool(() => updateOpenBudget(req, args.id, args)));
+
+    server.registerTool('delete_budget', TOOL_CONFIGS.delete_budget, async (args) => runTool(() => deleteOpenBudget(req, args.id, args)));
+
     server.registerTool('list_recurring', TOOL_CONFIGS.list_recurring, async () => runTool(() => listOpenRecurring(ledgerId)));
 
     server.registerTool('create_recurring', TOOL_CONFIGS.create_recurring, async (args) => runTool(() => createOpenRecurring(req, args)));
+
+    server.registerTool('update_recurring', TOOL_CONFIGS.update_recurring, async (args) => runTool(() => updateOpenRecurring(req, args.id, args)));
+
+    server.registerTool('delete_recurring', TOOL_CONFIGS.delete_recurring, async (args) => runTool(() => deleteOpenRecurring(req, args.id, args)));
 
     server.registerTool('list_subscriptions', TOOL_CONFIGS.list_subscriptions, async () => runTool(() => listOpenSubscriptions(ledgerId)));
 
     server.registerTool('create_subscription', TOOL_CONFIGS.create_subscription, async (args) => runTool(() => createOpenSubscription(req, args)));
 
+    server.registerTool('update_subscription', TOOL_CONFIGS.update_subscription, async (args) => runTool(() => updateOpenSubscription(req, args.id, args)));
+
+    server.registerTool('delete_subscription', TOOL_CONFIGS.delete_subscription, async (args) => runTool(() => deleteOpenSubscription(req, args.id, args)));
+
     server.registerTool('list_goals', TOOL_CONFIGS.list_goals, async () => runTool(() => listOpenGoals(ledgerId)));
 
     server.registerTool('create_goal', TOOL_CONFIGS.create_goal, async (args) => runTool(() => createOpenGoal(req, args)));
+
+    server.registerTool('update_goal', TOOL_CONFIGS.update_goal, async (args) => runTool(() => updateOpenGoal(req, args.id, args)));
+
+    server.registerTool('delete_goal', TOOL_CONFIGS.delete_goal, async (args) => runTool(() => deleteOpenGoal(req, args.id, args)));
 
     server.registerTool('deposit_goal', TOOL_CONFIGS.deposit_goal, async (args) => runTool(() => depositOpenGoal(req, args.id, args)));
 

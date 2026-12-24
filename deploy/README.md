@@ -11,6 +11,7 @@
 | `.env` | 运行时环境变量（含凭据，600 权限，不进 git）：`SESSION_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD` 等；可选 `TRUST_PROXY`（反代跳数，不配 = 不信任 XFF，登录限流按直连 IP 算） |
 | `data/` | **唯一的数据卷**（容器挂载到 `/data`）：`homeledger.db` 与 `uploads/` 账单截图。**备份就是拷这个目录** |
 | `.deploy-state` | 当前部署版本（`<构建号>-<sha7>`）。**只有部署成功才写**（`scripts/remote-deploy.sh` 健康检查通过后写入）；手动回滚时既要读它、也要改它（见下） |
+| `.deploy-state.prev` | **上一版**（本次部署成功时把原来的 `.deploy-state` 挪到这里）。冒烟 / 版本一致性是在部署成功**之后**才失败的，那时 `.deploy-state` 已经是坏版本 —— `scripts/rollback.sh` 靠这个文件知道该退回哪一版 |
 | `.deploy.lock` | **部署互斥锁**（`scripts/remote-deploy.sh` 的 flock 用）。必须放这里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，那个容器没挂 /tmp |
 | `.docker-compose.yaml.bak` | 上一次部署前的 compose（回滚基准） |
 
@@ -21,7 +22,8 @@
 | 脚本 | 干什么 |
 |---|---|
 | `scripts/deploy.sh` | Jenkins 侧编排：暂存 compose 与本 README、起帮手容器、显式登录 Harbor、备份旧 compose |
-| `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`** |
+| `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`**（并把原来的挪进 `.deploy-state.prev`） |
+| `scripts/rollback.sh` | Jenkins 侧编排：冒烟 / 版本一致性在**部署成功之后**失败时由共享库的 `rollbackOnFailure` 调起 —— 读目标机的 `.deploy-state.prev`、还原 `.docker-compose.yaml.bak`、用上一版的 tag 重新走一遍 `remote-deploy.sh`（关掉二次回滚）。回滚失败不会让构建变绿，库里会明说「线上仍是失败的那一版」 |
 | `scripts/smoke.sh` | 部署后冒烟（**只读**），三条判据缺一即红：① 跑的是本项目镜像且 tag 的 sha 部分等于本次构建（部署没生效 / 已回滚会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红）；③ 从宿主侧再打一次 `/healthz`。**只在生产跑一次**（流水线已不发布 staging） |
 | `scripts/verify_deploy_state.sh` | 版本一致性（**只读**）：部署目录的 `.deploy-state` 必须与本次构建是**同一个提交**（比 sha 部分，不是完整 TAG —— 同 sha 重复构建会跳过重启，状态文件仍停在上一个构建号，镜像内容一致不算红）；不是同一个提交判 1，读不到或没注入 TAG 判 2 |
 
@@ -39,6 +41,17 @@ compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以�
 
 ⚠️ **别用 `TAG="$(cat .deploy-state)"`**：`.deploy-state` 记的就是**当前线上版本**（部署成功才写），
 拿它再 `up` 一次只是把现役版本重建一遍，**不是回滚**。真回滚要自己从 Harbor 挑一个旧 tag，**并且把 `.deploy-state` 一起改掉**。
+
+⚠️⚠️ **2026-12-22 起：库结构升到 schema 2（22 张表补了 43 条真外键）——回滚到 1.4.0 及更早的镜像会出问题。**
+迁移是幂等的单向门：旧镜像启动时不会把外键拆掉，于是**旧代码的删除路径会被外键拦住**——
+最典型的是「硬删用户」（旧代码直接 `DELETE FROM users`，新代码先迁引用）与「删账本」（旧代码的删表顺序与 RESTRICT 冲突）。
+回滚前先确认要回的那一版是否已经带上外键；真要退到更早的版本，**仓库里没有拆外键的脚本或步骤**（`src/db.js` 的「真外键」段只有加外键的迁移），
+只能手工把带外键的表重建一遍，或者接受「硬删用户 / 删账本 / 删被订阅引用的分类会报错」这一点（记账、报表、导入导出不受影响）。
+
+**迁移失败不是事故**：整批重建包在一个事务里，失败就整批回滚、库保持原结构、应用照常起来（只是没有外键），下次启动会再试。
+
+**迁移唯一会删数据的地方**：NOT NULL 列上的悬空引用（指向已不存在的父行）只能删行才加得上外键。默认遇到就**中止整批迁移**，
+并把表名、列名、行数与 rowid 样本打进日志；确认这些行可以删掉，才设 `HL_FK_DROP_ORPHANS=true` 重启。删掉的行不会自己回来。
 
 ```bash
 cd /volume1/docker/homeledger

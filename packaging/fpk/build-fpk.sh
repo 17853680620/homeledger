@@ -5,7 +5,7 @@
 #       下载: https://developer.fnnas.com/docs/cli/fnpack/
 #         Linux x86: https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64
 #         Windows:   https://static2.fnnas.com/fnpack/fnpack-1.2.3-windows-amd64
-# 产物: dist/homeledger.fpk
+# 产物: dist/homeledger-<版本>.fpk
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,18 +17,18 @@ VERSION="${1:-$(node -p "require('${REPO_ROOT}/package.json').version")}"
 : "${FNPACK_BIN:=$(command -v fnpack || true)}"
 [ -n "${FNPACK_BIN}" ] || { echo "❌ 未找到 fnpack，请从 https://developer.fnnas.com/docs/cli/fnpack/ 下载"; exit 1; }
 
-echo "==> 1/5 生成项目骨架"
+echo "==> 1/6 生成项目骨架"
 mkdir -p "${FPK_DIR}/app/runtime" "${FPK_DIR}/app/homeledger" \
          "${FPK_DIR}/cmd" "${FPK_DIR}/config" "${FPK_DIR}/wizard" \
          "${FPK_DIR}/app/ui/images"
 
-echo "==> 2/5 下载 Node ${NODE_VER} linux-x64 运行时"
+echo "==> 2/6 下载 Node ${NODE_VER} linux-x64 运行时"
 curl -sL "https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-x64.tar.gz" \
   | tar -xz -C "${OUT_BASE}" "node-v${NODE_VER}-linux-x64/bin/node"
 mv "${OUT_BASE}/node-v${NODE_VER}-linux-x64/bin/node" "${FPK_DIR}/app/runtime/node"
 chmod +x "${FPK_DIR}/app/runtime/node"
 
-echo "==> 3/5 复制应用源码（排除数据/测试/文档）"
+echo "==> 3/6 复制应用源码（排除数据/测试/文档）"
 cp "${REPO_ROOT}/server.js" "${REPO_ROOT}/package.json" "${REPO_ROOT}/package-lock.json" \
    "${FPK_DIR}/app/homeledger/"
 cp -r "${REPO_ROOT}/src"     "${FPK_DIR}/app/homeledger/src"
@@ -36,7 +36,7 @@ cp -r "${REPO_ROOT}/public"  "${FPK_DIR}/app/homeledger/public"
 cp -r "${REPO_ROOT}/node_modules" "${FPK_DIR}/app/homeledger/node_modules"
 find "${FPK_DIR}" \( -name ".DS_Store" -o -name "Thumbs.db" \) -delete
 
-echo "==> 4/5 写入打包配置"
+echo "==> 4/6 写入打包配置"
 cat > "${FPK_DIR}/manifest" <<EOF
 appname               = homeledger
 version               = ${VERSION}
@@ -44,10 +44,10 @@ display_name          = 家账簿
 desc                  = 纯后端家庭记账网站：账号密码登录，支持支出/收入/转账/借贷/投资/报销/退款等全类型记账；AI 截图/文本自动记账（支持 OpenAI 兼容接口与规则兜底）；支付宝/微信账单导入；多人共享账本、预算、周期账单、储蓄目标、报表图表；开放 API 可对接小龙虾等自动化工具。数据全部存储在本机 SQLite，不上传云端。
 platform              = x86
 source                = thirdparty
-maintainer            = sucraft-hub
-maintainer_url        = https://github.com/sucraft-hub/homeledger
+maintainer            = 17853680620
+maintainer_url        = https://github.com/17853680620/homeledger
 distributor           = su
-distributor_url       = https://github.com/sucraft-hub/homeledger
+distributor_url       = https://github.com/17853680620/homeledger
 os_min_version        = 0.8.0
 desktop_uidir         = ui
 desktop_applaunchname = homeledger.Application

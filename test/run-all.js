@@ -25,12 +25,16 @@ const SERVER_LOG_TAIL_LINES = 40;
  *   · TRUST_PROXY        → verify-security / verify-config 的「伪造 X-Forwarded-For 不能绕过限流」假红
  *   · HOMELEDGER_GITHUB_REPO → verify-about 断言的仓库地址假红
  *   · SESSION_SECRET     → 等于让测试实例用上宿主的会话密钥（还可能触发「少于 32 位」告警）
+ *   · TZ                 → 生产固定 TZ=Asia/Shanghai（Dockerfile ENV TZ、deploy/docker-compose.yaml environment），
+ *                          而 CI 容器默认 UTC、开发机是 CST。不钉死时区的话，跨日 / 跨月 / 账单日 / 周期账单边界的断言
+ *                          在 CI 与生产会差 8 小时（历史上出现过「本机绿、CI 红」的时序假红）。服务实例与套件进程都钉成同一个时区。
  */
 const NEUTRAL_ENV = {
   COOKIE_SECURE: 'false',
   TRUST_PROXY: 'false',
   HOMELEDGER_GITHUB_REPO: '',
   SESSION_SECRET: '',
+  TZ: 'Asia/Shanghai',
 };
 // 管理员口令不写死在源码里：每次跑批随机生成，通过 HL_TEST_ADMIN_PASSWORD 传给服务实例与套件进程
 // （也可用环境变量自行指定，方便单独复跑某个套件）
@@ -123,14 +127,60 @@ function rmDirWithRetry(dir, attempts = 5) {
   return false;
 }
 
+/* ------------------------------ 收尾现场 ------------------------------ */
+// 信号退出时要收拾的现场：当前服务子进程、当前数据目录、当前日志句柄（正常跑完时这三项都已归零）
+let curServer = null;
+let curDataDir = null;
+let curLogFd = null;
+
+/**
+ * 收尾：杀掉服务子进程、删数据目录、删临时日志（正常结束与信号退出共用）。
+ * Ctrl+C / CI 中止时不做这一段，就会留下孤儿 server 占着 8099 加一个 data-verify-runall 目录：
+ * 下一次跑批新实例 EADDRINUSE 起不来，而 healthz 会打到旧实例返回 200，套件拿新口令去登旧实例 → 大面积 401 假红。
+ */
+function cleanup() {
+  if (curServer) { try { curServer.kill(); } catch { /* 已退出 */ } }
+  // Windows 上日志文件被句柄占着时删不掉：先关 fd 再删
+  if (curLogFd !== null) { try { fs.closeSync(curLogFd); } catch { /* 已关闭 */ } curLogFd = null; }
+  if (curDataDir) rmDirWithRetry(curDataDir);
+  try { fs.rmSync(SERVER_LOG, { force: true }); } catch { /* 已经删掉了 */ }
+}
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => {
+    console.error(`\n[run-all] 收到 ${sig}：杀掉服务实例、删除数据目录与临时日志后退出（不留孤儿进程占着 ${PORT}）`);
+    // 先等服务真的退出再删目录：Windows 上句柄没放就删不掉（rmDirWithRetry 的重试之间没有间隔，等于白试）
+    if (curServer) {
+      const exited = new Promise((r) => curServer.once('exit', () => r(true)));
+      try { curServer.kill(); } catch { /* 已退出 */ }
+      await Promise.race([exited, new Promise((r) => setTimeout(() => r(false), 2000))]);
+    }
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
+}
+
 (async () => {
   const results = [];
   for (const suite of SUITES) {
     const dataDir = path.join(ROOT, 'data-verify-runall');
-    await waitPortFree(PORT, 10000);
+    // 端口没空出来 = 上一个实例还活着（Ctrl+C / 超时强杀留下的孤儿）。这时不能起服务：
+    // 新 server.js 会立刻 EADDRINUSE 崩掉，healthz 却打到旧实例返回 200，套件拿新口令去登旧实例 → 16 套件大面积 401 假红。
+    // 所以这里直接判红、不跑（也不去删目录：那份目录可能正被孤儿实例用着）。
+    if (!(await waitPortFree(PORT, 10000))) {
+      console.error(`[run-all] 端口 ${PORT} 仍被占用：上一个服务实例没退干净（Ctrl+C / 超时强杀留下的孤儿进程）。`
+        + ` ${suite} 不运行，直接判红；请先清掉占用 ${PORT} 的进程再重跑。`);
+      results.push({
+        suite, ok: false, pass: null, fail: null,
+        tail: `PORT_BUSY 端口 ${PORT} 被占用，套件未运行`, out: '', serverLog: readServerLog(),
+      });
+      continue;
+    }
     rmDirWithRetry(dataDir);
     // 每个套件一份干净的服务端日志（失败时才读回尾部）
     const logFd = fs.openSync(SERVER_LOG, 'w');
+    curDataDir = dataDir;
+    curLogFd = logFd;
     const server = spawn(process.execPath, ['server.js'], {
       cwd: ROOT,
       env: {
@@ -139,6 +189,7 @@ function rmDirWithRetry(dir, attempts = 5) {
       },
       stdio: ['ignore', logFd, logFd],
     });
+    curServer = server;
     let res;
     try {
       await healthz(HEALTH_TIMEOUT_MS);
@@ -164,9 +215,16 @@ function rmDirWithRetry(dir, attempts = 5) {
       const exited = new Promise((r) => server.once('exit', () => r(true)));
       server.kill();
       await Promise.race([exited, new Promise((r) => setTimeout(() => r(false), 5000))]);
-      await waitPortFree(PORT, 10000);
+      curServer = null;
+      // 端口没空出来 = 服务没被杀干净（或另有孤儿）：必须出声，否则下一个套件会莫名其妙 PORT_BUSY / 401 假红。
+      // 不把已经跑完的这个套件改判红——它自己的断言结果是真的，环境问题由下一个套件的 PORT_BUSY 条目承担。
+      if (!(await waitPortFree(PORT, 10000))) {
+        console.error(`[run-all] 端口 ${PORT} 在杀掉服务实例后仍被占用：服务可能没退干净（或另有孤儿进程），下一个套件不会运行。`);
+      }
       rmDirWithRetry(dataDir);
+      curDataDir = null;
       try { fs.closeSync(logFd); } catch { /* 已关闭 */ }
+      curLogFd = null;
     }
     res.serverLog = readServerLog();
     results.push(res);
@@ -189,5 +247,7 @@ function rmDirWithRetry(dir, attempts = 5) {
     console.log(r.out || '(套件无输出)');
     if (r.serverLog) console.log(`----- ${r.suite} 服务端日志尾部（最近 ${SERVER_LOG_TAIL_LINES} 行）-----\n${r.serverLog}`);
   }
+  // 临时日志用完即删（红了的套件上面已经把尾部打出来了；信号退出走 cleanup()）
+  try { fs.rmSync(SERVER_LOG, { force: true }); } catch { /* 已经删掉了 */ }
   process.exit(bad ? 1 : 0);
 })();

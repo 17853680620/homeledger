@@ -38,9 +38,8 @@
   }
 
   function esc(s) {
-    const d = document.createElement('div');
-    d.textContent = String(s == null ? '' : s);
-    return d.innerHTML;
+    // 与 app.js 的 esc 一致：五个字符全转义。靠 textContent 兜只转 & < >，哪天拿它拼属性就是 XSS
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   /* ------------------------------ 开合 ------------------------------ */
@@ -58,8 +57,9 @@
     if (inline) return;
     panel.classList.add('hidden');
     fab.classList.remove('hidden');
-    // 面板收起了就别让麦克风继续开着
-    if (voiceUi.recording) cancelTalk();
+    // 面板收起了就别让麦克风继续开着、也别让在途的转写继续上传计费：
+    // 「转写中」收起面板同样要取消，否则结果会写进已经隐藏的输入框
+    if (voiceUi.state !== 'idle') cancelTalk();
     if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
   if (!inline) {
@@ -162,8 +162,16 @@
         else if (voiceUi.state === 'idle') startTalk();
       });
       // 转写期间点浮层任意处 = 取消（长录音转写要等几秒，得给个退出口）；录音期间在浮层上再按一下 = 结束
-      voiceUi.mask.addEventListener('click', () => { if (voiceUi.state === 'transcribing') cancelTalk(); });
-      voiceUi.mask.addEventListener('pointerdown', () => { if (voiceUi.state === 'recording') stopTalk(); });
+      // 同一次按压会先来 pointerdown 再来 click：结束录音的那一下不能紧接着被 click 当成「转写中取消」
+      let stoppedByMask = false;
+      voiceUi.mask.addEventListener('pointerdown', () => {
+        stoppedByMask = false;
+        if (voiceUi.state === 'recording') { stoppedByMask = true; stopTalk(); }
+      });
+      voiceUi.mask.addEventListener('click', () => {
+        if (stoppedByMask) { stoppedByMask = false; return; }
+        if (voiceUi.state === 'transcribing') cancelTalk();
+      });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && voiceUi.recording) cancelTalk(); });
       // 切后台就别让麦克风一直开着
       document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
@@ -244,8 +252,9 @@
     const mask = document.createElement('div');
     mask.className = 'vo-mask hidden';
     mask.innerHTML = ''
-      + '<div class="vo-panel" role="status" aria-live="polite">'
-      + '<div class="vo-text"><span class="vo-live"></span><i class="vo-caret"></i></div>'
+      // aria-live 只挂在实时文字上：面板里还有每 250ms 刷新的计时器和波形，整个面板都播报会把读屏刷屏
+      + '<div class="vo-panel">'
+      + '<div class="vo-text" role="status" aria-live="polite"><span class="vo-live"></span><i class="vo-caret"></i></div>'
       + '<div class="vo-wave">' + '<i></i>'.repeat(16) + '</div>'
       + '<div class="vo-meta"><span class="vo-time">00:00</span><span class="vo-engine"></span></div>'
       + '<div class="vo-hint"></div>'
@@ -332,10 +341,11 @@
         this.close();
         const t = String(text || '').trim();
         if (!t) { addBubble('bot error', esc('没听清，请再说一次')); return; }
+        // 先切回键盘模式再写值：识别完要让用户看见文字（金额要核对），而输入框还 hidden 时 scrollHeight 是 0，
+        // 自适应高度会把高度压成 0（长句被裁成一行半）
+        setVoiceMode(false);
         textEl.value = t;
         textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
-        // 识别完自动切回键盘模式：金额要核对，得让用户看见刚识别出的文字
-        setVoiceMode(false);
       },
     };
   }
@@ -404,29 +414,44 @@
     return '¥' + (Number(c || 0) / 100).toFixed(2);
   }
 
+  /** 暂填账户的下拉：选项来自 data.accounts（只在有暂填条目时才非空），选中项是服务端暂填的那个 */
+  function guessedAccountSelect(accounts, it, index) {
+    const opts = accounts.map((a) => (
+      `<option value="${esc(a.id)}"${String(a.id) === String(it.account_id) ? ' selected' : ''}>${esc(a.name)}</option>`
+    )).join('');
+    return `<select data-guessed="${index}" aria-label="选择付款账户">${opts}</select>`;
+  }
+
   function resultHtml(data) {
     let h = '';
     if (Array.isArray(data.items) && data.items.length) {
       h += '<div>';
-      for (const it of data.items) {
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      data.items.forEach((it, i) => {
         const income = it.type === 'income';
         const transfer = it.type === 'transfer';
         const title = it.merchant || it.note || (income ? '一笔收入' : transfer ? '一笔转账' : '一笔支出');
+        // 账户是服务端暂填的（没认出付款账户）：那一段换成下拉让用户改，别让他照着错账户点「确认记入」；
+        // 没有可选账户（不该发生）就退回原来的纯文本，一行都不多渲染
+        const guessed = it.account_guessed === true && accounts.length > 0;
+        const accountText = guessed ? '' : esc(it.account_name_resolved || '');
         // 转账不挂分类，显示两端账户；没识别出转入账户时明说，别让用户以为点「确认记入」就能记上
         const flow = transfer
-          ? [it.account_name_resolved, it.to_account_name_resolved || '（未识别转入账户）'].filter(Boolean).join(' → ')
-          : [it.category_path || '未分类', it.account_name_resolved].filter(Boolean).join(' · ');
-        const sub = [flow, it.txn_date].filter(Boolean).map(esc).join(' · ');
+          ? [accountText, esc(it.to_account_name_resolved || '（未识别转入账户）')].filter(Boolean).join(' → ')
+          : [esc(it.category_path || '未分类'), accountText].filter(Boolean).join(' · ');
+        const sub = [flow, it.txn_date ? esc(it.txn_date) : ''].filter(Boolean).join(' · ');
         // 把握不足的条目要显眼：它照样能确认记入，但用户得先对照原图核对金额
         const shaky = it.low_confidence
           ? '<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 识别把握不足，请对照原图核对</span>'
           : '';
+        // 下拉单独占一行：塞进上面那个 span 会被 white-space:nowrap + overflow:hidden 裁掉后面的日期
+        const picker = guessed ? guessedAccountSelect(accounts, it, i) : '';
         h += '<div class="ai-record">'
           + `<span class="ico">${income ? ICON_INCOME : transfer ? ICON_TRANSFER : ICON_EXPENSE}</span>`
-          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}</div>`
+          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${picker}</div>`
           + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents)}</span>`
           + '</div>';
-      }
+      });
       h += '</div>';
       if (data.needs_confirm) {
         // 未开启「识别后自动入库」：先让用户核对，再决定记不记
@@ -466,6 +491,19 @@
     }));
   }
 
+  /** 暂填账户的下拉：改选后写回 data.items，toDrafts() 与「确认记入」才会按用户选的那个账户入账 */
+  function bindAccountSelects(bubble, data) {
+    bubble.querySelectorAll('select[data-guessed]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const it = (data.items || [])[Number(sel.dataset.guessed)];
+        const picked = (data.accounts || []).find((a) => String(a.id) === sel.value);
+        if (!it || !picked) return;
+        it.account_id = picked.id;
+        it.account_name_resolved = picked.name;
+      });
+    });
+  }
+
   /** 草稿气泡上的「确认记入 / 取消」 */
   function bindConfirm(bubble, data) {
     const okBtn = bubble.querySelector('.ai-confirm-btn');
@@ -490,8 +528,9 @@
           }),
         });
         const out = await res.json().catch(() => ({}));
+        if (!res.ok && out.redirect) { window.location.href = out.redirect; return; }
         if (!res.ok || !out.ok) {
-          throw new Error(out.error || (out.errors || []).join('；') || '记入失败');
+          throw new Error(out.error || (out.errors || []).join('；') || (res.ok ? '记入失败' : httpErrorText(res.status)));
         }
         // 部分失败：把已入库的摘掉，只留没记上的那几笔重新出「确认记入」。
         // 整批重提会把已经成功的再写一遍（服务端按内容指纹去重，改过任何一项指纹就变了）；
@@ -509,6 +548,7 @@
             warnings: [`已有 ${out.created} 笔记入成功；下面是没记上的 ${failed.length} 笔，改好后可以再确认一次。`],
           };
           bubble.innerHTML = resultHtml(next);
+          bindAccountSelects(bubble, next);
           msgs.scrollTop = msgs.scrollHeight;
           if (next.items.length) bindConfirm(bubble, next);
           return;
@@ -526,6 +566,18 @@
     });
   }
 
+  /** 非 JSON 响应（多半是登录过期 / 权限页）时说清状态码与大概原因，别只丢一句「识别失败」 */
+  function httpErrorText(status) {
+    const why = status === 401 ? '未登录或会话已过期'
+      : status === 403 ? '没有权限（你在该账本中可能只有只读权限）'
+      : status === 404 ? '接口不存在'
+      : status === 413 ? '内容太大'
+      : status === 429 ? '操作太频繁，请稍后再试'
+      : status >= 500 ? '服务器内部错误'
+      : '';
+    return why ? '服务器返回异常（' + status + '）：' + why : '服务器返回异常（' + status + '）';
+  }
+
   /* ------------------------------ 发送 ------------------------------ */
   async function send() {
     if (busy) return;
@@ -534,9 +586,14 @@
     busy = true;
     sendBtn.disabled = true;
 
-    let userHtml = esc(text || '(发来一张截图)');
-    for (const p of pendingImages) userHtml += `<img src="${p.dataUrl}" alt="">`;
-    addBubble('user', userHtml);
+    // 图片走 DOM API 挂上去：dataUrl 拼进 innerHTML 属性里，图片名 / 类型哪天能带引号就是 XSS
+    const userBubble = addBubble('user', esc(text || '(发来一张截图)'));
+    for (const p of pendingImages) {
+      const img = document.createElement('img');
+      img.src = p.dataUrl;
+      img.alt = '';
+      userBubble.appendChild(img);
+    }
 
     textEl.value = '';
     textEl.style.height = 'auto';
@@ -552,14 +609,17 @@
       });
       const data = await res.json().catch(() => ({}));
       hideTyping();
+      // 会话过期：401 的 JSON 里带 redirect，直接跳登录页，别让用户停在失效页面上
+      if (!res.ok && data.redirect) { window.location.href = data.redirect; return; }
       if (!res.ok || !data.ok) {
-        const msg = data.error || (data.errors && data.errors.join('；')) || '识别失败，请稍后重试';
+        const msg = data.error || (data.errors && data.errors.join('；')) || (res.ok ? '识别失败，请稍后重试' : httpErrorText(res.status));
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);
         addBubble('bot error', esc(msg) + (isCfg ? ' <a href="/settings">去配置 →</a>' : ''));
       } else if (!data.items || !data.items.length) {
         addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。');
       } else {
         const bubble = addBubble('bot', resultHtml(data));
+        bindAccountSelects(bubble, data);
         if (data.needs_confirm) bindConfirm(bubble, data);
       }
     } catch (e) {

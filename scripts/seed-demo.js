@@ -1,20 +1,89 @@
 'use strict';
 /**
  * 演示数据种子脚本（仅用于演示/截图，独立 DATA_DIR，不影响真实数据）
- * 用法：SEED_ADMIN_PASSWORD=你的演示口令 DATA_DIR=./data-demo node scripts/seed-demo.js
+ * 用法：SEED_ADMIN_PASSWORD=你的演示口令 DATA_DIR=./data-demo node scripts/seed-demo.js --yes
  *
+ * DATA_DIR 必须显式给出（环境变量或 --data-dir=<目录>）：脚本**不读仓库 .env、也不缺省到仓库 data/** ——
+ * 空库 / 新部署 / 恢复成空库时顺手一跑，就会把演示管理员、30 笔流水与「识别后自动入库」开关灌进生产库。
+ * 动手前先打印目标库绝对路径与库里的用户数 / 账本数；库里已有任何用户或账本时直接拒绝运行。
  * 口令必须通过环境变量传入（至少 8 位），脚本不内置任何默认口令或 API Key。
  */
-require('../src/lib/env').loadEnvFile();
-
 const path = require('node:path');
 const fs = require('node:fs');
+const readline = require('node:readline');
+const { DatabaseSync } = require('node:sqlite');
 
-const db = require('../src/db');
-const auth = require('../src/lib/auth');
-const util = require('../src/lib/util');
-const txn = require('../src/lib/txn');
-const att = require('../src/lib/attachments');
+const flags = { yes: false, dataDir: '' };
+for (const a of process.argv.slice(2)) {
+  if (a === '--yes' || a === '-y') flags.yes = true;
+  else if (a.startsWith('--data-dir=')) flags.dataDir = a.slice('--data-dir='.length);
+  else { console.error(`未知参数: ${a}`); process.exit(1); }
+}
+
+const USAGE = [
+  '用法: SEED_ADMIN_PASSWORD=<演示口令> DATA_DIR=<空的数据目录> node scripts/seed-demo.js --yes',
+  '     （也可用 --data-dir=<目录> 代替环境变量）',
+  'DATA_DIR 必须显式给出：脚本不读仓库 .env，也不缺省到仓库 data/',
+].join('\n');
+
+// ⚠️ 必须在 loadEnvFile() 之前判断：仓库 / 宿主的 .env 里常有 DATA_DIR（可能就是生产库），不能让它替用户做决定
+const dataDir = flags.dataDir || process.env.DATA_DIR || '';
+if (!dataDir) {
+  console.error(USAGE);
+  process.exit(1);
+}
+const dataDirAbs = path.resolve(dataDir);
+const dbFile = path.join(dataDirAbs, 'homeledger.db');
+
+/**
+ * 只读探一眼目标库（不写任何东西）：确认之前不 require src/db —— 那个模块一加载就会 mkdirSync(DATA_DIR) 并打开库。
+ * @returns {{exists:boolean, users:number, ledgers:number}} 库文件不存在时按空库算（用户数 / 账本数都是 0）
+ */
+function probe() {
+  if (!fs.existsSync(dbFile)) return { exists: false, users: 0, ledgers: 0 };
+  let conn;
+  try {
+    conn = new DatabaseSync(dbFile, { readOnly: true });
+  } catch {
+    // WAL 库缺 -shm/-wal（库正在跑，或只剩 .db 副本）时只读打不开：换读写连接再探一次
+    try { conn = new DatabaseSync(dbFile); } catch (e) {
+      console.error(`❌ 打不开目标库: ${dbFile}（${e.message}）`);
+      process.exit(1);
+    }
+  }
+  try {
+    conn.exec('PRAGMA busy_timeout = 5000;');
+    const c = (sql) => { try { return Number(conn.prepare(sql).get()?.c || 0); } catch { return 0; } };
+    return { exists: true, users: c('SELECT COUNT(*) AS c FROM users'), ledgers: c('SELECT COUNT(*) AS c FROM ledgers') };
+  } finally {
+    try { conn.close(); } catch { /* 探针连接关不掉也无妨 */ }
+  }
+}
+
+const stats = probe();
+console.log(`目标库: ${dbFile}${stats.exists ? '' : '（尚不存在，将新建）'}`);
+console.log(`库内用户 ${stats.users} 个 / 账本 ${stats.ledgers} 个`);
+if (stats.users > 0 || stats.ledgers > 0) {
+  console.error('❌ 库里已经有用户或账本：演示数据只播种空库，拒绝运行（请换一个空的 DATA_DIR）');
+  process.exit(1);
+}
+
+/** 带 --yes 直接放行；交互终端问一次 y/N；非交互环境（CI / docker exec）一律拒绝 */
+async function confirmOrExit() {
+  if (flags.yes) return;
+  if (!process.stdin.isTTY) {
+    console.error('❌ 没带 --yes 且不是交互终端 → 不做任何修改');
+    console.error(`   确认上面这个库（${dbFile}）可以灌演示数据之后，带 --yes 重跑`);
+    process.exit(1);
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise((resolve) => rl.question('确认往上面这个库播种演示数据吗？输入 y 继续: ', resolve));
+  rl.close();
+  if (!/^y(es)?$/i.test(answer.trim())) {
+    console.error('已取消，未做任何修改');
+    process.exit(1);
+  }
+}
 
 function d(offsetDays) {
   const t = new Date(Date.now() - offsetDays * 86400000);
@@ -23,12 +92,24 @@ function d(offsetDays) {
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
 }
 
-function main() {
+async function main() {
+  await confirmOrExit();
+  // 确认过才加载应用模块（src/db.js 一 require 就会建目录并打开库）；.env 里的 DATA_DIR 不许改掉刚才确认过的目标
+  require('../src/lib/env').loadEnvFile();
+  process.env.DATA_DIR = dataDirAbs;
+  const db = require('../src/db');
+  const auth = require('../src/lib/auth');
+  const util = require('../src/lib/util');
+  const txn = require('../src/lib/txn');
+  const att = require('../src/lib/attachments');
+
   // 系统分类、默认设置、汇率都由 db.init() 播种；不调用它下面的分类查询会全部落空
   db.init();
-  if (Number(db.get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0) {
-    console.log('已有用户，跳过种子');
-    return;
+  // 探针到确认之间可能已经有人建了用户 / 账本：再核一次，仍然只播种空库
+  if (Number(db.get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0
+      || Number(db.get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0) > 0) {
+    console.error('❌ 库里已经有用户或账本，拒绝播种');
+    process.exit(1);
   }
   const password = String(process.env.SEED_ADMIN_PASSWORD || '');
   if (password.length < 8) {
@@ -157,4 +238,4 @@ function main() {
   }
 }
 
-main();
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -9,10 +9,12 @@
  *   · 默认未启用：带有效令牌 POST /api/open/mcp → 404
  *   · 套件开头由管理员启用端点（全部工具），此后原有断言照常成立
  *   · 鉴权：无令牌 / 无效令牌 401（复用开放 API 的 Bearer 令牌，不认 Cookie）
- *   · initialize 返回 serverInfo；tools/list 恰好 6 个工具且 inputSchema 非空
+ *   · initialize 返回 serverInfo；tools/list 恰好 36 个工具且 inputSchema 非空
+ *   · adjust_account_balance 已从 MCP 收回（tools/list 里没有它），REST 端点仍可用
  *   · record_transaction：记一笔支出入库、账户余额正确；非法日期、外币不传 rate → 工具错误且库里没有流水
  *   · recognize_bill（不配模型，走规则引擎）：confirm=false 只出草稿，confirm=true 入库
  *   · list_recent_transactions / list_accounts / list_categories
+ *   · 预算 / 周期账单 / 订阅 / 储蓄目标的「改」与「删」工具（PATCH 语义：没传的字段保持原值）
  *   · 工具清单（站点级）：只勾部分工具 → tools/list 恰好这些，被去掉的工具调不到也不执行；
  *     一个都不勾 → 空数组；非法工具名被忽略；关闭开关 → 404，再打开恢复；非管理员改设置 403
  *   · 设置页含「MCP 接入」标签与 id="mcp" 卡片
@@ -35,7 +37,7 @@ const {
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
-const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'adjust_account_balance', 'archive_account', 'list_budgets', 'create_budget', 'list_recurring', 'create_recurring', 'list_subscriptions', 'create_subscription', 'list_goals', 'create_goal', 'deposit_goal', 'list_debts', 'settle_debt', 'attach_image', 'list_changes', 'list_categories'];
+const TOOLS = ['ping', 'record_transaction', 'record_transactions', 'recognize_bill', 'import_bill', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'update_transaction', 'delete_transaction', 'list_accounts', 'create_account', 'update_account', 'archive_account', 'list_budgets', 'create_budget', 'update_budget', 'delete_budget', 'list_recurring', 'create_recurring', 'update_recurring', 'delete_recurring', 'list_subscriptions', 'create_subscription', 'update_subscription', 'delete_subscription', 'list_goals', 'create_goal', 'update_goal', 'delete_goal', 'deposit_goal', 'list_debts', 'settle_debt', 'attach_image', 'list_changes', 'list_categories'];
 
 let rpcId = 0;
 /** 发一条 JSON-RPC 请求；按响应 content-type 解析 JSON，或 SSE 里的 data: 行 */
@@ -171,7 +173,8 @@ async function callTool(token, name, args) {
       && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === 0,
     (noDraft.text || '').slice(0, 160));
 
-  const saved = await callTool(token, 'recognize_bill', { draft_id: draft.data?.draft_id, confirm: true });
+  // 草稿里的笔没有账户名（规则引擎认不出）→ 必须显式给 default_account，否则这笔进 account_unresolved、created=0
+  const saved = await callTool(token, 'recognize_bill', { draft_id: draft.data?.draft_id, confirm: true, default_account: '现金' });
   const aiRow = saved.data?.ids?.[0] ? one(db, 'SELECT amount_cents, source FROM transactions WHERE id = ?', saved.data.ids[0]) : null;
   check('带 draft_id 确认后入库',
     !saved.isError && saved.data?.created === 1 && !!aiRow && Number(aiRow.amount_cents) === 3500 && aiRow.source === 'api_open_ai',
@@ -208,7 +211,7 @@ async function callTool(token, name, args) {
   const draftId = draft2.data?.draft_id;
   check('草稿阶段返回 draft_id', !!draftId && draft2.data?.confirmed === false, draft2.text.slice(0, 160));
   const beforeDraft = count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'");
-  const confirmedByDraft = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true });
+  const confirmedByDraft = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true, default_account: '现金' });
   const draftRow = confirmedByDraft.data?.ids?.[0]
     ? one(db, 'SELECT amount_cents, merchant FROM transactions WHERE id = ?', confirmedByDraft.data.ids[0]) : null;
   check('带 draft_id 确认：按草稿内容入库',
@@ -217,7 +220,7 @@ async function callTool(token, name, args) {
     confirmedByDraft.text.slice(0, 200));
   check('确认时不需要再传 text / images',
     count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open_ai'") === beforeDraft + 1);
-  const reuse = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true });
+  const reuse = await callTool(token, 'recognize_bill', { draft_id: draftId, confirm: true, default_account: '现金' });
   // 重复确认（超时重试 / 模型不确定成没成功）原样回放上次结果，不再报错让模型重新识别一遍
   check('同一草稿重复确认：回放上次结果、不再入库',
     !reuse.isError && reuse.data?.already_confirmed === true
@@ -393,14 +396,15 @@ async function callTool(token, name, args) {
     !patched.isError && patched.data?.name === 'MCP 改名账户' && patched.data?.credit_limit === 20000
       && patched.data?.initial_balance === -500 && patched.data?.type === 'credit',
     patched.text.slice(0, 200));
-  const adjusted = await callTool(token, 'adjust_account_balance', { id: accId, actual_balance: '-300', note: 'MCP 对账' });
-  const adjRow = one(db, "SELECT COUNT(*) AS c FROM transactions WHERE type = 'adjust' AND account_id = ?", accId);
-  check('adjust_account_balance：账面余额对齐并留一笔调整流水',
-    !adjusted.isError && adjusted.data?.adjusted === true && adjusted.data?.delta === 200
-      && adjusted.data?.account?.balance === -300 && Number(adjRow.c) === 1,
-    adjusted.text.slice(0, 200));
-  const noop = await callTool(token, 'adjust_account_balance', { id: accId, actual_balance: '-300' });
-  check('余额本来就一致时什么都不记', !noop.isError && noop.data?.adjusted === false, noop.text.slice(0, 160));
+  // adjust_account_balance 已从 MCP 收回（2026-12-22 用户拍板）：它能改账面余额且不进收支统计，交给智能体风险最高。
+  // 开放 API 的 REST 端点 POST /api/open/accounts/:id/adjust 仍然保留（本套件后面单独验）
+  const namesNow = (await rpc(token, 'tools/list', {})).body?.result?.tools?.map((t) => t.name) || [];
+  check('adjust_account_balance 不再暴露给 MCP', !namesNow.includes('adjust_account_balance'), namesNow.join(','));
+  const adjustGone = await callTool(token, 'adjust_account_balance', { id: accId, actual_balance: '-300' });
+  check('调用已收回的工具被拒且不写调整流水',
+    (adjustGone.body?.error != null || adjustGone.isError === true)
+      && count("SELECT COUNT(*) AS c FROM transactions WHERE type = 'adjust' AND account_id = ?", accId) === 0,
+    JSON.stringify(adjustGone.body).slice(0, 200));
   const archived = await callTool(token, 'archive_account', { id: accId });
   const listedAfterArchive = await callTool(token, 'list_accounts', {});
   check('archive_account：停用后不在账户列表里',
@@ -469,8 +473,11 @@ async function callTool(token, name, args) {
   check('list_subscriptions：能查到订阅与月成本',
     !subsList.isError && (subsList.data || []).some((s) => Number(s.id) === Number(sub.data?.id) && s.monthly_cost === 45),
     subsList.text.slice(0, 220));
+  // auto_renew 已从 MCP 入参里去掉（到期自动扣费只能在网页端开，智能体建错撤不回来）：传了也不生效
   const badSub = await callTool(token, 'create_subscription', { name: '自动扣费缺账户', amount: '10', auto_renew: true });
-  check('create_subscription：开了自动扣费却没给账户被拒', badSub.isError && /账户/.test(badSub.text), badSub.text.slice(0, 160));
+  const badSubRow = one(db, 'SELECT auto_renew FROM subscriptions WHERE name = ?', '自动扣费缺账户');
+  check('create_subscription：传 auto_renew 也不会建出自动扣费的订阅',
+    !badSubRow || Number(badSubRow.auto_renew) === 0, JSON.stringify(badSub.data || badSub.text).slice(0, 160));
 
   /* --------------------------- 储蓄目标 / 借贷台账 --------------------------- */
   const goal = await callTool(token, 'create_goal', { name: 'MCP 目标', target_amount: '5000', saved_amount: '1000' });
@@ -484,6 +491,61 @@ async function callTool(token, name, args) {
     dep.text.slice(0, 160));
   const overWithdraw = await callTool(token, 'deposit_goal', { id: goal.data?.id, amount: '-99999' });
   check('deposit_goal：取出超过已存被拒', overWithdraw.isError && /取出/.test(overWithdraw.text), overWithdraw.text.slice(0, 160));
+
+  /* --------------------------- 改 / 删（2026-12-22 补齐） --------------------------- */
+  // 预算 / 周期账单 / 订阅 / 储蓄目标原来只有「读 + 建」，AI 建错一条只能人工去网页改。
+  // 这 10 次调用单独用一个新令牌：主令牌每分钟 120 次的额度已经被前面的断言用得差不多，
+  // 再加 10 次会把后面的断言全打成 429。
+  // 储蓄目标用**新建的**一个来改与删：后面还有一条断言要往最早那个目标里存钱。
+  const token2 = tokenOf((await admin.post('/settings/api-tokens', { name: 'mcp-update-check' })).text);
+  check('为改 / 删工具另签一个令牌', !!token2);
+  const updBudget = await callTool(token2, 'update_budget', { id: budget.data?.id, name: 'MCP 预算（改）', amount: '2500' });
+  const budgetRow = one(db, 'SELECT name, amount_cents, scope, category_id FROM budgets WHERE id = ?', budget.data?.id);
+  check('update_budget：改名与额度，范围与分类保持原值',
+    !updBudget.isError && updBudget.data?.name === 'MCP 预算（改）'
+      && budgetRow?.name === 'MCP 预算（改）' && Number(budgetRow?.amount_cents) === 250000
+      && budgetRow?.scope === 'category' && !!budgetRow?.category_id,
+    updBudget.text.slice(0, 200));
+  const delBudget = await callTool(token2, 'delete_budget', { id: budget.data?.id });
+  check('delete_budget：删掉后库里没有',
+    !delBudget.isError && delBudget.data?.deleted === true && count('SELECT COUNT(*) AS c FROM budgets WHERE id = ?', budget.data?.id) === 0,
+    delBudget.text.slice(0, 200));
+  const delBudgetAgain = await callTool(token2, 'delete_budget', { id: budget.data?.id });
+  check('delete_budget：重复删报不存在', delBudgetAgain.isError && /不存在/.test(delBudgetAgain.text), delBudgetAgain.text.slice(0, 160));
+
+  const updRec = await callTool(token2, 'update_recurring', { id: recRule.data?.id, name: 'MCP 房租（改）' });
+  const recRow = one(db, 'SELECT name, frequency, auto_post, payload FROM recurring_rules WHERE id = ?', recRule.data?.id);
+  const recItems = (() => { try { return JSON.parse(String(recRow?.payload || '{}')).items || []; } catch { return []; } })();
+  check('update_recurring：只改名称，频率 / 自动记账 / 明细保持原值',
+    !updRec.isError && recRow?.name === 'MCP 房租（改）' && recRow?.frequency === 'monthly'
+      && Number(recRow?.auto_post) === 0 && recItems.length === 1 && Number(recItems[0]?.amount_cents) === 350000,
+    updRec.text.slice(0, 200));
+  const delRec = await callTool(token2, 'delete_recurring', { id: recRule.data?.id });
+  check('delete_recurring：删掉后库里没有',
+    !delRec.isError && delRec.data?.deleted === true && count('SELECT COUNT(*) AS c FROM recurring_rules WHERE id = ?', recRule.data?.id) === 0,
+    delRec.text.slice(0, 200));
+
+  const updSub = await callTool(token2, 'update_subscription', { id: sub.data?.id, amount: '60' });
+  const subRow = one(db, 'SELECT amount_cents, auto_renew, cycle, status FROM subscriptions WHERE id = ?', sub.data?.id);
+  check('update_subscription：只改金额，周期 / 状态 / 自动扣费保持原值',
+    !updSub.isError && Number(subRow?.amount_cents) === 6000 && subRow?.cycle === 'monthly'
+      && subRow?.status === 'active' && Number(subRow?.auto_renew) === 0,
+    updSub.text.slice(0, 200));
+  const delSub = await callTool(token2, 'delete_subscription', { id: sub.data?.id });
+  check('delete_subscription：删掉后库里没有',
+    !delSub.isError && delSub.data?.deleted === true && count('SELECT COUNT(*) AS c FROM subscriptions WHERE id = ?', sub.data?.id) === 0,
+    delSub.text.slice(0, 200));
+
+  const throwaway = await callTool(token2, 'create_goal', { name: 'MCP 待删目标', target_amount: '3000', saved_amount: '500' });
+  const updGoal = await callTool(token2, 'update_goal', { id: throwaway.data?.id, target_amount: '8000' });
+  const goalRow = one(db, 'SELECT target_cents, saved_cents, status FROM goals WHERE id = ?', throwaway.data?.id);
+  check('update_goal：只改目标金额，已存与状态保持原值',
+    !updGoal.isError && Number(goalRow?.target_cents) === 800000 && Number(goalRow?.saved_cents) === 50000 && goalRow?.status === 'active',
+    updGoal.text.slice(0, 200));
+  const delGoal = await callTool(token2, 'delete_goal', { id: throwaway.data?.id });
+  check('delete_goal：删掉后库里没有',
+    !delGoal.isError && delGoal.data?.deleted === true && count('SELECT COUNT(*) AS c FROM goals WHERE id = ?', throwaway.data?.id) === 0,
+    delGoal.text.slice(0, 200));
 
   // 借贷：借出要走 REST（MCP 的 record_transaction 只允许收 / 支 / 转账三种类型），内核会自动同步台账
   const lendRes = await fetch(new URL('/api/open/transactions', BASE), {
@@ -711,7 +773,8 @@ async function callTool(token, name, args) {
   const bobPw = crypto.randomBytes(12).toString('base64url');
   const bob = makeClient();
   await bob.get('/register');
-  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw });
+  // 带上环境变量里的邀请码：宿主若给跑批注入了 REGISTER_INVITE_CODE（注册闸门启用），这条注册才不会假红
+  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw, invite_code: String(process.env.REGISTER_INVITE_CODE || '') });
   if (!check('自助注册第二个用户', reg.status === 200 && reg.text.includes('总览'), `HTTP ${reg.status}`)) {
     process.exit(summary(TITLE));
   }

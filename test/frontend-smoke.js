@@ -33,17 +33,21 @@ const NEUTRAL_ENV = {
   TRUST_PROXY: 'false',
   HOMELEDGER_GITHUB_REPO: '',
   SESSION_SECRET: '',
+  // 与生产一致（Dockerfile / deploy/docker-compose.yaml 都是 TZ=Asia/Shanghai）：CI 容器默认 UTC，
+  // 不钉死的话，页面上的「今天 / 本月」与跨日跨月边界的渲染在 CI 与生产会差 8 小时
+  TZ: 'Asia/Shanghai',
 };
 const ADMIN_USER = 'admin';
 const ADMIN_PASSWORD = process.env.HL_TEST_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
 
-/** 侧栏上的全部页面 + 回收站（侧栏没有入口，但它是独立页面） */
+/** 侧栏上的全部页面 + 回收站（侧栏没有入口，但它是独立页面）+ 附件库与小结预览（无前置数据，登录后可直接 GET） */
 const PAGES = [
   '/', '/transactions/new', '/transactions', '/calendar', '/ai',
   '/reports', '/search', '/accounts', '/budgets', '/recurring',
   '/subscriptions', '/debts', '/goals', '/categories', '/tags',
   '/import', '/export', '/ledgers', '/members', '/notifications',
   '/settings', '/about', '/transactions/trash',
+  '/attachments', '/settings/notify/preview',
 ];
 
 function healthz(timeoutMs) {
@@ -100,7 +104,13 @@ function readServerLog() {
 }
 
 (async () => {
-  await waitPortFree(PORT, 10000);
+  // 端口没空出来就不能起服务：新 server.js 会 EADDRINUSE 崩掉，healthz 却可能打到旧实例并返回 200，
+  // 冒烟会拿新口令去登旧实例 → 一片假红。这里直接判红、不跑。
+  if (!(await waitPortFree(PORT, 10000))) {
+    console.error(`[smoke] 端口 ${PORT} 仍被占用：上一个服务实例没退干净（Ctrl+C / 超时强杀留下的孤儿进程）。请先清掉占用 ${PORT} 的进程再重跑。`);
+    console.log(`\n===== 前端冒烟：未运行 =====\nFAIL 端口 ${PORT} 被占用，冒烟未运行`);
+    process.exit(1);
+  }
   rmDirWithRetry(DATA_DIR);
   const logFd = fs.openSync(SERVER_LOG, 'w');
   const server = spawn(process.execPath, ['server.js'], {
@@ -122,6 +132,10 @@ function readServerLog() {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(PAGE_TIMEOUT_MS);
+
+    // 批量删除会弹 confirm：不接管的话弹窗会挂住后续调用（Playwright 默认直接 dismiss，删除就不发生）
+    // 这里统一 accept —— 冒烟要的就是走完「删除 → 进回收站」这一段
+    page.on('dialog', (d) => d.accept());
 
     page.on('pageerror', (e) => problems.push(`[${current}] JS 异常：${e.message}`));
     page.on('console', (m) => {
@@ -158,6 +172,92 @@ function readServerLog() {
       // 让页面里的异步脚本（图表、列表、通知角标）跑完，否则异常抓不到
       await page.waitForTimeout(200);
     }
+
+    /* --- 账户详情页：需要 id，但默认账本自带预设账户，从 /accounts 里取第一条详情链接即可（不用造数据） --- */
+    current = '/accounts/:id（账户详情）';
+    await page.goto(`${BASE}/accounts`, { waitUntil: 'load' });
+    const accHref = await page.evaluate(() => {
+      const a = [...document.querySelectorAll('a[href^="/accounts/"]')].find((x) => /^\/accounts\/\d+$/.test(x.getAttribute('href') || ''));
+      return a ? a.getAttribute('href') : '';
+    });
+    if (!accHref) {
+      problems.push(`[${current}] /accounts 页里找不到账户详情链接`);
+    } else {
+      current = accHref;
+      const accResp = await page.goto(BASE + accHref, { waitUntil: 'load' });
+      if (!accResp || accResp.status() !== 200) problems.push(`[${current}] 状态码 ${accResp ? accResp.status() : 0}`);
+    }
+
+    /* --- 交互①：真实提交一笔，再在明细页断言它出现 ---
+       只 GET 页面抓不到「表单提交 → 落库 → 列表渲染」这一段：模板能渲染，提交却 400 或记错账户，页面照样 200 */
+    current = '/transactions/new（提交一笔）';
+    const marker = `smoke-${Date.now().toString(36)}`;
+    await page.goto(`${BASE}/transactions/new`, { waitUntil: 'load' });
+    if (!(await page.evaluate(() => !!document.getElementById('txn-form')))) {
+      problems.push(`[${current}] 记一笔页没有 #txn-form 表单`);
+    } else {
+      await page.fill('#f-amount', '12.34');
+      await page.fill('#f-merchant', marker);
+      // 先挂导航等待再提交：提交后服务端 302 回 /transactions，顺序反了会漏掉这次跳转
+      const afterCreate = page.waitForNavigation({ waitUntil: 'load', timeout: PAGE_TIMEOUT_MS });
+      // 用 requestSubmit 而不是点按钮：locator 点击容易超时；表单校验不过时不会跳转，等下面的导航超时来报
+      await page.evaluate(() => document.getElementById('txn-form').requestSubmit());
+      await afterCreate;
+      current = '/transactions（提交后）';
+      if (!(await page.content()).includes(marker)) problems.push(`[${current}] 刚提交的这笔没出现在明细列表`);
+      // 编辑页需要 id：id 就在这一行的编辑链接里，顺带把 /transactions/:id/edit 这个页面走一遍
+      const editHref = await page.evaluate((m) => {
+        const row = [...document.querySelectorAll('.txn')].find((el) => (el.textContent || '').includes(m));
+        const a = row ? row.querySelector('a[href$="/edit"]') : null;
+        return a ? a.getAttribute('href') : '';
+      }, marker);
+      if (!editHref) {
+        problems.push(`[${current}] 列表里找不到这笔的编辑链接`);
+      } else {
+        current = editHref;
+        const editResp = await page.goto(BASE + editHref, { waitUntil: 'load' });
+        if (!editResp || editResp.status() !== 200) problems.push(`[${current}] 状态码 ${editResp ? editResp.status() : 0}`);
+        else if (!(await page.content()).includes(marker)) problems.push(`[${current}] 编辑页没带出这一笔的商家`);
+      }
+    }
+
+    /* --- 交互②：勾选批量复选框 → 批量栏出现 → 点删除（confirm 上面已统一 accept）→ 记录进回收站 --- */
+    current = '/transactions（批量删除）';
+    await page.goto(`${BASE}/transactions`, { waitUntil: 'load' });
+    const picked = await page.evaluate((m) => {
+      const boxes = [...document.querySelectorAll('.bulk-item')];
+      const box = boxes.find((b) => ((b.closest('.txn') || {}).textContent || '').includes(m)) || boxes[0];
+      if (!box) return '';
+      box.checked = true;
+      // app.js 的 initBulk 只听 change 事件：不派发的话批量栏不会出现
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      return String(box.value || '');
+    }, marker);
+    if (!picked) {
+      problems.push(`[${current}] 列表里没有可勾选的记录，批量栏没机会出现`);
+    } else {
+      const barShown = await page.evaluate(() => {
+        const bar = document.getElementById('bulk-bar');
+        return !!bar && !bar.classList.contains('hidden');
+      });
+      if (!barShown) problems.push(`[${current}] 勾选后批量操作栏没出现`);
+      if (!(await page.evaluate(() => !!document.querySelector('#bulk-form button[value="delete"]')))) {
+        problems.push(`[${current}] 批量栏里没有删除按钮`);
+      } else {
+        const afterDelete = page.waitForNavigation({ waitUntil: 'load', timeout: PAGE_TIMEOUT_MS });
+        // 必须带 submitter：app.js 靠 e.submitter.value === 'delete' 才弹确认、才提交删除动作
+        await page.evaluate(() => {
+          const btn = document.querySelector('#bulk-form button[value="delete"]');
+          btn.form.requestSubmit(btn);
+        });
+        await afterDelete;
+        if ((await page.content()).includes(marker)) problems.push(`[${current}] 批量删除后这笔还在明细列表里`);
+        current = '/transactions/trash（删除后）';
+        const trashResp = await page.goto(`${BASE}/transactions/trash`, { waitUntil: 'load' });
+        if (!trashResp || trashResp.status() !== 200) problems.push(`[${current}] 状态码 ${trashResp ? trashResp.status() : 0}`);
+        else if (!(await page.content()).includes(marker)) problems.push(`[${current}] 被删的这笔没进回收站`);
+      }
+    }
   } catch (e) {
     problems.push(`[${current}] 冒烟中断：${e.message}`);
   } finally {
@@ -170,9 +270,9 @@ function readServerLog() {
     try { fs.closeSync(logFd); } catch { /* 已关闭 */ }
   }
 
-  console.log(`\n===== 前端冒烟：${PAGES.length} 个页面 =====`);
+  console.log(`\n===== 前端冒烟：${PAGES.length} 个页面 + 提交一笔 / 批量删除两段交互 =====`);
   if (!problems.length) {
-    console.log('PASS 全部页面 200，无 JS 异常 / console.error / 失败请求');
+    console.log('PASS 全部页面 200，提交与批量删除交互通过，无 JS 异常 / console.error / 失败请求');
     process.exit(0);
   }
   console.log(`FAIL ${problems.length} 个问题：`);

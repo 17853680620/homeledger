@@ -66,15 +66,12 @@ function insertRuleItems(rule, items, userId, date) {
     const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
     const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
     if (!amount || !Number.isFinite(amount)) continue;
-    run(
-      `INSERT INTO transactions
-       (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-        user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      rule.ledger_id, type, amount, p.currency || txn.baseCurrency(), 1, amount,
-      p.account_id || null, p.to_account_id || null, p.category_id || null,
-      userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring', ruleMarker(rule.id), nowStr(), nowStr()
-    );
+    txn.insertTxnRow(rule.ledger_id, userId, {
+      type, amount_cents: amount, currency: p.currency || txn.baseCurrency(), rate: 1,
+      account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: p.category_id || null,
+      txn_date: date, note: p.note || rule.name, merchant: p.merchant || null,
+      status: 'cleared', source: 'recurring', ai_json: ruleMarker(rule.id),
+    });
     n++;
   }
   return n;

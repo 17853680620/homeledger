@@ -218,6 +218,13 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     if [ -n "${HEALTH_URL:-}" ] && ! http_probe "$HEALTH_URL"; then
       log "容器=${LAST} 但 HTTP 探针未过，继续等"
     else
+      # 记下上一版：冒烟 / 版本一致性是在**部署成功之后**才失败的，那时 .deploy-state 已经是这一版，
+      # scripts/rollback.sh 要靠 .deploy-state.prev 才知道该退回哪一版（不记的话只能人工去 Harbor 翻）。
+      # 回滚自己跑的那一趟（ROLLBACK_ON_FAIL=false）**不能写**：此时 .deploy-state 是刚失败的那一版，
+      # 写进去等于把「上一版」改成已知坏版本 —— 连续两次失败就会把坏版本再拉回来。
+      if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ]; then
+        printf '%s' "$PREV_TAG" > "${STATE_FILE}.prev"
+      fi
       printf '%s' "$TAG" > "$STATE_FILE"
       log "部署成功 ✓ 版本=${TAG}"
       docker compose ps | sed 's/^/    /'

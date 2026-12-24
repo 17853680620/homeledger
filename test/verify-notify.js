@@ -294,7 +294,8 @@ try {
   const bobPw = crypto.randomBytes(12).toString('base64url');
   const bob = makeClient();
   await bob.get('/register');
-  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw });
+  // 带上环境变量里的邀请码：宿主若给跑批注入了 REGISTER_INVITE_CODE（注册闸门启用），这条注册才不会假红
+  const reg = await bob.post('/register', { username: bobName, display_name: '小李', password: bobPw, password2: bobPw, invite_code: String(process.env.REGISTER_INVITE_CODE || '') });
   const bobPreview = await bob.get('/settings/notify/preview?freq=monthly');
   check('非管理员访问预览 → 403', reg.status === 200 && bobPreview.status === 403, `注册 ${reg.status} / 预览 ${bobPreview.status}`);
 

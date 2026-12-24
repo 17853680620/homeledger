@@ -4,7 +4,7 @@
  * 校验与写入只此一份——两边各写一套规则的话，迟早一边改了另一边没改。
  * 失败一律抛错，消息就是给调用方看的说明。
  */
-const { get, run, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
+const { get, run, tx, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
 
@@ -12,6 +12,18 @@ const txn = require('./txn');
 function clampDay(value) {
   const n = Math.round(Number(value));
   return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;
+}
+
+/**
+ * 币种代码：与预算、站点本位币同一套规则（3–5 位字母）。
+ * 没传用 fallback（建户用站点本位币，改户用原值）；传了就必须合法——
+ * 原来 `slice(0,8)` 会把任意字符串截一截写进 currency 列，下游按币种做的判断从此对不上。
+ */
+function parseCurrency(value, fallback) {
+  const cur = String(value || '').trim().toUpperCase();
+  if (!cur) return String(fallback || '').toUpperCase();
+  if (!/^[A-Z]{3,5}$/.test(cur)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  return cur;
 }
 
 /**
@@ -33,7 +45,7 @@ function createAccount(ledgerId, body = {}) {
       bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, name.slice(0, 30), type, u.safeIcon(body.icon, ACCOUNT_TYPE_MAP[type].icon),
-    String(body.currency || 'CNY').toUpperCase().slice(0, 8),
+    parseCurrency(body.currency, txn.baseCurrency()),
     initial, initial,
     creditLimit,
     body.bill_day ? clampDay(body.bill_day) : null,
@@ -82,26 +94,31 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
     ? (u.isTrue(body.include_in_net) ? 1 : 0)
     : (patch ? acc.include_in_net : 0);
   const name = String(body.name || acc.name).slice(0, 30);
-  run(
-    `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
-      institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
-    name,
-    ACCOUNT_TYPE_MAP[body.type] ? body.type : acc.type,
-    u.safeIcon(body.icon, acc.icon),
-    String(body.currency || acc.currency).toUpperCase().slice(0, 8),
-    initial,
-    creditLimit,
-    billDay,
-    dueDay,
-    keepOrSet('institution', 40),
-    cardNo,
-    keepOrSet('note', 200),
-    includeInNet,
-    Number(body.sort_order) || acc.sort_order,
-    id
-  );
-  // 初始余额变了，账面余额要跟着重算
-  recalcBalances(ledgerId);
+  const currency = parseCurrency(body.currency, acc.currency);
+  tx(() => {
+    run(
+      `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
+        institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
+      name,
+      ACCOUNT_TYPE_MAP[body.type] ? body.type : acc.type,
+      u.safeIcon(body.icon, acc.icon),
+      currency,
+      initial,
+      creditLimit,
+      billDay,
+      dueDay,
+      keepOrSet('institution', 40),
+      cardNo,
+      keepOrSet('note', 200),
+      includeInNet,
+      Number(body.sort_order) || acc.sort_order,
+      id
+    );
+    // 初始余额变了，账面余额要跟着重算。必须和 UPDATE 在同一个事务里：重算失败时一起回滚，
+    // 否则会留下「流水与初始余额已改、余额停在旧值」的半截状态，用户只看到一个 500
+    // （recalcBalances 自带的 tx 在外层事务内是并入关系，不会嵌套 BEGIN）
+    recalcBalances(ledgerId);
+  });
   return { id, name };
 }
 

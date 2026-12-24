@@ -14,6 +14,16 @@ function registerOpen() {
 }
 
 /**
+ * 自助注册的邀请码闸门，取环境变量 REGISTER_INVITE_CODE（不动 settings 表）：
+ *   · 未设置 / 空串 = 不启用闸门，注册流程与从前完全一致（老部署不受影响）；
+ *   · 设置了非空值 = 注册必须提交匹配的邀请码。
+ * 每次请求现读（与 setupAllowed 同一风格），代码里不写任何邀请码字面量。
+ */
+function registerInviteCode() {
+  return String(process.env.REGISTER_INVITE_CODE || '').trim();
+}
+
+/**
  * 匿名入口（登录 / 注册 / 初始化）的洪水闸门：按来源 IP 的固定窗口计数，超限就不进处理函数。
  * 必须是这些路由的第一道：它们的共同点是未认证就能触发一次 scrypt（N=16384，约 16MB 内存 + 数十毫秒），
  * 解析包体与鉴权都拦不住洪水，只有把计数放在算哈希之前才行。
@@ -53,7 +63,9 @@ async function loginHandler(req, res) {
   // 否则知道用户名的人连续试错 10 次就能把账号（含管理员）锁死 10 分钟，且本人没有解锁通道
   const locked = auth.tooManyAttempts(req, username);
   const user = get('SELECT * FROM users WHERE username = ?', username);
-  const passwordOk = !!user && user.status === 'active' && await auth.verifyPasswordAsync(password, user.password_hash);
+  // 用户不存在 / 被禁用时也跑一次等参数 scrypt（假的哈希）：否则「不跑哈希」与「跑哈希」的耗时差能枚举用户名
+  const stored = user && user.status === 'active' ? user.password_hash : auth.DUMMY_PASSWORD_HASH;
+  const passwordOk = !!user && user.status === 'active' && await auth.verifyPasswordAsync(password, stored);
   if (!passwordOk) {
     if (locked) {
       return res.status(429).render('login', {
@@ -103,11 +115,12 @@ router.get('/register', (req, res) => {
       error: '本站未开放自助注册，请联系管理员邀请你加入账本。',
     });
   }
-  res.render('register', { title: '注册', layout: 'layout-blank', error: null, form: {} });
+  res.render('register', { title: '注册', layout: 'layout-blank', error: null, form: {}, inviteRequired: !!registerInviteCode() });
 });
 
 const registerFlooded = (req, res) => res.status(429).render('register', {
   title: '注册', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。',
+  inviteRequired: !!registerInviteCode(),
   form: {
     username: String(req.body?.username || '').trim(),
     display_name: String(req.body?.display_name || '').trim(),
@@ -124,10 +137,21 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   const password = String(req.body.password || '');
   const password2 = String(req.body.password2 || '');
   const email = String(req.body.email || '').trim() || null;
-  const fail = (error) => res.status(400).render('register', { title: '注册', layout: 'layout-blank', error, form: { username, display_name: displayName, email } });
+  const inviteCode = registerInviteCode();
+  const inviteRequired = !!inviteCode;
+  // 回填的 form 只带用户名 / 昵称 / 邮箱：提交的邀请码既不回显，也不进日志与审计 detail
+  const fail = (error) => res.status(400).render('register', { title: '注册', layout: 'layout-blank', error, inviteRequired, form: { username, display_name: displayName, email } });
+
+  // 邀请码闸门排在所有校验与查库之前：没有邀请码的人连「用户名是否被占用」都不该问得出来。
+  // 猜错同样已经计过一次 anonFlood（floodGuard 挂在最前面），不能靠无限试邀请码爆破。
+  // 比较走 auth.sameToken：常量时间，长度不等直接判否（不抛错），空串一律不过；文案不透露长度。
+  const submittedInvite = typeof req.body.invite_code === 'string' ? req.body.invite_code.trim() : '';
+  if (inviteRequired && !auth.sameToken(submittedInvite, inviteCode)) {
+    return fail('邀请码不对，请向管理员索取邀请码。');
+  }
 
   if (!auth.USERNAME_RE.test(username)) return fail(auth.USERNAME_RULE);
-  if (password.length < 6) return fail('密码至少 6 位。');
+  if (password.length < 8) return fail('密码至少 8 位。');
   if (password !== password2) return fail('两次输入的密码不一致。');
   if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
 

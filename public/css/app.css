@@ -866,8 +866,14 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
      iOS 44pt / Material 48dp 是主操作的标准；次要控件抬到 32–36px，既够得着又不把窄屏挤满 */
   .ai-icon-btn { min-width: 40px; min-height: 40px; }   /* 再大就把输入框挤没了 */
   .nav-toggle, .user-menu-btn { min-width: 44px; min-height: 44px; }
-  .btn-sm, .btn-x { min-height: 36px; }
+  .btn-sm, .btn-xs { min-height: 36px; }
   a.chip, button.chip { min-height: 32px; }           /* 可点的筛选 / 快选 chip（徽标类的 span.chip 不动） */
+  /* AI 面板里剩下的小控件：按住说话 38px、发送 38×38、草稿确认 / 取消 30px、缩略图删除 16×16 */
+  .ai-talk { min-height: 44px; }
+  .ai-send { min-width: 44px; min-height: 44px; }
+  .ai-actions .ai-confirm-btn, .ai-actions .ai-cancel-btn { min-height: 44px; }
+  /* 缩略图本身才 44×44 且 overflow:hidden：删除按钮给到 44px 会把图整个盖住，24px 是能点得准又不遮图的上限 */
+  .ai-thumbs .t button { min-width: 24px; min-height: 24px; }
   /* 窄屏不再叠 AI 浮钮：底栏已有 AI 入口（AI 只留一个入口），而浮钮固定在右下角、
      正好盖住列表页右对齐的金额。/ai 页仍内嵌同一个面板，功能不受影响 */
   .ai-fab { display: none; }

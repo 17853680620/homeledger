@@ -2,6 +2,13 @@
 /** 邮箱渠道：SMTP（nodemailer）。凭据只从配置里读，不写日志；错误消息里不会带授权码。 */
 const nodemailer = require('nodemailer');
 
+/** 本机回环上的 SMTP（自建中继 / 测试桩）：流量不出机器，不存在明文上网的问题 */
+function isLoopbackHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1') return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
 module.exports = {
   key: 'email',
   label: '邮箱',
@@ -16,6 +23,9 @@ module.exports = {
       port: c.port,
       // 465 走隐式 SSL；587 / 25 走明文连接再升级 STARTTLS
       secure: !!c.secure,
+      // 非 465 且对端不在本机：必须升级成功，否则授权码与账单正文会明文上网。
+      // nodemailer 10 的 requireTLS：服务端没提供 STARTTLS 或升级失败时直接报错，不会退回明文
+      ...(!c.secure && !isLoopbackHost(c.host) ? { requireTLS: true } : {}),
       auth: { user: c.user, pass: c.pass },
       connectionTimeout: 15000,
       greetingTimeout: 15000,

@@ -41,6 +41,11 @@ function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
   else { fail++; console.log(`  FAIL  ${name}  — ${detail}`); }
 }
+/** 与 lib/harness.js 的 summary 同约定：打汇总并返回退出码。登录失败提前退出时也必须打，否则 run-all 汇总里只有「- 通过 / - 失败」 */
+function summary(title) {
+  console.log(`\n=== ${title}：${pass} 通过 / ${fail} 失败 ===`);
+  return fail ? 1 : 0;
+}
 
 let jar = ''; // 简易 cookie jar：自动携带会话
 let csrf = ''; // 从页面 meta 提取，JSON POST 需带 x-csrf-token
@@ -80,7 +85,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
-  if (loginRes.status !== 302) process.exit(1);
+  if (loginRes.status !== 302) process.exit(summary('结果（登录失败，后续断言未跑）'));
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
   /* --- 页面挂载 --- */
@@ -108,6 +113,16 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('默认返回待确认标记', chat.json.needs_confirm === true && chat.json.auto_saved === false,
     `needs_confirm=${chat.json.needs_confirm} auto_saved=${chat.json.auto_saved}`);
   check('规则引擎标记 engine=rule', chat.json.engine === 'rule');
+  // 规则引擎认不出付款账户：账户是暂填的，条目必须带 account_guessed，响应里给出账户清单让草稿卡片能改。
+  // 注意暂填的条目**也**有 account_id（就是暂填的那个），所以不能拿 account_id 判断有没有认出来
+  check('认不出账户的草稿带 account_guessed 且给出账户清单',
+    (chat.json.items || []).length > 0
+    && (chat.json.items || []).every((it) => !!it.account_id)
+    && (chat.json.items || []).some((it) => it.account_guessed === true)
+    && Array.isArray(chat.json.accounts) && chat.json.accounts.length > 0,
+    `guessed=${(chat.json.items || []).filter((it) => it.account_guessed).length} accounts=${(chat.json.accounts || []).length}`);
+  check('暂填账户时有明确提示', (chat.json.warnings || []).some((w) => /没认出付款账户/.test(w)),
+    (chat.json.warnings || []).join(' | '));
   check('未配置模型时有降级提示', (chat.json.warnings || []).some((w) => /规则解析|尚未配置/.test(w)),
     (chat.json.warnings || []).join(' | '));
   const lunch = (chat.json.items || []).find((it) => /午/.test(it.category_path || '') || /午饭/.test(it.merchant || it.note || ''));
@@ -173,8 +188,11 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   };
   check('打开自动入库开关', (await setAutoSave(true)).status === 302);
   const chat5 = await req('POST', '/api/ai/chat', { json: { text: '早餐 12 元' }, cookie });
-  check('开启后识别即入账', chat5.json.created === 1 && chat5.json.needs_confirm === false && chat5.json.auto_saved === true,
-    `created=${chat5.json.created} needs_confirm=${chat5.json.needs_confirm}`);
+  // 规则引擎认不出付款账户 → 账户是暂填的，自动入库必须跳过：不能把钱静默记到第一个账户上
+  check('开启后认不出账户的条目不入库并说明原因',
+    chat5.json.created === 0 && chat5.json.auto_saved === true
+    && (chat5.json.warnings || []).some((w) => /没认出付款账户/.test(w)),
+    `created=${chat5.json.created} warnings=${(chat5.json.warnings || []).join(' | ')}`);
   check('关闭自动入库开关', (await setAutoSave(false)).status === 302);
   const chat6 = await req('POST', '/api/ai/chat', { json: { text: '晚餐 66 元' }, cookie });
   check('关闭后回到先确认', chat6.json.created === 0 && chat6.json.needs_confirm === true, `created=${chat6.json.created}`);

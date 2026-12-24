@@ -1,13 +1,13 @@
 {
   "name": "homeledger",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "家账簿 HomeLedger —— 自托管家庭记账系统：全类型记账 + AI 文字/语音/截图自动记账 + 账单小结推送 + 开放 API / MCP，纯后端 SSR，数据自持于 SQLite",
   "main": "server.js",
   "scripts": {
     "start": "node --no-warnings server.js",
     "dev": "node --no-warnings --watch server.js",
-    "test": "node test/run-all.js",
+    "test": "node test/verify-speech-cancel.js && node test/verify-fk.js && node test/verify-outbound.js && node test/run-all.js",
     "test:static": "node test/selfcheck-static.js",
     "lint": "eslint .",
     "smoke:browser": "node test/frontend-smoke.js"

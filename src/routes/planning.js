@@ -71,55 +71,22 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
 router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const b = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!b) { res.flash('error', '预算不存在'); return res.redirect('/budgets'); }
-  // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
-  const amount = req.body.amount ? u.positiveCents(req.body.amount) : Number(b.amount_cents);
-  if (!amount) { res.flash('error', '预算金额须大于 0'); return res.redirect('/budgets'); }
-  const scope = ['overall', 'category', 'account'].includes(req.body.scope) ? req.body.scope : b.scope;
-  const categoryId = scope === 'category' ? txn.pickCategory(ledgerId, req.body.category_id) : null;
-  const accountId = scope === 'account' ? txn.pickAccount(ledgerId, req.body.account_id) : null;
-  // 同创建：选了「按分类 / 按账户」却没选具体对象，预算会静默变成总预算
-  if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
-    res.flash('error', scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
-    return res.redirect('/budgets');
+  try {
+    // 表单的「状态」下拉选「停用」时不提交值：显式补成 0/1，lib 里 undefined 是「保持原值」
+    const updated = planning.updateBudget(ledgerId, id, { ...req.body, is_active: req.body.is_active ? 1 : 0 });
+    auth.audit(req, 'budget.update', { entity: 'budget', entityId: id, ledgerId, detail: updated.name });
+    res.flash('success', '预算已更新');
+  } catch (e) {
+    res.flash('error', e.message);
   }
-  const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(req.body.period) ? req.body.period : b.period;
-  const startDate = req.body.start_date === undefined ? b.start_date : (req.body.start_date || null);
-  const endDate = req.body.end_date === undefined ? b.end_date : (req.body.end_date || null);
-  if (period === 'custom' && (!startDate || !endDate)) {
-    res.flash('error', '选了「自定义区间」就要填开始和结束日期');
-    return res.redirect('/budgets');
-  }
-  run(
-    `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
-      rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=?`,
-    String(req.body.name || b.name).slice(0, 30),
-    scope,
-    categoryId,
-    accountId,
-    period,
-    amount,
-    // 编辑表单不提交 trigger_type / rollover：缺失时保留原值，
-    // 否则一次普通编辑就把收入型预算改成支出型、滚存静默清空
-    req.body.trigger_type === 'income' ? 'income' : (req.body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
-    req.body.rollover === undefined ? Number(b.rollover) : (req.body.rollover ? 1 : 0),
-    planning.clampAlertPct(req.body.alert_pct, Number(b.alert_pct)),
-    startDate,
-    endDate,
-    req.body.is_active ? 1 : 0, id
-  );
-  auth.audit(req, 'budget.update', { entity: 'budget', entityId: id, ledgerId, detail: String(req.body.name || b.name).slice(0, 30) });
-  res.flash('success', '预算已更新');
   res.redirect('/budgets');
 });
 
 router.post('/budgets/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const b = get('SELECT name FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  run('DELETE FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (b) auth.audit(req, 'budget.delete', { entity: 'budget', entityId: id, ledgerId, detail: b.name });
+  const deleted = planning.deleteBudget(ledgerId, id);
+  if (deleted) auth.audit(req, 'budget.delete', { entity: 'budget', entityId: id, ledgerId, detail: deleted.name });
   res.flash('success', '预算已删除');
   res.redirect('/budgets');
 });
@@ -165,17 +132,14 @@ function postRulePeriod(rule, items, userId) {
       const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
       const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
       if (!amount || !Number.isFinite(amount)) continue;
-      run(
-        `INSERT INTO transactions
-         (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-          user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        rule.ledger_id, type, amount, p.currency || txn.baseCurrency(), 1, amount,
-        p.account_id || null, p.to_account_id || null, p.category_id || null,
-        userId, date, p.note || rule.name, p.merchant || null, 'cleared', 'recurring',
+      txn.insertTxnRow(rule.ledger_id, userId, {
+        type, amount_cents: amount, currency: p.currency || txn.baseCurrency(), rate: 1,
+        account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: p.category_id || null,
+        txn_date: date, note: p.note || rule.name, merchant: p.merchant || null,
+        status: 'cleared', source: 'recurring',
         // 与 scheduler.ruleMarker 同一标记：本页「已入账次数」按规则 id 精确统计
-        JSON.stringify({ recurring_rule_id: Number(rule.id) }), nowStr(), nowStr()
-      );
+        ai_json: JSON.stringify({ recurring_rule_id: Number(rule.id) }),
+      });
       n++;
     }
     run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', date, next, rule.id);
@@ -250,6 +214,9 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 分类与账户在循环外各取一次：逐条规则重查一遍 flatCategories 会把约 250 条系统分类物化 N 次
+  const cats = fd.flatCategories(ledgerId);
+  const accs = fd.accounts(ledgerId);
   const rules = all(
     // 已入账次数按规则 id 精确统计：scheduler.js 入账时在 ai_json 里写了 {"recurring_rule_id": id}。
     // 早先按 note LIKE '%规则名%' 统计，规则名互相包含（「房租」与「房租2」）会串号，软删的流水也会被计入。
@@ -264,8 +231,6 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
     let payload;
     try { payload = JSON.parse(r.payload); } catch { payload = null; }
     const items = sch.ruleItems(payload);
-    const cats = fd.flatCategories(ledgerId);
-    const accs = fd.accounts(ledgerId);
     const total = items.reduce((s, i) => s + Number(i.amount_cents || 0), 0);
     return {
       ...r, items, total,
@@ -279,10 +244,9 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
       })),
     };
   });
-  const allCats = fd.flatCategories(ledgerId);
   const presets = RECURRING_PRESETS.map((p) => ({
     ...p,
-    category_id: allCats.find((c) => c.path === p.category)?.id || '',
+    category_id: cats.find((c) => c.path === p.category)?.id || '',
   }));
   // 已归档账本不再自动记账（与 scheduler.runDueRecurring 的口径一致）：归档了就不列积压
   const today = todayStr();
@@ -363,9 +327,8 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
 router.post('/recurring/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const r = get('SELECT name FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  run('DELETE FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (r) auth.audit(req, 'recurring.delete', { entity: 'recurring', entityId: id, ledgerId, detail: r.name });
+  const deleted = planning.deleteRecurring(ledgerId, id);
+  if (deleted) auth.audit(req, 'recurring.delete', { entity: 'recurring', entityId: id, ledgerId, detail: deleted.name });
   res.flash('success', '周期账单已删除');
   res.redirect('/recurring');
 });
@@ -509,9 +472,8 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
 router.post('/goals/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const g = get('SELECT name FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (g) auth.audit(req, 'goal.delete', { entity: 'goal', entityId: id, ledgerId, detail: g.name });
+  const deleted = planning.deleteGoal(ledgerId, id);
+  if (deleted) auth.audit(req, 'goal.delete', { entity: 'goal', entityId: id, ledgerId, detail: deleted.name });
   res.flash('success', '目标已删除');
   res.redirect('/goals');
 });

@@ -136,6 +136,14 @@
     };
     const start = () => {
       if (listening) return;
+      // 上一轮实例的回调全部作废：它的 onend 可能在这一轮开始之后才派发（onerror 之后浏览器还会补一个 onend），
+      // 留着就会拿这一轮的 failed / lastText 去收这一轮的工，甚至把这一轮的「在听」状态关掉
+      if (rec) {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try { rec.abort(); } catch (e) { /* 已经停了 */ }
+      }
       rec = new SR();
       rec.lang = 'zh-CN';
       rec.interimResults = true;
@@ -198,6 +206,7 @@
   function createNativeSpeechInput(plugin, cb, fallback) {
     let listening = false;
     let starting = false;
+    let session = 0; // 每次 start() 自增：卡在 await 里的旧一轮恢复后据此作废
     let failed = false;
     let done = false;
     let sawStart = false;
@@ -220,6 +229,9 @@
     const finish = (wasFailed, cancelled) => {
       if (done) return;
       done = true;
+      // 收工就得允许下一次按下：plugin.start() 卡住时 start() 的 finally 永远等不到，
+      // starting 一直是 true 的话之后每次按下都在第一行静默 return（界面显示在录、其实没有引擎）
+      starting = false;
       cleanup();
       setState(false);
       if (cb.onEnd) cb.onEnd({ failed: wasFailed, text: wasFailed ? '' : lastText, cancelled: !!cancelled });
@@ -230,6 +242,8 @@
       get listening() { return listening; },
       async start() {
         if (listening || starting) return;
+        const my = ++session;
+        const stale = () => session !== my;
         starting = true;
         failed = false;
         done = false;
@@ -249,8 +263,16 @@
           finish(true);
           stopPlugin();
         }, 2500);
+        // 监听器先各拿各的：旧一轮恢复时不能把监听器塞进新一轮的 handles（cleanup() 只摘那一组）
+        const listen = async (event, fn) => {
+          const h = await plugin.addListener(event, (data) => { if (!stale()) fn(data); });
+          if (stale()) { try { h.remove(); } catch (e) { /* 已移除 */ } return false; }
+          handles.push(h);
+          return true;
+        };
         try {
           const av = await plugin.available();
+          if (stale()) return;
           if (!av || !av.available) {
             clearStartTimer();
             if (fallback) return fallback.start();
@@ -258,27 +280,29 @@
             return;
           }
           const perm = await plugin.checkPermissions();
+          if (stale()) return;
           if (!perm || perm.speechRecognition !== 'granted') {
             const asked = await plugin.requestPermissions();
+            if (stale()) return;
             if (!asked || asked.speechRecognition !== 'granted') {
               clearStartTimer();
               if (cb.onError) cb.onError('not-allowed');
               return;
             }
           }
-          handles.push(await plugin.addListener('partialResults', (data) => {
+          if (!(await listen('partialResults', (data) => {
             const text = (data && data.matches && data.matches[0]) || '';
             if (text) {
               sawResult = true;
               lastText = text;
               if (cb.onResult) cb.onResult(text);
             }
-          }));
-          handles.push(await plugin.addListener('listeningState', (data) => {
+          }))) return;
+          if (!(await listen('listeningState', (data) => {
             if (!data) return;
             if (data.status === 'started') { sawStart = true; return; }
             if (data.status === 'stopped') finish(failed);
-          }));
+          }))) return;
           setState(true);
           // 看门狗：系统语音服务一声不吭时不能一直卡在「正在听…」
           watchdog = setTimeout(() => {
@@ -290,6 +314,7 @@
             stopPlugin();
           }, finalMode ? 20000 : 12000);
           const res = await plugin.start({ language: 'zh-CN', partialResults: !finalMode, popup: false, maxResults: 1 });
+          if (stale()) return;
           const text = (res && res.matches && res.matches[0]) || '';
           if (text) {
             sawResult = true;
@@ -302,12 +327,12 @@
             finish(failed);
           }
         } catch (e) {
-          if (done) return; // 已经收工（比如用户先点了停止），不再重复报错
+          if (stale() || done) return; // 已经收工（比如用户先点了停止）/ 换了一轮，不再重复报错
           failed = true;
           if (cb.onError) cb.onError((e && e.message) || 'start-failed');
           finish(true);
         } finally {
-          starting = false;
+          if (!stale()) starting = false;
         }
       },
       stop() {
@@ -406,12 +431,13 @@
    * 录音上传识别引擎：start() 开始录音，stop()（或到 20 秒上限）收工并上传转写。
    * 回调接口与另外两个引擎一致。
    */
-  function createAsrInput(cb) {
+  function createAsrInput(cb, userReleased) {
     let ctx = null;
     let stream = null;
     let proc = null;
     let chunks = [];
     let recording = false;
+    let session = 0; // 每次 start() 自增：卡在 await 里的旧一轮恢复后据此作废，别去动新一轮的状态
     let autoStop = null;
     let liveTimer = null;
     let liveBusy = false;   // 同一时刻只允许一个实时上传在途
@@ -447,6 +473,7 @@
     /** 把目前录到的整段音频转写一次，只用于「边说边出字」；失败不影响本次录音 */
     const liveUpload = async () => {
       if (liveBusy || liveOff || cancelled || !recording || !chunks.length) return;
+      const my = session;
       liveBusy = true;
       try {
         const rate = ctx ? ctx.sampleRate : 16000;
@@ -454,14 +481,14 @@
         if (isSilent(all)) return;
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
-        if (cancelled || !recording) return;
+        if (cancelled || !recording || session !== my) return;
         if (!res || !res.ok) { liveOff = true; return; }
         const text = String(res.text || '').trim();
         if (text && cb.onResult) cb.onResult(text);
       } catch (e) {
-        liveOff = true;
+        if (session === my) liveOff = true;
       } finally {
-        liveBusy = false;
+        if (session === my) liveBusy = false;
       }
     };
 
@@ -479,6 +506,7 @@
     const flushStream = async () => {
       // 不等上一段返回：浏览器到服务器一个来回几百毫秒，等的话节奏就被拖成一秒一次
       if (!streamSession || !streamBuf.length || cancelled || !recording || streamInFlight >= 2) return;
+      const my = session;
       const samples = concatFloat32(streamBuf);
       streamBuf = [];
       // 静音分片分两种处理：还没听到任何人声时直接不送 —— 本地流式服务对着纯静音同样会「幻听」出字
@@ -491,24 +519,29 @@
       streamInFlight += 1;
       try {
         const res = await postJson('/api/ai/asr/stream', { op: 'chunk', session: streamSession, pcm: f32ToBase64(samples) });
-        if (cancelled || !recording) return;
+        if (cancelled || !recording || session !== my) return;
         const text = res && res.ok ? String(res.text || '').trim() : '';
         if (text && cb.onResult) cb.onResult(text);
       } catch (e) {
         // 流式中途断了：这条会话作废，退回累积上传继续出字（松手时还有最终转写兜底）
+        // 已经收工 / 换了一轮就别再起定时器：cleanup() 跑过了，之后没有任何地方会清它
+        if (session !== my || !recording) return;
         streamSession = null;
         if (streamTimer) { clearInterval(streamTimer); streamTimer = 0; }
         startCumulativeLive();
       } finally {
-        streamInFlight -= 1;
+        if (session === my) streamInFlight -= 1;
       }
     };
 
     /** final=false 表示用户上滑取消：录音直接丢弃，不上传也不报错 */
     const finish = async (final) => {
+      const my = session;
+      const stale = () => session !== my; // 等转写期间又按了一轮：这一轮的结果作废，一个回调都不发
       const rate = ctx ? ctx.sampleRate : 16000;
       const all = concatFloat32(chunks);
       chunks = [];
+      streamBuf = []; // 收工就用不上了：不清的话最多 ~1.3MB 一直驻留到下次 start()
       cleanup();
       setState(false);
       const fail = (code) => { if (cb.onError) cb.onError(code); if (cb.onEnd) cb.onEnd({ failed: true, text: '' }); };
@@ -523,20 +556,28 @@
         if (final) {
           try {
             const r = await postJson('/api/ai/asr/stream', { op: 'finish', session: sid });
+            if (stale()) return;
             if (r && r.ok) localText = String(r.text || '').trim();
-          } catch (e) { /* 服务断了就当没有本地结果 */ }
+          } catch (e) {
+            if (stale()) return;
+            /* 服务断了就当没有本地结果 */
+          }
         } else {
           postJson('/api/ai/asr/stream', { op: 'cancel', session: sid }).catch(() => {});
         }
       }
 
       if (!final) return drop();
+      // 取消 = 丢弃：转写期间用户点了取消，后面不管本地还是模型出没出文本都不能再落地
+      if (cancelled) return drop();
       if (!all.length || isSilent(all)) return fail('no-speech');
       // 设置里选了本地、而且本地已经识别出文本：直接用，不再上传（音频不出 NAS、零调用费）
       if (finalSource === 'local' && localText) return done(localText);
       try {
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
+        if (stale()) return;
         const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
+        if (stale()) return;
         if (cancelled) return drop(); // 转写期间用户又点了取消
         if (!res || !res.ok) {
           // 模型服务没转成，但本地流式已经识别出来了：用本地结果，别让用户白说一遍
@@ -547,6 +588,7 @@
         if (!text) return localText ? done(localText) : fail('no-speech');
         return done(text);
       } catch (e) {
+        if (stale()) return;
         if (cancelled) return drop();
         if (localText) return done(localText);
         return fail('asr:' + ((e && e.message) || '语音识别失败'));
@@ -556,6 +598,8 @@
       get listening() { return recording; },
       async start() {
         if (recording) return;
+        const my = ++session;
+        const stale = () => session !== my;
         cancelled = false;
         liveOff = false;
         liveBusy = false;
@@ -569,23 +613,44 @@
           if (cb.onError) cb.onError('audio-capture');
           return;
         }
+        // 麦克风与音频图先握在局部变量里：等授权 / 等会话期间可能已经松手、取消或又按了一轮，
+        // 那一轮的东西要自己收掉，不能写进共享的 stream / ctx / proc（那已经是新一轮的了）
+        let mic = null;
+        let ac = null;
+        let node = null;
+        const dropOwn = () => {
+          if (node) { node.onaudioprocess = null; try { node.disconnect(); } catch (e) { /* 已断开 */ } }
+          try { if (mic) mic.getTracks().forEach((t) => t.stop()); } catch (e) { /* 已停止 */ }
+          try { if (ac) ac.close(); } catch (e) { /* 已关闭 */ }
+        };
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          // 等待授权期间用户可能已经松手取消了：这时候别再开录音
-          if (cancelled) { stream.getTracks().forEach((t) => t.stop()); stream = null; return; }
+          mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+          // 等待授权期间用户可能已经松手 / 取消了：这时候别再开录音（否则麦克风会一直录到 60 秒上限）
+          if (stale() || cancelled) { mic.getTracks().forEach((t) => t.stop()); return; }
+          if (userReleased()) {
+            mic.getTracks().forEach((t) => t.stop());
+            // 授权期间就松手了：这一轮一个采样都没录到，主动收场（面板会提示「没听清，请再说一次」），
+            // 不主动收的话浮层会一直停在「正在转写…（点一下取消）」等用户去点
+            if (cb.onEnd) cb.onEnd({ failed: false, text: '' });
+            return;
+          }
           const AC = window.AudioContext || window.webkitAudioContext;
-          ctx = new AC();
+          ac = new AC();
           // 没有用户手势直接建的 AudioContext 可能是 suspended，suspended 时 onaudioprocess 不触发
-          if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) { /* 有的 WebView 不给 resume，照常录 */ } }
-          const source = ctx.createMediaStreamSource(stream);
-          proc = ctx.createScriptProcessor(4096, 1, 1);
+          if (ac.state === 'suspended') { try { await ac.resume(); } catch (e) { /* 有的 WebView 不给 resume，照常录 */ } }
+          if (stale()) { dropOwn(); return; }
+          stream = mic;
+          ctx = ac;
+          const source = ac.createMediaStreamSource(mic);
+          node = ac.createScriptProcessor(4096, 1, 1);
+          proc = node;
           chunks = [];
-          proc.onaudioprocess = (ev) => {
+          node.onaudioprocess = (ev) => {
             const data = ev.inputBuffer.getChannelData(0);
             chunks.push(new Float32Array(data));
             // 流式缓冲从录音一开始就要攒：会话要等一次网络往返才建好，
             // 等有会话才攒的话，开头几个字就永远送不到流式服务（实时文字会从半句开始）
-            streamBuf.push(downsample(new Float32Array(data), ctx.sampleRate, 16000));
+            streamBuf.push(downsample(new Float32Array(data), ac.sampleRate, 16000));
             if (streamBuf.length > 300) streamBuf.splice(0, streamBuf.length - 300); // 最多留二十几秒，别无限涨
             // 音量给浮层画波形用：每秒算十几次就够，别每个缓冲都算
             const now = Date.now();
@@ -596,25 +661,31 @@
               cb.onLevel(Math.min(1, Math.sqrt(sum / Math.max(1, data.length)) * 4));
             }
           };
-          source.connect(proc);
-          proc.connect(ctx.destination);
+          source.connect(node);
+          node.connect(ac.destination);
           setState(true);
           // 优先用自建的流式服务（边说边出字、音频不出 NAS）；拿不到会话就退回「累积上传」
           try {
             const r = await postJson('/api/ai/asr/stream', { op: 'start' });
-            if (r && r.ok && r.session && !cancelled) {
+            if (r && r.ok && r.session && !cancelled && !stale()) {
               streamSession = r.session;
               finalSource = r.finalSource === 'model' ? 'model' : 'local';
               streamTimer = setInterval(flushStream, ASR_STREAM_MS);
             }
           } catch (e) { /* 没有流式服务 */ }
+          if (stale()) { dropOwn(); return; } // 等会话期间又按了一轮：这一轮自己建的音频图自己收
           if (cancelled) return; // 上面等会话期间用户已经松手取消了
           if (!streamSession) startCumulativeLive();
           autoStop = setTimeout(() => { if (recording) finish(true); }, ASR_MAX_MS);
         } catch (e) {
+          if (stale()) return; // 新一轮已经接手：别把新一轮的录音清掉
           cleanup();
           setState(false);
-          if (cb.onError) cb.onError('not-allowed');
+          // 只有真被拒才是「需要麦克风权限」：没麦克风 / 被占用照实说，别把用户引到权限设置里白折腾
+          const name = (e && e.name) || '';
+          if (name === 'NotFoundError' || name === 'DevicesNotFoundError') { if (cb.onError) cb.onError('audio-capture'); }
+          else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') { if (cb.onError) cb.onError('not-allowed'); }
+          else if (cb.onError) cb.onError('asr:' + ((e && e.message) || name || '录音启动失败'));
         }
       },
       stop() { if (recording) finish(true); },
@@ -638,7 +709,7 @@
     const factories = [];
     if (SR) factories.push({ name: 'web', make: (w) => createWebSpeechInput(w) });
     if (plugin) factories.push({ name: 'native', make: (w) => createNativeSpeechInput(plugin, w, null) });
-    factories.push({ name: 'asr', make: (w) => createAsrInput(w) });
+    factories.push({ name: 'asr', make: (w) => createAsrInput(w, () => w.stopRequested) });
     const last = factories.length - 1;
 
     const impls = [];
@@ -656,7 +727,10 @@
       onStateChange: (on) => { if (!superseded[i] && cb.onStateChange) cb.onStateChange(on); },
       onResult: (t) => { if (!cancelled) { markOk(factories[i].name); if (cb.onResult) cb.onResult(t); } },
       onLevel: (lv) => { if (!cancelled && cb.onLevel) cb.onLevel(lv); },
-      onEnd: (info) => { if (!superseded[i] && cb.onEnd) cb.onEnd(info); },
+      // 取消后一个回调都不该再上抛：界面已经自己收摊，迟到的结果只会把文字填进输入框、关掉浮层
+      onEnd: (info) => { if (!cancelled && !superseded[i] && cb.onEnd) cb.onEnd(info); },
+      // 引擎自己问「用户是不是已经松手了」：录音上传引擎在等麦克风授权时只能靠这个信号
+      get stopRequested() { return stopRequested; },
       onError: (code) => {
         if (cancelled) return;
         if (i < last) {
@@ -792,6 +866,18 @@
   }
   window.hlSpeechDiag = speechDiag;
 
+  /** 非 JSON 响应（多半是登录过期 / 权限页）时说清状态码与大概原因，别只丢一句「服务器返回异常」 */
+  function httpErrorText(status) {
+    const why = status === 401 ? '未登录或会话已过期'
+      : status === 403 ? '没有权限（你在该账本中可能只有只读权限）'
+      : status === 404 ? '接口不存在'
+      : status === 413 ? '内容太大'
+      : status === 429 ? '操作太频繁，请稍后再试'
+      : status >= 500 ? '服务器内部错误'
+      : '';
+    return why ? '服务器返回异常（' + status + '）：' + why : '服务器返回异常（' + status + '）';
+  }
+
   async function postJson(url, body, timeoutMs = 90000) {
     // 断网 / 超时 / 被拦截时 fetch 会 reject：调用方统一按 r.ok 分支，
     // 没有这层兜底的话按钮会永远停在「导入中…」「保存中…」，用户只能刷新页面
@@ -811,8 +897,11 @@
       clearTimeout(timer);
     }
     let data;
-    try { data = await res.json(); } catch (e) { data = { ok: false, error: '服务器返回异常（' + res.status + '）' }; }
-    if (!res.ok && !data.error) data.error = '请求失败（' + res.status + '）';
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object') data = { ok: false, error: httpErrorText(res.status) };
+    if (!res.ok && !data.error) data.error = httpErrorText(res.status);
+    // 会话过期：401 的 JSON 里带 redirect，直接跳登录页（只认失败响应，成功响应里的 redirect 是给页面自己用的）
+    if (!res.ok && data.redirect) window.location.href = data.redirect;
     return data;
   }
 
@@ -1324,7 +1413,8 @@
   /**
    * 复制文本到剪贴板：优先 Clipboard API（非安全上下文里没有），退回隐藏 textarea + execCommand。
    * 失败（抛错）时 reject，由调用方决定怎么提示；execCommand 的返回值照旧不看。
-   * 视图里还有两份同样的副本（settings.ejs、partials/new-token.ejs），要改用这个的话语义不变。
+   * 只给本文件的 [data-copy] 绑定用；settings.ejs 与 partials/new-token.ejs 各有一份内联副本
+   * （带 nonce 的内联脚本拿不到这里的函数），三份语义一致。
    * @param {string} text
    * @returns {Promise<void>}
    */
@@ -1344,7 +1434,6 @@
       ta.remove(); // execCommand 抛错时也得摘掉，不然隐藏框留在 body 里
     }
   }
-  window.hlCopy = copyText;
 
   function initCopy() {
     $$('[data-copy]').forEach((btn) => {
@@ -1377,8 +1466,13 @@
     // 跳转后恢复上次的内部滚动位置，菜单不会"跳回开头"
     const saved = sessionStorage.getItem(KEY);
     if (saved) sb.scrollTop = Number(saved) || 0;
+    // 滚动事件一帧能来好几条：最多每 200ms 写一次；第一次立刻写（点链接跳转时不丢位置），停下后补写最后一次
+    let saveTimer = 0;
+    const save = () => { try { sessionStorage.setItem(KEY, String(sb.scrollTop)); } catch (e) { /* 隐私模式下忽略 */ } };
     sb.addEventListener('scroll', () => {
-      try { sessionStorage.setItem(KEY, String(sb.scrollTop)); } catch (e) { /* 隐私模式下忽略 */ }
+      if (saveTimer) return;
+      save();
+      saveTimer = setTimeout(() => { saveTimer = 0; save(); }, 200);
     }, { passive: true });
     // 保证当前高亮项在可视范围内
     const active = sb.querySelector('.nav-item.active');

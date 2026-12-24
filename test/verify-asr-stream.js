@@ -8,8 +8,8 @@
  * 覆盖：
  *   · 未登录被重定向
  *   · 没启用 → 400 且说清去哪配
- *   · 正常链路：start → chunk（分片原样转给流式服务）→ finish（拿到最终文本），结束后再操作报「会话已结束」
- *   · cancel 幂等
+ *   · 正常链路：start → chunk（分片原样转给流式服务）→ finish（拿到最终文本），finish 后迟到的分片拿到最终文本
+ *   · cancel 幂等；取消后的会话再送分片报「会话已结束」
  *   · 分片校验：空 / 超大 → 400
  *   · 服务连不上 → 400 且不占会话名额
  *   · 设置页能保存开关与地址；地址不是 ws:// 时不写库
@@ -151,21 +151,29 @@ function pcmBase64(samples = 1600) {
   check('finish 拿到最终文本', fin.status === 200 && fin.json.text === '我早上买了一个包子两元', JSON.stringify(fin.json));
   check('服务收到了 Done', stub.seen.some((s) => s.type === 'done'));
 
+  // 松手时还有在途分片：服务端已经收过 finish，这些迟到的分片要拿到最终文本而不是报错 ——
+  // 报错会让前端把会话作废、退回累积上传并起一个没人清的定时器
   const after = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session, pcm: pcmBase64(100) });
-  check('结束后再送分片报「会话已结束」', after.status === 400 && /会话已结束/.test(after.json.error || ''), JSON.stringify(after.json));
+  check('finish 后迟到的分片返回最终文本', after.status === 200 && after.json.text === '我早上买了一个包子两元', JSON.stringify(after.json));
 
   /* ------------------------------ 取消 ------------------------------ */
   const s2 = (await admin.postJson('/api/ai/asr/stream', { op: 'start' })).json.session;
   const cancel1 = await admin.postJson('/api/ai/asr/stream', { op: 'cancel', session: s2 });
   const cancel2 = await admin.postJson('/api/ai/asr/stream', { op: 'cancel', session: s2 });
   check('cancel 成功且幂等', cancel1.status === 200 && cancel2.status === 200, `${cancel1.status} / ${cancel2.status}`);
+  // 取消的会话没有「最终文本」可回：迟到的分片仍然报会话已结束（前端该退回累积上传的照旧退回）
+  const afterCancel = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session: s2, pcm: pcmBase64(100) });
+  check('取消后再送分片报「会话已结束」', afterCancel.status === 400 && /会话已结束/.test(afterCancel.json.error || ''), JSON.stringify(afterCancel.json));
 
   /* ------------------------------ 分片校验 ------------------------------ */
   const s3 = (await admin.postJson('/api/ai/asr/stream', { op: 'start' })).json.session;
   const empty = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session: s3, pcm: '' });
   check('空分片 → 400', empty.status === 400 && /没有音频数据/.test(empty.json.error || ''), JSON.stringify(empty.json));
-  const huge = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session: s3, pcm: Buffer.alloc(3 * 1024 * 1024).toString('base64') });
+  // 单片上限 1MB（路由自己拦，给出「音频分片太大」）；包体上限 4MB（鉴权后的解析器拦，413）
+  const huge = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session: s3, pcm: Buffer.alloc(1.5 * 1024 * 1024).toString('base64') });
   check('超大分片 → 400', huge.status === 400 && /太大/.test(huge.json.error || ''), JSON.stringify(huge.json).slice(0, 80));
+  const overBody = await admin.postJson('/api/ai/asr/stream', { op: 'chunk', session: s3, pcm: Buffer.alloc(4 * 1024 * 1024).toString('base64') });
+  check('包体超过 4MB → 413（解析器在鉴权之后才读）', overBody.status === 413 && /请求体过大/.test(overBody.json.error || ''), `${overBody.status} ${JSON.stringify(overBody.json).slice(0, 60)}`);
   await admin.postJson('/api/ai/asr/stream', { op: 'cancel', session: s3 });
 
   /* ------------------------------ 服务连不上 ------------------------------ */

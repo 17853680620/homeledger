@@ -25,6 +25,11 @@ function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
   else { fail++; console.log(`  FAIL  ${name}  — ${detail}`); }
 }
+/** 与 lib/harness.js 的 summary 同约定：打汇总并返回退出码。登录失败提前退出时也必须打，否则 run-all 汇总里只有「- 通过 / - 失败」 */
+function summary(title) {
+  console.log(`\n=== ${title}：${pass} 通过 / ${fail} 失败 ===`);
+  return fail ? 1 : 0;
+}
 
 let jar = '';
 async function req(method, p, { form, headers = {}, cookie } = {}) {
@@ -66,7 +71,7 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
-  if (loginRes.status !== 302) process.exit(1);
+  if (loginRes.status !== 302) process.exit(summary('结果（登录失败，后续断言未跑）'));
   const cookie = loginRes.setCookie.map((c) => c.split(';')[0]).join('; ');
 
   /* --- 页面挂载 --- */

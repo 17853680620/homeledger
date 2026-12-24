@@ -26,8 +26,9 @@ bash build-fpk.sh 1.0.1    # 或显式指定（飞牛要求 X.Y.Z 格式）
 Windows 上 fnpack 生成的 tar 会丢 Unix 可执行位，`make-fpk.py` 直接以 Python tarfile 显式写权限位，适合本地快速出包：
 
 ```bash
-# 0) 准备工作目录 fpk-work/app/：runtime/node 放官方 node-v22.22.2-linux-x64 二进制
+# 0) 在仓库根目录准备工作目录 fpk-work/app/：runtime/node 放官方 node-v22.22.2-linux-x64 二进制
 #    （校验: sha256sum 应为 81925c0995b5c1427b5d538e6a90ca2fdc4daffb786b09af749beaf7369d4e90）
+#    fpk-work/ 已被 .gitignore / .dockerignore / eslint 忽略，不会被 git add -A、docker build 或 npm run lint 带走
 # 1) 同步源码（每次发版都要重新同步！）
 rm -rf fpk-work/app/homeledger
 mkdir -p fpk-work/app/homeledger
@@ -37,7 +38,7 @@ cp -r src public node_modules fpk-work/app/homeledger/
 #    不清的话 manifest 会停留在旧版本号（踩过：打出来还是 1.0.1）
 rm -rf fpk-work/outer
 # 3) 打包（版本号自动取 package.json）
-python packaging/fpk/make-fpk.py . dist/homeledger-<版本>.fpk ../fpk-work
+python packaging/fpk/make-fpk.py . dist/homeledger-<版本>.fpk fpk-work
 # 4) 校验：外层 manifest version / app.tgz 内 package.json 版本 / runtime/node 与 server.js 的 mode=755 / 回调脚本为空实现
 ```
 
@@ -84,13 +85,13 @@ wizard/               安装向导（空）
 - `cmd/main` 启动时的数据目录固定为 `${TRIM_PKGVAR}/data`，安装脚本（`uninstall_*` / `upgrade_*`）都是空实现，从不触碰数据目录
 - **会丢数据的只有卸载**：飞牛卸载第三方应用时会询问是否「清除本地数据」，勾选即删除 `@appdata/homeledger`。所以升级时**不要先卸载再装**
 - 备份两条路：
-  1. 应用内「系统管理 → 备份」→ 下载一份当前数据（含全部账本与截图）
+  1. 应用内「导出与备份」页（`/export`）→「数据库文件备份」→ 下载 `.db`（`/backup/db`，仅管理员；只含数据库，**不含** `data/uploads/` 里的账单截图）
   2. SSH 直接拷贝数据目录：
      ```bash
      find /vol1 -name homeledger.db 2>/dev/null   # 先确认路径
      cp -r /vol1/@appdata/homeledger/data /vol1/某个安全目录/homeledger-backup-$(date +%F)
      ```
-- 恢复：停用应用 → 把备份内容放回 `data/` → 启动（或用应用内「系统管理 → 恢复备份」上传）
+- 恢复：停用应用 → 把备份内容放回 `data/` → 启动（或用应用内「导出与备份」页（`/export`）的「从备份恢复」上传 `.db`，仅管理员；只替换数据库文件，截图不受影响，需按页面说明手动替换并重启）
 
 ## 已知限制
 

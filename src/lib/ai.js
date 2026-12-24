@@ -59,10 +59,34 @@ function getAiConfig() {
   };
 }
 
-/** 局域网 / 本机地址通常不需要 API Key（如自建 Ollama） */
+/**
+ * 局域网 / 本机地址通常不需要 API Key（如自建 Ollama）。
+ * 只看解析出来的 host：按整串做子串匹配会把 https://gw.example.com/v10.2、110.1.2.3 这类
+ * 外网地址判成内网，于是「免 Key」成立、请求不带 Authorization，直接 401。
+ */
 function isLocalUrl(url) {
-  const u = String(url || '');
-  return /(localhost|127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal|192\.168\.|10\.\d|172\.(1[6-9]|2\d|3[01])\.)/.test(u);
+  const raw = String(url || '').trim();
+  if (!raw) return false;
+  let host;
+  try {
+    // 没写协议（"192.168.1.10:11434/v1"）时补一个，否则 new URL 直接抛
+    host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`).hostname;
+  } catch {
+    return false;
+  }
+  host = host.replace(/^\[|\]$/g, '').toLowerCase(); // IPv6 字面量带方括号
+  if (!host) return false;
+  if (host === 'localhost' || host.startsWith('localhost.') || host === 'host.docker.internal' || host === '0.0.0.0') return true;
+  if (host === '::1') return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 127) return true;                          // 127.0.0.0/8 回环
+  if (a === 10) return true;                           // 10.0.0.0/8
+  if (a === 192 && b === 168) return true;             // 192.168.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true;    // 172.16.0.0/12
+  return false;
 }
 
 /** 配置是否完整：填了地址与模型，且要么有 Key、要么是本地推理 */
@@ -507,21 +531,31 @@ function extractJson(text) {
  * 上游错误：message 只放状态码与可读分类，detail 才是带上游返回体原文的完整说明。
  * 账单小结的降级原因会把 e.message 带进邮件 / 飞书 / Webhook（见 notify/render.js 的 polish），
  * 所以对外路径必须拿不到上游原文；管理员排障（测试连接）显式读 e.detail。
+ * transient=true 表示重试可能好（超时 / 连不上 / 429 / 5xx），其余是确定性错误。
  */
-function modelError(publicMsg, detail) {
+function modelError(publicMsg, detail, transient = false) {
   const err = new Error(publicMsg);
   if (detail) err.detail = detail;
+  if (transient) err.transient = true;
   return err;
 }
 
-async function callModel(messages, cfg = getAiConfig()) {
-  if (!cfg.baseUrl || !cfg.model) throw new Error('未配置 AI 模型');
-  if (!isHeaderSafe(cfg.baseUrl) || !isHeaderSafe(cfg.model)) {
-    throw new Error('接口地址或模型名含有非法字符（可能是复制粘贴带入了中文或全角符号），请在「设置 → AI 识别」中重新填写');
-  }
-  if (cfg.apiKey && !isHeaderSafe(cfg.apiKey)) {
-    throw new Error('API Key 含有非法字符（可能复制时带入了全角符号或占位圆点），请在「设置 → AI 识别」中重新粘贴');
-  }
+/* 重试 / 并发 / 熔断：只挡「上游已经不行」时的堆叠请求，正常链路不受影响 */
+const RETRY_BACKOFF_MS = 500;   // 瞬态失败后重试一次前的退避
+const MAX_CONCURRENT = 8;       // 全局同时在途的模型请求上限，超限直接快速失败
+const BREAKER_THRESHOLD = 5;    // 连续失败这么多次进入冷却
+const BREAKER_COOLDOWN_MS = 60 * 1000;
+let inflight = 0;
+let failStreak = 0;
+let breakerUntil = 0;
+
+function noteModelFailure() {
+  failStreak += 1;
+  if (failStreak >= BREAKER_THRESHOLD) breakerUntil = Date.now() + BREAKER_COOLDOWN_MS;
+}
+
+/** 真正打上游的一次请求（不重试）：超时 / 连不上 / 429 / 5xx 的错误带 transient */
+async function requestModel(messages, cfg) {
   const url = `${cfg.baseUrl}/chat/completions`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 90000);
@@ -545,7 +579,7 @@ async function callModel(messages, cfg = getAiConfig()) {
     } catch (e) {
       // 超时 / 连不上：对外只给可读分类，错误码与目标地址留在 detail
       const reason = e && e.name === 'AbortError' ? '模型调用超时' : '模型接口无法连接';
-      throw modelError(reason, `${reason}：${(e && e.message) || e}`);
+      throw modelError(reason, `${reason}：${(e && e.message) || e}`, true);
     }
     const raw = await res.text();
     if (!res.ok) {
@@ -556,7 +590,7 @@ async function callModel(messages, cfg = getAiConfig()) {
       const hint = !cfg.apiKey && (res.status === 401 || res.status === 403)
         ? '（该接口需要 API Key，请到「设置 → AI 识别」填写后再试）'
         : '';
-      throw modelError(`模型返回 ${res.status}${hint}`, `模型返回 ${res.status}：${msg}${hint}`);
+      throw modelError(`模型返回 ${res.status}${hint}`, `模型返回 ${res.status}：${msg}${hint}`, res.status === 429 || res.status >= 500);
     }
     let data;
     try { data = JSON.parse(raw); } catch { throw modelError('模型返回内容无法解析为 JSON', '模型返回内容无法解析为 JSON：' + raw.slice(0, 200)); }
@@ -567,6 +601,53 @@ async function callModel(messages, cfg = getAiConfig()) {
     return typeof content === 'string' ? content : JSON.stringify(content);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * 调用模型。瞬态错误（超时 / 连不上 / 429 / 5xx）退避后重试一次；其余错误原样抛出 ——
+ * 抛给调用方的错误消息与不重试时完全一致，只是重试过的那次多带一个 retried 标记。
+ * @param {object} [cfg] getAiConfig() 的结果
+ * @param {{bypassBreaker?:boolean}} [opts] bypassBreaker：管理员「测试连接」用，冷却期与并发上限都不拦它
+ */
+async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false } = {}) {
+  if (!cfg.baseUrl || !cfg.model) throw new Error('未配置 AI 模型');
+  if (!isHeaderSafe(cfg.baseUrl) || !isHeaderSafe(cfg.model)) {
+    throw new Error('接口地址或模型名含有非法字符（可能是复制粘贴带入了中文或全角符号），请在「设置 → AI 识别」中重新填写');
+  }
+  if (cfg.apiKey && !isHeaderSafe(cfg.apiKey)) {
+    throw new Error('API Key 含有非法字符（可能复制时带入了全角符号或占位圆点），请在「设置 → AI 识别」中重新粘贴');
+  }
+  if (!bypassBreaker) {
+    if (Date.now() < breakerUntil) {
+      throw modelError('模型服务连续失败，请稍后再试', `熔断中：连续 ${BREAKER_THRESHOLD} 次失败，${Math.ceil((breakerUntil - Date.now()) / 1000)} 秒后恢复`);
+    }
+    if (inflight >= MAX_CONCURRENT) {
+      throw modelError('模型服务繁忙，请稍后再试', `同时在途的模型请求已达上限 ${MAX_CONCURRENT}`);
+    }
+  }
+  inflight += 1;
+  try {
+    let out;
+    try {
+      out = await requestModel(messages, cfg);
+    } catch (e) {
+      // 确定性错误（400 / 401 / 解析失败）不算「上游已经不行」：一个用户的坏输入不该让全员停 60 秒
+      if (!e.transient) throw e;
+      // 模型调用不写库，重试不会造成重复写入；最终抛出的仍是同一条错误
+      await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
+      try {
+        out = await requestModel(messages, cfg);
+      } catch (e2) {
+        e2.retried = true;
+        if (e2.transient) noteModelFailure();
+        throw e2;
+      }
+    }
+    failStreak = 0;
+    return out;
+  } finally {
+    inflight -= 1;
   }
 }
 
@@ -802,7 +883,9 @@ function normalizeItem(raw, ledgerId) {
       ? resolveAccountId(ledgerId, raw.to_acct || raw.to_account || raw.to_account_name)
       : null,
     to_account_name: raw.to_acct || raw.to_account || raw.to_account_name || null,
-    confidence: Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.8,
+    // 模型没给 confidence 时按「没把握」算（低于 MIN_CONFIDENCE）：默认 0.8 的话，
+    // 不返回该字段的模型能整批绕过自动入库门槛，直接把不确定的账写进账本
+    confidence: Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.5,
     // 收支类型被关键词表改过（见上）：调用方据此提示用户核对
     type_adjusted: typeAdjusted,
     raw,
@@ -883,7 +966,11 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       }
       warnings.push('模型未返回可识别的交易，已尝试规则解析兜底。');
     } catch (e) {
-      if (e.message !== '图片数据为空') warnings.push(`AI 调用失败（${e.detail || e.message}），已降级为规则解析。`);
+      // 只用 e.message：detail 带上游返回体原文，会经 warnings 泄到网页响应与 MCP 的模型上下文里
+      if (e.message !== '图片数据为空') {
+        if (e.retried) warnings.push('模型接口瞬态失败，已自动重试 1 次。');
+        warnings.push(`AI 调用失败（${e.message}），已降级为规则解析。`);
+      }
     }
   } else if (images.length && !cfg.vision) {
     warnings.push('当前模型未开启视觉能力，无法读取截图内容。');
@@ -924,7 +1011,9 @@ async function testConnection(override = {}) {
         { role: 'system', content: '你是一个测试助手，只输出 JSON。' },
         { role: 'user', content: '请输出 {"ok":true,"msg":"连接正常"}' },
       ],
-      { ...cfg, timeoutMs: Number(cfg.timeoutMs) || 30000 }
+      { ...cfg, timeoutMs: Number(cfg.timeoutMs) || 30000 },
+      // 管理员排障：冷却期与并发上限都不拦，否则最需要诊断的时候只拿到一句「稍后再试」
+      { bypassBreaker: true }
     );
     return { ok: true, raw: out.slice(0, 300) };
   } catch (e) {

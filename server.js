@@ -116,19 +116,21 @@ app.set('views', path.join(ROOT, 'src', 'views'));
 
 // 截图 / 账单接口要收 base64 图片（最多 6 张 × 8MB ≈ 64MB），但这么大的请求体只对已通过鉴权的请求解析：
 // 挂在全局的话，不带令牌 / 未登录的请求也会被完整读入并解析之后才被拒，而限流在鉴权之后，拦不住
-// （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。这些路径在各自路由里鉴权之后按 64MB 上限自己解析。
+// （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。所以：
+//   · 全局解析器只给 4MB —— 够普通表单与 2MB 头像（base64 后约 2.7MB），匿名能打进内存的包体从 30MB 降到 4MB；
+//   · 真正要收大包体的路径各自在**鉴权之后**挂自己的解析器（见各路由）：AI 对话与语音、开放 API、
+//     备份恢复、账单导入预览（文件最大 20MB，base64 后约 27MB）。
 // 整个 /api/open 都算在内：开放 API 只认 Bearer 令牌，鉴权前读包体等于把解析器开放给匿名调用方，
 // 而 /api/open 下除四个大包体端点外的路由只需要 1MB（批量记账最多 200 笔）。
-// /backup/restore 同理：恢复的库 base64 后可达数十 MB，超过全局 30MB 会直接 413（能备份不能恢复），
-// 放宽的解析器挂在这个路由自己的鉴权之后（见下面路由区）。
+// /backup/restore 同理：恢复的库 base64 后可达数十 MB，全局 4MB 会直接 413（能备份不能恢复）。
 // （早先还有 ai/scan 分支，全站没有这个路由，已删。）
-const SKIP_GLOBAL_BODY = /^\/(?:api\/ai\/chat|api\/open(?:\/.*)?|backup\/restore)\/?$/i;
+const SKIP_GLOBAL_BODY = /^\/(?:api\/ai\/chat|api\/ai\/asr(?:\/.*)?|api\/open(?:\/.*)?|backup\/restore|api\/import\/preview)\/?$/i;
 const skipGlobalBody = (req) => SKIP_GLOBAL_BODY.test(req.path);
-const urlencodedParser = express.urlencoded({ extended: false, limit: '30mb' });
-const jsonParser = express.json({ limit: '30mb' });
+const urlencodedParser = express.urlencoded({ extended: false, limit: '4mb' });
+const jsonParser = express.json({ limit: '4mb' });
 
 // 登录 / 注册 / 初始化是匿名入口，只收几个表单字段：单独挂 64KB 的解析器。
-// 全局解析器排在鉴权与限流之前，匿名请求也能把 30MB 读进内存解析完才被拒。
+// 全局解析器排在鉴权与限流之前，匿名请求也能把 4MB 读进内存解析完才被拒。
 const ANON_BODY_PATHS = /^\/(?:login|register|setup)\/?$/i;
 const smallUrlencoded = express.urlencoded({ extended: false, limit: '64kb' });
 const smallJson = express.json({ limit: '64kb' });

@@ -11,3 +11,6 @@ dist/
 ui-*.png
 _cc.txt
 .mimosa/
+.ruff_cache/
+# fpk 打包的工作目录（packaging/fpk/README.md 让用户在仓库根目录建它）：里面是 Node 运行时 + node_modules 副本
+fpk-work/

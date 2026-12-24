@@ -296,9 +296,38 @@ function parseBill(buffer) {
 
 /* --------------------------------- 执行导入 -------------------------------- */
 
-function ensureAccount(ledgerId, name, createdList) {
+/**
+ * 解析缓存：ai.resolveCategoryId / resolveAccountId 每次调用都要把本账本的分类表（约 250 条）
+ * 或账户表整份查出来物化成数组，逐行调用就是「行数 × 表大小」——2 万行约 8 万次全表查询，
+ * 而且全程在导入事务里持着写锁。账单里同一种写法（交易分类、收/付款方式、关键词分类）会重复上千次，
+ * 按「写法 → 结果」缓存后，查询次数只与不同写法的种数有关（通常几十种），与行数无关。
+ * 匹配规则仍只有 ai.js 一份，这里不复制任何判定逻辑。
+ * 账户表在导入过程中会被自动建户插入新行，所以建户后必须清空账户缓存：
+ * 否则「解析不到」的老结果会让刚建出来的账户永远匹配不上。
+ */
+function makeResolvers(ledgerId) {
+  const categoryCache = new Map();
+  const accountCache = new Map();
+  return {
+    categoryId: (hint, kind) => {
+      if (!hint) return null;
+      const key = `${kind}|${hint}`;
+      if (!categoryCache.has(key)) categoryCache.set(key, resolveCategoryId(ledgerId, hint, kind));
+      return categoryCache.get(key);
+    },
+    accountId: (hint) => {
+      if (!hint) return null;
+      if (!accountCache.has(hint)) accountCache.set(hint, resolveAccountId(ledgerId, hint));
+      return accountCache.get(hint);
+    },
+    /** 自动建户之后调用：账户表变了，旧的账户解析结果整体作废 */
+    resetAccounts: () => accountCache.clear(),
+  };
+}
+
+function ensureAccount(ledgerId, name, createdList, resolvers) {
   if (!name) return null;
-  const id = resolveAccountId(ledgerId, name);
+  const id = resolvers.accountId(name);
   if (id) return id;
   const type = inferAccountType(name);
   const icon = ACCOUNT_TYPE_MAP[type]?.icon || '📦';
@@ -308,6 +337,7 @@ function ensureAccount(ledgerId, name, createdList) {
     ledgerId, String(name).slice(0, 30), type, icon, txn.baseCurrency(), '由账单导入自动创建', nowStr()
   );
   createdList.push(name);
+  resolvers.resetAccounts();
   return r.lastInsertRowid;
 }
 
@@ -315,9 +345,9 @@ function ensureAccount(ledgerId, name, createdList) {
  * 代付卡账户（亲情卡 / 因公付）：钱不是本人出的。账户只用来记「谁代付了多少」，
  * 类型归 other、不计入净资产，绝不动本人账户的余额。
  */
-function ensureForeignAccount(ledgerId, name, createdList) {
+function ensureForeignAccount(ledgerId, name, createdList, resolvers) {
   if (!name) return null;
-  const id = resolveAccountId(ledgerId, name);
+  const id = resolvers.accountId(name);
   if (id) return id;
   const r = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, sort_order, note, include_in_net, created_at)
@@ -325,6 +355,7 @@ function ensureForeignAccount(ledgerId, name, createdList) {
     ledgerId, String(name).slice(0, 30), 'other', '🤝', txn.baseCurrency(), '他人代付（亲情卡 / 因公付），不计入净资产', nowStr()
   );
   createdList.push(name);
+  resolvers.resetAccounts();
   return r.lastInsertRowid;
 }
 
@@ -467,6 +498,8 @@ function importRecords({
   } : null;
   let warnings = [];
   let jobId = 0;
+  // 分类 / 账户解析按「写法 → 结果」缓存：同一份账单里写法高度重复，缓存后不必逐行全表查
+  const resolvers = makeResolvers(ledgerId);
 
   tx(() => {
     for (const rec of list) {
@@ -490,11 +523,11 @@ function importRecords({
             if (!name) return null;
             // 代付卡只可能出现在付款侧：按代付账户建，不碰本人账户
             if (isFrom && rec.not_own && isForeignPayAccount(name)) {
-              return autoCreateAccount ? ensureForeignAccount(ledgerId, name, createdAccounts) : resolveAccountId(ledgerId, name);
+              return autoCreateAccount ? ensureForeignAccount(ledgerId, name, createdAccounts, resolvers) : resolvers.accountId(name);
             }
             return autoCreateAccount && isAutoCreatableAccount(name)
-              ? ensureAccount(ledgerId, name, createdAccounts)
-              : resolveAccountId(ledgerId, name);
+              ? ensureAccount(ledgerId, name, createdAccounts, resolvers)
+              : resolvers.accountId(name);
           };
           let fromId = resolveSide(sides.from, true);
           let toId = null;
@@ -518,12 +551,12 @@ function importRecords({
           if (rec.not_own) {
             // 代付卡付的消费：记成支出，但账户只能是那张代付卡——不拿默认账户顶，本人账户余额一分不动
             accountId = autoCreateAccount
-              ? ensureForeignAccount(ledgerId, rec.account_hint, createdAccounts)
-              : resolveAccountId(ledgerId, rec.account_hint);
+              ? ensureForeignAccount(ledgerId, rec.account_hint, createdAccounts, resolvers)
+              : resolvers.accountId(rec.account_hint);
           } else {
             accountId = (autoCreateAccount
-              ? ensureAccount(ledgerId, rec.account_hint, createdAccounts)
-              : resolveAccountId(ledgerId, rec.account_hint)) || fallbackAccountId;
+              ? ensureAccount(ledgerId, rec.account_hint, createdAccounts, resolvers)
+              : resolvers.accountId(rec.account_hint)) || fallbackAccountId;
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
           if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); continue; }
@@ -531,24 +564,21 @@ function importRecords({
           if (rec.account_guessed) guessedAccounts++;
           const kind = rec.type === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
-          if (rec.category_hint) categoryId = resolveCategoryId(ledgerId, rec.category_hint, kind);
+          if (rec.category_hint) categoryId = resolvers.categoryId(rec.category_hint, kind);
           // 分类不跨 kind：账单自带收支方向，支出行挂到收入分类下会让报表与分类对不上（导入是直接写库的，绕过了内核的 kind 校验）
-          if (!categoryId && kw) categoryId = resolveCategoryId(ledgerId, kw.category, kind);
-          if (!categoryId) categoryId = resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
+          if (!categoryId && kw) categoryId = resolvers.categoryId(kw.category, kind);
+          if (!categoryId) categoryId = resolvers.categoryId(kind === 'income' ? '其他收入' : '其他支出', kind);
         }
 
-        run(
-          `INSERT INTO transactions
-           (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-            user_id, txn_date, note, merchant, status, source, ai_json, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          ledgerId, rec.type, rec.amount_cents, currency, 1, rec.amount_cents,
-          accountId, toAccountId, categoryId, userId, rec.txn_date, rec.note, rec.merchant,
-          'cleared', 'import', JSON.stringify({
+        txn.insertTxnRow(ledgerId, userId, {
+          type: rec.type, amount_cents: rec.amount_cents, currency, rate: 1,
+          account_id: accountId, to_account_id: toAccountId, category_id: categoryId,
+          txn_date: rec.txn_date, note: rec.note, merchant: rec.merchant,
+          status: 'cleared', source: 'import',
+          ai_json: JSON.stringify({
             source, order_no: rec.order_no, neutral: !!rec.neutral, import_fp: fp, account_guessed: accountGuessed,
           }),
-          nowStr(), nowStr()
-        );
+        });
         dupSet.add(fp);
         imported++;
       } catch (e) {

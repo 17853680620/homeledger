@@ -125,30 +125,20 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
 router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const old = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!old) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  const d = subs.buildSubscription(req.body, req.session.userId, ledgerId);
-  if (!d.name || !d.amount_cents) { res.flash('error', '名称与金额不能为空'); return res.redirect(`/subscriptions/${id}/edit`); }
-  if (d.auto_renew && !d.account_id) {
-    res.flash('error', '开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
-    return res.redirect(`/subscriptions/${id}/edit`);
+  if (!get('SELECT id FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId)) {
+    res.flash('error', '订阅不存在');
+    return res.redirect('/subscriptions');
   }
-  // 状态：显式提交了合法值就用它，没提交（或提交了非法值）就保留原值。
-  // 原来一律走 buildSubscription 的缺省（不是 trial/active/paused 就当 active），只改个备注也会把
-  // 「已暂停 / 已取消」的订阅悄悄改回生效、重新进扣费调度。编辑表单的 status 下拉已含「已取消」，
-  // 已取消的订阅打开编辑页会提交 canceled；其它调用方不传 status 时这里兜住
-  const status = ['trial', 'active', 'paused', 'canceled'].includes(req.body.status) ? req.body.status : old.status;
-  run(
-    `UPDATE subscriptions SET name=?, icon=?, plan=?, vendor_url=?, amount_cents=?, currency=?, cycle=?, cycle_n=?,
-      anchor_month=?, anchor_day=?, account_id=?, category_id=?, auto_renew=?, trial_ends_on=?, next_charge_at=?,
-      reminder_days=?, status=?, note=? WHERE id=? AND ledger_id=?`,
-    d.name, d.icon, d.plan, d.vendor_url, d.amount_cents, d.currency, d.cycle, d.cycle_n,
-    d.anchor_month, d.anchor_day, d.account_id, d.category_id, d.auto_renew, d.trial_ends_on, d.next_charge_at,
-    d.reminder_days, status, d.note, id, ledgerId
-  );
-  auth.audit(req, 'subscription.update', { entity: 'subscription', entityId: id, ledgerId, detail: d.name });
-  res.flash('success', '订阅已更新');
-  res.redirect('/subscriptions');
+  try {
+    // 勾选框不勾就不提交：显式补成 0，lib 里 undefined 是「保持原值」
+    const d = subs.updateSubscription(ledgerId, id, { ...req.body, auto_renew: req.body.auto_renew ? 1 : 0 }, req.session.userId);
+    auth.audit(req, 'subscription.update', { entity: 'subscription', entityId: id, ledgerId, detail: d.name });
+    res.flash('success', '订阅已更新');
+    res.redirect('/subscriptions');
+  } catch (e) {
+    res.flash('error', e.message);
+    res.redirect(`/subscriptions/${id}/edit`);
+  }
 });
 
 /* ------------------------------- 立即扣费一期 ------------------------------ */
@@ -179,7 +169,8 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
     return res.redirect('/subscriptions');
   }
   if (!txnId) { res.flash('error', '金额为 0，无法记账'); return res.redirect('/subscriptions'); }
-  require('../db').recalcBalances(ledgerId);
+  // 余额重算已经在 subs.charge 里做过（失败只留痕不抛错）：这里再裸调一次既是第二遍整账全表重扫，
+  // 又会在流水已入库之后把整个请求打成 500
   auth.audit(req, 'subscription.charge', { entity: 'subscription', entityId: sub.id, ledgerId, detail: String(sub.amount_cents) });
   if (rawDate) {
     // 补记一期：把还剩几期说清楚，别让剩下的积压悄悄消失
@@ -243,10 +234,9 @@ router.post('/subscriptions/:id/cancel', auth.requireLogin, auth.requireLedgerWr
 
 router.post('/subscriptions/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const sub = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
-  if (!sub) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  run('DELETE FROM subscriptions WHERE id = ? AND ledger_id = ?', sub.id, ledgerId);
-  auth.audit(req, 'subscription.delete', { entity: 'subscription', entityId: sub.id, ledgerId, detail: sub.name });
+  const deleted = subs.deleteSubscription(ledgerId, Number(req.params.id));
+  if (!deleted) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
+  auth.audit(req, 'subscription.delete', { entity: 'subscription', entityId: deleted.id, ledgerId, detail: deleted.name });
   res.flash('success', '订阅已删除（已生成的流水不受影响）');
   res.redirect('/subscriptions');
 });

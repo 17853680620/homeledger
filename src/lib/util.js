@@ -1,6 +1,7 @@
 'use strict';
 /** 通用格式化 / 日期 / 金额辅助函数（服务端与模板共用） */
 const crypto = require('node:crypto');
+const dns = require('node:dns');
 
 const CURRENCY_SYMBOL = {
   CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: '¥', GBP: '£',
@@ -242,6 +243,95 @@ function safeUrl(v) {
   try { return ['http:', 'https:'].includes(new URL(s).protocol) ? s : null; } catch { return null; }
 }
 
+/* ------------------------------ 出站地址闸门 ------------------------------ */
+
+/**
+ * 这个主机名/IP 是不是「云元数据 / 链路本地」——那类地址能读到实例凭据。
+ * 管理员填错一个地址（或复制到扫描器给的链接）时，应用会把内网服务的响应回显到设置页 / 探测结果里。
+ */
+function isBlockedOutboundHost(host) {
+  let h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  // IPv4-mapped IPv6（[::ffff:169.254.169.254] / [::ffff:a9fe:a9fe]）先归一化成 IPv4 再判：
+  // 不归一化就整段绕过下面两条判据，而 fetch 会照常连到 169.254.169.254
+  const mapped = /^::ffff:(.+)$/.exec(h);
+  if (mapped) {
+    const tail = mapped[1];
+    if (/^[\d.]+$/.test(tail)) {
+      h = tail;
+    } else {
+      const groups = tail.split(':');
+      if (groups.length === 2 && groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) {
+        const [hi, lo] = groups.map((g) => parseInt(g, 16));
+        h = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+      }
+    }
+  }
+  // 云厂商元数据端点的主机名
+  if (h === 'metadata.google.internal' || h === 'metadata' || h === 'instance-data') return true;
+  // IPv4 链路本地 169.254.0.0/16（含 169.254.169.254）
+  if (/^169\.254\./.test(h)) return true;
+  // IPv6 链路本地 fe80::/10 与 AWS 的 fd00:ec2::254
+  if (/^fe[89ab][0-9a-f]:/.test(h) || h === 'fd00:ec2::254') return true;
+  return false;
+}
+
+/**
+ * 管理员填的出站地址（AI 接口 / 通知 webhook / 飞书 / 本地流式识别）过这一关。
+ *
+ * **不挡私网网段**（10/8、172.16/12、192.168/16、127/8、容器名）：这个应用本来就要连局域网里的
+ * Ollama、sherpa-onnx、SMTP 中继，挡掉等于把功能关掉。要收紧就把下面这段的私网判断打开。
+ *
+ * @param {string} raw 管理员填的地址
+ * @param {{allowWs?: boolean}} [o] allowWs：允许 ws:// / wss://（本地流式识别用）
+ * @returns {Promise<string>} 归一化后的地址
+ * @throws {Error} 地址不合法，或指向被挡的地址
+ */
+async function assertSafeOutboundUrl(raw, { allowWs = false } = {}) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) throw new Error('地址不能为空');
+  if (s.length > 2000) throw new Error('地址过长');
+  let url;
+  try { url = new URL(s); } catch { throw new Error('地址不是合法的 URL'); }
+  const schemes = allowWs ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:'];
+  if (!schemes.includes(url.protocol)) throw new Error(`地址协议不对：只接受 ${schemes.join(' / ')}`);
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) throw new Error('地址缺少主机名');
+  if (isBlockedOutboundHost(host)) throw new Error('这个地址指向云元数据 / 链路本地地址，不能用');
+  // 域名再解析一遍：解析到被挡地址的域名同样拒（否则 attacker.com → 169.254.169.254 就绕过去了）。
+  // 解析不了就放行 —— 填错域名会在真正请求时失败，不该在保存设置时拦人。
+  if (!/^[\d.]+$/.test(host) && !host.includes(':')) {
+    let addrs = [];
+    try { addrs = await dns.promises.lookup(host, { all: true }); } catch { /* 解析失败：放行 */ }
+    for (const a of addrs) {
+      if (isBlockedOutboundHost(a.address)) {
+        throw new Error(`域名 ${host} 解析到云元数据 / 链路本地地址（${a.address}），不能用`);
+      }
+    }
+  }
+  return url.toString();
+}
+
+/** SMTP 这类只填主机名的出站目标：同一个闸门，不校验协议 */
+async function assertSafeOutboundHost(host) {
+  const h = String(host == null ? '' : host).trim();
+  if (!h) throw new Error('主机名不能为空');
+  // 带端口的写法（metadata.google.internal:25）也要判：整串匹配不上元数据主机名，去掉端口再判一次
+  const bare = h.replace(/:\d+$/, '');
+  if (isBlockedOutboundHost(h) || isBlockedOutboundHost(bare)) {
+    throw new Error('这个主机指向云元数据 / 链路本地地址，不能用');
+  }
+  if (!/^[\d.]+$/.test(h) && !h.includes(':')) {
+    let addrs = [];
+    try { addrs = await dns.promises.lookup(h, { all: true }); } catch { /* 解析失败：放行 */ }
+    for (const a of addrs) {
+      if (isBlockedOutboundHost(a.address)) {
+        throw new Error(`主机 ${h} 解析到云元数据 / 链路本地地址（${a.address}），不能用`);
+      }
+    }
+  }
+  return h;
+}
+
 /**
  * 按账户名推断账户类型（账单导入自动建户、开放 API 建户共用）。
  * 顺序有讲究：先认具体产品再认泛称——「支付宝花呗」是消费信贷不是虚拟账户，
@@ -317,12 +407,21 @@ const AUDIT_ACTIONS = {
   'account.type_fix': '按名称纠正账户类型',
   'account.archive': '停用 / 恢复账户',
   'goal.create': '新建储蓄目标',
+  'goal.update': '修改储蓄目标',
   'goal.deposit': '储蓄目标存入 / 取出',
   'goal.delete': '删除储蓄目标',
   'category.create': '新增分类',
   'txn.create': '记一笔账',
   'txn.update': '修改账目',
   'txn.delete': '删除账目',
+  'txn.bulk_category': '批量改分类',
+  'txn.bulk_tag': '批量加标签',
+  'txn.bulk_delete': '批量删除',
+  'txn.bulk_restore': '批量恢复',
+  'txn.bulk_reimbursable': '批量标记待报销',
+  'txn.bulk_reimburse': '批量报销入账',
+  'txn.purge': '彻底删除',
+  'txn.trash_empty': '清空回收站',
   'ai.confirm': 'AI 确认入库',
   'ai.chat': 'AI 助手对话',
   'attachment.delete': '删除附件',
@@ -346,6 +445,7 @@ const AUDIT_ACTIONS = {
   'budget.delete': '删除预算',
   'budget.toggle': '启用 / 停用预算',
   'recurring.create': '新增周期账单',
+  'recurring.update': '修改周期账单',
   'recurring.toggle': '启用 / 停用周期账单',
   'recurring.run': '立即执行周期账单',
   'recurring.delete': '删除周期账单',
@@ -430,6 +530,7 @@ module.exports = {
   monthLabel, monthShort, lastMonths, firstWeekday,
   pct, clamp, esc, colorFor, initials, uid, toBase, barPct,
   safeColor, safeIcon, safeUrl, inferAccountType, jsonForScript,
+  isBlockedOutboundHost, assertSafeOutboundUrl, assertSafeOutboundHost,
   auditAction, auditTarget, auditDetail, avatarUrl,
   avatarInk, avatarStyle,
   PALETTE,

@@ -396,7 +396,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const vName = `victim${Date.now()}`;
   const vPw = crypto.randomBytes(12).toString('base64url'); // 口令随机生成，源码里不写口令字面量
   await victim.get('/register');
-  const reg = await victim.post('/register', { username: vName, password: vPw, password2: vPw, display_name: '待删用户' });
+  // 带上环境变量里的邀请码：宿主若给跑批注入了 REGISTER_INVITE_CODE（注册闸门启用），这条注册才不会假红
+  const reg = await victim.post('/register', { username: vName, password: vPw, password2: vPw, display_name: '待删用户', invite_code: String(process.env.REGISTER_INVITE_CODE || '') });
   const vUser = one(db, 'SELECT id FROM users WHERE username = ?', vName);
   const vLedger = vUser ? one(db, 'SELECT id FROM ledgers WHERE owner_id = ?', vUser.id) : null;
   check('注册第二个用户并自动建账本', reg.status === 200 && !!vLedger, `HTTP ${reg.status}`);
@@ -816,6 +817,27 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('活着的流水没被清空波及',
     count('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NULL', liveTxnId) === 1);
   check('清空后余额仍与剩余流水一致', balance() === expectedBalance(), `${balance()} vs ${expectedBalance()}`);
+
+  /* ------------------------------ 搜索页筛选 ------------------------------ */
+  // 「有没有传筛选条件」必须按字段判断，不能按值去猜默认值：单条件筛选的值恰好是 1
+  // （第一个账户 / 唯一的成员）时曾经被当成「没传」，整页只剩空状态，什么都查不到
+  {
+    const firstAcc = one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId);
+    const marker = '搜索回归-' + crypto.randomBytes(3).toString('hex');
+    const t = await createTxn({ type: 'expense', amount: '12.34', merchant: marker, note: marker, account_id: Number(firstAcc.id) });
+    check('建一笔用于搜索回归的流水', !!(t.json && t.json.ok), JSON.stringify(t.json));
+    const byAcc = await admin.get(`/search?account_id=${firstAcc.id}`);
+    check(`只按账户筛选（id=${firstAcc.id}）能查到这笔`, byAcc.status === 200 && byAcc.text.includes(marker), `HTTP ${byAcc.status}`);
+    const byMember = await admin.get('/search?member_id=1');
+    check('只按成员筛选（id=1）能查到这笔', byMember.status === 200 && byMember.text.includes(marker), `HTTP ${byMember.status}`);
+    const byKw = await admin.get('/search?q=' + encodeURIComponent(marker));
+    check('按关键词能查到这笔', byKw.status === 200 && byKw.text.includes(marker), `HTTP ${byKw.status}`);
+    const noCond = await admin.get('/search');
+    check('不带任何条件仍是空状态', noCond.status === 200 && noCond.text.includes('输入关键词或选择条件开始搜索'), `HTTP ${noCond.status}`);
+    const miss = await admin.get(`/search?account_id=${firstAcc.id}&q=` + encodeURIComponent('查不到' + marker));
+    check('有条件但查不到时给「没有找到」而不是空状态',
+      miss.status === 200 && miss.text.includes('没有找到匹配的记录') && !miss.text.includes('输入关键词或选择条件开始搜索'), `HTTP ${miss.status}`);
+  }
 
   db.close();
   process.exit(summary('记账内核与规划功能'));

@@ -11,7 +11,7 @@
     <div class="notice mb12">你已经是该账本的成员。确认后只会切换到该账本，不会改变你现有的角色。</div>
   <% } else { %>
     <div class="notice info mb12">
-      <% if (role === 'viewer') { %>只读成员可以浏览和导出，但不能记账或修改。
+      <% if (role === 'viewer') { %>只读成员只能浏览，不能记账、修改或导出。
       <% } else if (role === 'admin') { %>管理员可以管理成员、账本设置与导入导出。
       <% } else { %>成员可以记账、编辑记录并查看统计。
       <% } %>

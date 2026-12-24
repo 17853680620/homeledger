@@ -19,7 +19,7 @@
   <% groups.forEach(function(g){ %>
     <div class="txn-day">
       <div class="txn-day-head">
-        <% if (showCheckbox) { %><input type="checkbox" class="bulk-all-day" style="margin-right:2px" title="全选本日"><% } %>
+        <% if (showCheckbox) { %><input type="checkbox" class="bulk-all-day" style="margin-right:2px" aria-label="全选本日"><% } %>
         <span class="bold" style="color:var(--text-2)"><%= helpers.relDate(g.date) %></span>
         <span class="muted tiny"><%= helpers.weekdayOf(g.date) %></span>
         <span class="day-sum">
@@ -30,7 +30,7 @@
       <% g.items.forEach(function(t){ %>
         <div class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
           <% if (showCheckbox) { %>
-            <input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form">
+            <input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>">
           <% } %>
           <div class="txn-ico" style="background:<%= t.category_color ? t.category_color + '18' : 'var(--card-2)' %>"><%= t.category_icon || t.type_icon %></div>
           <div class="txn-main">

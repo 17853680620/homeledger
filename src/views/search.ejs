@@ -1,6 +1,7 @@
 <%
   // 分页/重置链接要带上全部筛选条件：只带关键词和类型的话翻到第 2 页条件就全丢了
-  var QS_KEY = { keyword: 'q', type: 'type', categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', source: 'source', from: 'from', to: 'to', minCents: 'min', maxCents: 'max', sort: 'sort', page: 'page' };
+  // （tag_id 原来漏在这里：带标签筛选翻页会把标签条件丢掉）
+  var QS_KEY = { keyword: 'q', type: 'type', categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', source: 'source', from: 'from', to: 'to', minCents: 'min', maxCents: 'max', sort: 'sort', page: 'page' };
   var qs = function(extra){
     var o = Object.assign({}, f, extra || {});
     var parts = [];

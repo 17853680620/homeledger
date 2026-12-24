@@ -4,5 +4,6 @@
 *.sh text eol=lf
 Jenkinsfile text eol=lf
 deploy/*.yaml text eol=lf
-# staging 的 compose 在子目录里（deploy/staging/）—— `deploy/*.yaml` 匹配不到，别漏了
-deploy/**/*.yaml text eol=lf
+# cmd-main 没有后缀（`*.sh` 匹配不到），build-fpk.sh 会 chmod +x 打进 fpk：
+# Windows 检出成 CRLF 时 shebang 失效，fnOS 上应用起不来
+packaging/fpk/cmd-main text eol=lf

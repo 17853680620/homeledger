@@ -366,7 +366,7 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
   const pw2 = String(req.body.new_password2 || '');
   const user = get('SELECT * FROM users WHERE id = ?', req.session.userId);
   if (!auth.verifyPassword(oldPw, user.password_hash)) { res.flash('error', '当前密码不正确'); return res.redirect('/settings'); }
-  if (pw.length < 6) { res.flash('error', '新密码至少 6 位'); return res.redirect('/settings'); }
+  if (pw.length < 8) { res.flash('error', '新密码至少 8 位'); return res.redirect('/settings'); }
   if (pw !== pw2) { res.flash('error', '两次输入的新密码不一致'); return res.redirect('/settings'); }
   run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), req.session.userId);
   // 改完密码后，其他设备上的登录态全部失效（当前会话保留）
@@ -400,6 +400,13 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
     res.flash('error', '接口地址需以 http:// 或 https:// 开头');
     return res.redirect('/settings#ai');
   }
+  // 出站地址闸门：挡云元数据 / 链路本地（含解析到这类地址的域名）；不挡私网 —— Ollama / one-api 就在局域网里
+  if (baseUrl) {
+    try { await u.assertSafeOutboundUrl(baseUrl); } catch (e) {
+      res.flash('error', `接口地址不能用：${e.message}`);
+      return res.redirect('/settings#ai');
+    }
+  }
   const before = ai.getAiConfig();
   const rawKey = String(req.body['ai.api_key'] == null ? '' : req.body['ai.api_key']).trim();
   if (req.body.clear_api_key) {
@@ -418,7 +425,9 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   setSetting('ai.enabled', req.body['ai.enabled'] ? 'true' : 'false');
   setSetting('ai.vision', req.body['ai.vision'] ? 'true' : 'false');
   setSetting('ai.auto_save', req.body['ai.auto_save'] ? 'true' : 'false');
-  setSetting('ai.timeout_ms', String(Math.min(600000, Math.max(5000, Number(req.body['ai.timeout_ms']) || 90000))));
+  // 上限 120 秒（原 600 秒）：模型调用对瞬态错误会重试一次，最坏耗时翻倍；
+  // 600 秒 × 2 会让通知小结的 polish 把 running 锁占住 20 分钟。默认 90 秒，120 秒够识别 6 张账单截图。
+  setSetting('ai.timeout_ms', String(Math.min(120000, Math.max(5000, Number(req.body['ai.timeout_ms']) || 90000))));
   // 语音转文字：同一个接口与 Key，只多一个模型名
   setSetting('ai.asr_enabled', req.body['ai.asr_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_model', String(req.body['ai.asr_model'] || '').trim().slice(0, 60) || 'asr-1.0');
@@ -427,6 +436,13 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   if (streamUrl && !/^wss?:\/\/\S+$/i.test(streamUrl)) {
     res.flash('error', '流式识别地址需以 ws:// 或 wss:// 开头');
     return res.redirect('/settings#ai');
+  }
+  // 同一个出站闸门，ws/wss 放行
+  if (streamUrl) {
+    try { await u.assertSafeOutboundUrl(streamUrl, { allowWs: true }); } catch (e) {
+      res.flash('error', `流式识别地址不能用：${e.message}`);
+      return res.redirect('/settings#ai');
+    }
   }
   setSetting('ai.asr_stream_enabled', req.body['ai.asr_stream_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_stream_url', streamUrl);
@@ -483,7 +499,14 @@ router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdm
   const baseUrl = String(req.body.base_url || '').trim();
   const model = String(req.body.model || '').trim();
   const key = String(req.body.api_key == null ? '' : req.body.api_key).trim();
-  if (baseUrl) override.baseUrl = baseUrl.replace(/\/+$/, '');
+  // 这个接口不写库，地址是直接从请求体来的 —— 只在「保存设置」时把关等于没把：
+  // 拿它就能探测任意内网地址并把响应回显出来。出站闸门在这里也必须过一遍。
+  if (baseUrl) {
+    try { await u.assertSafeOutboundUrl(baseUrl); } catch (e) {
+      return res.json({ ok: false, error: `接口地址不能用：${e.message}` });
+    }
+    override.baseUrl = baseUrl.replace(/\/+$/, '');
+  }
   if (model) override.model = model;
   if (key && !ai.isMaskedSecret(key)) {
     if (!ai.isHeaderSafe(key)) {
@@ -501,8 +524,11 @@ router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdm
  */
 router.post('/api/ai/models', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, async (req, res) => {
   try {
+    const baseUrl = String(req.body.base_url || '').trim();
+    // 同 /api/ai/test：地址来自请求体、不写库，出站闸门在这里也要过一遍
+    if (baseUrl) await u.assertSafeOutboundUrl(baseUrl);
     const out = await ai.listModels({
-      baseUrl: String(req.body.base_url || '').trim(),
+      baseUrl,
       apiKey: String(req.body.api_key == null ? '' : req.body.api_key).trim(),
     });
     res.json({ ok: true, ...out });
@@ -584,20 +610,29 @@ function deleteLedgerCascade(id) {
     run('DELETE FROM splits WHERE ledger_id = ?', id);
     run('DELETE FROM transactions WHERE ledger_id = ?', id);
     run('DELETE FROM attachments WHERE ledger_id = ?', id);
-    run('DELETE FROM accounts WHERE ledger_id = ?', id);
+    // 订阅不删的话，删除账本后仍会被定时任务自动扣费；而且订阅 / 预算 / 储蓄目标 / 借贷台账都引用账户
+    // （预算与订阅还引用分类），这些引用是 RESTRICT 外键：必须先删它们，账户与分类才删得掉
+    // （口径与页面守卫一致：有引用就不能硬删）
+    run('DELETE FROM subscriptions WHERE ledger_id = ?', id);
     run('DELETE FROM budgets WHERE ledger_id = ?', id);
-    run('DELETE FROM recurring_rules WHERE ledger_id = ?', id);
     run('DELETE FROM goals WHERE ledger_id = ?', id);
     run('DELETE FROM debts WHERE ledger_id = ?', id);
+    run('DELETE FROM recurring_rules WHERE ledger_id = ?', id);
+    run('DELETE FROM accounts WHERE ledger_id = ?', id);
     run('DELETE FROM tags WHERE ledger_id = ?', id);
     run('DELETE FROM categories WHERE ledger_id = ?', id);
-    // 订阅不删的话，删除账本后仍会被定时任务自动扣费；令牌、通知同理
-    run('DELETE FROM subscriptions WHERE ledger_id = ?', id);
+    // 令牌、通知同理：不删的话删除账本后它们还指着已不存在的账本
     run('DELETE FROM api_tokens WHERE ledger_id = ?', id);
     run('DELETE FROM notifications WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_members WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_invites WHERE ledger_id = ?', id);
     run('DELETE FROM import_jobs WHERE ledger_id = ?', id);
+    // 漏掉的三张账本域表：AI 草稿、账单小结发送记录、审计日志。留着全是 ledger_id 指向已删账本的孤儿行
+    // （小结记录还会在设置页的「最近发送记录」里一直显示一个已经不存在的账本）。
+    // 删账本这个动作本身的审计写在事务之后，不受影响
+    run('DELETE FROM ai_drafts WHERE ledger_id = ?', id);
+    run('DELETE FROM digest_runs WHERE ledger_id = ?', id);
+    run('DELETE FROM audit_logs WHERE ledger_id = ?', id);
     run('DELETE FROM ledgers WHERE id = ?', id);
   });
   const root = path.resolve(attachments.uploadsRoot());
@@ -619,8 +654,10 @@ router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
     return res.redirect('/ledgers');
   }
   const { files: removedFiles } = deleteLedgerCascade(id);
-  auth.audit(req, 'ledger.delete', { entity: 'ledger', entityId: id, detail: l.name });
+  // 先清掉会话里的当前账本再写审计：audit() 没显式传 ledgerId 时会拿 req.session.ledgerId 当 ledger_id，
+  // 而账本已经删了 —— audit_logs.ledger_id 的外键会把这行挡掉（audit 内部吞异常，审计就悄悄少一条）
   if (Number(req.session.ledgerId) === id) req.session.ledgerId = null;
+  auth.audit(req, 'ledger.delete', { entity: 'ledger', entityId: id, detail: l.name });
   res.flash('success', `账本「${l.name}」及其全部数据已删除` + (removedFiles ? `（含 ${removedFiles} 张账单截图）` : ''));
   res.redirect('/ledgers');
 });
@@ -696,7 +733,12 @@ router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   res.render('import', { title: '账单导入', activeNav: 'import', jobs, accounts, preview: null, token: null });
 });
 
-router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+// 账单文件按 dataURL 传：文件上限 20MB（import-flow.js 的 MAX_FILE_BYTES），base64 后约 27MB。
+// server.js 已把这条路径排除在全局解析器之外（匿名请求不该把几十 MB 读进内存才被拒），
+// 所以这里自己挂一个解析器，且必须排在鉴权之后（与 routes/ai.js 的 bigJson 同一约定）
+const importJson = express.json({ limit: '32mb' });
+
+router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, importJson, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const { dataUrl, fileName } = req.body || {};
@@ -1048,7 +1090,13 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
         break;
       }
       // 随机口令至少 16 位 base64url（约 96 bit）：原来的 8 位 36 字符集只有约 52 bit，扛不住离线爆破
-      const pw = String(req.body.new_password || '').trim() || ('hl' + crypto.randomBytes(12).toString('base64url'));
+      // 页面上的「重置密码」不传口令（走随机生成）；直接调接口传的口令同样要过 8 位门槛，不能给任何人留一个设弱口令的后门
+      const given = String(req.body.new_password || '').trim();
+      if (given && given.length < 8) {
+        res.flash('error', '新密码至少 8 位');
+        break;
+      }
+      const pw = given || ('hl' + crypto.randomBytes(12).toString('base64url'));
       run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), id);
       // 管理员重置密码：清掉该用户的登录会话与 API 令牌，避免旧凭据继续可用
       run('DELETE FROM sessions WHERE user_id = ?', id);
@@ -1065,14 +1113,41 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       for (const l of owned) {
         const others = get('SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? LIMIT 1', l.id, id);
         if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
-        else deleteLedgerCascade(l.id);
+        else {
+          deleteLedgerCascade(l.id);
+          // 同上：会话里的当前账本被连带删掉了就要清掉，否则后面写审计时 ledger_id 会指向不存在的账本
+          if (Number(req.session.ledgerId) === Number(l.id)) req.session.ledgerId = null;
+        }
       }
       run('DELETE FROM ledger_members WHERE user_id = ?', id);
       run('DELETE FROM sessions WHERE user_id = ?', id);
       auth.revokeUserTokens(id);
       run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
-      if (String(req.body.hard || '') === '1') run('DELETE FROM users WHERE id = ?', id);
-      res.flash('success', '用户已删除（其名下账本已转交或清理）');
+      // 硬删（页面上的「删除」不传 hard，只有接口 / 脚本会走到）：先把该用户名下的数据引用迁给接管人再删用户行。
+      // 接管人取当前管理员——页面上没有接管人选择，删除者本人是唯一确定存在、且不会是被删者的账号。
+      // 留着悬空的 user_id，按成员聚合的报表（txn.memberBreakdown 的 JOIN users）会把这些流水静默丢掉；
+      // 订阅的 created_by_user_id 更麻烦：之后的自动扣费会照着它继续记出新的孤儿流水。
+      // 个人通知与未确认的 AI 草稿直接删：它们只对本人有意义，迁给别人等于把私信交给别人。
+      // 审计日志不动（user_id 可空、页面 LEFT JOIN 显示）：审计痕迹不能跟着用户一起消失
+      // （外键是 SET NULL：行留着，user_id 变空）。令牌已在上面吊销；真正删掉用户行时，
+      // api_tokens 与它的 api_idempotency 幂等键会跟着外键 CASCADE 一起清掉，不会留新的悬空引用。
+      let moved = 0;
+      if (String(req.body.hard || '') === '1') {
+        const takeover = Number(req.session.userId);
+        moved = tx(() => {
+          const n = run('UPDATE transactions SET user_id = ? WHERE user_id = ?', takeover, id).changes;
+          run('UPDATE splits SET user_id = ? WHERE user_id = ?', takeover, id);
+          run('UPDATE attachments SET user_id = ? WHERE user_id = ?', takeover, id);
+          run('UPDATE import_jobs SET user_id = ? WHERE user_id = ?', takeover, id);
+          run('UPDATE subscriptions SET created_by_user_id = ? WHERE created_by_user_id = ?', takeover, id);
+          run('DELETE FROM notifications WHERE user_id = ?', id);
+          run('DELETE FROM ai_drafts WHERE user_id = ?', id);
+          run('DELETE FROM users WHERE id = ?', id);
+          return n;
+        });
+      }
+      res.flash('success', '用户已删除（其名下账本已转交或清理）'
+        + (moved ? `；其 ${moved} 笔流水已转记到你的账号` : ''));
       break;
     }
     default:

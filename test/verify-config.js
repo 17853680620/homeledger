@@ -2,7 +2,7 @@
 /**
  * 回归：部署相关的配置分支（自托管最容易配错、又从没被测到的几处）
  *
- * 这些分支都需要「按不同环境变量起独立实例」，所以本套件自己 spawn 服务（端口 8101-8104），
+ * 这些分支都需要「按不同环境变量起独立实例」，所以本套件自己 spawn 服务（端口 8101-8105），
  * 不依赖 run-all.js 起的 8099 实例。
  *
  * 覆盖：
@@ -10,6 +10,7 @@
  *   · COOKIE_SECURE=true：会话 Cookie 带 Secure 属性
  *   · 未配置 ADMIN_USER/ADMIN_PASSWORD：首次访问被引导到 /setup，完成后 /setup 关闭
  *   · 初始化窗口只对本机 / 内网直连开放：带反代转发头的请求打不开也认领不了管理员
+ *   · 自助注册邀请码闸门（REGISTER_INVITE_CODE）：未设 = 不启用；设了 = 不带 / 带错 400 且不留账号、带对成功
  *
  * 运行：node test/verify-config.js（需 HL_TEST_ADMIN_PASSWORD）
  */
@@ -120,7 +121,7 @@ async function failLogins(req, port, n, xff) {
 }
 
 (async () => {
-  console.log('\n=== 部署配置分支（自起实例 8101-8104）===\n');
+  console.log('\n=== 部署配置分支（自起实例 8101-8105）===\n');
 
   /* ---------- TRUST_PROXY ---------- */
   // 锁定在「第 maxFail 次失败之后」才生效：默认 maxFail=10，所以第 11 次才会被 429 拦下
@@ -204,6 +205,74 @@ async function failLogins(req, port, n, xff) {
       check('初始化成功并直接登录', ok.status === 302 && ok.location === '/', `${ok.status} ${ok.location}`);
       const again = await req('GET', '/setup');
       check('已有用户后 /setup 关闭（跳登录页）', again.status === 302 && again.location === '/login', `${again.status} ${again.location}`);
+    }
+  );
+
+  /* ---------- 自助注册邀请码闸门 ---------- */
+  // 闸门来自环境变量 REGISTER_INVITE_CODE（见 src/routes/auth.js）。这里自己起实例、显式给值，
+  // 所以不依赖宿主环境与 run-all 的 NEUTRAL_ENV；两个实例顺序复用 8105（withServer 收尾会等端口空出来）。
+  const inviteCode = crypto.randomBytes(12).toString('base64url');
+  const regPw = crypto.randomBytes(12).toString('base64url');
+  const regName = () => 'u_' + crypto.randomBytes(6).toString('hex');
+
+  /** 打开注册页 → 提交；invite 传 null 表示表单里完全不带邀请码字段 */
+  async function register(port, username, invite) {
+    const req = client(port);
+    const page = await req('GET', '/register');
+    const form = { _csrf: csrfOf(page.text), username, display_name: '注册测试', password: regPw, password2: regPw };
+    if (invite !== null) form.invite_code = invite;
+    const res = await req('POST', '/register', { form });
+    return { page, res };
+  }
+
+  /** 库里有没有留下这个账号：用刚注册的用户名登录，302 = 账号存在且口令对，401 = 库里没有这个用户 */
+  async function loginStatus(port, username) {
+    const req = client(port);
+    const page = await req('GET', '/login');
+    const res = await req('POST', '/login', { form: { _csrf: csrfOf(page.text), username, password: regPw } });
+    return res.status;
+  }
+
+  await withServer(
+    { PORT: '8105', DATA_DIR: path.join(ROOT, 'data-verify-cfg-e'), ADMIN_USER, ADMIN_PASSWORD: ADMIN_PW, ALLOW_REGISTER: 'true', REGISTER_INVITE_CODE: '' },
+    async (port) => {
+      const name = regName();
+      const { page, res } = await register(port, name, 'wrong-code-must-be-ignored');
+      check('未设邀请码：注册页不出现邀请码输入框', page.status === 200 && !page.text.includes('name="invite_code"'), `HTTP ${page.status}`);
+      check('未设邀请码：带错邀请码也照常注册（闸门未启用 = 该字段被完全忽略）',
+        res.status === 302 && res.location === '/', `${res.status} ${res.location}`);
+      const login = await loginStatus(port, name);
+      check('未设邀请码：注册出来的账号能登录', login === 302, `HTTP ${login}`);
+    }
+  );
+
+  await withServer(
+    { PORT: '8105', DATA_DIR: path.join(ROOT, 'data-verify-cfg-f'), ADMIN_USER, ADMIN_PASSWORD: ADMIN_PW, ALLOW_REGISTER: 'true', REGISTER_INVITE_CODE: inviteCode },
+    async (port) => {
+      const noCodeName = regName();
+      const noCode = await register(port, noCodeName, null);
+      check('设了邀请码：注册页出现邀请码输入框',
+        noCode.page.status === 200 && noCode.page.text.includes('name="invite_code"') && noCode.page.text.includes('请输入管理员给的邀请码'),
+        `HTTP ${noCode.page.status}`);
+      check('设了邀请码：不带邀请码 → 400 且提示邀请码不对',
+        noCode.res.status === 400 && noCode.res.text.includes('邀请码不对'), `HTTP ${noCode.res.status}`);
+      const noCodeLogin = await loginStatus(port, noCodeName);
+      check('设了邀请码：不带邀请码时库里没有该用户（登录 401）', noCodeLogin === 401, `HTTP ${noCodeLogin}`);
+
+      const wrongName = regName();
+      const wrong = await register(port, wrongName, inviteCode + 'x');
+      check('设了邀请码：带错邀请码 → 400 且提示邀请码不对',
+        wrong.res.status === 400 && wrong.res.text.includes('邀请码不对'), `HTTP ${wrong.res.status}`);
+      const wrongLogin = await loginStatus(port, wrongName);
+      check('设了邀请码：带错邀请码时库里没有该用户（登录 401）', wrongLogin === 401, `HTTP ${wrongLogin}`);
+      check('设了邀请码：错误响应不回显邀请码',
+        !noCode.res.text.includes(inviteCode) && !wrong.res.text.includes(inviteCode) && !wrong.res.text.includes(inviteCode + 'x'), '');
+
+      const okName = regName();
+      const ok = await register(port, okName, inviteCode);
+      check('设了邀请码：带对邀请码 → 注册成功', ok.res.status === 302 && ok.res.location === '/', `${ok.res.status} ${ok.res.location}`);
+      const okLogin = await loginStatus(port, okName);
+      check('设了邀请码：注册出来的账号能登录', okLogin === 302, `HTTP ${okLogin}`);
     }
   );
 

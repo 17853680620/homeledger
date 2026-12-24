@@ -17,7 +17,7 @@
  *
  * 所有金额单位为「分」。
  */
-const { all, run, tx, nowStr, todayStr } = require('../db');
+const { all, get, run, tx, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
@@ -311,24 +311,31 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
     throw err;
   }
   const label = sub.plan ? `${sub.name}（${sub.plan}）` : sub.name;
+  // 没有可用的记账人：不猜「用户 1」（原来 `|| 1` 会把流水记到与这条订阅无关的人名下；
+  // 补了外键之后，用户 1 不存在时这里会直接抛 SQLite 约束错，运维看不懂）。与上面两条拒绝同一口径。
+  const actor = Number(userId) || Number(sub.created_by_user_id) || 0;
+  if (!actor) {
+    const err = new Error(`订阅「${sub.name}」找不到记账人（原创建者已不存在），无法自动扣费`);
+    err.code = 'NO_ACTOR';
+    throw err;
+  }
   // 流水与下次扣费日必须同生共死：中间崩掉的话下次调度会按旧日期再扣一次
   const txnId = tx(() => {
-    const info = run(
-      `INSERT INTO transactions
-       (ledger_id, type, amount_cents, currency, rate, amount_base_cents, account_id, to_account_id, category_id,
-        user_id, txn_date, note, merchant, status, source, subscription_id, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)`,
-      Number(sub.ledger_id), 'expense', amount, cur, 1, amount,
-      sub.account_id || null, sub.category_id || null,
-      Number(userId) || Number(sub.created_by_user_id) || 1,
-      date, `订阅扣费 · ${label}`, sub.name, 'cleared', 'subscription',
-      Number(sub.id), nowStr(), nowStr()
+    const rowId = txn.insertTxnRow(
+      Number(sub.ledger_id),
+      actor,
+      {
+        type: 'expense', amount_cents: amount, currency: cur, rate: 1,
+        account_id: sub.account_id || null, category_id: sub.category_id || null,
+        txn_date: date, note: `订阅扣费 · ${label}`, merchant: sub.name,
+        status: 'cleared', source: 'subscription', subscription_id: Number(sub.id),
+      }
     );
     run(
       'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1 WHERE id = ?',
       date, advance(date, sub), Number(sub.id)
     );
-    return Number(info.lastInsertRowid);
+    return rowId;
   });
   if (!silent) {
     try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, date, e); }
@@ -564,10 +571,69 @@ function createSubscription(ledgerId, body, userId) {
   return { id: Number(info.lastInsertRowid), ...d };
 }
 
+/**
+ * 改订阅（PATCH 语义：没传的字段沿用原值）。失败抛错，消息就是给调用方看的说明。
+ * 先把旧行映射回 buildSubscription 认的字段再叠加本次传入的：直接把 body 交给它会把没传的字段
+ * 填成缺省（周期重置成按月、状态改回生效），「只改金额」就变成了一次静默重置。
+ * 状态沿用网页端规则：提交了合法值才改，否则保留原值（buildSubscription 只认前三个）。
+ * @returns {object} 与 createSubscription 同形（id + buildSubscription 的字段）
+ */
+function updateSubscription(ledgerId, id, body = {}, userId) {
+  const old = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!old) throw new Error('订阅不存在');
+  // 显式传了 undefined 的键不该盖掉旧值（{...base, ...body} 会把 undefined 一起铺上去）
+  const patch = Object.fromEntries(Object.entries(body || {}).filter(([, v]) => v !== undefined));
+  const merged = {
+    name: old.name, icon: old.icon, plan: old.plan, vendor_url: old.vendor_url,
+    amount: (Number(old.amount_cents) / 100).toFixed(2),
+    currency: old.currency, cycle: old.cycle, cycle_n: old.cycle_n,
+    anchor_month: old.anchor_month, anchor_day: old.anchor_day,
+    account_id: old.account_id, category_id: old.category_id,
+    auto_renew: old.auto_renew, trial_ends_on: old.trial_ends_on,
+    next_charge_at: old.next_charge_at, reminder_days: old.reminder_days, note: old.note,
+    ...patch,
+  };
+  const d = buildSubscription(merged, userId, ledgerId);
+  if (!d.name || !d.amount_cents) throw new Error('名称与金额不能为空');
+  if (d.auto_renew && !d.account_id) {
+    throw new Error('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+  }
+  const status = ['trial', 'active', 'paused', 'canceled'].includes(patch.status) ? patch.status : old.status;
+  // 没传下次扣费日就**不写这一列**：buildSubscription 会把过去的扣费日顺延到未来（写了就把积压的期数推走），
+  // 而「读旧值 + 全列 UPDATE」会把调度器刚推进的日期盖回去 —— 抢占守卫（WHERE next_charge_at = 读到的那期）
+  // 下一轮就会再匹配一次，同一期被扣两次
+  const keepNext = patch.next_charge_at === undefined;
+  const nextChargeAt = keepNext ? old.next_charge_at : d.next_charge_at;
+  run(
+    `UPDATE subscriptions SET name=?, icon=?, plan=?, vendor_url=?, amount_cents=?, currency=?, cycle=?, cycle_n=?,
+      anchor_month=?, anchor_day=?, account_id=?, category_id=?, auto_renew=?, trial_ends_on=?,
+      next_charge_at = CASE WHEN ? = 1 THEN next_charge_at ELSE ? END,
+      reminder_days=?, status=?, note=? WHERE id=? AND ledger_id=?`,
+    d.name, d.icon, d.plan, d.vendor_url, d.amount_cents, d.currency, d.cycle, d.cycle_n,
+    d.anchor_month, d.anchor_day, d.account_id, d.category_id, d.auto_renew, d.trial_ends_on,
+    keepNext ? 1 : 0, nextChargeAt,
+    d.reminder_days, status, d.note, id, ledgerId
+  );
+  // 返回库里真正的那一期：没写这一列时调度器可能已经把它推进了
+  const cur = get('SELECT next_charge_at FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  return { id: Number(id), ...d, next_charge_at: cur ? cur.next_charge_at : nextChargeAt, status };
+}
+
+/**
+ * 删订阅（已生成的流水不受影响）。查不到返回 null，开放 API / MCP 由调用方转成 404。
+ * @returns {{id: number, name: string}|null}
+ */
+function deleteSubscription(ledgerId, id) {
+  const sub = get('SELECT id, name FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!sub) return null;
+  run('DELETE FROM subscriptions WHERE id = ? AND ledger_id = ?', sub.id, ledgerId);
+  return { id: Number(sub.id), name: sub.name };
+}
+
 module.exports = {
   CYCLE_MONTHS, CYCLE_LABEL, CYCLE_UNIT, STATUS_LABEL, MAX_CATCHUP,
   cycleOf, cycleLabel, statusLabel,
-  DAY_RE, buildSubscription, createSubscription,
+  DAY_RE, buildSubscription, createSubscription, updateSubscription, deleteSubscription,
   advance, firstChargeDate, daysUntil, lastDayOf, dueDates,
   annualCents, monthlyCents,
   decorate, overview, backlog, chargesOf,

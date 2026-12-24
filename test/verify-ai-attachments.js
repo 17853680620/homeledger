@@ -39,6 +39,11 @@ function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`  PASS  ${name}${detail ? '  — ' + detail : ''}`); }
   else { fail++; console.log(`  FAIL  ${name}  — ${detail}`); }
 }
+/** 与 lib/harness.js 的 summary 同约定：打汇总并返回退出码。登录失败提前退出时也必须打，否则 run-all 汇总里只有「- 通过 / - 失败」 */
+function summary(title) {
+  console.log(`\n=== ${title}：${pass} 通过 / ${fail} 失败 ===`);
+  return fail ? 1 : 0;
+}
 
 /* 桩网关：/v1/models 列表 + /v1/chat/completions 固定识别结果 */
 const stub = http.createServer((req, res) => {
@@ -106,7 +111,7 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   const loginRes = await req('POST', '/login', { form: { _csrf: csrfOf(r.text), username: ADMIN_USER, password: ADMIN_PW } });
   // 登录失败必须立刻终止：否则后面几十条断言会连着假红，看不出真问题
   check('管理员登录', loginRes.status === 302, `HTTP ${loginRes.status}`);
-  if (loginRes.status !== 302) process.exit(1);
+  if (loginRes.status !== 302) process.exit(summary('结果（登录失败，后续断言未跑）'));
   r = await req('GET', '/settings');
   await req('POST', '/settings/api-tokens', { form: { _csrf: csrfOf(r.text), name: 'attach-check' } });
   r = await req('GET', '/settings');
@@ -138,7 +143,8 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   check('草稿阶段返回 draft_id 并留档图片',
     j.ok === true && j.confirmed === false && !!j.draft_id && (j.images || []).length === 1,
     JSON.stringify({ id: j.draft_id, imgs: (j.images || []).length }));
-  res = await req('POST', '/api/open/ai/bill', { headers: H, json: { draft_id: j.draft_id, confirm: true } });
+  // 桩模型返回的草稿没有账户名 → 必须显式给 default_account，否则这笔进 account_unresolved、created=0
+  res = await req('POST', '/api/open/ai/bill', { headers: H, json: { draft_id: j.draft_id, confirm: true, default_account: '现金' } });
   j = JSON.parse(res.text);
   check('按 draft_id 确认后入库', j.ok === true && j.created === 1, `engine=${j.engine} created=${j.created}`);
   const txnId = (j.ids || [])[0];

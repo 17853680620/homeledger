@@ -13,7 +13,7 @@
 #
 # 环境变量（库注入，**全部必填**；缺一个就红 —— 无法判定 ≠ 通过）：
 #   IMAGE / TAG   本次构建的镜像与版本（库在「构建产物」stage 里设 env.IMAGE / env.TAG）
-#   SMOKE_TARGET  nas | nas-staging（库：staging 段用 staging.name，生产段用 params.TARGET）
+#   SMOKE_TARGET  nas（库：生产段用 params.TARGET；本项目不发布 staging）
 # 失败即红（回滚是 remote-deploy.sh 的职责，这里不重复做）。
 set -uo pipefail
 
@@ -26,8 +26,8 @@ fail() { printf '[smoke][FAIL] %s\n' "$*" >&2; exit 1; }
 [ -n "${IMAGE:-}" ] || fail "没有注入 IMAGE → 无法判定容器跑的是不是本次构建的镜像"
 [ -n "${TAG:-}" ] || fail "没有注入 TAG → 无法判定容器跑的是不是本次构建的镜像"
 case "${SMOKE_TARGET:-}" in
-  nas | nas-staging) ;;
-  *) fail "SMOKE_TARGET 必填且只能是 nas / nas-staging（收到 '${SMOKE_TARGET:-<空>}'）" ;;
+  nas) ;;
+  *) fail "SMOKE_TARGET 必填且只能是 nas（收到 '${SMOKE_TARGET:-<空>}'）" ;;
 esac
 
 # host 网络的帮手容器（带 curl）：整个脚本共用一个，退出时删掉
@@ -40,7 +40,7 @@ trap 'docker rm -f -v "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
 
 # check <容器名> <宿主端口> <标签>
 check() {
-  local name="$1" port="$2" label="$3" i status health img out ok=0
+  local name="$1" port="$2" label="$3" i status health img img_repo img_tag out ok=0
 
   # ① 跑的就是本次构建的镜像 —— 部署失败已回滚、或被别的构建覆盖时，这里红（而不是照样绿）
   img="$(docker inspect -f '{{.Config.Image}}' "$name" 2>/dev/null || true)"
@@ -89,9 +89,8 @@ check() {
 
 case "$SMOKE_TARGET" in
   nas) check homeledger 5111 "生产" ;;
-  nas-staging) check homeledger-staging 5211 "staging" ;;
   # 上面已校验过；留这一条只为防「上面改了、这里忘了改」时静默通过
-  *) fail "未知 SMOKE_TARGET=${SMOKE_TARGET}（应为 nas / nas-staging）" ;;
+  *) fail "未知 SMOKE_TARGET=${SMOKE_TARGET}（应为 nas）" ;;
 esac
 
 log "冒烟通过 ✓"

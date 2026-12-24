@@ -7,24 +7,42 @@ const { get, run, nowStr } = require('../../db');
 const auth = require('../auth');
 const cfgLib = require('./config');
 const { dispatch } = require('./index');
-const { buildDigest, isDue, periodRange } = require('./digest');
+const { buildDigest, isDue, isOverdue, periodRange } = require('./digest');
 const { renderDigest, polish } = require('./render');
 
-/** 同一期全部渠道失败时最多重试 3 次（调度每 30 分钟一次），避免一天里刷几十条失败提醒 */
+/** 同一期没发成功时最多重试 3 次（调度每 30 分钟一次），避免一天里刷几十条失败提醒 */
 const MAX_ATTEMPTS = 3;
 let running = false;
 
-function runState(freq, key, ledgerId) {
-  const row = get('SELECT status, attempts FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
-  if (!row) return { done: false, attempts: 0 };
-  return { done: row.status !== 'failed', attempts: Number(row.attempts) || 1 };
+/** detail 里存的是 {results, late}；老数据直接是结果数组，两种都认 */
+function parseDetail(raw) {
+  try {
+    const v = JSON.parse(raw || 'null');
+    if (Array.isArray(v)) return { results: v, late: false };
+    if (v && Array.isArray(v.results)) return { results: v.results, late: !!v.late };
+  } catch { /* 坏数据当没有 */ }
+  return { results: [], late: false };
 }
 
-function recordRun(freq, key, ledgerId, status, results) {
-  const prev = get('SELECT attempts FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
+function runState(freq, key, ledgerId) {
+  const row = get('SELECT status, attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
+  if (!row) return { done: false, attempts: 0, status: '', results: [] };
+  // 只有「全成功 / 只落站内」算发过：partial 也要重试，否则失败的那个渠道这一期永久收不到
+  return {
+    done: row.status === 'sent' || row.status === 'inapp',
+    attempts: Number(row.attempts) || 1,
+    status: row.status,
+    results: parseDetail(row.detail).results,
+  };
+}
+
+function recordRun(freq, key, ledgerId, status, results, late = false) {
+  const prev = get('SELECT attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
+  // late 是「这一期是补发的」的标记：手动重发也留着，别把它冲掉
+  const wasLate = prev ? parseDetail(prev.detail).late : false;
   run(
     'INSERT OR REPLACE INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,?,?,?)',
-    freq, key, ledgerId, status, (prev ? Number(prev.attempts) || 0 : 0) + 1, JSON.stringify(results), nowStr()
+    freq, key, ledgerId, status, (prev ? Number(prev.attempts) || 0 : 0) + 1, JSON.stringify({ results, late: late || wasLate }), nowStr()
   );
 }
 
@@ -35,17 +53,27 @@ function statusOf(results) {
   return ok === results.length ? 'sent' : ok ? 'partial' : 'failed';
 }
 
+/** 重试只重发失败的渠道：这次的结果并回上次的结果里，已成功的渠道保持原样（它们不能再收第二封） */
+function mergeResults(prev, fresh) {
+  const out = prev.map((r) => fresh.find((f) => f.channel === r.channel) || r);
+  for (const f of fresh) if (!out.some((r) => r.channel === f.channel)) out.push(f);
+  return out;
+}
+
 /**
  * 发一期小结：汇总 → AI 点评 → 渲染 → 逐渠道发送 → 留痕 → 站内通知。
  * 渠道失败不会抛给调用方（结果在 results 里）；数据算不出来（如账本没了）才抛。
+ * @param {{only?:string[]|null, prevResults?:Array, late?:boolean}} [o] only=只重发这几个渠道（配合 prevResults 合并结果）；
+ *   late=这一期是发送日过了之后补发的，写进 digest_runs 的 detail
  */
-async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNotifyConfig() }) {
+async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNotifyConfig(), only = null, prevResults = [], late = false }) {
   const data = buildDigest(ledgerId, freq, now);
   const llm = await polish(data, cfg);
   const msg = renderDigest(data, llm);
-  const results = await dispatch(cfg, msg);
+  const fresh = await dispatch(cfg, msg, only ? { only } : {});
+  const results = only ? mergeResults(prevResults, fresh) : fresh;
   const status = statusOf(results);
-  recordRun(freq, data.key, ledgerId, status, results);
+  recordRun(freq, data.key, ledgerId, status, results, late);
   // 站内通知：账本里能写的成员都看得到；渠道没配好时这是唯一的落地
   const body = msg.text.length > 900 ? `${msg.text.slice(0, 900)}…` : msg.text;
   for (const uid of auth.ledgerWriterIds(ledgerId)) {
@@ -69,7 +97,7 @@ async function sendNow(opts) {
   }
 }
 
-/** 调度入口：到点、该期没发过（或只失败过且没超重试上限）才发。同一时刻只跑一个。 */
+/** 调度入口：到点、该期没发过（或没发成功且没超重试上限）才发。同一时刻只跑一个。 */
 async function runDueDigests(now = new Date()) {
   if (running) return [];
   running = true;
@@ -79,11 +107,21 @@ async function runDueDigests(now = new Date()) {
     if (!ledgerId) return [];
     const sent = [];
     for (const freq of cfgLib.FREQS) {
-      if (!isDue(freq, now, cfg)) continue;
+      const due = isDue(freq, now, cfg);
+      // 发送日已过但这一期没发过（进程那天没起来）→ 补发，只补本期，历史各期不翻旧账
+      const late = !due && isOverdue(freq, now, cfg);
+      if (!due && !late) continue;
       const { key } = periodRange(freq, now);
       const state = runState(freq, key, ledgerId);
       if (state.done || state.attempts >= MAX_ATTEMPTS) continue;
-      sent.push(await sendDigest({ freq, ledgerId, now, cfg }));
+      // partial 只重发上次失败的渠道：已成功的渠道不能收到第二封
+      let only = null;
+      if (state.status === 'partial') {
+        only = state.results.filter((r) => !r.ok).map((r) => r.channel);
+        // 记录里看不出哪几个渠道失败：宁可这一轮不发，也不能给已成功的渠道发第二封
+        if (!only.length) continue;
+      }
+      sent.push(await sendDigest({ freq, ledgerId, now, cfg, only, prevResults: state.results, late }));
     }
     return sent;
   } finally {

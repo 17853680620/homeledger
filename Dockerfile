@@ -1,4 +1,6 @@
-FROM node:22-slim
+# 基础镜像钉 digest（可复现）：与 Jenkinsfile 的 CI 镜像（静态检查 / 测试 / 安全扫描）同一个 sha256，
+# 本地 docker build 与流水线跑的是同一份 node:22-slim
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 # 时区可被环境变量覆盖
 ENV TZ=Asia/Shanghai \

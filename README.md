@@ -44,7 +44,8 @@ docker compose up -d          # 仓库自带 docker-compose.yml（build: . 本�
 | `ADMIN_USER` / `ADMIN_PASSWORD` | 可选。同时填写时，首次启动自动创建管理员（仅当库中还没有用户时生效）；留空则首次打开页面时引导你创建 |
 | `SESSION_SECRET` | 可选。留空时自动生成随机密钥并存入数据库（重启不掉登录）；也可填 `openssl rand -hex 32` 的结果 |
 | `ALLOW_REGISTER` | 可选，默认 `false`（自助注册关闭） |
-| `DATA_DIR` | 可选，默认 `/data`（容器内路径），一般不用改 |
+| `REGISTER_INVITE_CODE` | 可选，**留空 = 不启用**。填了非空值，则自助注册必须提交这个邀请码（不带或带错都注册不了；猜错同样计入登录 / 注册的洪水限流）。打开了自助注册、又不想让公网随便造号时用它。注意 `docker-compose.yml` 只对 `environment:` 里列出的变量生效，纯 `docker run` 用 `-e` 传 |
+| `DATA_DIR` | 可选。**容器内**默认 `/data`（镜像的 ENV 设的），一般不用改；**源码运行（`npm start`）的默认值是仓库下的 `data/`**（不存在会自动建），别把 `/data` 抄进 `.env` |
 | `HOST` | 可选，应用默认 `0.0.0.0`。仓库自带的 `docker-compose.yml` **不传**它（容器内固定按默认值监听）；只有源码运行或流水线部署（`deploy/docker-compose.yaml` 用 `env_file` 注入部署目录的 `.env`）才生效。只本机访问请把 `ports` 左侧改成 `127.0.0.1:5111:5111`（容器内只监听 `127.0.0.1` 会让端口映射失效） |
 | `COOKIE_SECURE` / `TRUST_PROXY` | 可选。走 HTTPS 反代时按第七节设置 |
 | `restart: unless-stopped` | 开机自启、异常自动拉起 |
@@ -73,7 +74,7 @@ ADMIN_USER=你的用户名
 ADMIN_PASSWORD=你的强密码
 ```
 
-> **源码运行**（`npm start`）会自动加载仓库根目录的 `.env`（参考 `.env.example`），已存在的环境变量优先于文件里的值。
+> **源码运行**（`npm start`）会自动加载仓库根目录的 `.env`（参考 `.env.example`），已存在的环境变量优先于文件里的值。`DATA_DIR` 缺省是仓库下的 `data/`（`src/db.js` 会自动建目录）—— `.env.example` 里的 `DATA_DIR=/data` 是容器内路径，源码运行请删掉那一行或改成 `./data`。
 > **镜像里没有 `.env`**（构建时被 `.dockerignore` 排除），容器只能靠环境变量注入：仓库自带的 `docker-compose.yml` 会读同目录的 `.env`，但只对 `environment:` 里列出的变量生效（`PORT=5111`、`DATA_DIR=/data`、`TZ` 写死；`HOST`、`HOMELEDGER_GITHUB_REPO` 等没列出的要改得在 compose 里补一行 `environment`）；流水线部署由 `deploy/docker-compose.yaml` 的 `env_file` 注入部署目录下的 `.env`；纯 `docker run` 用 `-e` 传。
 
 ### 其他部署方式
@@ -81,7 +82,7 @@ ADMIN_PASSWORD=你的强密码
 - **直接运行（本地开发 / 已有 Node ≥ 22.13 环境）**：
   ```bash
   cd homeledger
-  npm install          # 7 个纯 JS 直接依赖，88 个包，无原生编译
+  npm install          # 7 个纯 JS 直接依赖：生产 88 个包（npm ci --omit=dev），另装 86 个开发依赖（eslint / playwright），无原生编译
   npm start            # 打开 http://localhost:5111
   ```
 - **飞牛 fnOS 原生应用**：无需 Docker，自行打包成 `.fpk` 后一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
@@ -141,9 +142,11 @@ ADMIN_PASSWORD=你的强密码
   - 试用期管理：试用结束前提醒、到期自动转为生效中
   - 支持暂停 / 恢复 / 跳过本期 / 标记已取消 / 删除，历史扣费记录始终保留
   - 内置 Netflix、Spotify、iCloud+、ChatGPT Plus 等常用服务快选，一键带出图标与周期
+- **积压清单**：过期的周期账单 / 订阅扣费会在页面顶部列出来（过期几期、每期多少、为什么补不了），可逐项手动「补记一期」，不必等后台一次性补完
 - **借贷台账**：借出借入登记、还款进度、到期提醒
 - **储蓄目标**：目标金额 + 截止日期 + 进度条
 - **通知中心**：预算预警、账单与订阅到期、借贷逾期、目标达成（同一提醒自动去重，不会重复轰炸）
+- **账单日 / 还款日提醒**：信用卡 / 消费信贷账户填了账单日或还款日，临近时站内提醒（还款日提前 3 天、账单日当天与前一天），同一期只提醒一次
 - **通知推送（账单小结）**：按周 / 月 / 季 / 年把上一期的账单小结推到**邮箱（SMTP）、飞书群机器人、通用 Webhook**
   - 小结内容：收支与环比、净资产、支出 Top、最大单笔、预算执行、未来 14 天到期的周期账单与订阅、储蓄目标
   - 可让已配置的模型在末尾写两句点评（**数字全部由账本算出，模型不参与计算**；没配模型或调用失败会在消息里注明）
@@ -163,7 +166,7 @@ ADMIN_PASSWORD=你的强密码
   - 自动识别来源、映射分类与账户、按「日期+金额+商家+订单号」去重
   - 账户名只取「收/付款方式」里的主支付工具（支付宝会把主卡和优惠用 `&` 串在一起）
   - 自动跳过交易关闭 / 已退款 / 失败的记录
-  - **「不计收支」记录单独归类**（提现、充值、零钱通转出等）：默认不导入，可勾选一并导入并记为账户间转账，保证双边平衡
+  - **「不计收支」记录单独归类**（提现、充值、零钱通转出等）：**默认一并导入**并记为账户间转账，保证双边平衡；预览页上的勾选框默认勾选，取消勾选才跳过（开放 API / MCP 传 `include_neutral=false` 同效）
 - **导出**：CSV（带 BOM，Excel 直接打开不乱码）/ JSON 全量导出
 - **备份**：一键下载数据库文件，也支持上传还原
 
@@ -172,6 +175,7 @@ ADMIN_PASSWORD=你的强密码
 - 记账日历（按日查看、热力着色）
 - 全局搜索与多维筛选（类型 / 分类 / 账户 / 成员 / 标签 / 日期 / 关键词 / 报销状态）
 - 批量操作（批量改分类、批量删）
+- 回收站：删错的流水先软删、可恢复；确认不要的可「彻底删除所选」或「清空回收站」（连同标签、分摊与账单截图一起删，不可恢复）
 - 报销台账（标记待报销 / 已报销）
 - 审计日志（谁在什么时候改了什么）
 - 通知中心
@@ -179,7 +183,7 @@ ADMIN_PASSWORD=你的强密码
   「提功能需求」一键跳转 GitHub Issues。**内置默认值指向本仓库**（`src/lib/about.js` 的 `GITHUB_REPO` = `https://github.com/17853680620/homeledger`），
   要换成别的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖；**留空会回退到内置地址，按钮不会置灰**，只有地址非法（如 `javascript:`）时按钮才置灰
 - PWA：手机可「添加到主屏幕」，像 App 一样用
-- 浅色 / 深色主题自动跟随系统
+- 浅色 / 深色主题手动切换（默认浅色）
 - 移动端适配：底部导航栏 + 悬浮记账按钮
 
 ---
@@ -245,21 +249,23 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 - **端点**：`POST https://<家账簿地址>/api/open/mcp`（Streamable HTTP，无状态：每个请求独立处理，不依赖 session id；`GET` / `DELETE` 按无状态约定返回 405）
 - **鉴权**：`Authorization: Bearer <令牌>`，与开放 API 是同一套令牌（在「设置 → 开放 API」中生成），只认令牌、不认 Cookie
 
-共 29 个工具，按用途分组：
+共 36 个工具，按用途分组：
 
 | 分组 | 工具 |
 | --- | --- |
 | 记账 | `record_transaction`（单笔，支持幂等键与 `auto_create_account`）、`record_transactions`（一次最多 200 笔，逐笔返回结果） |
-| 识别与导入 | `recognize_bill`（文字 / 截图 → 草稿 → 确认）、`import_bill`（账单文件 → 预览 → 确认） |
+| 识别与导入 | `recognize_bill`（文字 / 截图 → 草稿 → 确认；确认时缺省**不**自动建账户，要建得显式传 `auto_create_account`，认不出账户的笔会逐笔标失败并回 `available_accounts`）、`import_bill`（账单文件 → 预览 → 确认） |
 | 查账 | `list_transactions`（筛选 + 分页）、`list_recent_transactions`、`get_transaction`、`list_changes`（变更轮询）、`list_accounts`、`list_categories`、`list_budgets`、`list_recurring`、`list_subscriptions`、`list_goals`、`list_debts` |
-| 改账 | `update_transaction`、`delete_transaction`（软删）、`update_account`、`adjust_account_balance`、`archive_account`、`deposit_goal`、`settle_debt` |
+| 改账 | `update_transaction`、`delete_transaction`（软删）、`update_account`、`archive_account`、`deposit_goal`、`settle_debt` |
 | 新建 | `create_account`、`create_budget`、`create_recurring`、`create_subscription`、`create_goal` |
+| 改 / 删（规划类） | `update_budget`、`delete_budget`、`update_recurring`、`delete_recurring`、`update_subscription`、`delete_subscription`、`update_goal`、`delete_goal`（都是 PATCH 语义：没传的字段保持原值） |
 | 附件 | `attach_image`（给已有流水挂账单截图） |
 | 连通性 | `ping` |
 
 几条约定：
 
-- **会自动入账的东西默认不自动**：助手建的周期账单默认「仅提醒」、订阅默认不自动扣费——建错一条会每月自动记错账，要自动入账必须显式打开并给账户。
+- **余额调整（`adjust_account_balance`）不暴露给 MCP**：它能改账面余额且不进收支统计，交给智能体风险最高；需要时走开放 API 的 `POST /api/open/accounts/:id/adjust`。
+- **会自动入账的东西在 MCP 里根本开不了**：周期账单的「到期自动记账」与订阅的「到期自动扣费」只能在网页端开启（建错一条会每月自动记错账，智能体撤不回来），助手建的默认只提醒。
 - **储蓄目标默认只改进度**、不生成流水；借贷核销超额会被拒（不静默截断）。
 - **变更轮询用闭区间时间游标**：同一秒内的改动可能重复出现（宁可重复也不漏），调用方按「重新同步这几笔」处理。
 - 每个工具都带 annotations（只读 / 可能改数据 / 是否幂等），模型调用前就能判断。
@@ -303,7 +309,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | `GET /api/open/transactions/:id` | 单笔详情 |
 | `PATCH /api/open/transactions/:id` | 改单笔：只覆盖传了的字段 |
 | `DELETE /api/open/transactions/:id` | 软删（网页端「回收站」可恢复） |
-| `POST /api/open/ai/bill` | 截图 / 文字识别记账；`confirm:false` 返回草稿，`confirm:true` 直接入库 |
+| `POST /api/open/ai/bill` | 截图 / 文字识别记账；先 `confirm:false` 拿 `draft_id`，把草稿逐笔念给用户核对，用户确认后带 `draft_id` + `confirm:true` 入库（不带 `draft_id` 直接 `confirm:true` 返回 400） |
 | `POST /api/open/import` | 账单文件导入（支付宝 / 微信 CSV 或 xlsx、通用 CSV）：先预览（笔数、金额范围、前几笔、没写付款账户的行），带 `token` 再确认入库 |
 | `GET` / `POST` / `PATCH` `/api/open/accounts` | 账户：列表 / 新建 / 改（PATCH 语义）；另有 `POST /accounts/:id/adjust`（余额调整）与 `POST /accounts/:id/archive`（停用 / 恢复） |
 | `GET` / `POST` `/api/open/budgets`、`/recurring`、`/subscriptions`、`/goals` | 预算 / 周期账单 / 订阅 / 储蓄目标的查询与创建；另有 `POST /goals/:id/deposit` |
@@ -313,15 +319,16 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | `GET /api/open/transactions/recent?limit=10` | 最近记账（每笔含 `images`：已关联的账单截图） |
 | `GET /api/open/attachments/:id` | 取回某张账单截图（需令牌） |
 
-**账单截图会随记录一起存档。** `confirm:true` 入库时，发来的图片会保存到附件库并关联到这批记录上
-（一图一笔则一一对应，否则整组图挂在第一笔），响应里给出对应关系：
+**账单截图要随记录存档，得在草稿阶段就留档。** 图片只在草稿调用（`confirm:false`）传了 `save_images: true` 时才保存进附件库；
+之后带 `draft_id` + `confirm:true` 入库时，草稿里这几张图会关联到这批记录上（一图一笔则一一对应，否则整组图挂在第一笔），响应里给出对应关系
+（按草稿确认时不要再传 `images`：内容已经定下来了，再传只会重复留档）：
 
 ```json
 { "ok": true, "created": 1, "ids": [128],
   "images": [{ "id": 7, "path": "/uploads/202609/1730f3a2.png?s=…&e=…", "size": 42813, "txn_id": 128 }] }
 ```
 
-- 响应里的 `path` 是**带签名的临时链接**（30 天内有效、不需要登录），可以直接拼到家账簿地址后面在聊天里回执原图；过期后改用带令牌的 `GET /api/open/attachments/:id`
+- 响应里的 `path` 是**带签名的临时链接**（7 天内有效、不需要登录、不可缓存），可以直接拼到家账簿地址后面在聊天里回执原图；过期后改用带令牌的 `GET /api/open/attachments/:id`。签名链接是能力凭证：泄露后在这 7 天内任何人都能看这张截图，令牌吊销也不会让它失效 —— 别把它贴到公开的地方
 - 网页端的 `/uploads/...` 需要登录且是附件所属账本的成员，没有「知道链接就能看」这回事
 
 - 草稿模式（`confirm:false`）默认**不留档**，避免试探性调用堆积无用图片；需要留档时传 `"save_images": true`（留档但一直没有关联到交易的图片 90 天后清理）
@@ -366,6 +373,7 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 - 密码用 **scrypt** 加盐哈希存储，不存明文
 - 修改密码后，该账号已签发的开放 API / MCP 令牌会一并作废（令牌等于写账权限）；需要的话到「设置 → 开放 API」「设置 → MCP 接入」重新签发
 - **没有默认口令，也没有默认会话密钥**；自助注册默认关闭
+- 打开自助注册后可以再加一道**邀请码闸门**：设置环境变量 `REGISTER_INVITE_CODE`（留空 = 不启用，行为与从前一致）。启用后注册页会多出「邀请码」输入框，不带或带错一律 400；比较用常量时间、响应不回显邀请码、错误文案不提长度，猜错同样计入登录 / 注册的洪水限流（30 次/分钟/IP）
 - 会话持久化在 SQLite，重启不掉线
 - 全站 **CSRF 令牌**保护所有写操作
 - 登录失败 **限流**，防暴力破解（默认不信任 `X-Forwarded-For`，见 `TRUST_PROXY`）
@@ -373,6 +381,9 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 - 角色权限（只读 / 成员 / 管理员 / 所有者）在服务端强制校验，账本管理按目标账本逐个校验
 - 导出的 CSV 会对以 `=`、`+`、`@` 开头的文本做转义，避免 Excel 把它当公式执行
 - 建议：**只在局域网内使用**；若要暴露到公网，请套一层反向代理 + HTTPS，设置 `COOKIE_SECURE=true`，并把 `TRUST_PROXY` 设为 `1`（或你的代理网段）
+  - ⚠️ **这两个必须同时开**：只开 `COOKIE_SECURE` 不开 `TRUST_PROXY` 时，应用认为连接不是 HTTPS（`req.secure` 为假），会话 Cookie **根本不会下发** —— 表现为所有人登不上，而不是「更安全」
+  - ⚠️ `TRUST_PROXY=1` 的前提是 **5111 端口不能被客户端直连**（只绑回环或只允许反代访问）：直连方自带 `X-Forwarded-For` 就能伪造来源 IP，登录失败限流与审计里的 IP 全部失效
+  - 不开 `TRUST_PROXY` 时代码是安全的（不信任 `X-Forwarded-For`），代价是登录限流按反代的 IP 算、审计日志里的 IP 也是反代 IP，事后无法溯源
 
 ---
 
@@ -382,8 +393,10 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 homeledger/
 ├── server.js               # 入口：初始化、中间件、路由挂载、优雅关闭
 ├── package.json            # 7 个生产依赖（ejs / express / express-session / nodemailer / zod / @modelcontextprotocol/server / @modelcontextprotocol/node）+ scripts
-├── package-lock.json       # 锁版本（88 个包，npm ci 按它装）
+├── package-lock.json       # 锁版本（生产 88 个包 + 开发 86 个，npm ci 按它装）
 ├── .env.example            # 环境变量模板
+├── eslint.config.js        # ESLint 扁平配置（服务端 / 脚本 / 测试 与 浏览器脚本分开）
+├── .gitattributes          # 换行符：*.sh / Jenkinsfile / deploy/*.yaml / packaging/fpk/cmd-main 一律 LF
 ├── src/
 │   ├── db.js               # 建表、种子数据、预编译语句、余额重算引擎
 │   ├── lib/
@@ -417,7 +430,7 @@ homeledger/
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
 ├── Jenkinsfile             # 唯一的 CI/CD：只声明本项目配置，流程行为在共享库 release-pipeline
 ├── openclaw-skill/         # 小龙虾自动记账技能（对接开放 API）
-├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 共用客户端 lib/harness.js + fixtures/
+├── test/                   # 回归套件（verify-*.js）+ 一键跑批 run-all.js + 静态自检 selfcheck-static.js + 前端冒烟 frontend-smoke.js + 共用客户端 lib/harness.js + fixtures/
 ├── data/                   # 运行时生成（被 .gitignore 忽略）：SQLite 数据库 + 上传的附件，备份就拷这个
 ├── Dockerfile              # 运行时镜像（npm ci 按锁文件装依赖）
 ├── .dockerignore           # 构建镜像时排除的文件
@@ -430,18 +443,18 @@ homeledger/
 
 ```bash
 npm run lint                   # ESLint（扁平配置，服务端 / 浏览器分开），0 违规即通过
-npm test                       # 全量 16 个套件 / 912 断言，全绿即通过
+npm test                       # 先跑语音取消 / 跨会话的纯 node 单测，再跑全量 16 个套件，全绿即通过
 node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用 / 遗留文件与忽略规则（等价于 npm run test:static）
-npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把 23 个页面各走一遍（首次要 npx playwright install chromium）
+npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把 25 个页面各走一遍，再真实提交一笔、批量删除一笔（首次要 npx playwright install chromium）
 ```
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
-跑批还会显式覆盖 4 个环境变量（`COOKIE_SECURE=false`、`TRUST_PROXY=false`、`HOMELEDGER_GITHUB_REPO=`、`SESSION_SECRET=`）——宿主环境里带着它们会让套件假红（例如 `COOKIE_SECURE=true` 时 HTTP 下会话 Cookie 不落库，16 个套件会全部登录失败）。
+跑批还会显式覆盖 5 个环境变量（`COOKIE_SECURE=false`、`TRUST_PROXY=false`、`HOMELEDGER_GITHUB_REPO=`、`SESSION_SECRET=`、`TZ=Asia/Shanghai`）——宿主环境里带着它们会让套件假红（例如 `COOKIE_SECURE=true` 时 HTTP 下会话 Cookie 不落库，16 个套件会全部登录失败；时区不钉死则跨日 / 账单日边界的断言在 CI（UTC）与生产（`Asia/Shanghai`）差 8 小时）。
 单独复跑某个套件时要把这些一起带上，否则跑批能过、单跑会红：
 
 ```bash
 PORT=8099 HOST=127.0.0.1 DATA_DIR=<repo>/data-verify ADMIN_USER=admin ADMIN_PASSWORD=*** ALLOW_REGISTER=true \
-  COOKIE_SECURE=false TRUST_PROXY=false HOMELEDGER_GITHUB_REPO= SESSION_SECRET= node server.js
+  COOKIE_SECURE=false TRUST_PROXY=false HOMELEDGER_GITHUB_REPO= SESSION_SECRET= TZ=Asia/Shanghai node server.js
 # 另开一个终端
 HL_TEST_ADMIN_PASSWORD=*** DATA_DIR=<repo>/data-verify node test/verify-xxx.js
 ```
@@ -481,13 +494,15 @@ NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.co
 find /volume1 /vol1 -name homeledger.db 2>/dev/null
 
 # 2. 重置密码（DATA_DIR 指向 homeledger.db 所在目录；node 可用应用内置 runtime/node）
-DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码"
+#    DATA_DIR 必须显式给出（脚本不读仓库 .env，也不缺省到仓库 data/）；它会先打印目标库绝对路径与库里的用户数 / 账本数，
+#    核对无误后带 --yes 才动手（交互终端不带 --yes 会问一次 y/N，非交互环境直接拒绝）
+DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码" --yes
 
 # Docker 部署（NAS 上没有 Node 时）：镜像里不带 scripts/，先在容器里建目录、拷进去再执行
 scp scripts/reset-password.js <NAS>:/tmp/        # 或用别的方式把脚本放到 NAS
 ssh <NAS> 'docker exec homeledger mkdir -p /app/scripts \
   && docker cp /tmp/reset-password.js homeledger:/app/scripts/reset-password.js \
-  && docker exec -e DATA_DIR=/data homeledger node /app/scripts/reset-password.js admin "新密码"'
+  && docker exec -e DATA_DIR=/data homeledger node /app/scripts/reset-password.js admin "新密码" --yes'
 ```
 
 脚本会更新密码哈希，并清除该用户的全部登录会话与开放 API 令牌，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。

@@ -32,6 +32,12 @@ const MIME_EXT = {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 单张 8MB
 const MAX_IMAGES = 6;
+/**
+ * 单个账本的附件总量上限（字节）。单张 8MB、单次 6 张、开放 API 120 次/分钟 —— 没有总量闸门的话，
+ * 一个可写成员（或泄露的写令牌）能把数据卷写满，SQLite 写不进去整个应用就不可用了。
+ * 这是可用性闸门，不是权限闸门：2GB 对家庭账本很宽裕（约 2000 张 1MB 的截图），真要调就改这里。
+ */
+const MAX_LEDGER_ATTACH_BYTES = 2 * 1024 * 1024 * 1024;
 
 const uploadsRoot = () => path.join(DATA_DIR, 'uploads');
 
@@ -40,8 +46,13 @@ const webUrl = (rel) => `/uploads/${String(rel).split(path.sep).join('/')}`;
 
 /* ------------------------------ 签名链接 ------------------------------ */
 
-/** 签名链接默认有效期：30 天 */
-const SIGNED_URL_TTL_SEC = 30 * 24 * 60 * 60;
+/**
+ * 签名链接默认有效期：7 天（原来是 30 天）。
+ * 签名链接是能力凭证：拿到就能免登录看这张账单截图，令牌吊销、成员被移出之后它仍然有效，
+ * 还可能落进聊天记录与反代访问日志 —— 窗口越长，泄露后的可读时间越长。
+ * 7 天够「聊天里回执原图」用；过期后改走带令牌的 GET /api/open/attachments/:id。
+ */
+const SIGNED_URL_TTL_SEC = 7 * 24 * 60 * 60;
 
 /**
  * 签名密钥：优先用 SESSION_SECRET，否则生成一段随机密钥存进设置表（重启后链接不失效）
@@ -118,7 +129,8 @@ function serveUploads(req, res) {
   // 只按白名单里的类型输出，并禁止浏览器嗅探类型：避免把伪装成图片的脚本当页面执行
   const mime = isAvatar ? AVATAR_MIME[path.extname(abs).toLowerCase()] : (row && MIME_EXT[row.mime] ? row.mime : null);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', signed ? 'private, max-age=86400' : 'private, no-cache');
+  // 带签名的响应是能力凭证：不许任何一层缓存留下它（浏览器历史、共享缓存、磁盘缓存）
+  res.setHeader('Cache-Control', signed ? 'private, no-store' : 'private, no-cache');
   if (!mime) res.setHeader('Content-Disposition', 'attachment');
   res.type(mime || 'application/octet-stream');
   return res.sendFile(abs);
@@ -168,6 +180,12 @@ function parseDataUrl(dataUrl) {
  */
 function saveDataUrlImage({ dataUrl, ledgerId, userId, name, kind = 'screenshot', aiStatus = 'pending' }) {
   const { mime, buf } = parseDataUrl(dataUrl);
+  // 先查总量再落盘：写完文件才发现超限，就得回头删文件
+  const used = Number(get('SELECT COALESCE(SUM(size), 0) AS s FROM attachments WHERE ledger_id = ?', Number(ledgerId))?.s || 0);
+  if (used + buf.length > MAX_LEDGER_ATTACH_BYTES) {
+    const mb = (n) => (n / 1048576).toFixed(0);
+    throw new Error(`这个账本的账单截图已占 ${mb(used)}MB，加上这张会超过 ${(MAX_LEDGER_ATTACH_BYTES / 1073741824).toFixed(0)}GB 上限；请先到「AI 记账 → 识别历史 → 全部」删掉不用的截图`);
+  }
   const ext = MIME_EXT[mime] || 'png';
   const ym = todayStr().slice(0, 4) + todayStr().slice(5, 7);
   const dir = path.join(uploadsRoot(), ym);
