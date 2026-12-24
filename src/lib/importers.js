@@ -554,9 +554,14 @@ function importRecords({
               ? ensureForeignAccount(ledgerId, rec.account_hint, createdAccounts, resolvers)
               : resolvers.accountId(rec.account_hint);
           } else {
-            accountId = (autoCreateAccount
+            const resolvedId = autoCreateAccount
               ? ensureAccount(ledgerId, rec.account_hint, createdAccounts, resolvers)
-              : resolvers.accountId(rec.account_hint)) || fallbackAccountId;
+              : resolvers.accountId(rec.account_hint);
+            // 账单没写付款方式、也没从文字里猜出能对上的账户：不能丢行，用默认账户兜底 ——
+            // 但必须打标计数（原来只有「不计收支」行兜底时才计数），否则这批流水进了账本却没有任何
+            // 「账户是兜底的」信号，用户无从核对，余额也可能悄悄算错
+            if (!resolvedId && fallbackAccountId) { fallbackAccounts++; accountGuessed = true; }
+            accountId = resolvedId || fallbackAccountId;
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
           if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); continue; }
@@ -596,7 +601,7 @@ function importRecords({
     if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
     if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
     if (guessedAccounts) messages.push(`${guessedAccounts} 条的付款账户是从说明文字里猜的，请核对`);
-    if (fallbackAccounts) messages.push(`${fallbackAccounts} 条「不计收支」行的账户用默认账户兜底，请核对`);
+    if (fallbackAccounts) messages.push(`${fallbackAccounts} 条的账户用默认账户兜底（账单没写付款方式），请核对`);
     if (parse) {
       messages.push(`解析阶段：文件 ${parse.fileRows} 行，按状态跳过 ${parse.skipped} 行，格式丢弃 ${parse.dropped} 行，金额或日期无效 ${parse.invalid} 行`);
     }
