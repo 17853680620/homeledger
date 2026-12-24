@@ -53,7 +53,7 @@
       <%# 宽屏 / 窄屏两版图表按媒体查询二选一：宽屏 SVG 在手机宽度下会被缩到 0.46 倍，坐标轴字看不清 %>
       <% var trendLabels = trend.map(function(t){ return helpers.monthShort(t.month); }); %>
       <% var trendSeries = [
-        { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
+        { name: '支出', color: charts.COLORS.expense, data: trend.map(function(t){ return t.expense / 100; }) },
         { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
       ]; %>
       <div class="chart-box chart-wide">

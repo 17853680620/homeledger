@@ -118,7 +118,7 @@
   <%# 宽屏 / 窄屏两版图表按媒体查询二选一 %>
   <% var trendLabels = trend.map(function(t){ return helpers.monthShort(t.month); }); %>
   <% var trendSeries = [
-    { name: '支出', color: '#f5222d', data: trend.map(function(t){ return t.expense / 100; }) },
+    { name: '支出', color: charts.COLORS.expense, data: trend.map(function(t){ return t.expense / 100; }) },
     { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
   ]; %>
   <div class="chart-box chart-wide">
@@ -177,7 +177,7 @@
     <% if (maxDay) { %><span class="muted small">支出最高的一天：<%= maxDay.date %>（<%= helpers.fmtAmount(maxDay.expense) %>）</span><% } %>
   </div>
   <% var dayLabels = days.map(function(d){ return d.date.slice(5); }); %>
-  <% var daySeries = [{ name: '每日支出', color: '#f5222d', data: days.map(function(d){ return d.expense / 100; }) }]; %>
+  <% var daySeries = [{ name: '每日支出', color: charts.COLORS.expense, data: days.map(function(d){ return d.expense / 100; }) }]; %>
   <div class="chart-box chart-wide">
     <%- charts.lineChart({ labels: dayLabels, series: daySeries, height: 200 }) %>
   </div>
@@ -192,7 +192,7 @@
     <div class="chart-box">
       <%- charts.barChart({
         labels: weekdayLabels,
-        series: [{ name: '支出', color: '#722ed1', data: weekday.map(function(v){ return v / 100; }) }],
+        series: [{ name: '支出', color: charts.COLORS.expense, data: weekday.map(function(v){ return v / 100; }) }],
         height: 190, showLegend: false
       }) %>
     </div>
@@ -221,7 +221,7 @@
   <div class="chart-box">
     <%- charts.lineChart({
       labels: netWorth.map(function(t){ return helpers.monthShort(t.month); }),
-      series: [{ name: '净资产', color: '#4f7cff', data: netWorth.map(function(t){ return t.value / 100; }) }],
+      series: [{ name: '净资产', color: charts.COLORS.primary, data: netWorth.map(function(t){ return t.value / 100; }) }],
       height: 210
     }) %>
   </div>

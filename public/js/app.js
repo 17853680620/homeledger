@@ -43,6 +43,9 @@
     }
     const el = document.createElement('div');
     el.className = 'flash ' + (type || 'info');
+    // 提示要能被读屏播报：它是「操作结果」，用户可能正看着别处
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
     el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw';
     el.innerHTML = '<span>' + esc(message) + '</span>';
     box.appendChild(el);

@@ -153,6 +153,9 @@
 
     <div class="content">
       <% if (flash) { %>
+        <%# 这段标记是事实上的契约：青账的契约驱动用 <div class="flash 类型"><span>… 正则解析它，
+            外部脚本也可能这么解析 —— 不要往这个 div 上加属性（role / aria-live 会让正则失配）。
+            动态插入的提示（JS toast）才需要 aria-live，那边已经加了。 %>
         <div class="flash <%= flash.type %>"><span><%= flash.message %></span></div>
       <% } %>
       <%- body %>
@@ -165,7 +168,7 @@
   <a href="/transactions" class="<%= activeNav === 'transactions' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></svg>明细</a>
   <a href="/transactions/new" class="fab" aria-label="记一笔"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></a>
   <a href="/reports" class="<%= activeNav === 'reports' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M9 16v-5"/><path d="M13.5 16V7"/><path d="M18 16v-8"/></svg>报表</a>
-  <a href="/ai" class="<%= activeNav === 'ai' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI</a>
+  <a href="/ai" class="<%= activeNav === 'ai' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI 记账</a>
 </nav>
 
 <% if (ledger && canWrite(ledger.role)) { %>
