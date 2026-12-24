@@ -338,6 +338,61 @@ async function main() {
   const fkAfter = all('PRAGMA foreign_key_list(transactions)').length;
   check('重复启动后外键还在', fkAfter > 0, `transactions 外键 ${fkAfter} 条`);
 
+  /* ---------------- 迁移失败时不能把 user_version 写成新版本 ---------------- */
+  // 造一个「外键还没加 + NOT NULL 列有悬空行」的库：自己先建一张无外键的 transactions（照抄 db.js 的建表语句，
+  // db.js 用的是 IF NOT EXISTS，不会覆盖它），插一行指向不存在账本 / 用户的流水，再起子进程跑真正的启动迁移。
+  // 迁移必须中止（库保持原结构、应用照常能起），而且 user_version 必须还是 0 ——
+  // 写成 2 的话，「库比代码旧」这个判断就永远失效，没人会知道这批迁移其实没跑成。
+  {
+    const failDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-fk-fail-'));
+    const failDb = path.join(failDir, 'homeledger.db');
+    const dbPath = JSON.stringify(path.resolve(__dirname, '..', 'src', 'db.js'));
+    const childEnv = (extra) => {
+      const env = { ...process.env, DATA_DIR: failDir, ...extra };
+      delete env.HL_FK_DROP_ORPHANS;
+      if (extra && extra.HL_FK_DROP_ORPHANS) env.HL_FK_DROP_ORPHANS = extra.HL_FK_DROP_ORPHANS;
+      return env;
+    };
+    const CHILD = `
+      const db = require(${dbPath});
+      db.init();
+      console.log('VERSION=' + Number(db.get('PRAGMA user_version').user_version));
+      console.log('FKCOUNT=' + db.all('PRAGMA foreign_key_list(transactions)').length);
+      console.log('ORPHAN=' + Number(db.get('SELECT COUNT(*) AS c FROM transactions').c));
+    `;
+    try {
+      const dbSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'db.js'), 'utf8');
+      const createTxn = dbSrc.match(/CREATE TABLE IF NOT EXISTS transactions \([\s\S]*?\n\);/);
+      check('能从 db.js 取出 transactions 的建表语句（造无外键的存量表用）', !!createTxn);
+      const con = new DatabaseSync(failDb);
+      try {
+        con.exec(createTxn[0]);
+        con.prepare(
+          `INSERT INTO transactions (ledger_id, type, amount_cents, currency, rate, amount_base_cents, user_id, txn_date, status, source, created_at, updated_at)
+           VALUES (?,?,?,?,1,?,?,?,?,?,?,?)`
+        ).run(999999, 'expense', 100, 'CNY', 100, 999999, '2026-01-01', 'cleared', 'manual', '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+      } finally { con.close(); }
+
+      const failed = spawnSync(process.execPath, ['-e', CHILD], { env: childEnv(), encoding: 'utf8' });
+      const out1 = String(failed.stdout || '');
+      const err1 = String(failed.stderr || '');
+      check('迁移中止时应用照常启动（不能因为加约束把服务起不来）', failed.status === 0, `exit=${failed.status} err=${err1.slice(0, 200)}`);
+      check('迁移中止时 user_version 保持 0（不写成 2）', /VERSION=0\b/.test(out1), out1.trim().replace(/\n/g, ' '));
+      check('迁移中止时外键确实没加上、悬空行也没被删', /FKCOUNT=0\b/.test(out1) && /ORPHAN=1\b/.test(out1), out1.trim().replace(/\n/g, ' '));
+      check('启动日志点名了迁移失败', /外键迁移失败/.test(err1), err1.slice(0, 200));
+
+      // 对照：显式开了 HL_FK_DROP_ORPHANS 就该真的迁过去（悬空行被删、版本号跟上）——
+      // 证明上面那条「不写版本号」只在失败时生效，成功路径没被拦住
+      const okRun = spawnSync(process.execPath, ['-e', CHILD], { env: childEnv({ HL_FK_DROP_ORPHANS: 'true' }), encoding: 'utf8' });
+      const out2 = String(okRun.stdout || '');
+      check('开了 HL_FK_DROP_ORPHANS 时迁移成功、user_version 写成 2、悬空行被删',
+        okRun.status === 0 && /VERSION=2\b/.test(out2) && /ORPHAN=0\b/.test(out2),
+        `exit=${okRun.status} out=${out2.trim().replace(/\n/g, ' ')} err=${String(okRun.stderr || '').slice(0, 200)}`);
+    } finally {
+      try { fs.rmSync(failDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
   console.log(`\n=== 外键自检：${pass} 通过 / ${fail} 失败 ===`);
   process.exit(fail ? 1 : 0);
 }

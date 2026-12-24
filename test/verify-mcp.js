@@ -33,6 +33,7 @@ const crypto = require('node:crypto');
 const {
   BASE, requireAdminPassword, check, summary, makeClient, openDb, one, localDate,
 } = require('./lib/harness');
+const { describeAllowedTools } = require('../src/lib/mcp-tools');
 
 const TITLE = '开放 API MCP 端点';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -734,6 +735,25 @@ async function callTool(token, name, args) {
   check('只勾 3 个工具 → tools/list 恰好这 3 个',
     listed.length === 3 && subset.every((n) => listed.includes(n)), listed.join(', ') || '（空）');
 
+  // 白名单是「只允许勾选的」：目录里新增的工具不会自动进已保存的白名单，所以设置页必须点名「没勾的工具」，
+  // 否则线上助手比代码少几个工具也没人知道（2026-12-24 实测：线上白名单是 12-19 存的，今天新增的 8 个工具一直没生效）
+  const driftPage = await admin.get('/settings');
+  check('设置页点名「没勾的工具」（白名单与工具目录的漂移要看得见）',
+    driftPage.status === 200 && driftPage.text.includes('个工具没勾') && driftPage.text.includes('list_transactions'),
+    `HTTP ${driftPage.status}`);
+
+  const driftAll = describeAllowedTools('');
+  const driftStale = describeAllowedTools('ping,已下线的工具');
+  const driftNone = describeAllowedTools('none');
+  check('describeAllowedTools：未设置 = 全开且无漂移',
+    driftAll.isAll && driftAll.enabled.length === TOOLS.length && !driftAll.unknown.length && !driftAll.disabled.length);
+  check('describeAllowedTools：清单里的未知名字与没勾的工具都被点名',
+    driftStale.unknown.join(',') === '已下线的工具' && driftStale.enabled.join(',') === 'ping'
+      && driftStale.disabled.length === TOOLS.length - 1,
+    `unknown=${driftStale.unknown.join(',')} disabled=${driftStale.disabled.length}`);
+  check('describeAllowedTools：全部禁用不算漂移（有意为之）',
+    driftNone.isNone && !driftNone.enabled.length && !driftNone.unknown.length && !driftNone.disabled.length);
+
   // 被去掉的工具：拿会入库的 recognize_bill 试，报错之外还要确认库里没有多出流水（= 真的没执行）
   const beforeDropped = aiTxnCount();
   const dropped = await callTool(token, 'recognize_bill', { text: '星巴克咖啡 35 元', confirm: true });
@@ -767,6 +787,126 @@ async function callTool(token, name, args) {
   check('设置页含「MCP 接入」标签与 id="mcp" 卡片',
     settingsPage.status === 200 && settingsPage.text.includes('>MCP 接入</a>') && settingsPage.text.includes('id="mcp"'),
     `HTTP ${settingsPage.status}`);
+
+  /* --------------------------- REST 侧三个端点直测 --------------------------- */
+  // record_transactions / import_bill / list_changes 与 REST 的这三个端点共用内核，但 REST 这一层
+  // （参数校验、错误码、响应体形状、幂等头）从来没被直测过 —— 只测 MCP 等于漏了外部脚本走的这条路。
+  // 单独签发令牌：开放 API 限流按令牌 120 次/分，这一段十几二十次调用跟 MCP 那条令牌抢额度会把后段挤成 429。
+  const restToken = tokenOf((await admin.post('/settings/api-tokens', { name: 'rest-direct-check' })).text);
+  check('为 REST 直测单独签发令牌（限流按令牌计数，不跟 MCP 那条令牌抢额度）', !!restToken);
+  const restCall = (p, body, headers = {}) => fetch(new URL(p, BASE), {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      authorization: `Bearer ${restToken}`,
+      ...headers,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+
+  /* ① POST /api/open/transactions/batch */
+  {
+    const before = count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open'");
+    const okBatch = await restCall('/api/open/transactions/batch', {
+      items: [
+        { type: 'expense', amount: 12.5, account: '现金', merchant: '批量直测-1', txn_date: '2026-03-01' },
+        { type: 'income', amount: 88, account: '现金', merchant: '批量直测-2', txn_date: '2026-03-02' },
+      ],
+    });
+    const b = okBatch.json || {};
+    check('POST /transactions/batch：两笔都入库，回 created 与每笔的 index / id',
+      okBatch.status === 200 && b.ok === true && b.created === 2 && Array.isArray(b.items) && b.items.length === 2
+        && b.items.every((it) => Number(it.id) > 0 && typeof it.index === 'number') && (b.errors || []).length === 0,
+      `HTTP ${okBatch.status} ${JSON.stringify(b).slice(0, 200)}`);
+    check('批量入库的流水 source 是 api_open（与 MCP 记入同一口径）',
+      count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'api_open'") === before + 2);
+    check('返回的下标按请求顺序（0,1）', (b.items || []).map((it) => it.index).join(',') === '0,1',
+      (b.items || []).map((it) => it.index).join(','));
+
+    // 幂等头：同一个键重放不重复写；同一个键换请求体要冲突
+    const idemKey = 'batch-idem-' + crypto.randomBytes(6).toString('hex');
+    const idemBody = { items: [{ type: 'expense', amount: 5, account: '现金', merchant: '批量幂等', txn_date: '2026-03-03' }] };
+    const first = await restCall('/api/open/transactions/batch', idemBody, { 'Idempotency-Key': idemKey });
+    const again = await restCall('/api/open/transactions/batch', idemBody, { 'Idempotency-Key': idemKey });
+    check('带 Idempotency-Key 重放不重复入库（同一个 id + replayed 标记）',
+      first.json?.created === 1 && again.json?.created === 1 && again.json?.replayed === true
+        && first.json?.items?.[0]?.id === again.json?.items?.[0]?.id,
+      `first=${JSON.stringify(first.json?.items)} again=${JSON.stringify(again.json?.items)} replayed=${again.json?.replayed}`);
+    const conflict = await restCall('/api/open/transactions/batch',
+      { items: [{ type: 'expense', amount: 6, account: '现金', txn_date: '2026-03-03' }] }, { 'Idempotency-Key': idemKey });
+    check('同一个幂等键换请求体 → 409 idempotency_conflict',
+      conflict.status === 409 && conflict.json?.code === 'idempotency_conflict', `HTTP ${conflict.status} ${JSON.stringify(conflict.json)}`);
+
+    const empty = await restCall('/api/open/transactions/batch', { items: [] });
+    check('items 为空 → 400 invalid_request',
+      empty.status === 400 && empty.json?.code === 'invalid_request', `HTTP ${empty.status} ${JSON.stringify(empty.json)}`);
+    const tooMany = await restCall('/api/open/transactions/batch', {
+      items: Array.from({ length: 201 }, () => ({ type: 'expense', amount: 1, account: '现金', txn_date: '2026-03-04' })),
+    });
+    check('一次超过 200 笔 → 400 并提示分批',
+      tooMany.status === 400 && String(tooMany.json?.error || '').includes('200'), `HTTP ${tooMany.status} ${JSON.stringify(tooMany.json)}`);
+  }
+
+  /* ② POST /api/open/import（预览 → 确认） */
+  {
+    const csvText = [
+      '日期,收/支,金额,交易对方,收/付款方式,状态',
+      '2026-04-01,支出,25.00,直测商户,直测支付宝,支付成功',
+      '2026-04-02,收入,100.00,直测来源,直测支付宝,支付成功',
+    ].join('\n');
+    const dataUrl = 'data:text/csv;base64,' + Buffer.from(csvText, 'utf8').toString('base64');
+    const beforeImport = count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'import'");
+
+    const preview = await restCall('/api/open/import', { data_url: dataUrl, file_name: 'api-direct.csv' });
+    const p = preview.json || {};
+    check('POST /import（不带 confirm）只出预览：给 token 与笔数，不入库',
+      preview.status === 200 && p.ok === true && p.confirmed === false && typeof p.token === 'string' && p.token.length > 0
+        && p.count === 2 && typeof p.file_rows === 'number'
+        && count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'import'") === beforeImport,
+      `HTTP ${preview.status} ${JSON.stringify(p).slice(0, 220)}`);
+
+    const noToken = await restCall('/api/open/import', { data_url: dataUrl, file_name: 'api-direct.csv', confirm: true });
+    check('confirm=true 但不带 token → 400（没核对过的内容不能入库）',
+      noToken.status === 400 && String(noToken.json?.error || '').includes('token'), `HTTP ${noToken.status} ${JSON.stringify(noToken.json)}`);
+
+    const commit = await restCall('/api/open/import', { confirm: true, token: p.token });
+    const c = commit.json || {};
+    check('POST /import（confirm=true + token）按预览入库',
+      commit.status === 200 && c.ok === true && c.confirmed === true && c.imported === 2,
+      `HTTP ${commit.status} ${JSON.stringify(c).slice(0, 220)}`);
+    check('导入的流水真的落库（source=import）',
+      count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'import'") === beforeImport + 2);
+  }
+
+  /* ③ GET /api/open/changes */
+  {
+    const first = await restCall('/api/open/changes');
+    const f = first.json || {};
+    check('GET /changes：不带游标给当前账本的改动列表 + 下一次用的游标',
+      first.status === 200 && f.ok === true && Array.isArray(f.changes) && typeof f.cursor === 'string'
+        && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(f.cursor) && f.truncated === false,
+      `HTTP ${first.status} cursor=${f.cursor} 条数=${(f.changes || []).length}`);
+    const shape = (f.changes || [])[0];
+    check('改动条目的字段齐（id / action / deleted / amount / updated_at）',
+      !shape || (Number.isInteger(shape.id) && ['created', 'updated', 'deleted'].includes(shape.action)
+        && typeof shape.deleted === 'boolean' && typeof shape.amount === 'number' && typeof shape.updated_at === 'string'),
+      JSON.stringify(shape).slice(0, 160));
+
+    // 从游标往后看：刚记的一笔必须出现在增量里
+    const mark = await restCall('/api/open/transactions', {
+      type: 'expense', amount: 3.3, account: '现金', merchant: '变更轮询直测', txn_date: '2026-03-05',
+    });
+    const inc = await restCall('/api/open/changes?cursor=' + encodeURIComponent(f.cursor));
+    const hit = (inc.json?.changes || []).find((x) => Number(x.id) === Number(mark.json?.id));
+    check('GET /changes?cursor=… 只给游标之后的改动，刚记的那笔在里面',
+      inc.status === 200 && !!hit && hit.action === 'created' && hit.deleted === false
+        && Math.abs(Number(hit.amount) - 3.3) < 0.001,
+      `HTTP ${inc.status} 命中=${JSON.stringify(hit)}`);
+
+    const bad = await restCall('/api/open/changes?cursor=' + encodeURIComponent('不是时间'));
+    check('游标格式不对 → 当作不带游标（不报错）',
+      bad.status === 200 && bad.json?.ok === true && Array.isArray(bad.json?.changes), `HTTP ${bad.status}`);
+  }
 
   /* --------------------------- 令牌所属成员降为只读 --------------------------- */
   const bobName = 'bob_' + crypto.randomBytes(4).toString('hex');

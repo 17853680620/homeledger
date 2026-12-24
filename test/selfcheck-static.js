@@ -45,6 +45,43 @@ ok(`全部 ${views.length} 个 EJS 模板编译通过`, ejsFail === 0);
   ok('src/views 下无 placeholder=（界面不举示例、输入框不要占位提示）', placeholderHits.length === 0, placeholderHits.join(', ') || '');
 }
 
+// 1c) 同一条约定的另一半：文案里也不许用「例如 / 比如」引导一个具体例子。
+//     placeholder= 那条只管输入框；关于页、帮助文案里的例子同样会让人以为「已经有这个功能」。
+//     只看模板正文：先去掉 EJS 注释（<%# … %>）与 HTML 注释（<!-- … -->），免得把代码注释里的词算成文案。
+{
+  const exampleHits = [];
+  (function walkForExamples(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walkForExamples(p);
+      else if (f.name.endsWith('.ejs')) {
+        const text = fs.readFileSync(p, 'utf8').replace(/<%#[\s\S]*?%>/g, '').replace(/<!--[\s\S]*?-->/g, '');
+        const m = text.match(/例如|比如/g);
+        if (m) exampleHits.push(`${path.relative(ROOT, p)}（${m.length} 处）`);
+      }
+    }
+  })(viewsDir);
+  ok('src/views 下的文案不举示例（无「例如 / 比如」）', exampleHits.length === 0, exampleHits.join(', ') || '');
+}
+
+// 1d) 图表颜色不许在模板里写死十六进制：charts.js 把颜色写进 style，模板传 charts.COLORS.*（var(--expense) 这类变量）
+//     才能跟着深浅主题走 —— 写死的 #f5222d / #722ed1 在深色卡片上会掉到 3:1 以下。
+{
+  const hexHits = [];
+  (function walkForHex(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walkForHex(p);
+      else if (f.name.endsWith('.ejs')) {
+        const text = fs.readFileSync(p, 'utf8').replace(/<%#[\s\S]*?%>/g, '');
+        const m = text.match(/color:\s*['"]#[0-9a-fA-F]{3,8}['"]/g);
+        if (m) hexHits.push(`${path.relative(ROOT, p)}: ${m.join(' ')}`);
+      }
+    }
+  })(viewsDir);
+  ok('src/views 下图表颜色不写死十六进制（走 charts.COLORS / CSS 变量才跟得上主题）', hexHits.length === 0, hexHits.join(' | ') || '');
+}
+
 // 2) 所有 JS 语法检查：全仓库遍历（src + public + 根目录 server.js + test + scripts…），不设深度上限
 //    —— 早先 depth > 3 就 return，src/lib/notify/channels/*.js 这类第四层文件从来没被检查过
 const jsFiles = [];
@@ -246,6 +283,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     scriptDirectives.length > 0
       && scriptDirectives.every((d) => !/'unsafe-inline'/.test(d) && !/script-src-attr/.test(d)),
     scriptDirectives.map((d) => d.trim().replace(/\s+/g, ' ')).join(' | '));
+}
+
+// 审计动作标签必须覆盖代码里写入的动作：漏一个，审计页就显示英文动作名（用户看不懂）。
+// 只查字面量写入的 audit(req|null|X, '动作')；动态拼出来的动作脚本判不了，交给人工。
+{
+  const utilSrc = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'util.js'), 'utf8');
+  const tableStart = utilSrc.indexOf('const AUDIT_ACTIONS = {');
+  const tableEnd = utilSrc.indexOf('\n};', tableStart);
+  const labeled = new Set([...utilSrc.slice(tableStart, tableEnd).matchAll(/'([^']+)':\s*'/g)].map((m) => m[1]));
+  const files = [];
+  (function walkJs(dir) {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walkJs(p);
+      else if (f.name.endsWith('.js')) files.push(p);
+    }
+  })(path.join(ROOT, 'src'));
+  files.push(path.join(ROOT, 'server.js'));
+  const written = new Map();
+  for (const p of files) {
+    const text = fs.readFileSync(p, 'utf8');
+    for (const m of text.matchAll(/audit\(\s*(?:req|null|[A-Za-z_$][\w$]*)\s*,\s*'([^']+)'/g)) {
+      if (!written.has(m[1])) written.set(m[1], path.relative(ROOT, p));
+    }
+  }
+  const missing = [...written].filter(([action]) => !labeled.has(action)).map(([action, f]) => `${action}（${f}）`);
+  ok(`代码里写入的 ${written.size} 个审计动作都有中文标签`, missing.length === 0, missing.join(', ') || '');
 }
 
 console.log(out.join('\n'));

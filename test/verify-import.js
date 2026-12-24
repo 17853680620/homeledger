@@ -248,6 +248,14 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店甲','便利店乙') AND account_id = ?", ledgerId, accId('银行卡')) === 2
     && balanceOf(accId('银行卡')) === 500000 - 3000,
     `银行卡 ${balanceOf(accId('银行卡'))}`);
+  // 兜底必须留痕：账户是默认账户顶上的，导入结果里要计数、流水上要打标，否则用户无从核对
+  check('默认账户兜底的行被计数并写进导入结果',
+    withDefault.commit && withDefault.commit.fallbackAccounts === 2
+      && (withDefault.commit.warnings || []).some((w) => /默认账户兜底/.test(String(w))),
+    JSON.stringify({ f: withDefault.commit && withDefault.commit.fallbackAccounts, w: withDefault.commit && withDefault.commit.warnings }));
+  check('兜底行的流水带上 account_guessed 标记',
+    cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店甲','便利店乙') AND json_extract(ai_json, '$.account_guessed') = 1", ledgerId) === 2,
+    `打标行数 ${cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店甲','便利店乙') AND json_extract(ai_json, '$.account_guessed') = 1", ledgerId)}`);
 
   // 默认账户不属于本账本：新建一个账本取它的账户 id，再切回本账本提交
   const created = await admin.post('/ledgers', { name: '导入隔离账本', kind: 'personal' });
@@ -515,6 +523,74 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       && Number(wxRepayRow.account_id) === accId('招商银行储蓄卡(5537)')
       && Number(wxRepayRow.to_account_id) === specificId,
     JSON.stringify({ commit: wxRepay.commit, row: wxRepayRow }));
+  check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
+  // 默认账户兜底的三条边界：只缺一侧才兜底、两端都推不出不兜底、兜底后同一账户不入库。
+  // 这段行为 12-22 就在了，但测试里从没同时给过「默认账户 + 不计收支」，等于一直没被守住。
+  const csvOneSide = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-20 10:00:00,投资理财,余额宝,余额宝-转出到银行卡,不计收支,300.00,,交易成功,FB1'
+  );
+  const fbOne = await run(csvOneSide, { autoCreate: false, includeNeutral: true, defaultAccountId: accId('支付宝') });
+  // 按订单号取行：夹具里 2026-11-20 已经有别的流水，只按日期取会拿到别人的行
+  const fbOneRow = one(db, "SELECT account_id, to_account_id, ai_json FROM transactions WHERE ledger_id = ? AND json_extract(ai_json, '$.order_no') = 'FB1'", ledgerId);
+  check('只缺一侧：缺的那侧用默认账户兜底，另一侧仍按账单语义',
+    fbOne.commit && fbOne.commit.imported === 1 && fbOne.commit.failed === 0 && fbOneRow
+      && Number(fbOneRow.account_id) === accId('余额宝') && Number(fbOneRow.to_account_id) === accId('支付宝'),
+    JSON.stringify({ commit: fbOne.commit, row: fbOneRow }));
+  check('只缺一侧的兜底被计数并写进导入结果',
+    fbOne.commit && fbOne.commit.fallbackAccounts === 1
+      && (fbOne.commit.warnings || []).some((w) => /默认账户兜底/.test(String(w))),
+    JSON.stringify({ f: fbOne.commit && fbOne.commit.fallbackAccounts, w: fbOne.commit && fbOne.commit.warnings }));
+
+  // 打标要单独验：上一行的说明文字里有「余额宝」，解析层本来就会猜出账户、已经带 account_guessed，
+  // 去掉兜底打标也看不出来。这一行说明文字里没有任何账户关键词，标记只能来自兜底本身。
+  const csvNoKeyword = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-24 10:00:00,信用借还,中国银行,还款,不计收支,100.00,,还款成功,FB5'
+  );
+  const fbMark = await run(csvNoKeyword, { autoCreate: false, includeNeutral: true, defaultAccountId: accId('支付宝') });
+  const fbMarkRow = one(db, "SELECT account_id, to_account_id, ai_json FROM transactions WHERE ledger_id = ? AND json_extract(ai_json, '$.order_no') = 'FB5'", ledgerId);
+  check('兜底行必须打 account_guessed 标记（说明文字里没有账户关键词时也一样）',
+    fbMark.commit && fbMark.commit.imported === 1 && fbMark.commit.fallbackAccounts === 1 && fbMarkRow
+      && Number(fbMarkRow.account_id) === accId('支付宝') && Number(fbMarkRow.to_account_id) === specificId
+      && JSON.parse(fbMarkRow.ai_json).account_guessed === true,
+    JSON.stringify({ commit: fbMark.commit, row: fbMarkRow }));
+
+  // 两端都推不出：给了默认账户也不能兜底（方向记反比不记更糟）。
+  // 「推不出两端」这条直接返回；另一条走到底：付款方式为空、欠款账户候选也为空，两侧都是 null。
+  const csvNoSides = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-21 10:00:00,其他,某人,转账,不计收支,100.00,,交易成功,FB2'
+  );
+  const fbNoSides = await run(csvNoSides, { autoCreate: false, includeNeutral: true, defaultAccountId: accId('支付宝') });
+  check('推不出两端账户：默认账户不兜底、不计数',
+    fbNoSides.commit && fbNoSides.commit.imported === 0 && fbNoSides.commit.failed === 1
+      && fbNoSides.commit.fallbackAccounts === 0
+      && (fbNoSides.commit.failedRows || []).some((r) => r.order_no === 'FB2'),
+    JSON.stringify(fbNoSides.commit));
+
+  const csvBothNull = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-23 10:00:00,信用借还,还款,信用卡还款,不计收支,100.00,,还款成功,FB4'
+  );
+  const fbBoth = await run(csvBothNull, { autoCreate: false, includeNeutral: true, defaultAccountId: accId('支付宝') });
+  check('两侧都解析不出来：默认账户不兜底',
+    fbBoth.commit && fbBoth.commit.imported === 0 && fbBoth.commit.failed === 1
+      && fbBoth.commit.fallbackAccounts === 0
+      && (fbBoth.commit.failedRows || []).some((r) => r.order_no === 'FB4' && /转出账户不明/.test(String(r.reason))),
+    JSON.stringify(fbBoth.commit));
+
+  // 兜底后两端变成同一账户：等于自己给自己转账，不能入库
+  const csvSameAcc = csv(
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-11-22 10:00:00,投资理财,余额宝,余额宝-转出到银行卡,不计收支,200.00,,交易成功,FB3'
+  );
+  const fbSame = await run(csvSameAcc, { autoCreate: false, includeNeutral: true, defaultAccountId: accId('余额宝') });
+  check('兜底后两端同一账户：不入库',
+    fbSame.commit && fbSame.commit.imported === 0 && fbSame.commit.failed === 1
+      && (fbSame.commit.failedRows || []).some((r) => /同一账户/.test(String(r.reason))),
+    JSON.stringify(fbSame.commit));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
 
   /* ------------------------------ 代付卡 / 收益 / 尾号 / 转入 ------------------------------ */

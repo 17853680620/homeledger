@@ -48,6 +48,7 @@ const SUITES = [
   'verify-import.js',
   'verify-mcp.js',
   'verify-ai-chat.js',
+  'verify-ai-breaker.js',
   'verify-asr.js',
   'verify-asr-stream.js',
   'verify-ai-image.js',

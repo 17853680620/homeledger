@@ -109,6 +109,18 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   // 缺少管理权限的账本（只读）同样不行
   check('B 仍可管理自己的账本', (await bob.post(`/ledgers/${bobLedger}`, { name: 'B的账本', kind: 'personal', currency: 'CNY' })).status === 200);
 
+  // 账本信息改动要留痕（原来只有创建与删除有审计，改名 / 归档都没有）
+  const ledgerAuditOf = (action) => one(db, 'SELECT detail AS d FROM audit_logs WHERE action = ? AND entity_id = ? ORDER BY id DESC LIMIT 1', action, bobLedger);
+  const updAudit = ledgerAuditOf('ledger.update');
+  check('改账本信息写审计（ledger.update，点名名称变化）',
+    !!updAudit && String(updAudit.d).includes('名称') && String(updAudit.d).includes('B的账本'), JSON.stringify(updAudit));
+  await bob.post(`/ledgers/${bobLedger}/archive`, {});
+  const arcAudit = ledgerAuditOf('ledger.archive');
+  check('归档账本写审计（ledger.archive）', !!arcAudit && String(arcAudit.d) === '归档', JSON.stringify(arcAudit));
+  await bob.post(`/ledgers/${bobLedger}/archive`, {}); // 恢复原状，后面的用例还要用这个账本
+  const backAudit = ledgerAuditOf('ledger.archive');
+  check('恢复账本也写审计', !!backAudit && String(backAudit.d) === '恢复', JSON.stringify(backAudit));
+
   /* ------------------------------ 跨账本写入 ------------------------------ */
   // 「按请求里的 id 写库」必须先确认这个 id 属于当前账本，否则会改到别人账本的数据
   const aAcc = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId).id);
@@ -249,6 +261,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const memberRow = Number(one(db, 'SELECT id AS i FROM ledger_members WHERE ledger_id = ? AND user_id = ?', ledgerId, bobId).i);
   const demote = await admin.post(`/members/${memberRow}`, { role: 'viewer', nickname: '' });
   check('成员降为只读', one(db, 'SELECT role AS r FROM ledger_members WHERE id = ?', memberRow).r === 'viewer', demote.status);
+  // 权限变更要留痕（原来只有邀请与移除有审计）：降权会顺带吊销令牌，审计里要写清
+  const memberAudit = one(db, "SELECT detail AS d FROM audit_logs WHERE action = 'member.update' ORDER BY id DESC LIMIT 1");
+  check('改成员角色写审计（member.update，含降权吊销令牌）',
+    !!memberAudit && String(memberAudit.d).includes('viewer') && String(memberAudit.d).includes('吊销'), JSON.stringify(memberAudit));
   // 降权时令牌被直接吊销（比只拒绝写入更彻底），所以是 401
   const afterDemote = await api.get('/api/open/ping', auth(bobToken));
   check('降为只读后令牌立即失效（401）', afterDemote.status === 401, `HTTP ${afterDemote.status}`);
