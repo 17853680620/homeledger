@@ -1653,13 +1653,20 @@
     document.addEventListener('submit', (e) => {
       const btn = e.submitter;
       if (!btn || btn.disabled) return;
+      // 被 data-confirm 的「取消」拦下的提交不算提交：initConfirm 挂在 form 上（target 阶段先跑）
+      // 已经 preventDefault，这里再把按钮置灰的话，用户点一次取消按钮就永久点不动了，只能整页刷新。
+      if (e.defaultPrevented) return;
+      // 打标记：bfcache 还原时只放开「本次会话被这个守卫禁掉的」按钮，
+      // 服务端 HTML 里本来就带 disabled 的（回收站的批量按钮、非管理员的 MCP 保存）不能动。
+      btn.dataset.hlGuarded = '1';
       setTimeout(() => { btn.disabled = true; }, 0);
     });
     // 后退时页面可能从 bfcache 还原，禁用状态会一直留着（按钮停在「保存中…」点不动）
     window.addEventListener('pageshow', (e) => {
       if (!e.persisted) return;
-      $$('button[disabled], input[type="submit"][disabled]').forEach((b) => {
+      $$('[data-hl-guarded="1"]').forEach((b) => {
         b.disabled = false;
+        delete b.dataset.hlGuarded;
         if (b.id === 'submit-btn' && submitBtnText) b.textContent = submitBtnText;
       });
     });
