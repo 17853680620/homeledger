@@ -903,7 +903,16 @@
     try { data = await res.json(); } catch (e) { data = null; }
     if (!data || typeof data !== 'object') data = { ok: false, error: httpErrorText(res.status) };
     if (!res.ok && !data.error) data.error = httpErrorText(res.status);
-    // 会话过期：401 的 JSON 里带 redirect，直接跳登录页（只认失败响应，成功响应里的 redirect 是给页面自己用的）
+    // 会话过期：401 一律跳登录页。原来的判据是「401 的 JSON 里带 redirect」，
+    // 但 requireLogin 对非 XHR / Accept 不含 application/json 的请求回的是 302 → 登录页 HTML，
+    // body 解析不出 redirect，用户就被困在失效页面上（只看到一句「未登录或会话已过期」），
+    // 只能自己改地址栏。postJson 的调用点全是登录后的接口（AI / 导入 / 备份 / 头像 / 流水），
+    // 401 就是会话过期，不存在「登录接口自己 401」的情况。
+    if (res.status === 401) {
+      window.location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      return data;
+    }
+    // 其余失败响应里带 redirect 的照旧跳（成功响应里的 redirect 是给页面自己用的，不动）
     if (!res.ok && data.redirect) window.location.href = data.redirect;
     return data;
   }
