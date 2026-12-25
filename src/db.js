@@ -545,7 +545,8 @@ CREATE INDEX IF NOT EXISTS idx_ai_drafts_user ON ai_drafts(user_id);
  *     数据库再兜一层，漏删也不会留孤儿；
  *   · RESTRICT —— 现有路径是「先把引用迁走再删父行」（硬删用户迁流水 / 分摊 / 附件 / 导入任务 / 订阅创建人），
  *     或页面守卫「有引用就不能硬删」（账户 / 分类）：迁漏了、守卫漏了会当场报错，而不是静默留孤儿；
- *   · SET NULL —— 父行没了子行也该留着：审计痕迹不能跟着用户消失，删订阅时已扣出来的流水不受影响。
+ *   · SET NULL —— 父行没了子行也该留着：审计痕迹不能跟着用户 / 账本消失（`audit_logs.user_id` 与
+ *     `audit_logs.ledger_id`），删订阅时已扣出来的流水不受影响。
  *
  * 拿不准、加了会改变现有行为的列没有加（transactions.account_id / to_account_id / category_id、
  * ledgers.owner_id、ledger_invites.created_by / used_by、transactions.related_id、audit_logs.entity_id、
@@ -568,7 +569,8 @@ const FOREIGN_KEYS = [
   ['debts', 'ledger_id', 'ledgers', 'CASCADE'],
   ['notifications', 'ledger_id', 'ledgers', 'CASCADE'],
   ['digest_runs', 'ledger_id', 'ledgers', 'CASCADE'],
-  ['audit_logs', 'ledger_id', 'ledgers', 'CASCADE'],
+  // 审计要留着：删账本不该连带抹掉这个账本的历史痕迹（deleteLedgerCascade 也不再显式删它）
+  ['audit_logs', 'ledger_id', 'ledgers', 'SET NULL'],
   ['ai_drafts', 'ledger_id', 'ledgers', 'CASCADE'],
   ['import_jobs', 'ledger_id', 'ledgers', 'CASCADE'],
   ['api_tokens', 'ledger_id', 'ledgers', 'CASCADE'],
@@ -607,8 +609,20 @@ const FK_SPECS = FOREIGN_KEYS.map(([table, column, parent, onDelete]) => ({ tabl
 
 /** 某张表声明了、但库里还没建出来的外键（幂等判断用：已经加过的库重复启动直接跳过） */
 function missingForeignKeys(table, specs) {
-  const have = new Set(all(`PRAGMA foreign_key_list(${table})`).map((r) => `${r.from}|${r.table}`));
-  return specs.filter((s) => !have.has(`${s.column}|${s.parent}`));
+  // 连 ON DELETE 策略一起比：只改策略（audit_logs.ledger_id 从 CASCADE 改成 SET NULL）也要重建，
+  // 否则清单改了、库里的约束还是老策略，改动等于没生效
+  const rows = all(`PRAGMA foreign_key_list(${table})`);
+  const have = new Set(rows.map((r) => `${r.from}|${r.table}|${String(r.on_delete).toUpperCase()}`));
+  // 同一列挂了两条外键（上一轮迁移没剥掉旧的）同样要重建：留着旧策略等于没改
+  const seen = new Set();
+  const dup = new Set();
+  for (const r of rows) {
+    const key = `${r.from}|${r.table}`;
+    if (seen.has(key)) dup.add(key);
+    seen.add(key);
+  }
+  return specs.filter((s) => !have.has(`${s.column}|${s.parent}|${s.onDelete}`)
+    || dup.has(`${s.column}|${s.parent}`));
 }
 
 /** 把 CREATE TABLE 的定义体按顶层逗号切开（括号与引号里的逗号不算分隔符） */
@@ -651,7 +665,13 @@ function withForeignKeys(body, specs, table) {
     const spec = m ? pending.get(m[1]) : null;
     if (!spec) return item;
     pending.delete(m[1]);
-    return `${item.trimEnd()} REFERENCES ${spec.parent}(id) ON DELETE ${spec.onDelete}`;
+    // 存量库的列定义里可能已经带着上一轮迁移追加的 REFERENCES（策略变了要重建）：先剥掉再按新策略追加。
+    // 不剥的话同一列会留下两条外键，**旧策略还在生效**（CASCADE 会照样把审计删掉，SET NULL 等于没改）。
+    const stripped = item.replace(
+      /\s+REFERENCES\s+["`]?[A-Za-z_][A-Za-z0-9_]*["`]?\s*\(\s*["`]?[A-Za-z_][A-Za-z0-9_]*["`]?\s*\)\s*(?:ON\s+DELETE\s+(?:CASCADE|SET\s+NULL|RESTRICT|NO\s+ACTION))?/gi,
+      ''
+    );
+    return `${stripped.trimEnd()} REFERENCES ${spec.parent}(id) ON DELETE ${spec.onDelete}`;
   });
   if (pending.size) {
     throw new Error(`表 ${table} 的建表语句里找不到列：${[...pending.keys()].join('、')}`);
@@ -806,11 +826,14 @@ migrateForeignKeys();
  * （硬删用户直接 `DELETE FROM users`、删账本的删表顺序与 RESTRICT 冲突）。记账 / 报表 / 导入导出不受影响，
  * 要退到更早的版本得先在库里把外键拆掉。详见 deploy/README.md 的「手动回滚」一节。
  * 数据也不跟着回滚：迁移时清掉的悬空引用行不会自己回来。
+ * 版本 3：`audit_logs.ledger_id` 从 CASCADE 改成 SET NULL —— 删账本不再连带删掉这个账本的审计痕迹
+ * （`deleteLedgerCascade` 也不再显式删 audit_logs）。策略变化同样由 `missingForeignKeys` 检测并重建该表，
+ * 数据原样保留，指向已删账本的 ledger_id 置空。
  * 版本号只是给人和以后的迁移看的，真正决定要不要重建的是每张表的外键是否已经存在。
  * ⚠️ 所以外键迁移失败时**不能**把 user_version 写成新版本：那会让「库比代码旧」这个判断永远失效，
  * 以后没人知道这批迁移其实没跑成。失败就保持旧版本号，下次启动照旧重试（迁移本身是幂等的）。
  */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const dbVersion = Number(get('PRAGMA user_version')?.user_version || 0);
 if (dbVersion < SCHEMA_VERSION) {
   if (fkMigrationFailed) {

@@ -638,12 +638,12 @@ function deleteLedgerCascade(id) {
     run('DELETE FROM ledger_members WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_invites WHERE ledger_id = ?', id);
     run('DELETE FROM import_jobs WHERE ledger_id = ?', id);
-    // 漏掉的三张账本域表：AI 草稿、账单小结发送记录、审计日志。留着全是 ledger_id 指向已删账本的孤儿行
+    // 漏掉的两张账本域表：AI 草稿、账单小结发送记录。留着全是 ledger_id 指向已删账本的孤儿行
     // （小结记录还会在设置页的「最近发送记录」里一直显示一个已经不存在的账本）。
-    // 删账本这个动作本身的审计写在事务之后，不受影响
+    // 审计日志**不删**：外键是 SET NULL，删账本只把它的 ledger_id 置空，历史痕迹留着
+    // （删账本这个动作本身的审计写在事务之后，ledger_id 传空，不受影响）
     run('DELETE FROM ai_drafts WHERE ledger_id = ?', id);
     run('DELETE FROM digest_runs WHERE ledger_id = ?', id);
-    run('DELETE FROM audit_logs WHERE ledger_id = ?', id);
     run('DELETE FROM ledgers WHERE id = ?', id);
   });
   const root = path.resolve(attachments.uploadsRoot());

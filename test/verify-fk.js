@@ -342,7 +342,7 @@ async function main() {
   // 造一个「外键还没加 + NOT NULL 列有悬空行」的库：自己先建一张无外键的 transactions（照抄 db.js 的建表语句，
   // db.js 用的是 IF NOT EXISTS，不会覆盖它），插一行指向不存在账本 / 用户的流水，再起子进程跑真正的启动迁移。
   // 迁移必须中止（库保持原结构、应用照常能起），而且 user_version 必须还是 0 ——
-  // 写成 2 的话，「库比代码旧」这个判断就永远失效，没人会知道这批迁移其实没跑成。
+  // 写成新版本号的话，「库比代码旧」这个判断就永远失效，没人会知道这批迁移其实没跑成。
   {
     const failDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-fk-fail-'));
     const failDb = path.join(failDir, 'homeledger.db');
@@ -362,6 +362,8 @@ async function main() {
     `;
     try {
       const dbSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'db.js'), 'utf8');
+      // 版本号从 db.js 现读，不写死：升 SCHEMA_VERSION 时这条断言不用跟着改
+      const schemaVersion = Number(/const SCHEMA_VERSION = (\d+)/.exec(dbSrc)?.[1]);
       const createTxn = dbSrc.match(/CREATE TABLE IF NOT EXISTS transactions \([\s\S]*?\n\);/);
       check('能从 db.js 取出 transactions 的建表语句（造无外键的存量表用）', !!createTxn);
       const con = new DatabaseSync(failDb);
@@ -377,7 +379,7 @@ async function main() {
       const out1 = String(failed.stdout || '');
       const err1 = String(failed.stderr || '');
       check('迁移中止时应用照常启动（不能因为加约束把服务起不来）', failed.status === 0, `exit=${failed.status} err=${err1.slice(0, 200)}`);
-      check('迁移中止时 user_version 保持 0（不写成 2）', /VERSION=0\b/.test(out1), out1.trim().replace(/\n/g, ' '));
+      check('迁移中止时 user_version 保持 0（不写成新版本号）', /VERSION=0\b/.test(out1), out1.trim().replace(/\n/g, ' '));
       check('迁移中止时外键确实没加上、悬空行也没被删', /FKCOUNT=0\b/.test(out1) && /ORPHAN=1\b/.test(out1), out1.trim().replace(/\n/g, ' '));
       check('启动日志点名了迁移失败', /外键迁移失败/.test(err1), err1.slice(0, 200));
 
@@ -385,11 +387,68 @@ async function main() {
       // 证明上面那条「不写版本号」只在失败时生效，成功路径没被拦住
       const okRun = spawnSync(process.execPath, ['-e', CHILD], { env: childEnv({ HL_FK_DROP_ORPHANS: 'true' }), encoding: 'utf8' });
       const out2 = String(okRun.stdout || '');
-      check('开了 HL_FK_DROP_ORPHANS 时迁移成功、user_version 写成 2、悬空行被删',
-        okRun.status === 0 && /VERSION=2\b/.test(out2) && /ORPHAN=0\b/.test(out2),
+      check(`开了 HL_FK_DROP_ORPHANS 时迁移成功、user_version 写成 ${schemaVersion}、悬空行被删`,
+        okRun.status === 0 && schemaVersion > 0 && new RegExp(`VERSION=${schemaVersion}\\b`).test(out2) && /ORPHAN=0\b/.test(out2),
         `exit=${okRun.status} out=${out2.trim().replace(/\n/g, ' ')} err=${String(okRun.stderr || '').slice(0, 200)}`);
     } finally {
       try { fs.rmSync(failDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  /* ---------------- 存量库的策略变化也要重建（audit_logs.ledger_id CASCADE → SET NULL） ---------------- */
+  // 造一个「audit_logs 带 CASCADE 外键」的存量库，插两行（一行指向存在的账本、一行指向已删账本），
+  // 再用当前代码启动：策略要变成 SET NULL、两行都还在、悬空那行的 ledger_id 被置空。
+  // （只改清单不改 missingForeignKeys 的话这条会红 —— 库里的 CASCADE 会一直留着。）
+  {
+    const upDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-fk-upgrade-'));
+    const upDb = path.join(upDir, 'homeledger.db');
+    try {
+      const dbSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'db.js'), 'utf8');
+      const createLedgers = dbSrc.match(/CREATE TABLE IF NOT EXISTS ledgers \([\s\S]*?\n\);/);
+      const auditRaw = dbSrc.match(/CREATE TABLE IF NOT EXISTS audit_logs \([\s\S]*?\n\);/);
+      const createAudit = auditRaw && auditRaw[0].replace(
+        'ledger_id  INTEGER,',
+        'ledger_id  INTEGER REFERENCES ledgers(id) ON DELETE CASCADE,'
+      );
+      check('能造出「audit_logs 带 CASCADE 外键」的存量表',
+        !!createLedgers && !!createAudit && createAudit !== auditRaw[0], String(createAudit).slice(0, 140));
+
+      const con = new DatabaseSync(upDb);
+      try {
+        // node:sqlite 默认开着外键：先关掉才能插进「指向已删账本」的那一行
+        con.exec('PRAGMA foreign_keys = OFF');
+        con.exec(createLedgers[0]);
+        con.exec(createAudit);
+        con.prepare('INSERT INTO ledgers (name, owner_id, created_at) VALUES (?,?,?)')
+          .run('旧账本', 1, '2026-01-01 00:00:00');
+        const ins = con.prepare('INSERT INTO audit_logs (user_id, ledger_id, action, entity, created_at) VALUES (?,?,?,?,?)');
+        ins.run(1, 1, 'ledger.create', 'ledger', '2026-01-01 00:00:00');   // 指向存在的账本
+        ins.run(1, 999, 'ledger.delete', 'ledger', '2026-01-02 00:00:00'); // 指向已删账本（悬空）
+      } finally { con.close(); }
+
+      const child = spawnSync(process.execPath, ['-e', `
+        const db = require(${JSON.stringify(path.resolve(__dirname, '..', 'src', 'db.js'))});
+        db.init();
+        console.log('AUDIT_FK=' + db.all('PRAGMA foreign_key_list(audit_logs)')
+          .map((r) => r.from + '|' + r.table + '|' + String(r.on_delete).toUpperCase()).sort().join(','));
+        console.log('ROWS=' + db.all('SELECT id, ledger_id FROM audit_logs ORDER BY id')
+          .map((r) => r.id + ':' + String(r.ledger_id)).join(','));
+        console.log('FKCHECK=' + db.all('PRAGMA foreign_key_check').length);
+        // 行为判据：删掉那个账本，审计必须留着（ledger_id 变空），不能被残留的 CASCADE 删掉
+        db.run('DELETE FROM ledgers WHERE id = 1');
+        console.log('AFTER_DEL=' + db.all('SELECT id, ledger_id FROM audit_logs ORDER BY id')
+          .map((r) => r.id + ':' + String(r.ledger_id)).join(','));
+      `], { env: { ...process.env, DATA_DIR: upDir }, encoding: 'utf8' });
+      const out = String(child.stdout || '').replace(/\n/g, ' ');
+      check('存量库策略变化会重建 audit_logs：只剩两条外键，ledger_id 是 SET NULL（旧的 CASCADE 不能残留）',
+        child.status === 0 && /AUDIT_FK=ledger_id\|ledgers\|SET NULL,user_id\|users\|SET NULL\b/.test(out),
+        `exit=${child.status} out=${out.trim()} err=${String(child.stderr || '').slice(0, 200)}`);
+      check('重建后两行审计都还在，悬空那行的 ledger_id 被置空', /ROWS=1:1,2:null/.test(out), out.trim());
+      check('重建后 foreign_key_check 为空', /FKCHECK=0\b/.test(out), out.trim());
+      check('删账本后审计仍在（ledger_id 变空），没有被残留的 CASCADE 删掉',
+        /AFTER_DEL=1:null,2:null/.test(out), out.trim());
+    } finally {
+      try { fs.rmSync(upDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 
