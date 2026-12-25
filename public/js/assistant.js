@@ -586,7 +586,10 @@
         const warn = document.createElement('div');
         warn.className = 'ai-warn';
         warn.textContent = '⚠ ' + e.message;
-        bubble.appendChild(warn);
+        // 同一句失败原因不重复堆叠：用户重试几次就会看到几行一模一样的
+        const dup = Array.from(bubble.querySelectorAll('.ai-warn'))
+          .some((w) => w.textContent === warn.textContent);
+        if (!dup) bubble.appendChild(warn);
       }
     });
   }

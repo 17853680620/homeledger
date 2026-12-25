@@ -48,6 +48,8 @@
     el.setAttribute('aria-live', 'polite');
     el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw';
     el.innerHTML = '<span>' + esc(message) + '</span>';
+    // 最多留 4 条：循环里连调 toast() 会叠一屏（每条 3.2 秒才消失）
+    while (box.children.length >= 4) box.firstElementChild.remove();
     box.appendChild(el);
     setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 320); }, 3200);
   }
