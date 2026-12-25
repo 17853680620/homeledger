@@ -312,6 +312,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok(`代码里写入的 ${written.size} 个审计动作都有中文标签`, missing.length === 0, missing.join(', ') || '');
 }
 
+// 回归套件不许漏跑：run-all.js 的 SUITES 是硬编码清单，新写的 test/verify-*.js 如果没登记进去，
+// 流水线永远不会跑它（上面的语法检查只管「能不能解析」，不管「有没有被跑」）
+{
+  const testDir = path.join(ROOT, 'test');
+  const runAllSrc = fs.readFileSync(path.join(testDir, 'run-all.js'), 'utf8');
+  const block = (runAllSrc.match(/const SUITES = \[([\s\S]*?)\n\];/) || [])[1] || '';
+  const inSuites = new Set([...block.matchAll(/'([^']+\.js)'/g)].map((m) => m[1]));
+  // 前置自检由 package.json 的 test 脚本单独跑（verify-speech-cancel / verify-fk / verify-outbound），不在 SUITES 里
+  const pkgSrc = fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8');
+  const preSuite = new Set([...pkgSrc.matchAll(/node (test\/verify-[a-z-]+\.js)/g)].map((m) => path.basename(m[1])));
+  const onDisk = fs.readdirSync(testDir).filter((f) => /^verify-.*\.js$/.test(f));
+  const missing = onDisk.filter((f) => !inSuites.has(f) && !preSuite.has(f));
+  ok(`test/ 下每个 verify-*.js 都在闸门里（run-all 的 SUITES 或 package.json 的前置自检，共 ${onDisk.length} 个）`,
+    missing.length === 0, missing.join(', ') || '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -2,7 +2,7 @@
  * 前端冒烟：真浏览器（Chromium）登录后把主要页面各走一遍，
  * 抓「服务端 4xx/5xx、页面 JS 异常、console.error（含 CSP 拦截）、请求失败」。
  *
- * 为什么需要它：16 个套件全是 HTTP 层的断言，模板渲染错、静态资源 404、
+ * 为什么需要它：HTTP 套件全是 HTTP 层的断言，模板渲染错、静态资源 404、
  * app.js 里的运行期异常（比如拿不到某个 DOM 节点）它们一个都抓不到 ——
  * 页面能返回 200，浏览器里却是坏的。流水线里跑这个，补上这一段。
  *
@@ -171,6 +171,17 @@ function readServerLog() {
       if (finalPath === '/login') problems.push(`[${p}] 被重定向回登录页 —— 会话丢了`);
       // 让页面里的异步脚本（图表、列表、通知角标）跑完，否则异常抓不到
       await page.waitForTimeout(200);
+      // 重复 id：getElementById 只认文档顺序里的第一个，页面脚本会静默改到别的元素上
+      // （新建表单写死 f-*-2、编辑表单用 f-*-<实体 id> 时，库里存在 id=2 的实体就撞了）
+      const dupIds = await page.evaluate(() => {
+        const seen = new Map();
+        for (const el of document.querySelectorAll('[id]')) {
+          if (!el.id) continue;
+          seen.set(el.id, (seen.get(el.id) || 0) + 1);
+        }
+        return [...seen.entries()].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
+      });
+      if (dupIds.length) problems.push(`[${p}] 页面里有重复 id：${dupIds.join('、')}`);
     }
 
     /* --- 账户详情页：需要 id，但默认账本自带预设账户，从 /accounts 里取第一条详情链接即可（不用造数据） --- */

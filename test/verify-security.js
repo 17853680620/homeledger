@@ -372,11 +372,21 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('伪造 X-Forwarded-For 不能绕过登录限流', locked.status === 429, `HTTP ${locked.status}`);
 
   /* ------------------------------ 表单 back 不能注入或跳出站外 ------------------------------ */
-  // back 原样进模板的 hidden input 与「取消」按钮 href：javascript: 伪协议点一下就执行，//外站 则变成开放跳转
+  // back 原样进模板的 hidden input 与「取消」按钮 href：javascript: 伪协议点一下就执行，//外站 则变成开放跳转。
+  // 断言按「属性值」查、不是整页子串：页面本来就会把当前地址（含查询串）回显在切账本表单的 hidden input 里
+  // （同源路径，提交时还会再过 safeNext）；真正危险的是「属性值本身以 javascript: / data:text/html / // 开头」。
+  // （data:image/svg+xml 这类图标是合法用法，不能一刀切。）
+  const riskyAttrs = (html) => [...html.matchAll(/(?:href|value|action)="([^"]*)"/g)]
+    .map((m) => m[1])
+    .filter((v) => /^\s*javascript:/i.test(v) || /^\s*data:text\/html/i.test(v) || v.trim().startsWith('//'));
   const newXss = await admin.get('/transactions/new?back=javascript:alert(1)');
-  check('记一笔页不含 javascript: 伪协议 back', newXss.status === 200 && !newXss.text.includes('javascript:alert(1)'), `HTTP ${newXss.status}`);
+  check('记一笔页没有以 javascript: / data:text/html 开头的 href / value / action',
+    newXss.status === 200 && riskyAttrs(newXss.text).length === 0,
+    `HTTP ${newXss.status} ${riskyAttrs(newXss.text).join(' | ').slice(0, 120)}`);
   const newOpen = await admin.get('/transactions/new?back=//evil.example/x');
-  check('记一笔页不含站外 back', newOpen.status === 200 && !newOpen.text.includes('//evil.example'), `HTTP ${newOpen.status}`);
+  check('记一笔页没有以 // 开头的站外 href / value / action',
+    newOpen.status === 200 && riskyAttrs(newOpen.text).length === 0,
+    `HTTP ${newOpen.status} ${riskyAttrs(newOpen.text).join(' | ').slice(0, 120)}`);
   const newOk = await admin.get('/transactions/new?back=/transactions?type=expense');
   check('合法的站内 back 仍出现在取消链接里', newOk.text.includes('href="/transactions?type=expense"'), newOk.text.includes('href="/transactions?type=expense"') ? '' : '取消链接里没有该地址');
   const postXss = await admin.post('/transactions', { type: 'expense', amount: '', account_id: accId, txn_date: today, back: 'javascript:alert(1)' });

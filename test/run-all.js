@@ -21,7 +21,7 @@ const SERVER_LOG = path.join(os.tmpdir(), `hl-runall-server-${process.pid}.log`)
 const SERVER_LOG_TAIL_LINES = 40;
 /**
  * 宿主环境变量会漏进测试实例，这里显式覆盖成中性值（服务与套件进程都覆盖：verify-config 自己还会再起子实例）：
- *   · COOKIE_SECURE=true → 走 HTTP 时会话不落 Cookie，16 个套件全部登录失败
+ *   · COOKIE_SECURE=true → 走 HTTP 时会话不落 Cookie，全部套件登录失败
  *   · TRUST_PROXY        → verify-security / verify-config 的「伪造 X-Forwarded-For 不能绕过限流」假红
  *   · HOMELEDGER_GITHUB_REPO → verify-about 断言的仓库地址假红
  *   · SESSION_SECRET     → 等于让测试实例用上宿主的会话密钥（还可能触发「少于 32 位」告警）
@@ -42,6 +42,7 @@ const ADMIN_USER = 'admin';
 const ADMIN_PASSWORD = process.env.HL_TEST_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
 const SUITES = [
   'verify-core.js',
+  'verify-enum-guard.js',
   'verify-security.js',
   'verify-about.js',
   'verify-settings-admin.js',
@@ -166,7 +167,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   for (const suite of SUITES) {
     const dataDir = path.join(ROOT, 'data-verify-runall');
     // 端口没空出来 = 上一个实例还活着（Ctrl+C / 超时强杀留下的孤儿）。这时不能起服务：
-    // 新 server.js 会立刻 EADDRINUSE 崩掉，healthz 却打到旧实例返回 200，套件拿新口令去登旧实例 → 16 套件大面积 401 假红。
+    // 新 server.js 会立刻 EADDRINUSE 崩掉，healthz 却打到旧实例返回 200，套件拿新口令去登旧实例 → 全部套件大面积 401 假红。
     // 所以这里直接判红、不跑（也不去删目录：那份目录可能正被孤儿实例用着）。
     if (!(await waitPortFree(PORT, 10000))) {
       console.error(`[run-all] 端口 ${PORT} 仍被占用：上一个服务实例没退干净（Ctrl+C / 超时强杀留下的孤儿进程）。`
