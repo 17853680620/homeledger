@@ -634,13 +634,6 @@ function csvEscape(v) {
   return /[",\n]/.test(out) ? `"${out.replace(/"/g, '""')}"` : out;
 }
 
-function toCsv(header, rows) {
-  const lines = [header.map(csvEscape).join(',')];
-  for (const r of rows) lines.push(r.map(csvEscape).join(','));
-  // 加 BOM 让 Excel 正确识别 UTF-8
-  return '\uFEFF' + lines.join('\r\n') + '\r\n';
-}
-
 const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态'];
 
 function exportRows(ledgerId, rows) {
@@ -652,4 +645,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, toCsv, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };
+module.exports = { parseBill, importRecords, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };

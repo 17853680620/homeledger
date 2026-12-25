@@ -74,6 +74,13 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
       exit 1
     fi
     echo \"[rollback] 当前=\${CUR_TAG:-<空>}  回滚到=\${PREV_TAG}\"
+    # 上一轮回滚成功后 .deploy-state 被写成 PREV_TAG、而 .prev 没动 → 两者相同。
+    # 这时再「回滚」只是把现役版本重建一遍，却会打「已回滚到上一版」并 exit 0：
+    # 流水线以为救回来了，线上仍是失败的那一版。宁可明说无从回滚。
+    if [ -n \"\${CUR_TAG}\" ] && [ \"\${PREV_TAG}\" = \"\${CUR_TAG}\" ]; then
+      echo '[rollback] ❌ .deploy-state.prev 与当前版本相同（上一轮回滚已把「上一版」写成现役版本）：无从回滚，线上仍是失败的那一版，必须人工处理' >&2
+      exit 1
+    fi
     # 回滚只换镜像、不回库结构：库里已跑过更新的迁移时，回旧镜像会坏（见 check-rollback-schema.sh 头部）。
     # 明确不安全就不回滚，保留失败版本让人工处理；读不到版本只警告、放行。
     export PREV_TAG

@@ -518,6 +518,19 @@ CREATE INDEX IF NOT EXISTS idx_import_jobs_ledger ON import_jobs(ledger_id);
 CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notifications(dedupe_key);
 `);
 
+// 外键子列索引：SQLite 不会自动建，父行删除时的 RESTRICT / CASCADE / SET NULL 判定要全表扫
+// （硬删用户要扫 transactions 与只增不减的 audit_logs；设置页的用户列表每行还要 COUNT 一次 transactions）。
+// 放在外键迁移之前建：rebuildTableWithForeignKeys 会把索引一起带走并补回（见该函数）。
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_txn_user ON transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_att_user ON attachments(user_id);
+CREATE INDEX IF NOT EXISTS idx_splits_user ON splits(user_id);
+CREATE INDEX IF NOT EXISTS idx_import_jobs_user ON import_jobs(user_id);
+CREATE INDEX IF NOT EXISTS idx_subs_creator ON subscriptions(created_by_user_id);
+CREATE INDEX IF NOT EXISTS idx_ai_drafts_user ON ai_drafts(user_id);
+`);
+
 /* ------------------------------ 真外键（结构兜底） ------------------------------ */
 
 /**

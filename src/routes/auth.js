@@ -269,7 +269,11 @@ router.post('/ledgers/switch', auth.requireLogin, (req, res) => {
   const id = Number(req.body.ledger_id);
   const m = auth.membership(req.session.userId, id);
   if (m) req.session.ledgerId = id;
-  const back = auth.safeNext(req.body.back) || '/';
+  let back = auth.safeNext(req.body.back) || '/';
+  // 实体页（/accounts/5、/transactions/12/edit、/subscriptions/3/edit）属于旧账本：
+  // 切完账本再回同一路径必然 404（记录按 ledger_id 过滤），用户会以为数据丢了 —— 回列表页才说得通
+  const entity = back.match(/^\/([a-z-]+)\/\d+(?:\/edit)?(?:\?.*)?$/);
+  if (entity) back = `/${entity[1]}`;
   res.redirect(back);
 });
 

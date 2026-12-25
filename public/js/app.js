@@ -1635,7 +1635,29 @@
     });
   }
 
+  /* ============================ 提交防重复（全局） ============================ */
+  // 双击提交钮会把表单发两次：发两次周报、建两个令牌、建两个账户……
+  // 必须**延后一拍**再禁用：在 submit 事件里同步 disable 会把按钮的 name=value 从提交体里剔掉
+  // （批量栏 / 回收站的按钮带 action=delete / action=purge，丢了就变成「未知操作」）。
+  function initSubmitGuard() {
+    const submitBtnText = ($('#submit-btn') || {}).textContent || '';
+    document.addEventListener('submit', (e) => {
+      const btn = e.submitter;
+      if (!btn || btn.disabled) return;
+      setTimeout(() => { btn.disabled = true; }, 0);
+    });
+    // 后退时页面可能从 bfcache 还原，禁用状态会一直留着（按钮停在「保存中…」点不动）
+    window.addEventListener('pageshow', (e) => {
+      if (!e.persisted) return;
+      $$('button[disabled], input[type="submit"][disabled]').forEach((b) => {
+        b.disabled = false;
+        if (b.id === 'submit-btn' && submitBtnText) b.textContent = submitBtnText;
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
+    initSubmitGuard();
     initSidebar();
     initNavDrawer();
     initNativeBack();

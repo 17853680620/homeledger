@@ -86,16 +86,23 @@
   sendBtn.addEventListener('click', send);
   /** 选图 / 拍照共用：最多 6 张、单张不超过 8MB */
   async function addFiles(files) {
+    let dropped = 0;
     for (const f of Array.from(files || [])) {
-      if (pendingImages.length >= 6) break;
+      // 超限不能静默丢：用户以为 7 张都挂上了，缩略图区只有 6 张，核对金额时对不上
+      if (pendingImages.length >= 6) { dropped++; continue; }
       // 手机直接选原图十几 MB：不在这里拦的话会撞服务端 body 上限，只回一句笼统的「识别失败」
       if (f.size > 8 * 1024 * 1024) {
         addBubble('bot error', `图片「${esc(f.name)}」超过 8MB，请压缩或换一张`);
         continue;
       }
       const dataUrl = await readImage(f);
-      if (dataUrl) pendingImages.push({ dataUrl, name: f.name });
+      if (!dataUrl) {
+        addBubble('bot error', `图片「${esc(f.name)}」读不出来，已跳过`);
+        continue;
+      }
+      pendingImages.push({ dataUrl, name: f.name });
     }
+    if (dropped) addBubble('bot error', `一次最多 6 张，已忽略多出来的 ${dropped} 张`);
     renderThumbs();
   }
   attachBtn.addEventListener('click', () => fileEl.click());
@@ -504,6 +511,20 @@
     });
   }
 
+  /**
+   * 带超时的 fetch。app.js 的 postJson 有 90s 超时，这里的两处抄漏了：
+   * 连接挂起时 busy 一直是 true、发送钮一直 disabled、面板停在「正在识别…」，用户只能刷新页面。
+   */
+  async function fetchWithTimeout(url, options, timeoutMs = 90000) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: ctl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** 草稿气泡上的「确认记入 / 取消」 */
   function bindConfirm(bubble, data) {
     const okBtn = bubble.querySelector('.ai-confirm-btn');
@@ -518,7 +539,7 @@
       okBtn.disabled = true;
       okBtn.textContent = '记入中…';
       try {
-        const res = await fetch('/api/ai/confirm', {
+        const res = await fetchWithTimeout('/api/ai/confirm', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
           body: JSON.stringify({
@@ -602,7 +623,7 @@
     showTyping();
 
     try {
-      const res = await fetch('/api/ai/chat', {
+      const res = await fetchWithTimeout('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
         body: JSON.stringify({ text, images }),

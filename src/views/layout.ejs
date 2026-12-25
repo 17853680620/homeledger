@@ -31,7 +31,7 @@
     <% if (ledgers && ledgers.length) { %>
     <form class="ledger-switch" method="post" action="/ledgers/switch">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
-      <input type="hidden" name="back" value="<%= path %>">
+      <input type="hidden" name="back" value="<%= backUrl %>">
       <label for="f-ledger_id">当前账本</label>
       <select name="ledger_id" data-auto-submit id="f-ledger_id">
         <% ledgers.forEach(function(l){ %>

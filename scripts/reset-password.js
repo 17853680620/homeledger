@@ -28,17 +28,30 @@ for (const a of process.argv.slice(2)) {
   else if (a.startsWith('--data-dir=')) flags.dataDir = a.slice('--data-dir='.length);
   else positional.push(a);
 }
-const [username, newPassword] = positional;
+const [username, legacyPassword] = positional;
+// 口令不走命令行参数：argv 会进宿主进程表（`ps aux` 谁都看得到）与调用方的 shell history。
+// 同仓的 seed-demo.js 早就用环境变量传口令，这里对齐。
+if (legacyPassword) {
+  console.error('❌ 新口令不要放在命令行参数里（会进 ps 与 shell history）：改用环境变量 RESET_PASSWORD');
+  process.exit(1);
+}
+const newPassword = String(process.env.RESET_PASSWORD || '');
 
 const USAGE = [
-  '用法: DATA_DIR=<数据目录> node scripts/reset-password.js <用户名> <新密码> --yes',
+  '用法: DATA_DIR=<数据目录> RESET_PASSWORD=<新口令> node scripts/reset-password.js <用户名> --yes',
   '     （也可用 --data-dir=<数据目录> 代替环境变量）',
   'DATA_DIR 必须显式给出：脚本不读仓库 .env，也不缺省到仓库 data/',
-  '示例: DATA_DIR=/vol1/@appdata/homeledger/data node scripts/reset-password.js admin "新密码" --yes',
+  '口令走环境变量 RESET_PASSWORD，不走命令行参数（argv 会进 ps 与 shell history）',
+  '示例: DATA_DIR=/vol1/@appdata/homeledger/data RESET_PASSWORD=\'…\' node scripts/reset-password.js admin --yes',
 ].join('\n');
 
 if (!username || !newPassword) {
   console.error(USAGE);
+  process.exit(1);
+}
+// 与应用内规则一致（src/routes/auth.js 要求 ≥8 位）：脚本是绕过 UI 的后门，不能设出更弱的口令
+if (newPassword.length < 8) {
+  console.error('❌ 口令至少 8 位（与应用内规则一致）');
   process.exit(1);
 }
 // ⚠️ 这里故意不调用 src/lib/env 的 loadEnvFile()：仓库 / 宿主的 .env 里常有 DATA_DIR（可能就是生产库），不能让它替用户做决定

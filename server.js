@@ -317,11 +317,9 @@ app.use('/', require('./src/routes/planning'));
 app.use('/', require('./src/routes/subscriptions'));
 app.use('/', require('./src/routes/ai'));
 app.use('/', require('./src/routes/reports'));
-// 恢复库文件：base64 后可达数十 MB，全局 30MB 上限会让大库直接 413（能备份不能恢复）。
-// 放宽到 64MB，但解析器必须排在鉴权与 CSRF 之后——匿名请求碰不到它。
-// 前端用 postJson 提交，CSRF 令牌走 x-csrf-token 头（此时包体还没解析，csrfProtect 只认这个头）。
-const restoreBody = [express.json({ limit: '64mb' }), express.urlencoded({ extended: false, limit: '64mb' })];
-app.post('/backup/restore', auth.requireLogin, auth.requireAdmin, ...restoreBody);
+// 恢复库文件：base64 后可达数十 MB，全局 4MB 上限会让大库直接 413（能备份不能恢复）——
+// 所以 /backup/restore 在上面的 SKIP_GLOBAL_BODY 里，64MB 的解析器由 src/routes/admin.js 那条路由自己挂
+// （排在鉴权之后，匿名请求碰不到它）。这里不再重复注册同名路由。
 app.use('/', require('./src/routes/admin'));
 app.use('/', require('./src/routes/notify'));
 app.use('/', require('./src/routes/about'));

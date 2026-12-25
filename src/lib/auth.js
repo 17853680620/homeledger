@@ -249,6 +249,8 @@ function context(req, res, next) {
   res.locals.isAdmin = false;
   res.locals.q = req.query || {};
   res.locals.path = req.path;
+  // 「回到原页」的隐藏域（切账本等）要带查询串：只给 path 会把筛选 / 翻页 / 月份全丢掉
+  res.locals.backUrl = req.originalUrl || req.url || req.path;
   res.locals.csrf = csrfToken(req, res);
   if (req.session?.userId) {
     // 显式列：password_hash 不进 res.locals.user（模板上下文里多一份哈希就多一个泄露面）

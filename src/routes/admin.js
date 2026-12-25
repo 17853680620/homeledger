@@ -842,7 +842,8 @@ router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req
   const { sql, params } = txn.buildWhere(ledgerId, f);
   const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}_不含回收站.csv`;
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
+  // RFC 6266：只有 filename* 会被浏览器解码，filename 按字面用 —— 中文名塞进 filename= 会被存成一串 %E8%B4%A6…
+  res.setHeader('Content-Disposition', `attachment; filename="homeledger-export.csv"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.setHeader('X-Export-Scope', 'active-only');
   let count = 0;
   let cursor = null; // 上一页最后一行（日期 + id）：按 (日期, id) 往后翻，导出期间新增的流水不会让分页错位
@@ -908,7 +909,8 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
       .join(',\n');
     // 响应头放在第一次写之前：前面若抛错（读库失败），还能干净地交给错误处理页
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
+    // 同 CSV：filename 给 ASCII 兜底，中文名走 filename*（RFC 6266）
+    res.setHeader('Content-Disposition', `attachment; filename="homeledger-export.json"; filename*=UTF-8''${encodeURIComponent(name)}`);
     res.setHeader('X-Export-Scope', 'active-only');
     if (!(await writeChunk(res, headText))) return;
     for (const [key, sql, params] of tables) {
@@ -1025,13 +1027,18 @@ function isHealthyDb(buf) {
 
 /**
  * 还原上传的体积上限（base64 比原文件大三成）：只对这个已鉴权的路由放宽。
- * server.js 已把 /backup/restore 排除在全局 4MB 解析器之外，并在这个路由的鉴权之后挂了 64MB 的解析器；
- * 这里再挂一个同上限的解析器兜底——万一前置那层被摘掉，本路由也不会退回「无上限」。
+ * server.js 把 /backup/restore 排除在全局 4MB 解析器之外（SKIP_GLOBAL_BODY），解析器就挂在这里、
+ * 排在鉴权之后 —— 匿名请求碰不到它。以前 server.js 还另挂了一条同名路由（只有中间件、没有处理器），
+ * 靠 next() 落到这条上；那种「两处注册」很容易在改动后变成静默 404，现在只留这一处。
  */
 const RESTORE_BODY_LIMIT = '64mb';
+const restoreBody = [
+  express.json({ limit: RESTORE_BODY_LIMIT }),
+  express.urlencoded({ extended: false, limit: RESTORE_BODY_LIMIT }),
+];
 
 /** 恢复：保存上传文件并替换数据库（需重启容器生效） */
-router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, express.json({ limit: RESTORE_BODY_LIMIT }), (req, res) => {
+router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, ...restoreBody, (req, res) => {
   // 前端用 fetch 调用：接受 JSON 时直接返回结果，否则走原来的「提示 + 回跳」
   const wantsJson = (req.headers.accept || '').includes('application/json');
   const fail = (message) => (wantsJson
@@ -1128,7 +1135,11 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
     case 'delete': {
       const owned = all('SELECT id, name FROM ledgers WHERE owner_id = ?', id);
       for (const l of owned) {
-        const others = get('SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? LIMIT 1', l.id, id);
+        // 接管人必须是能写账本的成员：挑到 viewer 的话，他改不了账本却能删掉整个账本（删除只看 owner_id）
+        const others = get(
+          "SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? AND role IN ('owner','admin','member') LIMIT 1",
+          l.id, id,
+        );
         if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
         else {
           deleteLedgerCascade(l.id);
@@ -1176,9 +1187,16 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
 
 /** 立即执行一次后台任务（周期账单/预警检查） */
 router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, res) => {
-  const r = require('../lib/scheduler').runDaily();
-  res.flash('success', `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`);
-  res.redirect('/settings#admin');
+  // 用 runDailyAsync：整轮任务（补扣、余额重算、清理）都在主线程，同步跑会把事件循环堵在这个请求里，
+  // 期间所有请求（含 /healthz）都被挂住；异步版把任务推到下一个宏任务，响应先返回
+  const fail = (e) => {
+    res.flash('error', `执行失败：${String((e && e.message) || e).slice(0, 120)}`);
+    res.redirect('/settings#admin');
+  };
+  require('../lib/scheduler').runDailyAsync().then((r) => {
+    res.flash('success', `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`);
+    res.redirect('/settings#admin');
+  }, fail);
 });
 
 module.exports = router;

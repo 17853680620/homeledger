@@ -1,5 +1,5 @@
 <div class="row between mb12">
-  <div class="muted small">共 <%= rows.length %> 条通知，未读 <%= rows.filter(function(r){ return !r.is_read; }).length %> 条</div>
+  <div class="muted small">共 <%= rows.length %> 条通知，未读 <%= rows.filter(function(r){ return !r.is_read; }).length %> 条<% if (typeof total !== 'undefined' && total > rows.length) { %>（只显示最近 <%= rows.length %> 条，库里共 <%= total %> 条）<% } %></div>
   <form method="post" action="/notifications/read-all">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <button class="btn btn-sm" type="submit">全部标为已读</button>

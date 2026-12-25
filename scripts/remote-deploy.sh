@@ -164,6 +164,12 @@ rollback() {
     # 现网首次切换就是这种情况 —— 旧 compose 指向原来的镜像，还原它即恢复原服务。
     log "首次部署，无历史版本记录 → 还原部署前的 compose（${COMPOSE_BAK}）"
     cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"
+    # 备份里如果还是流水线同步的那份（镜像写的是 ${IMAGE}:${TAG} 变量），「还原」只会把刚失败的新镜像再跑一遍，
+    # 却会打「已恢复部署前的服务 ✓」。这种情况不能猜：明说无从回滚，交给人工。
+    if grep -q '\${TAG}' "${SERVICE_DIR}/docker-compose.yaml" 2>/dev/null; then
+      err "还原的 compose 仍用 \${IMAGE}:\${TAG} 变量（是流水线同步的那份，不是手写的旧 compose）：无从回滚，人工介入"
+      return
+    fi
     if docker compose up -d --no-deps --force-recreate; then
       log "已恢复部署前的服务 ✓"
     else
@@ -222,7 +228,8 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       # scripts/rollback.sh 要靠 .deploy-state.prev 才知道该退回哪一版（不记的话只能人工去 Harbor 翻）。
       # 回滚自己跑的那一趟（ROLLBACK_ON_FAIL=false）**不能写**：此时 .deploy-state 是刚失败的那一版，
       # 写进去等于把「上一版」改成已知坏版本 —— 连续两次失败就会把坏版本再拉回来。
-      if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ]; then
+      # 同 tag 重复部署时不要把 .prev 写成与 .deploy-state 相同的值：否则下一次自动回滚会变成「原地重建还报成功」
+      if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
         printf '%s' "$PREV_TAG" > "${STATE_FILE}.prev"
       fi
       printf '%s' "$TAG" > "$STATE_FILE"

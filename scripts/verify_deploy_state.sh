@@ -13,7 +13,12 @@
 # 退出码：0 = 同一个提交；1 = 与本次构建不是同一个提交；2 = 无法判定（读不到状态文件 / 没注入 TAG）—— 无法判定 ≠ 通过。
 set -uo pipefail
 
-SERVICE="${SERVICE:?必须注入 SERVICE}"
+# 缺 SERVICE 也算「无法判定」：`${SERVICE:?}` 会让 bash 以 1 退出，与「与本次构建不是同一个提交」混在一起，下游分不清
+if [ -z "${SERVICE:-}" ]; then
+  printf '[verify-deploy-state] ❌ 没有注入 SERVICE → 无法判定（无法判定 ≠ 通过）\n' >&2
+  exit 2
+fi
+SERVICE="$SERVICE"
 TAG="${TAG:-}"
 DEPLOY_ROOT="${DEPLOY_ROOT:-/volume1/docker}"
 DIR="${DEPLOY_ROOT}/${SERVICE}"
@@ -27,7 +32,9 @@ read_state() {
     return 0
   fi
   command -v docker >/dev/null 2>&1 || return 2
-  docker run --rm --entrypoint sh -v "${DIR}:/d:ro" "${HELPER_IMAGE}" -c "cat /d/.deploy-state 2>/dev/null || true"
+  # --user 0:0：与 deploy.sh / rollback.sh / precheck-orphans.sh 对齐。部署目录与状态文件属主是 root，
+  # 镜像默认用户 jenkins(1000) 在目录被收紧成 700 时读不到 → 永远 exit 2 → 库把它当部署后失败 → 自动回滚掉一次健康部署
+  docker run --rm --user 0:0 --entrypoint sh -v "${DIR}:/d:ro" "${HELPER_IMAGE}" -c "cat /d/.deploy-state 2>/dev/null || true"
 }
 
 CUR="$(read_state 2>/dev/null | tr -d '[:space:]')"

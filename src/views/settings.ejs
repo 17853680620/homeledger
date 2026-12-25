@@ -283,7 +283,7 @@
     <form method="post" action="/settings/api-tokens" class="row wrap" style="gap:12px">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="via" value="mcp">
-      <div style="flex:1;min-width:180px"><input type="text" name="name" value="MCP · Octop" maxlength="30" required></div>
+      <div style="flex:1;min-width:180px"><input type="text" name="name" value="MCP · Octop" maxlength="30" required aria-label="令牌名称"></div>
       <div style="flex:0 0 150px">
         <select name="scope" aria-label="令牌权限">
           <option value="write">可读写</option>

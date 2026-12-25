@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 部署后冒烟（**在 Jenkins 代理上跑**；由共享库 release-pipeline 的「冒烟（staging）/（生产）」stage 调起）。
+# 部署后冒烟（**在 Jenkins 代理上跑**；由共享库 release-pipeline 的「冒烟（生产）」stage 调起 —— 本项目不发 staging）。
 #
 # 为什么不让库直接 curl 目标机的 health：Jenkins 跑在容器里，`http://127.0.0.1:5111/healthz`
 # 在容器里指向的是 Jenkins 自己（假绿）。所以这里自己来，**全程只读**（不改配置、不重启容器）：

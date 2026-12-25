@@ -170,7 +170,9 @@ router.get('/notifications', auth.requireLogin, (req, res) => {
      WHERE n.user_id = ? ORDER BY n.is_read, n.id DESC LIMIT 200`,
     req.session.userId
   );
-  res.render('notifications', { title: '通知中心', activeNav: 'notifications', rows });
+  // 列表硬截 200 条：把真实总数一起给页面，截断了要说清楚（否则「共 N 条」是假的，200 条以外的通知用户永远看不到）
+  const total = Number(get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?', req.session.userId)?.c || 0);
+  res.render('notifications', { title: '通知中心', activeNav: 'notifications', rows, total });
 });
 
 router.post('/notifications/read-all', auth.requireLogin, (req, res) => {
