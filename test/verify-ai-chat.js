@@ -104,6 +104,18 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   /* --- 参数校验 --- */
   r = await req('POST', '/api/ai/chat', { json: { text: '   ' }, cookie });
   check('空载荷返回 400 + code=empty', r.status === 400 && r.json && r.json.code === 'empty', `HTTP ${r.status}`);
+  // 笔数上限：text 上限 4000 字符能解析出 2000 行，而逐笔 normalizeItem 要跑 1–5 次全表查询
+  // （拉整张分类表 / 账户表）—— 不设上限就是一个请求几千次查询，把单线程进程压满。
+  r = await req('POST', '/api/ai/chat', { json: { text: Array.from({ length: 60 }, () => '1').join('\n') }, cookie });
+  check('超过 50 笔被拒（400 + code=too_many）',
+    r.status === 400 && r.json && r.json.code === 'too_many' && /最多/.test(String(r.json.error || '')),
+    `HTTP ${r.status} ${String(r.text).slice(0, 160)}`);
+  // 确认入口的 items 由客户端传，同样要有上限
+  r = await req('POST', '/api/ai/confirm', {
+    json: { items: Array.from({ length: 51 }, () => ({ type: 'expense', amount_cents: 100 })) }, cookie,
+  });
+  check('确认入库超过 50 笔被拒（400 + code=too_many）',
+    r.status === 400 && r.json && r.json.code === 'too_many', `HTTP ${r.status} ${String(r.text).slice(0, 160)}`);
 
   /* --- 纯文字识别：默认「识别后自动入库」关闭，先出草稿 --- */
   const chat = await req('POST', '/api/ai/chat', { json: { text: '昨天午饭 35 元，打车 26.5 元' }, cookie });

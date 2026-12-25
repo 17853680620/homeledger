@@ -44,7 +44,8 @@ function buildXlsx(rows) {
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const rowXml = rows.map((cells, ri) => {
     const cs = cells.map((cell, ci) => {
-      const ref = `${colLetter(ci)}${ri + 1}`;
+      // rawRef：伪造一个真实 Excel 不会产生的列号（r="ZZZZZZZZ1"），用来验证解析器的列号闸门
+      const ref = (cell && cell.rawRef) || `${colLetter(ci)}${ri + 1}`;
       if (cell === null || cell === undefined || cell === '') return `<c r="${ref}"/>`;
       if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`;
       if (typeof cell === 'object' && cell.inline) return `<c r="${ref}" t="inlineStr"><is><t>${esc(cell.text)}</t></is></c>`;
@@ -359,6 +360,17 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
   check('xlsx：日期序列值还原成正确日期',
     serialRow && serialRow.txn_date === '2026-11-14' && Number(serialRow.amount_base_cents) === 3800,
     JSON.stringify(serialRow && { d: serialRow.txn_date, c: serialRow.amount_base_cents }));
+
+  // 列号闸门：一个 r="ZZZZZZZZ1" 的单元格就是 2e11 列，解析器按列号补空会把单线程进程撑爆。
+  // 真实 Excel 的列上限是 XFD（16384），越界必须当场拒，而不是把整个服务拖死。
+  const evilBuf = buildXlsx([
+    ['交易时间', '金额(元)'],
+    [{ rawRef: 'ZZZZZZZZ1', inline: true, text: 'x' }],
+  ]);
+  const evil = await runBuf(evilBuf, { fileName: 'evil.xlsx' });
+  check('xlsx：列号越界被拒（不是把进程撑爆）',
+    evil.preview && evil.preview.ok === false && /列号越界/.test(String(evil.preview.error || '')),
+    JSON.stringify(evil.preview).slice(0, 200));
   const ampRow = one(db, "SELECT t.txn_date, a.name AS acc FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.ledger_id = ? AND t.merchant = '滴滴出行'", ledgerId);
   // 用「建设银行储蓄卡(1234)&红包」：这个串不会模糊命中账本里已有的账户，会真的新建一个
   check('xlsx：账户名只取主支付工具（去掉 & 优惠部分）',

@@ -138,8 +138,10 @@ function buildWhere(ledgerId, f = {}) {
     params.push(f.tagId);
   }
   if (f.month) {
-    where.push("strftime('%Y-%m', t.txn_date) = ?");
-    params.push(f.month);
+    // 用范围而不是 strftime('%Y-%m', …)：后者是函数调用，idx_txn_ledger_date(ledger_id, txn_date) 用不上，
+    // 列表页的 count / 列表 / 合计三条 SQL 会一起退化成全表扫。字符串比较对 'YYYY-MM-DD' 成立。
+    where.push('t.txn_date >= ? AND t.txn_date <= ?');
+    params.push(`${f.month}-01`, `${f.month}-31`);
   }
   if (f.from) { where.push('t.txn_date >= ?'); params.push(f.from); }
   if (f.to) { where.push('t.txn_date <= ?'); params.push(f.to); }

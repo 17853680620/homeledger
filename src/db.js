@@ -231,6 +231,9 @@ CREATE TABLE IF NOT EXISTS transactions (
   deleted_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_txn_ledger_date ON transactions(ledger_id, txn_date);
+-- 按来源筛（周期账单页的「已入账次数」、导入去重、列表页的来源筛选）都带 ledger_id：
+-- 没有这个索引就是每条规则扫一遍该账本的全部流水
+CREATE INDEX IF NOT EXISTS idx_txn_ledger_source ON transactions(ledger_id, source);
 CREATE INDEX IF NOT EXISTS idx_txn_type ON transactions(type);
 CREATE INDEX IF NOT EXISTS idx_txn_cat ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_txn_group ON transactions(group_id);

@@ -677,31 +677,37 @@ async function runOpenAiBillInner(req, body) {
     });
     rowIndex.push(index);
   });
-  const batch = txn.createTransactions(ledgerId, userId, rows);
-  const created = batch.ids;
-  const errors = batch.errors.map((e) => {
-    const it = items[rowIndex[e.index]] || {};
-    return `${it.merchant || it.note || '一笔'}：${e.message}`;
-  });
-  for (const u of unresolved) errors.push(`${u.merchant || u.note || '一笔'}：${u.reason}`);
-  // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
-  const linkIds = confirm && draftId ? draftImages : savedImages.map((s) => s.id);
-  const linked = att.linkImagesToTxns({ ledgerId, imageIds: linkIds, txnIds: created });
-  // 草稿路径只有图片 id：回查一次拿 rel / size，响应里照样给出签名链接
-  const imageRows = confirm && draftId
-    ? linkIds.map((id) => get('SELECT id, rel_path, size FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), ledgerId)).filter(Boolean)
-    : savedImages.map((s) => ({ id: s.id, rel_path: s.rel, size: s.size }));
-
-  // 草稿只在真的入库了之后才作废：一笔都没写进去（全部因外币缺汇率、转账缺转入账户等失败）时
-  // 保留草稿，用户修正后可以重试，不必重新识别、重新确认一遍。
-  // 结果一并存下来：重复确认时原样回放，模型不会因为「不确定成没成功」再记一遍
-  if (confirm && draftId && created.length) {
-    markDraftUsed(draftId, {
-      created: created.length, ids: created, errors, accounts_created: createdAccounts,
-      account_unresolved: unresolved,
-      images: imageRows.map((img) => ({ id: img.id, rel_path: img.rel_path, size: img.size })),
+  // 入库、关联图片、封草稿放同一个事务：中间任何一步失败都不能留下「流水已入库、草稿却还能再确认一次」
+  // 的状态 —— aiBillError 会把这类异常映射成 503 + retryable，智能体带同一个 draft_id 重试就是整批翻倍
+  // （createTransactions 自带 tx()，嵌套时是 SAVEPOINT）。
+  const { created, errors, linked, imageRows, linkIds } = tx(() => {
+    const batch = txn.createTransactions(ledgerId, userId, rows);
+    const created = batch.ids;
+    const errors = batch.errors.map((e) => {
+      const it = items[rowIndex[e.index]] || {};
+      return `${it.merchant || it.note || '一笔'}：${e.message}`;
     });
-  }
+    for (const u of unresolved) errors.push(`${u.merchant || u.note || '一笔'}：${u.reason}`);
+    // 账单截图落到对应记录上：数量一致时一图一笔，否则整组图挂第一笔
+    const linkIds = confirm && draftId ? draftImages : savedImages.map((s) => s.id);
+    const linked = att.linkImagesToTxns({ ledgerId, imageIds: linkIds, txnIds: created });
+    // 草稿路径只有图片 id：回查一次拿 rel / size，响应里照样给出签名链接
+    const imageRows = confirm && draftId
+      ? linkIds.map((id) => get('SELECT id, rel_path, size FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), ledgerId)).filter(Boolean)
+      : savedImages.map((s) => ({ id: s.id, rel_path: s.rel, size: s.size }));
+
+    // 草稿只在真的入库了之后才作废：一笔都没写进去（全部因外币缺汇率、转账缺转入账户等失败）时
+    // 保留草稿，用户修正后可以重试，不必重新识别、重新确认一遍。
+    // 结果一并存下来：重复确认时原样回放，模型不会因为「不确定成没成功」再记一遍
+    if (confirm && draftId && created.length) {
+      markDraftUsed(draftId, {
+        created: created.length, ids: created, errors, accounts_created: createdAccounts,
+        account_unresolved: unresolved,
+        images: imageRows.map((img) => ({ id: img.id, rel_path: img.rel_path, size: img.size })),
+      });
+    }
+    return { created, errors, linked, imageRows, linkIds };
+  });
 
   auth.audit(req, 'api.ai.bill', {
     ledgerId,
@@ -1624,6 +1630,7 @@ router.post('/debts/:id(\\d+)/settle', (req, res) => {
 /* --------------------------- 附件 / 变更轮询 --------------------------- */
 
 /** 给已有流水挂一张账单截图：图片先落盘再关联，流水必须属于本账本 */
+let attachPendingRel = null; // 刚落盘的文件路径，失败时给 attachOpenImage 做补偿（单线程同步，模块级安全）
 function attachOpenImageOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const txnId = Number(body.txn_id || body.id);
@@ -1640,6 +1647,8 @@ function attachOpenImageOnce(req, body) {
     // 解析层已经拦了格式 / 类型 / 8MB / 伪装成图片的非图片
     throw apiErr('invalid_request', 400, e.message);
   }
+  // 记下来给 attachOpenImage 做失败补偿（单线程同步执行，模块级变量安全）
+  attachPendingRel = saved.rel;
   att.linkImagesToTxns({ ledgerId, imageIds: [saved.id], txnIds: [txnId] });
   auth.audit(req, 'attachment.attach', {
     ledgerId, entity: 'transaction', entityId: txnId,
@@ -1744,7 +1753,27 @@ function createOpenSubscription(req, body) { return idempotent(req, body, () => 
 function createOpenGoal(req, body) { return idempotent(req, body, () => createOpenGoalOnce(req, body)); }
 function depositOpenGoal(req, id, body) { return idempotent(req, body, () => depositOpenGoalOnce(req, id, body)); }
 function settleOpenDebt(req, id, body) { return idempotent(req, body, () => settleOpenDebtOnce(req, id, body)); }
-function attachOpenImage(req, body) { return idempotent(req, body, () => attachOpenImageOnce(req, body)); }
+/**
+ * 挂图的幂等入口。图片先落盘、attachments 行后插入，而 idempotent 把 produce 整体包在事务里：
+ * 事务回滚（幂等键冲突、SQLITE_BUSY、进程被杀）会把行撤掉，文件却已经在了 —— 调度器的
+ * 「未关联截图」清理按 attachments 表查、每账本 2GB 配额也按表算，孤儿文件永远清不掉，磁盘会无声写满。
+ * 所以失败时把刚落盘、且库里已经没有对应行的文件删掉。
+ */
+function attachOpenImage(req, body) {
+  attachPendingRel = null;
+  try {
+    return idempotent(req, body, () => attachOpenImageOnce(req, body));
+  } catch (e) {
+    const rel = attachPendingRel;
+    // 只删「库里已经没有对应行」的文件：produce 成功提交后外层再抛错的情况不能误删
+    if (rel && !get('SELECT 1 FROM attachments WHERE rel_path = ?', rel)) {
+      try { att.unlinkRel(rel); } catch { /* 文件可能已经不在 */ }
+    }
+    throw e;
+  } finally {
+    attachPendingRel = null;
+  }
+}
 // 改 / 删单笔与改 / 删预算、周期账单、订阅、目标：MCP 的 schema 给它们都注入了 idempotency_key，
 // 实现必须真的走幂等包装，否则模型带同一个键重试 delete_transaction 会拿到 404「记录不存在或已删除」。
 // 哈希里带上 id：REST 侧用同一个 Idempotency-Key 头删两条不同的流水不能互相回放

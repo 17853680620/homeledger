@@ -18,6 +18,9 @@ const CEN_SIG = 0x02014b50;
 const MAX_ENTRIES = 500;
 const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+// 列号闸门：解压闸门管的是字节数，管不到 r="ZZZZZZZZ1" 这种列号 —— 补空循环会按列号塞元素。
+// Excel 2007+ 的列上限是 XFD（第 16384 列，0 起始是 16383）。
+const MAX_COL_INDEX = 16384;
 
 /** 读中央目录，只取元信息不解压（条目大小总是准的） */
 function readDirectory(buf) {
@@ -131,6 +134,9 @@ function parseSheet(xml, shared) {
         value = v === undefined ? '' : decodeXml(v);
       }
       const col = ref ? colIndex(ref) : cells.length;
+      // 列号来自文件里的 r="A1"，不可信：一个 r="ZZZZZZZZ1" 就是 2e11，下面的补空循环会把单线程进程撑爆。
+      // Excel 2007+ 的列上限是 XFD（第 16384 列），超过直接拒。
+      if (col >= MAX_COL_INDEX) throw new Error(`xlsx 列号越界（${ref}）`);
       while (cells.length < col) cells.push(''); // 稀疏单元格补空，保持列对齐
       cells[col] = value;
     }

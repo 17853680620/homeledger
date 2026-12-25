@@ -208,16 +208,24 @@ function runDueRecurring(today = todayStr()) {
         `（${backlog[0]} ~ ${backlog[backlog.length - 1]}），本次最多补 ${Math.min(backlog.length, CATCH_UP_MAX)} 期`
       );
     }
-    let periods = 0;
-    let current = rule;
-    while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
-      created += postRule(current, items, postAs);
-      periods++;
-      const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
-      if (!next || !next.is_active) break;
-      current = next;
-    }
-    if (periods) recalcBalances(rule.ledger_id);
+    // 补扣与余额重算同生共死：分开的话重算失败会留下「流水已入库、执行日已推进、余额停在旧值」，
+    // 而下一轮轮询不会再补（日期已经推走），用户只看到余额不对。postRule 自带 tx()，嵌套时是 SAVEPOINT。
+    const posted = tx(() => {
+      let periods = 0;
+      let n = 0;
+      let current = rule;
+      while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
+        n += postRule(current, items, postAs);
+        periods++;
+        const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
+        if (!next || !next.is_active) break;
+        current = next;
+      }
+      if (periods) recalcBalances(rule.ledger_id);
+      return { n, periods };
+    });
+    created += posted.n;
+    const periods = posted.periods;
     if (periods > 1) {
       // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
       // 键里带本批首末期间而不是 today：积压超过 CATCH_UP_MAX 时下一轮还会再补一批，
