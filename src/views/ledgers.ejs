@@ -80,12 +80,12 @@
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:2;min-width:160px">
-        <label for="f-name-2">账本名称</label>
-        <input type="text" name="name" required id="f-name-2">
+        <label for="f-new-name">账本名称</label>
+        <input type="text" name="name" required id="f-new-name">
       </div>
       <div class="field" style="flex:1;min-width:120px">
-        <label for="f-kind-2">用途</label>
-        <select name="kind" id="f-kind-2">
+        <label for="f-new-kind">用途</label>
+        <select name="kind" id="f-new-kind">
           <option value="personal">个人</option>
           <option value="family">家庭（多人共享）</option>
           <option value="business">经营</option>
@@ -93,13 +93,13 @@
           <option value="project">项目</option>
         </select>
       </div>
-      <div class="field" style="flex:0 0 80px"><label for="f-icon-2">图标</label><input type="text" name="icon" value="📒" id="f-icon-2"></div>
+      <div class="field" style="flex:0 0 80px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="📒" id="f-new-icon"></div>
       <div class="field" style="flex:1;min-width:100px">
-        <label for="f-currency-2">币种</label>
-        <select name="currency" id="f-currency-2"><% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>"><%= c %></option><% }); %></select>
+        <label for="f-new-currency">币种</label>
+        <select name="currency" id="f-new-currency"><% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>"><%= c %></option><% }); %></select>
       </div>
     </div>
-    <div class="field"><label for="f-note-2">备注</label><input type="text" name="note" id="f-note-2"></div>
+    <div class="field"><label for="f-new-note">备注</label><input type="text" name="note" id="f-new-note"></div>
     <div class="row">
       <label class="check"><input type="checkbox" name="with_default_accounts" value="1" checked> 自动创建默认账户（现金 / 支付宝 / 微信 / 银行卡 / 信用卡）</label>
       <span class="spacer"></span>

@@ -84,13 +84,13 @@
           <input type="text" name="counterparty" required id="f-counterparty">
         </div>
         <div class="field">
-          <label for="f-amount-2">金额</label>
-          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-amount-2">
+          <label for="f-new-amount">金额</label>
+          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-new-amount">
         </div>
         <div class="row wrap" style="gap:10px">
           <div class="field" style="flex:1;min-width:110px">
-            <label for="f-account_id-2">涉及账户</label>
-            <select name="account_id" id="f-account_id-2">
+            <label for="f-new-account_id">涉及账户</label>
+            <select name="account_id" id="f-new-account_id">
               <option value="">不涉及</option>
               <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.icon %> <%= a.name %></option><% }); %>
             </select>

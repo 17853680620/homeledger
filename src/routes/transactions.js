@@ -119,7 +119,7 @@ router.post('/trash/empty', auth.requireLogin, auth.requireLedgerWrite, (req, re
  */
 function categoryMismatch(ledgerId, type, categoryId) {
   if (!categoryId) return false;
-  const kind = txn.typeKind(TXN_TYPE_MAP[type] ? type : 'expense');
+  const kind = txn.typeKind(Object.hasOwn(TXN_TYPE_MAP, type) ? type : 'expense');
   if (!kind) return false;
   const c = get('SELECT kind FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(categoryId), ledgerId);
   return !!c && c.kind !== kind;
@@ -127,7 +127,7 @@ function categoryMismatch(ledgerId, type, categoryId) {
 
 router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const type = TXN_TYPE_MAP[req.query.type] ? req.query.type : 'expense';
+  const type = Object.hasOwn(TXN_TYPE_MAP, req.query.type) ? req.query.type : 'expense';
   const form = fd.txFormData(ledgerId, req.session.userId);
   const prefill = {
     type,
@@ -238,7 +238,8 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     const backToList = auth.safeNext(req.body.back) || '/transactions';
     return res.redirect(backToList);
   }
-  const placeholders = ids.map(() => '?').join(',');
+  // 分批：ids 超过 SQLite 变量上限（32766）时 prepare 直接抛，整批操作 500（purge 走内核，本来就分批）
+  const chunks = txn.chunkOf(ids, 200);
   switch (action) {
     case 'delete': {
       const n = txn.bulkDelete(ids, ledgerId);
@@ -252,10 +253,17 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       if (!c) { res.flash('error', '请选择要改成的分类'); break; }
       // 收支类别必须对得上：把支出挂到收入分类下，收入构成里就会冒出「餐饮」这类支出分类
       // 类型不受限的（转账 / 借贷 / 投资 / 余额调整）typeKind 为 null，不计入不匹配
-      const picked = all(`SELECT type FROM transactions WHERE ledger_id = ? AND id IN (${placeholders})`, ledgerId, ...ids);
-      const mismatch = picked.filter((r) => { const k = txn.typeKind(r.type); return k && k !== c.kind; }).length;
+      let mismatch = 0;
+      for (const part of chunks) {
+        const ph = part.map(() => '?').join(',');
+        const picked = all(`SELECT type FROM transactions WHERE ledger_id = ? AND id IN (${ph})`, ledgerId, ...part);
+        mismatch += picked.filter((r) => { const k = txn.typeKind(r.type); return k && k !== c.kind; }).length;
+      }
       if (mismatch) { res.flash('error', `所选分类与其中 ${mismatch} 笔记录的类型不匹配，未修改`); break; }
-      run(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND id IN (${placeholders})`, cid, require('../db').nowStr(), ledgerId, ...ids);
+      for (const part of chunks) {
+        const ph = part.map(() => '?').join(',');
+        run(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND id IN (${ph})`, cid, require('../db').nowStr(), ledgerId, ...part);
+      }
       auth.audit(req, 'txn.bulk_category', { entity: 'transaction', ledgerId, detail: `批量改分类 ${cid}，${ids.length} 笔` });
       res.flash('success', `已修改 ${ids.length} 笔的分类`);
       break;
@@ -281,10 +289,14 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     case 'reimbursable': {
       // 只标支出：收入也标成待报销的话，首页「待报销」合计会把收入算进去，而真正报销时又拒绝报销收入
       const expenseMarks = txn.EXPENSE_TYPES.map(() => '?').join(',');
-      const n = run(
-        `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND type IN (${expenseMarks}) AND id IN (${placeholders})`,
-        require('../db').nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...ids
-      ).changes;
+      let n = 0;
+      for (const part of chunks) {
+        const ph = part.map(() => '?').join(',');
+        n += run(
+          `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND type IN (${expenseMarks}) AND id IN (${ph})`,
+          require('../db').nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...part
+        ).changes;
+      }
       auth.audit(req, 'txn.bulk_reimbursable', { entity: 'transaction', ledgerId, detail: `批量标记待报销 ${n} 笔` });
       res.flash('success', `已标记 ${n} 笔为待报销`);
       break;

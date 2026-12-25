@@ -1,7 +1,7 @@
 'use strict';
 /** 预算 / 周期账单 / 借贷台账 / 储蓄目标 */
 const express = require('express');
-const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -129,7 +129,7 @@ function postRulePeriod(rule, items, userId) {
   const count = tx(() => {
     let n = 0;
     for (const p of items) {
-      const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
+      const type = Object.hasOwn(TXN_TYPE_MAP, p.type) ? p.type : 'expense';
       const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
       if (!amount || !Number.isFinite(amount)) continue;
       txn.insertTxnRow(rule.ledger_id, userId, {
@@ -307,8 +307,14 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
       res.flash('error', '这条周期账单的积压已经变了（后台可能已经自动补记），请刷新页面后重新操作');
       return res.redirect('/recurring');
     }
-    const done = postRulePeriod(r, items, req.session.userId);
-    require('../db').recalcBalances(ledgerId);
+    // 入账与余额重算放同一个事务：分开的话重算失败会留下「流水已入库、执行日已推进、余额停在旧值」，
+    // 而重试会被上面的 rawPeriod !== due 挡住，用户只能等下一轮调度或手工改库。
+    // postRulePeriod / recalcBalances 内部各自有 tx()，嵌套时是 SAVEPOINT（db.js 的 tx 支持嵌套）。
+    const done = tx(() => {
+      const d = postRulePeriod(r, items, req.session.userId);
+      recalcBalances(ledgerId);
+      return d;
+    });
     auth.audit(req, 'recurring.run', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} 补记 ${due} 一期 ${done.count} 笔` });
     // 还剩几期要说清楚：不然剩下的积压会在下一次后台轮询里悄悄补上
     const left = dueDates({ ...r, next_run_at: done.next }, today).length;
@@ -317,8 +323,12 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
       : '明细金额为 0，没有入账');
     return res.redirect('/recurring');
   }
-  const done = sch.postRuleNow(r, items, req.session.userId);
-  require('../db').recalcBalances(ledgerId);
+  // 同上：立即记账与余额重算同生共死
+  const done = tx(() => {
+    const d = sch.postRuleNow(r, items, req.session.userId);
+    recalcBalances(ledgerId);
+    return d;
+  });
   auth.audit(req, 'recurring.run', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} 立即记账 ${done.count} 笔` });
   res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
   res.redirect('/recurring');

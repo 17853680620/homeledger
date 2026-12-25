@@ -32,7 +32,16 @@ const STATUS_KIND = { trial: 'primary', active: 'income', paused: 'warn', cancel
 /** 单次补记上限：NAS 停机久了不至于一次性生成几十笔 */
 const MAX_CATCHUP = 6;
 
-const cycleOf = (v) => (CYCLE_MONTHS[v] || v === 'weekly' ? v : 'monthly');
+// 白名单按「自己的键」判：CYCLE_MONTHS 是普通对象，cycle=constructor 会取到原型上的函数，
+// 乘出来是 NaN → advance() 写出 NaN-NaN-NaN，这条订阅的 next_charge_at 从此永久卡死
+const cycleOf = (v) => (Object.hasOwn(CYCLE_MONTHS, v) || v === 'weekly' ? v : 'monthly');
+/** 币种：与账户同一口径（3–5 位字母），非法就报错，不写库 */
+function parseSubCurrency(value) {
+  const cur = String(value || '').trim().toUpperCase();
+  if (!cur) return txn.baseCurrency();
+  if (!/^[A-Z]{3,5}$/.test(cur)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  return cur;
+}
 const cycleLabel = (cycle, n = 1) => {
   const c = cycleOf(cycle);
   const times = Math.max(1, Number(n) || 1);
@@ -521,7 +530,13 @@ function buildSubscription(body, userId, ledgerId) {
   // 首次扣费日：填了就用，填的日期已过则按周期顺延；试用中且未填则默认试用结束日
   let next = DAY_RE.test(String(body.next_charge_at || '')) ? body.next_charge_at : '';
   if (!next && trialEnds) next = trialEnds;
-  if (!next) next = todayStr();
+  if (!next) {
+    // 年付且填了「年付月份」：按锚点月归位。firstChargeDate 就是干这件事的，
+    // 但生产路径一直没调它（只有测试在用）→ 锚点月被静默忽略、扣费日落在当前月
+    next = (cycle === 'yearly' && anchorMonth)
+      ? firstChargeDate({ cycle, cycle_n: cycleN, anchor_month: anchorMonth, anchor_day: anchorDay, startFrom: todayStr() })
+      : todayStr();
+  }
   let guard = 0;
   while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay });
 
@@ -532,8 +547,10 @@ function buildSubscription(body, userId, ledgerId) {
     // 只放行 http(s)，避免 javascript: 之类的伪协议出现在「管理页」链接里
     vendor_url: u.safeUrl(body.vendor_url),
     amount_cents: amount,
-    // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝
-    currency: String(body.currency || txn.baseCurrency()).toUpperCase().slice(0, 8),
+    // 表单没选币种时按本位币：默认成外币的话，这条订阅一扣费就会被外币门禁拒绝。
+    // 币种与账户同一口径（3–5 位字母）：原来 slice(0,8) 会把「人民币」这类垃圾原样写进 currency 列，
+    // 之后 charge() 判成外币、这条订阅永久无法自动扣费，积压清单里一直挂着
+    currency: parseSubCurrency(body.currency || txn.baseCurrency()),
     cycle, cycle_n: cycleN,
     anchor_month: anchorMonth, anchor_day: anchorDay,
     // 扣费账户与分类只接受本账本（或系统内置）的，避免挂到别的账本数据上

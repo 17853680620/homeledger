@@ -385,7 +385,9 @@ function buildOpenTransaction(ledgerId, body, createdAccounts) {
   // 不传 = 支出；传了但不在别名表里必须报错——原来兜底成 expense，
   // 外部工具传「退款」「报销」这类没见过的词会被静默记成一笔支出
   const rawType = String(body.type ?? '').trim();
-  const type = rawType ? TYPE_ALIASES[rawType] : 'expense';
+  // 别名表按「自己的键」判：TYPE_ALIASES 是普通对象，type=constructor 会取到原型上的函数，
+  // 「未知 type 必须 400」这条契约就被绕过去了（内核会把它当支出记下来，调用方以为被拒了）
+  const type = rawType ? (Object.hasOwn(TYPE_ALIASES, rawType) ? TYPE_ALIASES[rawType] : '') : 'expense';
   if (!type) {
     throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
   }
@@ -912,11 +914,11 @@ function listOpenTransactions(ledgerId, q = {}) {
   // 未知 type 必须报错：原来兜底成「不筛」，智能体传「退款」这类词会拿到全部流水，
   // 还以为这就是筛选结果
   const rawType = String(q.type || '').trim();
-  if (rawType && !TYPE_ALIASES[rawType]) {
+  if (rawType && !Object.hasOwn(TYPE_ALIASES, rawType)) {
     throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${TXN_TYPES.map((t) => t.key).join(' / ')}`);
   }
   const f = {
-    type: rawType ? TYPE_ALIASES[rawType] : '',
+    type: rawType && Object.hasOwn(TYPE_ALIASES, rawType) ? TYPE_ALIASES[rawType] : '',
     from: /^\d{4}-\d{2}-\d{2}$/.test(String(q.from || '')) ? String(q.from) : '',
     to: /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || '')) ? String(q.to) : '',
     keyword: String(q.q || q.keyword || '').trim(),
@@ -973,7 +975,7 @@ function updateOpenTransactionOnce(req, id, body = {}) {
   const old = txn.getTransaction(id, ledgerId);
   if (!old) throw apiErr('not_found', 404, '记录不存在');
   const rawType = body.type == null ? '' : String(body.type).trim();
-  const type = rawType ? TYPE_ALIASES[rawType] : old.type;
+  const type = rawType ? (Object.hasOwn(TYPE_ALIASES, rawType) ? TYPE_ALIASES[rawType] : '') : old.type;
   if (!type) throw apiErr('invalid_request', 400, `未知的 type「${rawType}」，可用值：${Object.keys(TYPE_ALIASES).join(' / ')}`);
   const amountCents = (body.amount != null || body.amount_cents != null) ? parseAmount(body, type) : Number(old.amount_cents);
   if (!amountCents) throw apiErr('invalid_request', 400, '金额无效（请传 amount，单位：元）');

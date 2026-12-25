@@ -126,12 +126,12 @@
       <form method="post" action="/budgets">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="field">
-          <label for="f-name-2">预算名称</label>
-          <input type="text" name="name" required id="f-name-2">
+          <label for="f-new-name">预算名称</label>
+          <input type="text" name="name" required id="f-new-name">
         </div>
         <div class="field">
-          <label for="f-amount-2">预算金额</label>
-          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-amount-2">
+          <label for="f-new-amount">预算金额</label>
+          <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-new-amount">
         </div>
         <div class="field">
           <label for="b-scope">统计范围</label>
@@ -142,8 +142,8 @@
           </select>
         </div>
         <div class="field hidden" id="b-cat">
-          <label for="f-category_id-2">选择分类</label>
-          <select name="category_id" id="f-category_id-2">
+          <label for="f-new-category_id">选择分类</label>
+          <select name="category_id" id="f-new-category_id">
             <option value="">请选择…</option>
             <% form.expenseCats.forEach(function(c){ if (!c.parent_id) { %>
               <optgroup label="<%= c.name %>">
@@ -155,16 +155,16 @@
           </select>
         </div>
         <div class="field hidden" id="b-acc">
-          <label for="f-account_id-2">选择账户</label>
-          <select name="account_id" id="f-account_id-2">
+          <label for="f-new-account_id">选择账户</label>
+          <select name="account_id" id="f-new-account_id">
             <option value="">请选择…</option>
             <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
         </div>
         <div class="row wrap" style="gap:10px">
           <div class="field" style="flex:1;min-width:100px">
-            <label for="f-period-2">周期</label>
-            <select name="period" id="f-period-2">
+            <label for="f-new-period">周期</label>
+            <select name="period" id="f-new-period">
               <option value="monthly">每月</option>
               <option value="weekly">每周</option>
               <option value="yearly">每年</option>
@@ -172,8 +172,8 @@
             </select>
           </div>
           <div class="field" style="flex:1;min-width:100px">
-            <label for="f-alert_pct-2">预警线 %</label>
-            <input type="number" name="alert_pct" min="10" max="100" value="80" id="f-alert_pct-2">
+            <label for="f-new-alert_pct">预警线 %</label>
+            <input type="number" name="alert_pct" min="10" max="100" value="80" id="f-new-alert_pct">
           </div>
         </div>
         <div class="row wrap hidden b-custom-range" style="gap:10px">

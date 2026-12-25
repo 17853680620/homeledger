@@ -33,7 +33,9 @@ function parseCurrency(value, fallback) {
 function createAccount(ledgerId, body = {}) {
   const name = String(body.name || '').trim();
   if (!name) throw new Error('请填写账户名称');
-  const type = ACCOUNT_TYPE_MAP[body.type] ? body.type : 'cash';
+  // 白名单按「自己的键」判：ACCOUNT_TYPE_MAP 是普通对象，type=constructor 之类会取到原型上的值，
+  // 非法账户类型会原样落库（界面上按类型分组、图标、统计都认不出它）
+  const type = Object.hasOwn(ACCOUNT_TYPE_MAP, body.type) ? body.type : 'cash';
   // 初始余额允许为负（信用卡欠款），但必须是能解析的数字：写法非法不能静默当 0；额度必须为正
   const rawInitial = String(body.initial_balance ?? '').trim();
   const initial = rawInitial ? u.strictCents(rawInitial) : 0;
@@ -100,7 +102,7 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
       `UPDATE accounts SET name=?, type=?, icon=?, currency=?, initial_cents=?, credit_limit=?, bill_day=?, due_day=?,
         institution=?, card_no=?, note=?, include_in_net=?, sort_order=? WHERE id=?`,
       name,
-      ACCOUNT_TYPE_MAP[body.type] ? body.type : acc.type,
+      Object.hasOwn(ACCOUNT_TYPE_MAP, body.type) ? body.type : acc.type,
       u.safeIcon(body.icon, acc.icon),
       currency,
       initial,

@@ -63,7 +63,7 @@ const ruleMarker = (ruleId) => JSON.stringify({ recurring_rule_id: Number(ruleId
 function insertRuleItems(rule, items, userId, date) {
   let n = 0;
   for (const p of items) {
-    const type = TXN_TYPE_MAP[p.type] ? p.type : 'expense';
+    const type = Object.hasOwn(TXN_TYPE_MAP, p.type) ? p.type : 'expense';
     const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
     if (!amount || !Number.isFinite(amount)) continue;
     txn.insertTxnRow(rule.ledger_id, userId, {

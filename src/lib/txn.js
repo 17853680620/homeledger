@@ -112,10 +112,7 @@ function buildWhere(ledgerId, f = {}) {
   const where = ['t.ledger_id = ?', f.deleted === 'only' ? 't.deleted_at IS NOT NULL' : 't.deleted_at IS NULL'];
   const params = [ledgerId];
 
-  if (f.types && f.types.length) {
-    where.push(`t.type IN (${f.types.map(() => '?').join(',')})`);
-    params.push(...f.types);
-  } else if (f.type) {
+  if (f.type) {
     where.push('t.type = ?');
     params.push(f.type);
   } else if (f.kind === 'expense') {
@@ -173,7 +170,9 @@ function listTransactions(ledgerId, f = {}) {
     // 回收站：最近删的排前面
     deleted_desc: 't.deleted_at DESC, t.id DESC',
   };
-  const order = sortMap[f.sort] || sortMap.date_desc;
+  // 白名单按「自己的键」判：sortMap 是普通对象，sort=constructor / toString 之类会取到原型上的函数，
+  // 拼进 ORDER BY 直接把 SQL 打成语法错（500）
+  const order = Object.hasOwn(sortMap, f.sort) ? sortMap[f.sort] : sortMap.date_desc;
   const rows = all(
     `${TXN_SELECT} WHERE ${sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
     ...params, pageSize, (page - 1) * pageSize
@@ -312,6 +311,13 @@ function assertCategoryKind(type, categoryId) {
  * @returns {number} 新流水 id
  */
 function insertTxnRow(ledgerId, userId, row) {
+  // 落库前的最后一道类型闸门：表单 / 导入 / 周期账单 / 订阅扣费 / 开放 API 五个写路径共用这一个入口。
+  // 上游任何一处漏了白名单，非法 type 都会原样写进库 —— txnEffects 的 default 分支按「支出」扣余额，
+  // 收支报表却按 INCOME_TYPES / EXPENSE_TYPES 过滤不算它，余额与报表从此对不上，界面上也筛不出来。
+  // 白名单按「自己的键」判：TXN_TYPE_MAP 是普通对象，type=constructor 之类会取到原型上的值。
+  if (!Object.hasOwn(TXN_TYPE_MAP, row.type)) {
+    throw new Error(`未知的交易类型「${String(row.type)}」`);
+  }
   const amount = Number(row.amount_cents);
   const rate = row.rate === undefined || row.rate === null ? 1 : Number(row.rate);
   const now = nowStr();
@@ -342,7 +348,7 @@ function insertTxnRow(ledgerId, userId, row) {
  * @returns {number} 新流水 id
  */
 function insertTransaction(ledgerId, userId, d) {
-  const type = TXN_TYPE_MAP[d.type] ? d.type : 'expense';
+  const type = Object.hasOwn(TXN_TYPE_MAP, d.type) ? d.type : 'expense';
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || baseCurrency(), d.rate);
@@ -422,7 +428,7 @@ function createTransactions(ledgerId, userId, list) {
 function updateTransaction(id, ledgerId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
   if (!old) throw new Error('记录不存在');
-  const type = TXN_TYPE_MAP[d.type] ? d.type : old.type;
+  const type = Object.hasOwn(TXN_TYPE_MAP, d.type) ? d.type : old.type;
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || old.currency, d.rate);
@@ -1031,7 +1037,7 @@ module.exports = {
   // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
-  baseCurrency, assertCurrencyRate, typeKind, isValidDate,
+  baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,

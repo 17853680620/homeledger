@@ -144,8 +144,8 @@
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:2;min-width:150px">
-        <label for="f-name-2">账户名称</label>
-        <input type="text" name="name" required id="f-name-2">
+        <label for="f-new-name">账户名称</label>
+        <input type="text" name="name" required id="f-new-name">
       </div>
       <div class="field" style="flex:2;min-width:150px">
         <label for="new-acc-type">账户类型</label>
@@ -153,17 +153,17 @@
           <% ACCOUNT_TYPES.forEach(function(t){ %><option value="<%= t.key %>"><%= t.icon %> <%= t.label %></option><% }); %>
         </select>
       </div>
-      <div class="field" style="flex:1;min-width:90px"><label for="f-icon-2">图标</label><input type="text" name="icon" value="💵" id="f-icon-2"></div>
-      <div class="field" style="flex:1;min-width:120px"><label for="f-initial_balance-2">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-initial_balance-2"></div>
+      <div class="field" style="flex:1;min-width:90px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="💵" id="f-new-icon"></div>
+      <div class="field" style="flex:1;min-width:120px"><label for="f-new-initial_balance">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-new-initial_balance"></div>
       <div class="field" style="flex:1;min-width:120px"><label for="f-currency">币种</label><select name="currency" id="f-currency">
         <% ['CNY','USD','EUR','HKD','JPY','GBP','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= c === baseCurrency ? 'selected' : '' %>><%= c %></option><% }); %>
       </select></div>
     </div>
     <div class="row wrap" style="gap:12px">
-      <div class="field" style="flex:1;min-width:130px"><label for="f-credit_limit-2">额度（信用卡 / 消费信贷）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-credit_limit-2"></div>
-      <div class="field" style="flex:1;min-width:100px"><label for="f-bill_day-2">账单日</label><input type="number" name="bill_day" min="1" max="31" id="f-bill_day-2"></div>
-      <div class="field" style="flex:1;min-width:100px"><label for="f-due_day-2">还款日</label><input type="number" name="due_day" min="1" max="31" id="f-due_day-2"></div>
-      <div class="field" style="flex:2;min-width:150px"><label for="f-note-2">备注</label><input type="text" name="note" id="f-note-2"></div>
+      <div class="field" style="flex:1;min-width:130px"><label for="f-new-credit_limit">额度（信用卡 / 消费信贷）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-new-credit_limit"></div>
+      <div class="field" style="flex:1;min-width:100px"><label for="f-new-bill_day">账单日</label><input type="number" name="bill_day" min="1" max="31" id="f-new-bill_day"></div>
+      <div class="field" style="flex:1;min-width:100px"><label for="f-new-due_day">还款日</label><input type="number" name="due_day" min="1" max="31" id="f-new-due_day"></div>
+      <div class="field" style="flex:2;min-width:150px"><label for="f-new-note">备注</label><input type="text" name="note" id="f-new-note"></div>
     </div>
     <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
     <div class="row">
@@ -196,8 +196,9 @@
     var map = { cash:'💵', debit:'🏦', credit:'💳', consumer_credit:'🧾', virtual:'📱', money_market:'🪙', ecny:'💴',
       prepaid:'🎫', investment:'📈', social_security:'🏛️', real_asset:'🏡', receivable:'📥', payable:'📤', loan:'🏚️', other:'📦' };
     // 必须锁定新建表单里的那个图标框：document.querySelector('input[name="icon"]') 拿到的是
-    // 第一个账户「编辑表单」里那个隐藏的图标框，结果新账户图标不变、已有账户的图标被静默改掉
-    var iconInput = document.getElementById('f-icon-2');
+    // 第一个账户「编辑表单」里那个隐藏的图标框，结果新账户图标不变、已有账户的图标被静默改掉。
+    // 新建表单的 id 一律用 f-new-* 前缀：编辑表单是 f-<名>-<实体 id>，用 -2 当后缀会和 id=2 的实体撞
+    var iconInput = document.getElementById('f-new-icon');
     if (iconInput && map[sel.value]) iconInput.value = map[sel.value];
   });
 })();
