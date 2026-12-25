@@ -27,7 +27,7 @@ description: 家账簿（HomeLedger）自动记账。当用户发送账单截图
 curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
   -H "Authorization: Bearer $HOMELEDGER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"images":["<dataURL>"]}'
+  -d '{"images":["<dataURL>"],"save_images":true}'
 ```
 
 把返回的 `drafts`（每笔含 `type/txn_date/amount_cents/merchant/note`）逐笔念给用户核对；
@@ -44,18 +44,20 @@ curl -sS -X POST "$HOMELEDGER_URL/api/open/ai/bill" \
 - 入库的就是刚才念给用户看的那份内容，不会重新识别；草稿只能用一次，30 分钟内有效。
 - 返回 `ok: true` 时，用 `created`（笔数）和 `warnings` 向用户汇报；`errors` 非空要如实转述。
 
-**截图会自动存档**：`confirm: true` 入库时，家账簿会把本次图片一并保存到账本附件库，
-并关联到这批记录上（一图一笔则一一对应，否则整组图挂在第一笔）。
-响应里的 `images` 给出对应关系：
+**截图留档要显式要求**：只有草稿调用带 `"save_images": true` 时，家账簿才会把本次图片存进账本附件库
+（默认不留档，避免试探性调用堆积无用图片）。按草稿确认入库时，这些图片会关联到这批记录上
+（一图一笔则一一对应，否则整组图挂在第一笔），响应里的 `images` 给出对应关系：
 
 ```json
 { "ok": true, "created": 1, "ids": [128],
   "images": [{ "id": 7, "path": "/uploads/202609/1730f3a2.png?s=…&e=…", "size": 42813, "txn_id": 128 }] }
 ```
 
-- 想让 `confirm: false` 的草稿调用也留档，加 `"save_images": true`（默认不留档，避免试探性调用堆积无用图片；留档但一直没有关联到交易的图片 90 天后会被清理）。
+- 确认那一步**不要再传 `images`**（内容已经定下来了，再传只会重复留档）。没带 `save_images` 的草稿调用不会留档，
+  确认后响应里也就没有 `images` —— 别向用户汇报「截图已存档」。
+- 留档但一直没有关联到交易的图片 90 天后会被清理。
 - 一次识别最多入库 **50 笔**；账单更长就分几次调用。
-- 在聊天里回执时可以附原图：把响应里的 `path` **原样**拼到家账簿地址后面即可。它是带签名的临时链接（30 天内有效、不需要登录），不要自己删掉 `?s=…&e=…` 参数，否则会返回 401。
+- 在聊天里回执时可以附原图：把响应里的 `path` **原样**拼到家账簿地址后面即可。它是带签名的临时链接（**7 天**内有效、不需要登录），不要自己删掉 `?s=…&e=…` 参数，否则会返回 401。
 - 链接过期或需要长期保存时，用带令牌的接口取回：
   `GET $HOMELEDGER_URL/api/open/attachments/7` + `Authorization: Bearer $HOMELEDGER_TOKEN`。
 - 令牌的权限随成员身份变化：账号被降为只读、移出账本或被禁用后，接口会返回 401/403。遇到时如实告诉用户「令牌已失效，请在家账簿里重新生成」。

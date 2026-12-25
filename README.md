@@ -104,10 +104,10 @@ ADMIN_PASSWORD=你的强密码
 
 ### AI 记账
 
-- **站内 AI 小助手**：全站右下角浮动助手，底部「AI」页是它的全屏版（同一套对话，输入只有这一处）；发文字、语音、截图（粘贴 / 拖拽 / 选择 / 拍照）即可识别，识别结果先列出来、你点「确认记入」后入账（开启「识别后自动入库」后才直接记账）；未配置模型时规则引擎兜底
+- **站内 AI 小助手**：全站右下角浮动助手，底部「AI 记账」页（`/ai`）是它的全屏版（同一套对话，输入只有这一处）；发文字、语音、截图（粘贴 / 拖拽 / 选择 / 拍照）即可识别，识别结果先列出来、你点「确认记入」后入账（开启「识别后自动入库」后才直接记账）；未配置模型时规则引擎兜底
 - **截图记账**：拖拽 / 粘贴 / 选择账单截图 → 视觉大模型识别 → 生成结构化草稿 → 二次确认后入库
-- **截图自动存档**：记账用的账单图会一并保存并关联到对应记录，交易列表有 📎 标记、详情页可回看原图；识别后一直没确认入库的截图会在 30 天后自动清理
-- **文本记账**：「晚餐 88，打车 26.5」这类用逗号 / 分号 / 换行分隔的自然语言直接拆成多笔
+- **截图自动存档**：记账用的账单图会一并保存并关联到对应记录，交易列表有 📎 标记、编辑页可回看原图；识别后一直没确认入库的截图会在 30 天后自动清理
+- **文本记账**：「晚餐 88，打车 26.5」这类用逗号 / 分号 / 句号 / 换行分隔的自然语言直接拆成多笔
   （规则引擎只在这些标点处拆句；用空格连写的「晚餐 88 打车 26.5」只取最大金额，会丢账——拆开写，或配置 AI 模型）
 - **语音记账（按住说话）**：输入栏点 🎙️ 切到语音模式，整条输入框换成微信式「**按住 说话**」大按钮 —— 按住说、松开结束、**上滑取消**；
   浮层里边说边出字（实时文字 + 波形 + 计时 + 当前用的是哪个引擎）。松手后文字**只填进输入框、不自动发送**（金额自己核一眼再点 ➤）；
@@ -200,7 +200,7 @@ ADMIN_PASSWORD=你的强密码
 | 模型名 | **自由填写，不固定**。填该 `base_url` 支持的任意模型名即可，例如 `glm-4v-flash`、`qwen-vl-plus`、`gpt-4o-mini`、`qwen2.5vl:7b`。截图记账必须填**能读图的视觉模型** |
 | 模型支持图片（视觉） | **截图记账必须勾选**。取消勾选后程序不会把图片发给模型，会提示「当前模型未开启视觉能力」 |
 | 识别后自动入库 | 开启后识别结果直接记账；默认关闭，先出草稿让你确认 |
-| 超时时间（毫秒） | 单次模型调用的超时，默认 `90000`；慢模型可调大（后台钳制在 5 秒 ~ 10 分钟之间） |
+| 超时时间（毫秒） | 单次模型调用的超时，默认 `90000`；慢模型可调大（后台钳制在 5 秒 ~ 2 分钟之间，上限 120 秒：`src/routes/admin.js` 的 `Math.min(120000, Math.max(5000, …))`） |
 
 > AI 配置属于系统级设置，**只有管理员可以修改**。
 
@@ -311,7 +311,7 @@ curl -s "$BASE_URL/models" -H "Authorization: Bearer $API_KEY"
 | `DELETE /api/open/transactions/:id` | 软删（网页端「回收站」可恢复） |
 | `POST /api/open/ai/bill` | 截图 / 文字识别记账；先 `confirm:false` 拿 `draft_id`，把草稿逐笔念给用户核对，用户确认后带 `draft_id` + `confirm:true` 入库（不带 `draft_id` 直接 `confirm:true` 返回 400） |
 | `POST /api/open/import` | 账单文件导入（支付宝 / 微信 CSV 或 xlsx、通用 CSV）：先预览（笔数、金额范围、前几笔、没写付款账户的行），带 `token` 再确认入库 |
-| `GET` / `POST` / `PATCH` `/api/open/accounts` | 账户：列表 / 新建 / 改（PATCH 语义）；另有 `POST /accounts/:id/adjust`（余额调整）与 `POST /accounts/:id/archive`（停用 / 恢复） |
+| `GET` / `POST` `/api/open/accounts`、`PATCH /api/open/accounts/:id` | 账户：列表 / 新建 / 改（PATCH 语义）；另有 `POST /accounts/:id/adjust`（余额调整）与 `POST /accounts/:id/archive`（停用 / 恢复） |
 | `GET` / `POST` `/api/open/budgets`、`/recurring`、`/subscriptions`、`/goals` | 预算 / 周期账单 / 订阅 / 储蓄目标的查询与创建；另有 `POST /goals/:id/deposit` |
 | `GET /api/open/debts`、`POST /debts/:id/settle` | 借贷台账查询与收还款核销 |
 | `POST /api/open/attachments` | 给已有流水挂一张账单截图（dataURL，单张 ≤ 8MB） |
@@ -425,7 +425,7 @@ homeledger/
 │   ├── routes/             # auth / dashboard / transactions / accounts / planning / subscriptions / ai / reports / admin / notify / about / openapi / mcp
 │   └── views/              # EJS 模板（含 layout 布局与 partials）
 ├── public/                 # css / js / manifest（PWA）
-├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署 / smoke.sh 部署后冒烟 / verify_deploy_state.sh 版本一致性校验
+├── scripts/                # reset-password.js 密码重置 / seed-demo.js 演示数据 / deploy.sh + remote-deploy.sh 流水线部署 / smoke.sh 部署后冒烟 / verify_deploy_state.sh 版本一致性校验 / precheck-orphans.sh 部署前只读预检 / rollback.sh 失败自动回滚 + check-rollback-schema.sh 回滚前库版本校验
 ├── deploy/                 # NAS 部署描述：docker-compose.yaml（生产）+ README.md 部署目录说明
 ├── packaging/fpk/          # 飞牛 fnOS .fpk 打包（build-fpk.sh / make-fpk.py / cmd-main）
 ├── Jenkinsfile             # 唯一的 CI/CD：只声明本项目配置，流程行为在共享库 release-pipeline
@@ -443,13 +443,13 @@ homeledger/
 
 ```bash
 npm run lint                   # ESLint（扁平配置，服务端 / 浏览器分开），0 违规即通过
-npm test                       # 先跑语音取消 / 跨会话的纯 node 单测，再跑全量 16 个套件，全绿即通过
+npm test                       # 先跑 3 个前置自检（语音取消 / 外键迁移 / 出站地址闸门），再跑全量 HTTP 套件，全绿即通过
 node test/selfcheck-static.js  # 静态自检：模板编译 / JS 语法 / 版本一致性 / 悬空引用 / 遗留文件与忽略规则（等价于 npm run test:static）
 npm run smoke:browser          # 前端冒烟：真 Chromium 登录后把全部页面各走一遍，再真实提交一笔、批量删除一笔（首次要 npx playwright install chromium）
 ```
 
 跑批每次随机生成管理员口令并通过环境变量 `HL_TEST_ADMIN_PASSWORD` 传给服务实例与套件，源码里不写口令。
-跑批还会显式覆盖 5 个环境变量（`COOKIE_SECURE=false`、`TRUST_PROXY=false`、`HOMELEDGER_GITHUB_REPO=`、`SESSION_SECRET=`、`TZ=Asia/Shanghai`）——宿主环境里带着它们会让套件假红（例如 `COOKIE_SECURE=true` 时 HTTP 下会话 Cookie 不落库，16 个套件会全部登录失败；时区不钉死则跨日 / 账单日边界的断言在 CI（UTC）与生产（`Asia/Shanghai`）差 8 小时）。
+跑批还会显式覆盖 5 个环境变量（`COOKIE_SECURE=false`、`TRUST_PROXY=false`、`HOMELEDGER_GITHUB_REPO=`、`SESSION_SECRET=`、`TZ=Asia/Shanghai`）——宿主环境里带着它们会让套件假红（例如 `COOKIE_SECURE=true` 时 HTTP 下会话 Cookie 不落库，全部套件会登录失败；时区不钉死则跨日 / 账单日边界的断言在 CI（UTC）与生产（`Asia/Shanghai`）差 8 小时）。单独复跑时管理员用户名也走环境变量 `HL_TEST_ADMIN_USER`（缺省 `admin`），口令 `HL_TEST_ADMIN_PASSWORD` 必填。
 单独复跑某个套件时要把这些一起带上，否则跑批能过、单跑会红：
 
 ```bash
@@ -467,12 +467,12 @@ NAS 上的 Jenkins 流水线走**共享库 `release-pipeline`**（`git@github.co
 
 阶段顺序（库保证）：
 
-检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：3 个前置自检 + 全量套件全绿；再 `npm run smoke:browser`：真浏览器走一遍全部页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ 微信通知
+检出 → 静态检查（`npm run lint` + `npm run test:static`）→ 测试（`npm run test`：3 个前置自检 + 全量套件全绿；再 `npm run smoke:browser`：真浏览器走一遍全部页面）→ 构建镜像 → 安全扫描（`npm audit --omit=dev --audit-level=high`，`securityWarnOnly: false`：**高危漏洞会拦住发布**）→ 推 Harbor（`127.0.0.1:5000/homeledger/app:<构建号>-<sha7>`）→ 分支闸门（`branchGate: true`：非 main 分支要人工确认）→ 人工审批（main 分支会被 `when` 条件跳过，推 main 即部署）→ **部署前预检**（`scripts/precheck-orphans.sh`，只读：线上库有悬空引用就中止发布）→ 部署生产（`/volume1/docker/homeledger`，端口 5111）→ 冒烟生产（`scripts/smoke.sh`）→ 版本一致性（`scripts/verify_deploy_state.sh`）→ **失败自动回滚**（`scripts/rollback.sh`：冒烟 / 版本一致性在部署成功之后失败时回退到上一版，回滚前先跑 `scripts/check-rollback-schema.sh`）→ 微信通知
 
 - **不发布 staging**（2026-12-22 起，用户明确）：`Jenkinsfile` 不配 `staging:` 段，库直接跳过「部署 staging / 冒烟（staging）」两个 stage（`when { expression { staging && !dryRun } }`）。NAS 上的 `/volume1/docker/homeledger-staging` 环境（目录 / 容器 / 端口 5211 / 自己的 data）与仓库里的 `deploy/staging/docker-compose.yaml` **已整个删除**；要恢复见 `Jenkinsfile` 里 `staging:` 段上方的注释
 - 静态检查 / 第一段测试 / 安全扫描在 `node:22-slim` 容器里跑（先 `npm ci --no-audit --no-fund`），第二段浏览器冒烟在 `mcr.microsoft.com/playwright` 镜像里跑（浏览器已在镜像里）；任何一段失败就中止、不部署
 - **安全扫描是硬闸门**：出现 high 级别漏洞时构建会红、不会发版。真被卡住又必须发版时，临时把 `Jenkinsfile` 的 `securityWarnOnly` 改回 `true`，并在当天把漏洞修掉
-- **冒烟**（`scripts/smoke.sh`）全程只读，三条判据缺一即红：跑的是本项目镜像且 tag 的 **sha 部分**等于本次构建（部署没生效 / 已回滚 / 被别的构建覆盖都会红）；容器 `running` + `healthy`（没配 HEALTHCHECK 直接红，不拿 running 充数）；再从宿主侧打一次 `/healthz`（Jenkins 在容器里，`127.0.0.1` 指向的是它自己，所以借 host 网络的帮手容器打）。`IMAGE` / `TAG` / `SMOKE_TARGET` 由库注入，缺一个就红（无法判定 ≠ 通过）
+- **冒烟**（`scripts/smoke.sh`）全程只读，**四条判据**：① 跑的是本项目镜像且 tag 的 **sha 部分**等于本次构建（部署没生效 / 已回滚 / 被别的构建覆盖都会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红，不拿 running 充数）；③ 再从宿主侧打一次 `/healthz`（Jenkins 在容器里，`127.0.0.1` 指向的是它自己，所以借 host 网络的帮手容器打）；④ 启动日志里没有「外键迁移失败」（迁移失败只打日志、应用照常启动，容器会 healthy、`/healthz` 会通，只有日志能看出来；读不到日志只警告、不算红）。前三条缺一即红。`IMAGE` / `TAG` / `SMOKE_TARGET` 由库注入，缺一个就红（无法判定 ≠ 通过）
 - **版本一致性**（`scripts/verify_deploy_state.sh`）也只读：部署目录里的 `.deploy-state` 必须与本次构建是**同一个提交**（比 TAG 里的 sha 部分，不是完整 TAG —— 同一个提交重复构建时 `remote-deploy.sh` 会跳过重启，容器与状态文件仍停在上一个构建号，镜像内容一致，不该判红）；不是同一个提交判 1，读不到状态文件或没注入 TAG 判 2（无法判定 ≠ 通过）
 - **通知**：成功 / 有告警 / 失败 / 中止都往微信发一条，地址在 Jenkins 凭据 `wxpush-webhook` 里，不进 git
 - 部署由 `scripts/deploy.sh`（Jenkins 侧）+ `scripts/remote-deploy.sh`（NAS 侧）执行：拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；数据卷 `./data` 不动；部署互斥锁是部署目录里的 `.deploy.lock`
@@ -496,13 +496,16 @@ find /volume1 /vol1 -name homeledger.db 2>/dev/null
 # 2. 重置密码（DATA_DIR 指向 homeledger.db 所在目录；node 可用应用内置 runtime/node）
 #    DATA_DIR 必须显式给出（脚本不读仓库 .env，也不缺省到仓库 data/）；它会先打印目标库绝对路径与库里的用户数 / 账本数，
 #    核对无误后带 --yes 才动手（交互终端不带 --yes 会问一次 y/N，非交互环境直接拒绝）
-DATA_DIR=/path/to/data node scripts/reset-password.js admin "新密码" --yes
+#    口令走环境变量 RESET_PASSWORD（≥8 位，与应用内规则一致），**不要**放在命令行参数里：argv 会进 ps 与 shell history
+DATA_DIR=/path/to/data RESET_PASSWORD='新密码' node scripts/reset-password.js admin --yes
 
 # Docker 部署（NAS 上没有 Node 时）：镜像里不带 scripts/，先在容器里建目录、拷进去再执行
 scp scripts/reset-password.js <NAS>:/tmp/        # 或用别的方式把脚本放到 NAS
 ssh <NAS> 'docker exec homeledger mkdir -p /app/scripts \
-  && docker cp /tmp/reset-password.js homeledger:/app/scripts/reset-password.js \
-  && docker exec -e DATA_DIR=/data homeledger node /app/scripts/reset-password.js admin "新密码" --yes'
+  && docker cp /tmp/reset-password.js homeledger:/app/scripts/reset-password.js'
+# 口令在 NAS 上现读、不回显、不进命令行：
+ssh <NAS> 'read -rsp "新口令: " PW && export RESET_PASSWORD="$PW" \
+  && docker exec -e DATA_DIR=/data -e RESET_PASSWORD homeledger node /app/scripts/reset-password.js admin --yes'
 ```
 
 脚本会更新密码哈希，并清除该用户的全部登录会话与开放 API 令牌，立即生效。没有其他后门：删掉用户记录后重启只会回到初始化向导（`/setup`），账本成员关系会丢失，不推荐。
