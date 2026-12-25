@@ -1379,13 +1379,19 @@
       // 打开期间锁住背景滚动、按 Esc 关闭；原来只能点一下关，键盘用户与手机返回键都关不掉
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
-      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      const opener = document.activeElement; // 关闭后把焦点还给点开它的缩略图
+      const onKey = (e) => {
+        if (e.key === 'Escape') { close(); return; }
+        // 遮罩里只有一张不可聚焦的图：Tab 会跑到遮罩后面的元素去，把焦点留在遮罩上
+        if (e.key === 'Tab') e.preventDefault();
+      };
       let unregister = null;
       const close = () => {
         mask.remove();
         document.body.style.overflow = prevOverflow;
         document.removeEventListener('keydown', onKey);
         if (unregister) unregister();
+        if (opener && typeof opener.focus === 'function') opener.focus();
       };
       unregister = pushOverlay(close);
       mask.addEventListener('click', close);
@@ -1414,13 +1420,14 @@
 
   /* ============================ 数字输入美化 ============================ */
   function initNumberInputs() {
-    $$('input[inputmode="decimal"]').forEach((inp) => {
-      inp.addEventListener('blur', () => {
-        // 预填值可能带千分位（「1,500.00」）：直接 parseFloat 会得到 1，离开输入框就把筛选条件改坏
-        const v = parseFloat(String(inp.value || '').replace(/,/g, ''));
-        if (!isNaN(v) && inp.dataset.fixed !== '0') inp.value = v.toFixed(2);
-      });
-    });
+    // 事件委托（blur 不冒泡，用捕获）：逐个绑定的话，initTxnForm 动态新增的分摊行拿不到这个格式化
+    document.addEventListener('blur', (e) => {
+      const inp = e.target;
+      if (!(inp instanceof HTMLInputElement) || inp.getAttribute('inputmode') !== 'decimal') return;
+      // 预填值可能带千分位（「1,500.00」）：直接 parseFloat 会得到 1，离开输入框就把筛选条件改坏
+      const v = parseFloat(String(inp.value || '').replace(/,/g, ''));
+      if (!isNaN(v) && inp.dataset.fixed !== '0') inp.value = v.toFixed(2);
+    }, true);
   }
 
   /* ============================ 一键复制 ============================ */

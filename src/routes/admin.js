@@ -811,10 +811,14 @@ function writeChunk(res, chunk) {
     const done = () => {
       res.off('drain', done);
       res.off('close', done);
+      res.off('error', done);
       resolve();
     };
     res.once('drain', done);
     res.once('close', done);
+    // 客户端停读但**不关连接**（不发 FIN）时 drain / close 都不触发，这个 Promise 就永久挂住：
+    // 请求处理器和这条连接一起泄漏，反代超时前不会自愈。再监听 error 兜底。
+    res.once('error', done);
   });
   return new Promise((resolve) => {
     setImmediate(() => {
