@@ -47,8 +47,11 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
       _json: '1', type: key, amount: '1', account_id: String(acc.id), txn_date: localDate(), merchant: note, note,
     });
     const row = one(db, 'SELECT id, type FROM transactions WHERE note = ? ORDER BY id DESC LIMIT 1', note);
-    check(`记一笔 type=${key}：不 500，且不落成非法类型`,
-      r.status !== 500 && (!row || TXN_TYPES.includes(row.type)),
+    // 判据收紧：原来 `!row ||` 让「库里没这行」也算通过 —— 那正是「静默丢弃」的情况：
+    // 用户以为记上了，其实没有（对记账应用来说，这比落成非法类型更糟）。
+    // 现在只认两种结果：明确拒绝（4xx 且没落库），或落库且值合法。
+    check(`记一笔 type=${key}：明确拒绝或落成合法类型（不能静默丢弃）`,
+      r.status !== 500 && (row ? TXN_TYPES.includes(row.type) : r.status >= 400),
       `HTTP ${r.status}，库里 type=${row ? row.type : '未落库'}`);
   }
 
@@ -78,8 +81,9 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     const name = `enum-guard 账户 ${key}`;
     const r = await admin.post('/accounts', { name, type: key, initial_balance: '0', currency: 'CNY' });
     const row = one(db, 'SELECT id, type FROM accounts WHERE name = ? ORDER BY id DESC LIMIT 1', name);
-    check(`建账户 type=${key}：不 500，且不落成非法类型`,
-      r.status !== 500 && (!row || ACCOUNT_TYPES.includes(row.type)),
+    // 同 ①：要么明确拒绝（4xx 且没落库），要么落库且类型合法（账户类型有 cash 兜底，落成 cash 是有意的）
+    check(`建账户 type=${key}：明确拒绝或落成合法类型（不能静默丢弃）`,
+      r.status !== 500 && (row ? ACCOUNT_TYPES.includes(row.type) : r.status >= 400),
       `HTTP ${r.status}，库里 type=${row ? row.type : '未落库'}`);
   }
 
@@ -91,8 +95,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
       next_charge_at: localDate(-30), // 过去的日期：强制走 advance()，NaN 只有在这一步才暴露
     });
     const row = one(db, 'SELECT id, cycle, next_charge_at FROM subscriptions WHERE name = ? ORDER BY id DESC LIMIT 1', name);
-    check(`建订阅 cycle=${key}：扣费日是合法日期、周期合法`,
-      r.status !== 500 && (!row || (DATE_RE.test(String(row.next_charge_at)) && CYCLES.includes(row.cycle))),
+    check(`建订阅 cycle=${key}：明确拒绝或落成合法周期与日期（不能静默丢弃）`,
+      r.status !== 500 && (row ? (DATE_RE.test(String(row.next_charge_at)) && CYCLES.includes(row.cycle)) : r.status >= 400),
       `HTTP ${r.status}，库里 cycle=${row ? row.cycle : '未落库'} next_charge_at=${row ? row.next_charge_at : '-'}`);
   }
 

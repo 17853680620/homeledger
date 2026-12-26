@@ -1121,6 +1121,54 @@ async function callTool(token, name, args) {
     }
   }
 
+  /* ------------------- REST 端点：建订阅与借贷核销（此前零覆盖）------------------- */
+  // MCP 工具层有 create_subscription / settle_debt 的用例，但 REST 端点是独立的代码路径
+  //（createOpenSubscription / settleOpenDebtOnce 的入参处理与错误映射都不同），补上。
+  // 放在最后，并且用**新签发的令牌**：开放 API 限流按令牌计数（120 次/分钟），
+  // 主令牌在前面已经被用例打满，插在中间或复用它都会把请求挤成 429（实测踩过两次）。
+  {
+    const restToken = tokenOf((await admin.post('/settings/api-tokens', { name: 'mcp-rest' })).text);
+    const restJson = (path, body, tk = restToken) => fetch(new URL(path, BASE), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tk}` },
+      body: JSON.stringify(body),
+    }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => ({})) }));
+
+    const subOk = await restJson('/api/open/subscriptions', { name: 'REST 订阅', amount: '30', cycle: 'monthly', account: '现金' });
+    const subRow = subOk.json.id ? one(db, 'SELECT name, amount_cents, cycle, auto_renew FROM subscriptions WHERE id = ?', Number(subOk.json.id)) : null;
+    check('REST 建订阅：成功且默认不自动扣费',
+      subOk.status === 200 && !!subRow && subRow.name === 'REST 订阅' && Number(subRow.amount_cents) === 3000
+      && subRow.cycle === 'monthly' && Number(subRow.auto_renew) === 0,
+      `HTTP ${subOk.status} ${JSON.stringify(subOk.json).slice(0, 140)}`);
+
+    const subBad = await restJson('/api/open/subscriptions', { name: 'REST 坏订阅', amount: 'abc', cycle: 'monthly', account: '现金' });
+    check('REST 建订阅：金额非法 400 且没入库',
+      subBad.status === 400 && !one(db, 'SELECT id FROM subscriptions WHERE name = ?', 'REST 坏订阅'),
+      `HTTP ${subBad.status} ${JSON.stringify(subBad.json).slice(0, 140)}`);
+
+    const subRo = await restJson('/api/open/subscriptions', { name: 'REST 只读订阅', amount: '10', cycle: 'monthly', account: '现金' }, roToken);
+    check('REST 建订阅：只读令牌 403 且没入库',
+      subRo.status === 403 && !one(db, 'SELECT id FROM subscriptions WHERE name = ?', 'REST 只读订阅'),
+      `HTTP ${subRo.status} ${JSON.stringify(subRo.json).slice(0, 140)}`);
+
+    // 借贷核销：先记一笔借出（内核会同步出台账），再核销一部分
+    const lend = await restJson('/api/open/transactions', { type: 'lend', amount: '1000', account: '现金', merchant: 'REST 债务人', note: 'REST 借出' });
+    const debtRow = one(db, "SELECT id, balance_cents FROM debts WHERE ledger_id = ? AND counterparty = 'REST 债务人' ORDER BY id DESC LIMIT 1", ledgerId);
+    const settle = debtRow
+      ? await restJson(`/api/open/debts/${debtRow.id}/settle`, { amount: '400', account: '现金' })
+      : { status: 0, json: {} };
+    const afterRow = debtRow ? one(db, 'SELECT balance_cents FROM debts WHERE id = ?', debtRow.id) : null;
+    check('REST 核销借贷：台账余额减少',
+      lend.status === 200 && !!debtRow && settle.status === 200
+      && Number(afterRow.balance_cents) === Number(debtRow.balance_cents) - 40000,
+      `lend ${lend.status} / settle ${settle.status} / 余额 ${debtRow ? debtRow.balance_cents : '?'} → ${afterRow ? afterRow.balance_cents : '?'}`);
+
+    const miss = await restJson('/api/open/debts/99999999/settle', { amount: '1', account: '现金' });
+    check('REST 核销不存在的台账：404',
+      miss.status === 404 && miss.json.code === 'not_found',
+      `HTTP ${miss.status} ${JSON.stringify(miss.json).slice(0, 140)}`);
+  }
+
   process.exit(summary(TITLE));
 })().catch((e) => {
   console.error('脚本异常：', e);
