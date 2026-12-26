@@ -22,7 +22,9 @@
  *
  * 运行：node test/verify-import.js
  */
-const { requireAdminPassword, check, summary, makeClient, openDb, one, many } = require('./lib/harness');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { requireAdminPassword, check, summary, makeClient, openDb, one, many, DATA_DIR } = require('./lib/harness');
 const zlib = require('node:zlib');
 
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -737,6 +739,49 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = '复活测试甲' AND deleted_at IS NULL", ledgerId) === 0,
     JSON.stringify({ first: firstRun.commit, again: againRun.commit, inTrash }));
   check('余额与流水仍一致（全部账户）', balanceMatchesLedger());
+
+  /* ------------------------------ 数据库故障时整批回滚 ------------------------------ */
+  // 持写锁让服务端写不进去（busy_timeout=5000 后抛 SQLITE_BUSY）：导入是单个大事务里逐行 try/catch，
+  // 原来致命错误被 catch 吞掉、继续写下一行 —— 而 SQLite 撞上这类错误已经自动回滚了事务，
+  // 后面的语句退化成自动提交、末尾 COMMIT 直接抛 cannot commit。表现是「导入失败」，
+  // 库里却留下半份流水、且没有导入记录。现在致命错误原样抛出，整批回滚。
+  {
+    const lockText = csv(
+      '日期,收/支,金额,交易对方,收/付款方式,状态',
+      '2026-12-26,支出,11.11,持锁回归甲,支付宝,支付成功',
+      '2026-12-26,支出,22.22,持锁回归乙,支付宝,支付成功'
+    );
+    const p = await preview(lockText, 'lock.csv');
+    check('（前置）持锁前预览拿到 token', !!(p && p.ok && p.token), JSON.stringify(p).slice(0, 120));
+    if (p && p.ok && p.token) {
+      const txnCnt = () => cnt('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', ledgerId);
+      const jobCnt = () => cnt('SELECT COUNT(*) AS c FROM import_jobs WHERE ledger_id = ?', ledgerId);
+      const before = { txns: txnCnt(), jobs: jobCnt() };
+      // openDb 是只读连接：持锁要另开一个可写连接，用完立刻回滚并关掉，否则后面的用例全挂
+      const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
+      wdb.exec('BEGIN IMMEDIATE');
+      let res;
+      try {
+        const r = await admin.postJson('/api/import/commit', {
+          token: p.token, auto_create_account: true, include_neutral: false, default_account_id: null,
+        });
+        res = { status: r.status, json: r.json, text: r.text.slice(0, 200) };
+      } finally {
+        try { wdb.exec('ROLLBACK'); } catch { /* 事务已被 SQLite 自动回滚 */ }
+        wdb.close();
+      }
+      check('数据库故障时导入如实报告失败（不是「成功导入 N 笔」）',
+        !!res && (res.status >= 500 || (res.json && res.json.ok === false)),
+        res ? `HTTP ${res.status} ${JSON.stringify(res.json).slice(0, 140)}` : '没有响应');
+      check('数据库故障时整批回滚：库里没有半份流水',
+        txnCnt() === before.txns
+        && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant LIKE '持锁回归%'", ledgerId) === 0,
+        `流水 ${before.txns} → ${txnCnt()}`);
+      check('数据库故障时不留导入记录（这次导入在任何账上都查不到）',
+        jobCnt() === before.jobs, `导入记录 ${before.jobs} → ${jobCnt()}`);
+      check('回滚后余额与流水仍一致（全部账户）', balanceMatchesLedger());
+    }
+  }
 
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

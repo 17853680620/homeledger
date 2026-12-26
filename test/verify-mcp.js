@@ -30,8 +30,10 @@
  *     预算币种、目标日期非法直接 400
  */
 const crypto = require('node:crypto');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const {
-  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, localDate,
+  BASE, requireAdminPassword, check, summary, makeClient, openDb, one, localDate, DATA_DIR,
 } = require('./lib/harness');
 const { describeAllowedTools } = require('../src/lib/mcp-tools');
 
@@ -1091,6 +1093,33 @@ async function callTool(token, name, args) {
   const goalId = Number(one(db, 'SELECT id AS i FROM goals WHERE ledger_id = ? ORDER BY id DESC LIMIT 1', ledgerId).i);
   await admin.post(`/goals/${goalId}/deposit`, { amount: '10' });
   check('网页存入储蓄目标写审计', count('SELECT COUNT(*) AS c FROM audit_logs WHERE action = ? AND user_id = ?', 'goal.deposit', adminId) >= 1);
+
+  /* --------------------------------- 数据库故障映射 --------------------------------- */
+  // 持写锁让服务端写不进去（busy_timeout=5000 后抛 SQLITE_BUSY）：数据库故障是瞬态的，
+  // 映射成 400 + retryable:false 会让调用方判定「参数错了、重试没意义」而放弃，而带幂等键重试本来是安全的。
+  // openDb 是只读连接：持锁要另开一个可写连接，用完立刻回滚并关掉，否则后面的用例全挂。
+  {
+    const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
+    wdb.exec('BEGIN IMMEDIATE');
+    try {
+      const busy = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: '锁回归' });
+      check('数据库故障：MCP 侧映射成可重试的 db_unavailable（不是参数错误）',
+        busy.isError && busy.data?.code === 'db_unavailable' && busy.data?.retryable === true,
+        busy.text.slice(0, 160));
+      const rest = await fetch(new URL('/api/open/transactions', BASE), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ type: 'expense', amount: 1, account: '现金', note: '锁回归' }),
+      });
+      const restBody = await rest.json().catch(() => null);
+      check('数据库故障：REST 侧映射成 503 + db_unavailable + retryable',
+        rest.status === 503 && restBody?.code === 'db_unavailable' && restBody?.retryable === true,
+        `HTTP ${rest.status} ${JSON.stringify(restBody).slice(0, 160)}`);
+    } finally {
+      try { wdb.exec('ROLLBACK'); } catch { /* 事务已被 SQLite 自动回滚 */ }
+      wdb.close();
+    }
+  }
 
   process.exit(summary(TITLE));
 })().catch((e) => {

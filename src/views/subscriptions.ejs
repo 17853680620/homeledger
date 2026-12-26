@@ -66,12 +66,12 @@
   </div>
   <div class="stat">
     <div class="label">每月固定支出</div>
-    <div class="value amount expense"><%= helpers.fmtAmount(sums.monthlyTotal) %></div>
-    <div class="delta">按当前生效订阅摊平到每月</div>
+    <div class="value amount expense"><%= helpers.money(sums.monthlyTotal, baseCurrency) %></div>
+    <div class="delta">按当前生效订阅摊平到每月<%= sums.foreignLiveCount ? ' · 另有 ' + sums.foreignLiveCount + ' 项外币订阅未计入' : '' %></div>
   </div>
   <div class="stat">
     <div class="label">每年合计</div>
-    <div class="value amount expense"><%= helpers.fmtAmount(sums.annualTotal) %></div>
+    <div class="value amount expense"><%= helpers.money(sums.annualTotal, baseCurrency) %></div>
     <div class="delta">年付 / 半年付 <%= sums.annualPaidCount %> 项已按周期摊平</div>
   </div>
   <div class="stat">
@@ -137,6 +137,9 @@
           <div class="row tiny mt12" style="gap:12px;flex-wrap:wrap">
             <form method="post" action="/subscriptions/<%= it.id %>/charge" style="display:inline" data-confirm="立即给「<%= it.name %>」扣费一期并记一笔流水？">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <%# 页面打开时的扣费日：提交时与库里不一致就说明状态已经变了（后台补记过、另一个标签页扣过、
+                  或者这次是重放），直接拒绝，免得连扣两期 %>
+              <input type="hidden" name="expect_next" value="<%= it.next_charge_at %>">
               <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即扣费一期</button>
             </form>
             <% if (it.status !== 'canceled') { %>

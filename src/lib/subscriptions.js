@@ -192,6 +192,10 @@ function overview(ledgerId) {
   const items = rows.map((r) => decorate(r, { charge_count: Number(r.charge_count) || 0 }));
 
   const live = items.filter((s) => s.status === 'active' || s.status === 'trial');
+  // 汇总只算本位币订阅：外币订阅没有汇率折算（FX_UNSUPPORTED 时根本不入账），直接相加会把
+  // $15 和 ¥15 加成 30，而卡片上还没有任何币种提示。外币的条数单独给出来，模板据此提示。
+  const baseCur = String(txn.baseCurrency()).toUpperCase();
+  const baseLive = live.filter((s) => String(s.currency || baseCur).toUpperCase() === baseCur);
   const month = todayStr().slice(0, 7);
   const thisMonthCharged = items
     .filter((s) => String(s.last_charge_at || '').slice(0, 7) === month)
@@ -208,8 +212,9 @@ function overview(ledgerId) {
     trials: items.filter((s) => s.status === 'trial'),
     paused: items.filter((s) => s.status === 'paused'),
     canceled: items.filter((s) => s.status === 'canceled'),
-    monthlyTotal: live.reduce((sum, s) => sum + Number(s.monthly_cents), 0),
-    annualTotal: live.reduce((sum, s) => sum + Number(s.annual_cents), 0),
+    monthlyTotal: baseLive.reduce((sum, s) => sum + Number(s.monthly_cents), 0),
+    annualTotal: baseLive.reduce((sum, s) => sum + Number(s.annual_cents), 0),
+    foreignLiveCount: live.length - baseLive.length,
     annualPaidCount: live.filter((s) => s.cycle === 'yearly' || s.cycle === 'half_yearly').length,
     // 本月还要扣多少（未扣的）
     dueThisMonth: live.filter((s) => String(s.next_charge_at).slice(0, 7) === month).length,

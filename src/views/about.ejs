@@ -43,7 +43,8 @@
   <div class="grid grid-2 about-features">
     <% features.forEach(function(f){ %>
       <div class="about-feature">
-        <%- ICON[f.ico] || '' %>
+        <%# 只认自有键：ICON['toString'] 这类会命中原型链，把继承来的函数源码渲染进 HTML %>
+        <%- Object.hasOwn(ICON, f.ico) ? ICON[f.ico] : '' %>
         <div>
           <b><%= f.title %></b>
           <div class="small muted"><%= f.desc %></div>

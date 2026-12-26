@@ -529,6 +529,16 @@
     }
   }
 
+  /**
+   * AI 请求的前端超时：跟着服务端的 ai.timeout_ms 走（设置页可调到 120 秒），再多等 15 秒。
+   * 写死 90 秒的话，服务端还没超时前端就先放弃了：用户看到「请求超时」而模型其实还在跑，
+   * 勾了「识别后自动入库」的话账已经记进去了，重试一次就是重复记账。
+   */
+  function aiTimeoutMs() {
+    const meta = document.querySelector('meta[name="ai-timeout"]');
+    return (Number(meta && meta.content) || 90000) + 15000;
+  }
+
   /** 草稿气泡上的「确认记入 / 取消」 */
   function bindConfirm(bubble, data) {
     const okBtn = bubble.querySelector('.ai-confirm-btn');
@@ -634,7 +644,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
         body: JSON.stringify({ text, images }),
-      });
+      }, aiTimeoutMs());
       const data = await res.json().catch(() => ({}));
       hideTyping();
       // 会话过期：401 的 JSON 里带 redirect，直接跳登录页，别让用户停在失效页面上

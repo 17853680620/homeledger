@@ -32,15 +32,15 @@
     <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="month">
       <input type="hidden" name="kind" value="<%= kind %>">
-      <input type="month" name="month" value="<%= range.month || today.slice(0,7) %>" style="width:auto">
+      <input type="month" name="month" value="<%= range.month || today.slice(0,7) %>" style="width:auto" aria-label="月份">
       <button class="btn btn-sm" type="submit">查看该月</button>
     </form>
     <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="custom">
       <input type="hidden" name="kind" value="<%= kind %>">
-      <input type="date" name="from" value="<%= range.start %>" style="width:auto">
+      <input type="date" name="from" value="<%= range.start %>" style="width:auto" aria-label="起始日期">
       <span>~</span>
-      <input type="date" name="to" value="<%= range.end %>" style="width:auto">
+      <input type="date" name="to" value="<%= range.end %>" style="width:auto" aria-label="结束日期">
       <button class="btn btn-sm" type="submit">自定义</button>
     </form>
     <span class="spacer"></span>
@@ -189,11 +189,19 @@
 <div class="grid grid-2">
   <div class="card">
     <div class="card-head"><h2>星期消费分布</h2><span class="muted small">看你的钱花在哪几天</span></div>
-    <div class="chart-box">
+    <%# 宽屏 SVG 在 330px 的框里会被缩到 0.46 倍、坐标轴字根本看不清（见 charts.js 的 compact 注释）：窄屏另渲染一份 %>
+    <div class="chart-box chart-wide">
       <%- charts.barChart({
         labels: weekdayLabels,
         series: [{ name: '支出', color: charts.COLORS.expense, data: weekday.map(function(v){ return v / 100; }) }],
         height: 190, showLegend: false
+      }) %>
+    </div>
+    <div class="chart-box chart-narrow">
+      <%- charts.barChart({
+        labels: weekdayLabels,
+        series: [{ name: '支出', color: charts.COLORS.expense, data: weekday.map(function(v){ return v / 100; }) }],
+        height: 190, showLegend: false, compact: true
       }) %>
     </div>
   </div>
@@ -218,11 +226,19 @@
 
 <div class="card">
   <div class="card-head"><h2>净资产走势（近 12 个月）</h2><span class="muted small">与下方「当前净资产」同口径：只算未归档且勾选「计入净资产」的账户</span></div>
-  <div class="chart-box">
+  <%# 同上：宽屏 SVG 在窄屏框里会缩到坐标轴字看不清，窄屏另渲染一份 compact 版 %>
+  <div class="chart-box chart-wide">
     <%- charts.lineChart({
       labels: netWorth.map(function(t){ return helpers.monthShort(t.month); }),
       series: [{ name: '净资产', color: charts.COLORS.primary, data: netWorth.map(function(t){ return t.value / 100; }) }],
       height: 210
+    }) %>
+  </div>
+  <div class="chart-box chart-narrow">
+    <%- charts.lineChart({
+      labels: netWorth.map(function(t){ return helpers.monthShort(t.month); }),
+      series: [{ name: '净资产', color: charts.COLORS.primary, data: netWorth.map(function(t){ return t.value / 100; }) }],
+      height: 210, compact: true
     }) %>
   </div>
   <div class="row wrap" style="gap:16px">
@@ -246,7 +262,7 @@
           <td><a href="/accounts/<%= a.id %>"><%= a.icon %> <%= a.name %></a></td>
           <td class="muted small"><%= (ACCOUNT_TYPE_MAP[a.type] || {}).label || a.type %></td>
           <td class="num muted"><%= helpers.fmtAmount(a.initial_cents) %></td>
-          <td class="num amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, a.currency) %></td>
+          <td class="num amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, baseCurrency) %></td>
           <td class="num muted"><%= ((Math.abs(Number(a.balance_cents)) / netAbs) * 100).toFixed(1) %>%</td>
         </tr>
       <% }); %>

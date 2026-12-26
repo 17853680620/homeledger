@@ -17,6 +17,7 @@ const importFlow = require('../lib/import-flow');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
+const { parseCurrency } = require('../lib/accounts');
 const { aiLimit } = require('../lib/ratelimit');
 const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, describeAllowedTools } = require('../lib/mcp-tools');
 const notifyCfg = require('../lib/notify/config');
@@ -43,7 +44,7 @@ const onceCookieOpts = () => ({
   httpOnly: true,
   sameSite: 'lax',
   // 与会话 Cookie 同一套开关（COOKIE_SECURE），否则 HTTPS 部署下浏览器会直接丢掉这个 Cookie
-  secure: ['true', '1', 'yes', 'on'].includes(String(process.env.COOKIE_SECURE || '').trim().toLowerCase()),
+    secure: u.envBool('COOKIE_SECURE'),
   path: '/settings',
 });
 
@@ -74,19 +75,10 @@ function setOnce(res, key, payload) {
   res.cookie(ONCE_COOKIE, sealOnce(key, payload), { ...onceCookieOpts(), maxAge: ONCE_TTL_MS });
 }
 
-function readCookie(req, name) {
-  for (const part of String(req.headers.cookie || '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) {
-      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return ''; }
-    }
-  }
-  return '';
-}
-
+// cookie 读取统一走 auth.readCookie：一次性口令 cookie 是编码过的，要传 { decode: true }
 /** 取走一次性明文并立即清掉 Cookie；没有 / 解不开都返回 null，页面按「这次没有明文」处理 */
 function takeOnce(req, res) {
-  const raw = readCookie(req, ONCE_COOKIE);
+  const raw = auth.readCookie(req, ONCE_COOKIE, { decode: true });
   if (!raw) return null;
   res.clearCookie(ONCE_COOKIE, onceCookieOpts());
   const key = onceKey();
@@ -138,7 +130,7 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         ledgers: Number(get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0),
         txns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0),
         attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
-        dbSize: safeSize(DB_FILE),
+        dbSize: u.safeSize(DB_FILE),
         uploadsSize: attachments.uploadsSize(),
       },
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
@@ -190,16 +182,14 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       mem: Math.round(process.memoryUsage().rss / 1024 / 1024),
       // 服务器绝对路径只给管理员（与关于页同一套做法）：视图里的 <% if (isAdmin) %> 只是第二道保险
       dataDir: res.locals.isAdmin ? DATA_DIR : null,
-      dbSize: safeSize(DB_FILE),
+      dbSize: u.safeSize(DB_FILE),
       uptime: Math.round(process.uptime()),
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
   });
 });
 
-function safeSize(p) {
-  try { return fs.statSync(p).size; } catch { return 0; }
-}
+// 占用空间统一走 u.safeSize（原来这里和 about.js 各写了一份）
 
 /** 设置页「通知推送」要用的数据：配置已脱敏（密钥不回填，只说存没存过） */
 function notifyViewData() {
@@ -221,9 +211,7 @@ function notifyViewData() {
 
 /* --------------------------- 开放 API 令牌管理 ---------------------------- */
 
-function hashToken(plain) {
-  return crypto.createHash('sha256').update(String(plain)).digest('hex');
-}
+// 令牌摘要统一走 auth.hashToken：签发与鉴权（openapi.js）必须用同一份实现
 
 router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
   // 来自「MCP 接入」页的签发（via=mcp）：明文提示框渲染在那张卡片里，创建后也回到那一页
@@ -249,7 +237,7 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
      VALUES (?,?,?,?,?,?,?)`,
     res.locals.user.id,
     res.locals.ledger ? Number(res.locals.ledger.id) : null,
-    name, hashToken(plain), plain.slice(-4), scope, nowStr()
+    name, auth.hashToken(plain), plain.slice(-4), scope, nowStr()
   );
   auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建${scope === 'read' ? '只读' : '可读写'}令牌「${name}」` });
   // 明文只经一次性加密 Cookie 交给下一次渲染（库里只存摘要；不写 session，明文不会落进 sessions 表）
@@ -350,9 +338,19 @@ router.post('/settings/avatar', auth.requireLogin, (req, res) => {
   if (!parsed) { res.status(400).json({ ok: false, error: '请上传 2MB 以内的 PNG/JPG/GIF/WebP 图片' }); return; }
   fs.mkdirSync(AVATAR_DIR(), { recursive: true });
   const name = `user-${req.session.userId}.${parsed.ext}`;
-  removeAvatarFile(res.locals.user.avatar_path);
-  fs.writeFileSync(path.join(AVATAR_DIR(), name), parsed.buf);
-  run('UPDATE users SET avatar_path = ?, avatar_ver = ? WHERE id = ?', name, Date.now(), req.session.userId);
+  const oldAvatar = res.locals.user.avatar_path;
+  const abs = path.join(AVATAR_DIR(), name);
+  // 先写新文件、改库，成功之后再删旧文件：原来先删后写，UPDATE 抛错时旧头像已经没了而库里还指向它，
+  // 用户头像变 404。改库失败时新文件也要摘掉，否则它成了没人引用的残留（清理任务不覆盖 avatars 目录）。
+  // 同名（同一用户换同扩展名的图）时新文件已经覆盖了旧文件，两边都不能删。
+  fs.writeFileSync(abs, parsed.buf);
+  try {
+    run('UPDATE users SET avatar_path = ?, avatar_ver = ? WHERE id = ?', name, Date.now(), req.session.userId);
+  } catch (e) {
+    if (oldAvatar !== name) { try { fs.unlinkSync(abs); } catch { /* 删不掉也不盖掉原始错误 */ } }
+    throw e;
+  }
+  if (oldAvatar && oldAvatar !== name) removeAvatarFile(oldAvatar);
   auth.audit(req, 'user.avatar_change', { entity: 'user', entityId: req.session.userId });
   res.json({ ok: true });
 });
@@ -395,7 +393,7 @@ router.post('/theme/:mode', auth.requireLogin, (req, res) => {
   res.redirect(back);
 });
 
-router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdmin, async (req, res) => {
+router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdmin, u.asyncRoute(async (req, res) => {
   const keys = ['ai.enabled', 'ai.base_url', 'ai.api_key', 'ai.model', 'ai.vision', 'ai.timeout_ms', 'ai.auto_save'];
   const baseUrl = String(req.body['ai.base_url'] || '').trim();
   // 先校验再写库，避免存了一半
@@ -407,6 +405,21 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   if (baseUrl) {
     try { await u.assertSafeOutboundUrl(baseUrl); } catch (e) {
       res.flash('error', `接口地址不能用：${e.message}`);
+      return res.redirect('/settings#ai');
+    }
+  }
+  // 本地流式识别（自建服务）：地址必须是 ws:// 或 wss://，填错就不写库、保留原值。
+  // 校验必须排在下面那批 setSetting 之前 —— 原来它排在后面：提交一个非法流式地址时，
+  // 接口地址 / Key / 模型已经落库生效，管理员看到报错以为没保存，其实存了一半。
+  const streamUrl = String(req.body['ai.asr_stream_url'] || '').trim().slice(0, 200);
+  if (streamUrl && !/^wss?:\/\/\S+$/i.test(streamUrl)) {
+    res.flash('error', '流式识别地址需以 ws:// 或 wss:// 开头');
+    return res.redirect('/settings#ai');
+  }
+  // 同一个出站闸门，ws/wss 放行
+  if (streamUrl) {
+    try { await u.assertSafeOutboundUrl(streamUrl, { allowWs: true }); } catch (e) {
+      res.flash('error', `流式识别地址不能用：${e.message}`);
       return res.redirect('/settings#ai');
     }
   }
@@ -434,19 +447,7 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   // 语音转文字：同一个接口与 Key，只多一个模型名
   setSetting('ai.asr_enabled', req.body['ai.asr_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_model', String(req.body['ai.asr_model'] || '').trim().slice(0, 60) || 'asr-1.0');
-  // 本地流式识别（自建服务）：地址必须是 ws:// 或 wss://，填错就不写库、保留原值
-  const streamUrl = String(req.body['ai.asr_stream_url'] || '').trim().slice(0, 200);
-  if (streamUrl && !/^wss?:\/\/\S+$/i.test(streamUrl)) {
-    res.flash('error', '流式识别地址需以 ws:// 或 wss:// 开头');
-    return res.redirect('/settings#ai');
-  }
-  // 同一个出站闸门，ws/wss 放行
-  if (streamUrl) {
-    try { await u.assertSafeOutboundUrl(streamUrl, { allowWs: true }); } catch (e) {
-      res.flash('error', `流式识别地址不能用：${e.message}`);
-      return res.redirect('/settings#ai');
-    }
-  }
+  // 流式识别地址已在函数开头校验过（格式 + 出站闸门），这里只写库
   setSetting('ai.asr_stream_enabled', req.body['ai.asr_stream_enabled'] ? 'true' : 'false');
   setSetting('ai.asr_stream_url', streamUrl);
   // 最终文本用哪个识别：只认 local / model，填了别的值就保留原值
@@ -455,7 +456,7 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');
-});
+}));
 
 router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
   if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
@@ -558,7 +559,11 @@ router.get('/ledgers', auth.requireLogin, (req, res) => {
 router.post('/ledgers', auth.requireLogin, (req, res) => {
   const name = String(req.body.name || '').trim();
   if (!name) { res.flash('error', '请填写账本名称'); return res.redirect('/ledgers'); }
-  const currency = String(req.body.currency || 'CNY').slice(0, 8);
+  // 币种原来只 slice(0,8)：任意字符串都能写进 ledgers.currency，还会复制到默认账户与金额前缀。
+  // 与账户 / 预算 / 订阅 / 流水同一口径：只认 3–5 位字母
+  let currency;
+  try { currency = parseCurrency(req.body.currency, 'CNY'); }
+  catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
   const info = run(
     'INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)',
     name.slice(0, 30),
@@ -580,7 +585,9 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) { res.flash('error', '账本不存在'); return res.redirect('/ledgers'); }
   const newName = String(req.body.name || l.name).slice(0, 30);
-  const newCurrency = String(req.body.currency || l.currency).slice(0, 8);
+  let newCurrency;
+  try { newCurrency = parseCurrency(req.body.currency, l.currency); }
+  catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
   run('UPDATE ledgers SET name=?, kind=?, currency=?, icon=?, color=?, note=?, sort_order=? WHERE id=?',
     newName, req.body.kind || l.kind,
     newCurrency,
@@ -616,8 +623,9 @@ function deleteLedgerCascade(id) {
   // 磁盘上的账单截图：事务提交后再删文件（事务里只删数据库记录）
   const shots = all('SELECT id, rel_path FROM attachments WHERE ledger_id = ?', id);
   tx(() => {
-    const ids = all('SELECT id FROM transactions WHERE ledger_id = ?', id).map((r) => r.id);
-    for (const tid of ids) run('DELETE FROM transaction_tags WHERE transaction_id = ?', tid);
+    // 标签关联交给外键 CASCADE（transaction_tags.transaction_id 是 ON DELETE CASCADE）；
+    // 这里再按账本批量清一次，兜住「存量库外键迁移失败」的情况 —— 原来逐笔删，十万级流水就是十万次 DELETE
+    run('DELETE FROM transaction_tags WHERE transaction_id IN (SELECT id FROM transactions WHERE ledger_id = ?)', id);
     run('DELETE FROM splits WHERE ledger_id = ?', id);
     run('DELETE FROM transactions WHERE ledger_id = ?', id);
     run('DELETE FROM attachments WHERE ledger_id = ?', id);
@@ -1137,24 +1145,39 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       break;
     }
     case 'delete': {
-      const owned = all('SELECT id, name FROM ledgers WHERE owner_id = ?', id);
-      for (const l of owned) {
-        // 接管人必须是能写账本的成员：挑到 viewer 的话，他改不了账本却能删掉整个账本（删除只看 owner_id）
-        const others = get(
-          "SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? AND role IN ('owner','admin','member') LIMIT 1",
-          l.id, id,
-        );
-        if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
-        else {
-          deleteLedgerCascade(l.id);
-          // 同上：会话里的当前账本被连带删掉了就要清掉，否则后面写审计时 ledger_id 会指向不存在的账本
-          if (Number(req.session.ledgerId) === Number(l.id)) req.session.ledgerId = null;
-        }
+      // 自删没有接管人：账本无处可转、硬删时流水也没有接收方。让管理员先停用，或由另一个管理员接手后再删
+      if (Number(req.session.userId) === Number(id)) {
+        res.flash('error', '不能删除自己的账号：请先「停用」，或让另一个管理员接管你的账本后再删');
+        break;
       }
-      run('DELETE FROM ledger_members WHERE user_id = ?', id);
-      run('DELETE FROM sessions WHERE user_id = ?', id);
-      auth.revokeUserTokens(id);
-      run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
+      const owned = all('SELECT id, name FROM ledgers WHERE owner_id = ?', id);
+      const me = Number(req.session.userId);
+      let takenOver = 0;
+      // 这几步原来各自自动提交：中途失败会留下「账本已转交、成员关系已删、会话已清，但用户还是正常」的半截状态，
+      // 重试一次又对着半截状态再跑一遍。包进同一个事务（下面硬删分支的 tx 嵌套时是 SAVEPOINT）。
+      tx(() => {
+        for (const l of owned) {
+          // 接管人必须是能写账本的成员：挑到 viewer 的话，他改不了账本却能删掉整个账本（删除只看 owner_id）
+          const others = get(
+            "SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? AND role IN ('owner','admin','member') LIMIT 1",
+            l.id, id,
+          );
+          if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
+          else {
+            // 原来这里走 deleteLedgerCascade(l.id)：账本没有其他可写成员时，连同全部流水与磁盘截图一起硬删，
+            // 而确认文案写的是「其名下账本会转交给其他成员」。注册时自动创建的个人账本只有本人一个成员，
+            // 所以每个被删用户都命中这条路径。改为转给执行删除的管理员（与下面硬删分支同一口径），
+            // 并补一行成员关系：写权限只看 ledger_members.role，只有 owner_id 是进不去账本的。
+            addLedgerMember(l.id, me, 'owner');
+            run('UPDATE ledgers SET owner_id = ? WHERE id = ?', me, l.id);
+            takenOver++;
+          }
+        }
+        run('DELETE FROM ledger_members WHERE user_id = ?', id);
+        run('DELETE FROM sessions WHERE user_id = ?', id);
+        auth.revokeUserTokens(id);
+        run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
+      });
       // 硬删（页面上的「删除」不传 hard，只有接口 / 脚本会走到）：先把该用户名下的数据引用迁给接管人再删用户行。
       // 接管人取当前管理员——页面上没有接管人选择，删除者本人是唯一确定存在、且不会是被删者的账号。
       // 留着悬空的 user_id，按成员聚合的报表（txn.memberBreakdown 的 JOIN users）会把这些流水静默丢掉；
@@ -1178,7 +1201,8 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
           return n;
         });
       }
-      res.flash('success', '用户已删除（其名下账本已转交或清理）'
+      res.flash('success', '用户已删除（其名下账本已转交）'
+        + (takenOver ? `，其中 ${takenOver} 个没有其他成员、已转到你名下` : '')
         + (moved ? `；其 ${moved} 笔流水已转记到你的账号` : ''));
       break;
     }
@@ -1198,7 +1222,14 @@ router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, 
     res.redirect('/settings#admin');
   };
   require('../lib/scheduler').runDailyAsync().then((r) => {
-    res.flash('success', `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`);
+    const errors = r.errors || [];
+    const summary = `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`;
+    // 失败要说出来：只报计数的话，「0 笔」和「这一步挂了」在页面上长得一模一样
+    if (errors.length) {
+      res.flash('error', `${summary}；有 ${errors.length} 步失败：${errors.map((x) => `${x.step}（${x.message}）`).join('、')}`);
+    } else {
+      res.flash('success', summary);
+    }
     res.redirect('/settings#admin');
   }, fail);
 });

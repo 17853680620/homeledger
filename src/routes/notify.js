@@ -50,7 +50,7 @@ router.post('/settings/notify', admin, async (req, res) => {
 
 const TEST_TEXT = '这是一条测试消息：说明通知渠道已经配好，账单小结会按设定的时间发到这里。';
 
-router.post('/settings/notify/test', admin, async (req, res) => {
+router.post('/settings/notify/test', admin, u.asyncRoute(async (req, res) => {
   const only = String((req.body || {}).channel || '').trim();
   if (only && !channels.getChannel(only)) {
     res.flash('error', '未知渠道');
@@ -68,9 +68,9 @@ router.post('/settings/notify/test', admin, async (req, res) => {
   auth.audit(req, 'notify.test', { detail: describe(results) });
   res.flash(results.length && results.every((r) => r.ok) ? 'success' : 'error', `测试发送：${describe(results)}`);
   res.redirect('/settings#notify');
-});
+}));
 
-router.post('/settings/notify/send', admin, async (req, res) => {
+router.post('/settings/notify/send', admin, u.asyncRoute(async (req, res) => {
   const freq = pickFreq(String((req.body || {}).freq || '').trim());
   if (!freq) {
     res.flash('error', '未知的小结周期');
@@ -90,7 +90,7 @@ router.post('/settings/notify/send', admin, async (req, res) => {
     res.flash('error', `发送失败：${e.message}`);
   }
   res.redirect('/settings#notify');
-});
+}));
 
 router.get('/settings/notify/preview', admin, (req, res) => {
   const freq = pickFreq(String(req.query.freq || '').trim()) || 'monthly';

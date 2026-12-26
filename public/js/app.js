@@ -1026,17 +1026,23 @@
       return h;
     }
 
+    // 解析大文件要几秒：期间再选一个文件，两个响应谁后到谁覆盖 state.token 与预览。
+    // 序号保证只有最后一次选择的结果生效，否则用户核对的是 B 的明细、提交入账的却是 A。
+    let seq = 0;
     async function handle(file) {
       if (!file) return;
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
+      const my = ++seq;
       preview.innerHTML = '<div class="card"><span class="muted">正在解析账单文件…</span></div>';
       try {
         const dataUrl = await fileToDataUrl(file);
         const res = await postJson('/api/import/preview', { dataUrl, fileName: file.name });
+        if (my !== seq) return; // 期间又选了别的文件：这次的结果作废，别覆盖新选择
         if (!res.ok) throw new Error(res.error);
         state.token = res.token;
         renderPreview(res);
       } catch (e) {
+        if (my !== seq) return;
         preview.innerHTML = '<div class="flash error">解析失败：' + esc(e.message) + '</div>';
       }
     }
@@ -1175,6 +1181,12 @@
     }
 
     zone.addEventListener('click', () => input && input.click());
+    // 上传区原来只有鼠标能点：键盘用户（外接键盘的平板）没有任何办法选文件
+    zone.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      if (input) input.click();
+    });
     if (input) input.addEventListener('change', () => { handle(input.files[0]); input.value = ''; });
     ['dragenter', 'dragover'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('dragover'); }));
     ['dragleave', 'drop'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove('dragover'); }));
@@ -1450,7 +1462,9 @@
     document.body.appendChild(ta);
     try {
       ta.select();
-      document.execCommand('copy');
+      // 返回 false 表示没复制进去（浏览器拒绝、焦点不在等）：必须当失败处理，
+      // 否则调用方会提示「已复制 ✓」而剪贴板里什么都没有
+      if (!document.execCommand('copy')) throw new Error('execCommand 复制失败');
     } finally {
       ta.remove(); // execCommand 抛错时也得摘掉，不然隐藏框留在 body 里
     }
@@ -1510,15 +1524,21 @@
     const btn = $('#userMenuBtn');
     const drop = $('#userMenuDrop');
     if (!btn || !drop) return;
+    const sync = () => btn.setAttribute('aria-expanded', String(!drop.classList.contains('hidden')));
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       drop.classList.toggle('hidden');
+      sync();
     });
     document.addEventListener('click', (e) => {
-      if (!drop.classList.contains('hidden') && !drop.contains(e.target)) drop.classList.add('hidden');
+      if (!drop.classList.contains('hidden') && !drop.contains(e.target)) { drop.classList.add('hidden'); sync(); }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') drop.classList.add('hidden');
+      if (e.key === 'Escape' && !drop.classList.contains('hidden')) {
+        drop.classList.add('hidden');
+        sync();
+        btn.focus();
+      }
     });
   }
 
@@ -1527,6 +1547,10 @@
   function bindAvatarPicker(pickEl, fileEl) {
     if (!pickEl || !fileEl) return;
     pickEl.addEventListener('click', (e) => {
+      // 窄屏下用户菜单按钮里只剩头像可见（名字与箭头 display:none）：点头像必须展开菜单，
+      // 否则手机上打不开设置与退出登录（全站唯一的退出入口）。换头像改走菜单里的「个人资料与头像」。
+      // 宽屏两者并存，保持「点头像直接换头像」。
+      if (pickEl.closest('#userMenuBtn') && window.matchMedia('(max-width: 820px)').matches) return;
       e.stopPropagation(); // 头像在用户菜单按钮内：只开文件框，不展开下拉
       fileEl.click();
     });

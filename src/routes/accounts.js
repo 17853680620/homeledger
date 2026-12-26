@@ -231,10 +231,16 @@ router.get('/categories', auth.requireLogin, (req, res) => {
     stat: statMap.get(Number(node.id)) || { cnt: 0, total: 0 },
     children: (node.children || []).map(decorate),
   });
+  // 已归档的自建分类：删除时下面已有记录就改成归档，没有恢复入口的话它们就永久消失了
+  const archived = all(
+    'SELECT id, name, icon FROM categories WHERE ledger_id = ? AND is_archived = 1 ORDER BY kind, name',
+    ledgerId
+  );
   res.render('categories', {
     title: '分类管理', activeNav: 'categories',
     expenseTree: expenseTree.map(decorate),
     incomeTree: incomeTree.map(decorate),
+    archived,
   });
 });
 
@@ -256,6 +262,24 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
   );
   auth.audit(req, 'category.create', { entity: 'category', ledgerId, detail: name });
   res.flash('success', `分类「${name}」已添加`);
+  res.redirect('/categories');
+});
+
+router.post('/categories/:id/restore', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const c = get('SELECT * FROM categories WHERE id = ?', id);
+  if (!c || Number(c.ledger_id) !== ledgerId) {
+    res.flash('error', '只能恢复本账本自己建的分类');
+    return res.redirect('/categories');
+  }
+  // 归档是「删除时下面已有记录」的兜底，删除时整族一起归档，恢复也整族一起恢复：
+  // 只恢复一级分类的话，二级分类还藏着，用户会以为子分类被删了
+  const family = [id, ...all('SELECT id FROM categories WHERE parent_id = ?', id).map((r) => Number(r.id))];
+  const marks = family.map(() => '?').join(',');
+  run(`UPDATE categories SET is_archived = 0 WHERE id IN (${marks})`, ...family);
+  auth.audit(req, 'category.restore', { entity: 'category', ledgerId, detail: c.name });
+  res.flash('success', `分类「${c.name}」已恢复，重新出现在选择列表`);
   res.redirect('/categories');
 });
 

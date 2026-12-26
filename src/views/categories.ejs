@@ -76,3 +76,24 @@
     </div>
   </form>
 </div>
+
+<%# 归档是「删除时下面已有记录」的兜底：没有恢复入口的话，这些分类就永久从选择列表里消失了 %>
+<% if (archived && archived.length) { %>
+<div class="card mt16">
+  <div class="card-head">
+    <h2>已归档的分类</h2>
+    <span class="muted small">归档后不出现在选择列表，历史流水不受影响</span>
+  </div>
+  <div class="row wrap" style="gap:6px">
+    <% archived.forEach(function(c){ %>
+      <span class="chip">
+        <%= c.icon %> <%= c.name %>
+        <form method="post" action="/categories/<%= c.id %>/restore" style="display:inline">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="btn btn-sm btn-ghost btn-xs">恢复</button>
+        </form>
+      </span>
+    <% }); %>
+  </div>
+</div>
+<% } %>

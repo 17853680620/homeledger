@@ -28,11 +28,6 @@ const router = express.Router();
 /** 草稿有效期（分钟）：念给用户核对再确认，不该隔夜 */
 const DRAFT_TTL_MIN = 30;
 
-function localStamp(date) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
-}
-
 /** 把草稿存下来，返回 draft_id：确认时用这份内容，不重新识别 */
 function saveDraft(ledgerId, userId, source, items, imageIds) {
   const id = u.uid(24);
@@ -40,7 +35,9 @@ function saveDraft(ledgerId, userId, source, items, imageIds) {
   run(
     'INSERT INTO ai_drafts (id, ledger_id, user_id, source, items, image_ids, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)',
     id, ledgerId, userId, source || null, JSON.stringify(items), JSON.stringify(imageIds || []),
-    localStamp(now), localStamp(new Date(now.getTime() + DRAFT_TTL_MIN * 60000))
+    // 时间戳一律用 db.nowStr：这里原来自己写了一份 localStamp，而 expires_at 是与 nowStr() 做字符串比较的，
+    // 两份实现一旦漂移（改格式、时区），草稿要么永不过期要么立即过期，且不会有任何报错
+    nowStr(now), nowStr(new Date(now.getTime() + DRAFT_TTL_MIN * 60000))
   );
   return id;
 }
@@ -74,12 +71,6 @@ function markDraftUsed(id, result) {
   run('UPDATE ai_drafts SET used_at = ?, result = ? WHERE id = ?', nowStr(), result ? JSON.stringify(result) : null, id);
 }
 
-/* ------------------------------- 令牌工具 -------------------------------- */
-
-function hashToken(plain) {
-  return crypto.createHash('sha256').update(String(plain)).digest('hex');
-}
-
 /* ------------------------------- 鉴权中间件 ------------------------------- */
 
 function requireToken(req, res, next) {
@@ -90,7 +81,7 @@ function requireToken(req, res, next) {
   const row = get(
     `SELECT t.*, u.username, u.status AS user_status FROM api_tokens t JOIN users u ON u.id = t.user_id
      WHERE t.token_hash = ? AND t.revoked_at IS NULL`,
-    hashToken(plain)
+    auth.hashToken(plain)
   );
   // 令牌不随登录会话失效：用户被禁用 / 删除后，令牌必须一并作废
   if (!row || row.user_status !== 'active') return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
@@ -173,9 +164,12 @@ router.use(rateLimit.middleware({
   message: '请求过于频繁，请稍后重试',
 }));
 
-// 令牌最后使用时间：放在限流之后写，被限流挡掉的请求不该产生一次数据库写
+// 令牌最后使用时间：放在限流之后写，被限流挡掉的请求不该产生一次数据库写。
+// 写失败不能拦请求：数据库正忙（外部进程持锁、磁盘满）时这一行会抛错，请求就变成没有结构化错误的 500，
+// 调用方判断不出能不能重试 —— 而它只是观测数据。
 router.use((req, res, next) => {
-  run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), req.openAuth.tokenId);
+  try { run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowStr(), req.openAuth.tokenId); }
+  catch (e) { console.warn('[openapi] 更新令牌最后使用时间失败：', e && e.message); }
   next();
 });
 
@@ -306,11 +300,15 @@ function badRequest(message) {
  * retryable 说明重试有没有意义——只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
  */
 function sendApiError(res, e) {
-  const status = e.status || 400;
+  // 数据库故障是瞬态的（外部进程持锁、磁盘 IO 抖动），不是参数错误：映射成 400 + retryable:false
+  // 会让调用方判定「重试没意义」而放弃，而带幂等键重试本来是安全的。
+  // 内核的校验错误同样没有 status，所以只能按错误来源区分（node:sqlite 的 code 固定是 ERR_SQLITE_ERROR）。
+  const dbDown = !!e && e.code === 'ERR_SQLITE_ERROR';
+  const status = dbDown ? 503 : (e.status || 400);
   res.status(status).json({
     ok: false,
-    error: e.message || '请求失败',
-    code: e.code || (status === 404 ? 'not_found' : 'invalid_request'),
+    error: dbDown ? '数据库暂时不可用，请稍后重试' : (e.message || '请求失败'),
+    code: dbDown ? 'db_unavailable' : (e.code || (status === 404 ? 'not_found' : 'invalid_request')),
     retryable: status === 429 || status >= 500,
   });
 }

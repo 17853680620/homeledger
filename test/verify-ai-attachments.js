@@ -18,6 +18,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 
 const BASE = 'http://127.0.0.1:8099';
 // 管理员口令、桩网关的 API Key 都随机生成，源码里不写凭据字面量
@@ -56,15 +57,13 @@ const stub = http.createServer((req, res) => {
   }
   let raw = '';
   req.on('data', (c) => (raw += c));
-  req.on('end', () => json(200, {
-    choices: [{
-      message: {
-        content: JSON.stringify({
-          items: [{ type: 'expense', amount_cents: 3580, merchant: '兰州拉面馆', category_name: '餐饮', txn_date: '2026-09-16' }],
-        }),
-      },
-    }],
-  }));
+  req.on('end', () => {
+    // 请求里带标记时返回 51 笔：用来验证「笔数超限」的早退分支（上限 50）
+    const many = raw.includes('触发笔数超限');
+    const one = { type: 'expense', amount_cents: 3580, merchant: '兰州拉面馆', category_name: '餐饮', txn_date: '2026-09-16' };
+    const items = many ? Array.from({ length: 51 }, (_, i) => ({ ...one, merchant: `超限${i}` })) : [one];
+    return json(200, { choices: [{ message: { content: JSON.stringify({ items }) } }] });
+  });
 });
 
 let cookie = '';
@@ -264,6 +263,48 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
     `HTTP ${mixed.status} images=${(mixed.json.images || []).length}`);
   check('坏图只进警告', (mixed.json.warnings || []).some((w) => /图片保存失败/.test(w)), JSON.stringify(mixed.json.warnings || []));
   check('只有好图落盘', uploadFiles().length === filesBeforeMixed + 1, `${filesBeforeMixed} → ${uploadFiles().length}`);
+
+  // 图片 id 不属于本账本 / 不存在时不能谎报「已关联」：原来不看 UPDATE 的 changes、无条件回填 pairs，
+  // 用户以为截图存好了，实际 txn_id 还是 NULL，30 天后被「未关联截图」清理掉。
+  {
+    const ghost = await post('/api/ai/confirm', {
+      items: [{ type: 'expense', amount_cents: 100, account_id: accId, txn_date: '2026-01-01', note: '不存在的图片 id' }],
+      image_ids: [999999], source: 'ai_screenshot',
+    });
+    check('（前置）这笔确实入库了（否则「没关联」是空话）', ghost.json.created === 1,
+      `created=${ghost.json.created} errors=${JSON.stringify(ghost.json.errors || [])}`);
+    check('图片 id 不存在时不谎报已关联', (ghost.json.linked || []).length === 0,
+      JSON.stringify(ghost.json.linked || []));
+  }
+
+  // 写库失败（锁超时 / 磁盘满）时刚落盘的截图必须摘掉：没有 attachments 行的文件，
+  // 清理任务按表扫不到、账本配额也按表算不到，只会一直占着磁盘直到把数据卷写满。
+  {
+    const filesBefore = uploadFiles().length;
+    const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
+    wdb.exec('BEGIN IMMEDIATE');
+    let lockRes;
+    try {
+      lockRes = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'lock.png' }], text: '' });
+    } finally {
+      try { wdb.exec('ROLLBACK'); } catch { /* 事务已被 SQLite 自动回滚 */ }
+      wdb.close();
+    }
+    check('写库失败时刚落盘的截图被摘掉（不留没有 attachments 行的孤儿文件）',
+      uploadFiles().length === filesBefore,
+      `文件 ${filesBefore} → ${uploadFiles().length}（HTTP ${lockRes ? lockRes.status : '-'}）`);
+  }
+
+  // 笔数超限的早退分支同样要回滚这次存下的截图：它们没挂到任何流水上，留在库里就是等 30 天后清理的孤儿。
+  // 这个函数原来只在 catch 里回滚，正常 return 的分支都漏了。
+  {
+    const filesBefore = uploadFiles().length;
+    const many = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'many.png' }], text: '触发笔数超限' });
+    check('（前置）识别出超过 50 笔并被拒', many.status === 400 && many.json && many.json.code === 'too_many',
+      `HTTP ${many.status} ${JSON.stringify(many.json || {}).slice(0, 120)}`);
+    check('笔数超限早退时把这次存下的截图回滚掉（不留孤儿文件）',
+      uploadFiles().length === filesBefore, `文件 ${filesBefore} → ${uploadFiles().length}`);
+  }
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   stub.close();

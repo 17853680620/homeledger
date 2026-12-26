@@ -197,7 +197,7 @@
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
               <td><%= helpers.fmtDateTime(t.created_at) %></td>
               <td class="col-act">
-                <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline">
+                <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销这个令牌？用它的工具会立刻失效，且无法恢复。">
                   <input type="hidden" name="_csrf" value="<%= csrf %>">
                   <button class="btn btn-sm btn-danger" type="submit">吊销</button>
                 </form>
@@ -308,7 +308,7 @@
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
               <td><%= helpers.fmtDateTime(t.created_at) %></td>
               <td class="col-act">
-                <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline">
+                <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销这个令牌？用它的工具会立刻失效，且无法恢复。">
                   <input type="hidden" name="_csrf" value="<%= csrf %>">
                   <input type="hidden" name="via" value="mcp">
                   <button class="btn btn-sm btn-danger" type="submit">吊销</button>
@@ -360,7 +360,11 @@
         ta.style.cssText = 'position:fixed;opacity:0';
         document.body.appendChild(ta);
         ta.select();
-        try { document.execCommand('copy'); done(); }
+        try {
+          // 返回 false 表示没复制进去：不能当成功，否则提示「已复制 ✓」而剪贴板是空的
+          if (!document.execCommand('copy')) throw new Error('execCommand 复制失败');
+          done();
+        }
         catch (e) { window.prompt('复制失败，请手动复制：', text); }
         document.body.removeChild(ta);
       }
@@ -658,7 +662,7 @@
                     <input type="hidden" name="action" value="reset">
                     <button class="btn btn-sm">重置密码</button>
                   </form>
-                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="⚠️ 删除用户 <%= u2.display_name %>？其名下账本会转交给其他成员。">
+                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="⚠️ 删除用户 <%= u2.display_name %>？其名下账本会转交给其他成员，没有其他成员时转交给你。">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
                     <input type="hidden" name="action" value="delete">
                     <button class="btn btn-sm btn-danger">删除</button>
@@ -790,5 +794,10 @@
 
   // 进入页面：按 hash 定位（如 /settings#admin），无 hash 显示第一个标签
   showTab((location.hash || '#account').slice(1), false);
+  // 只差 hash 的跳转不会重载页面（从别处点 /settings#ai、浏览器前进后退）：
+  // 不监听 hashchange 的话地址栏变了而面板还停在上一个标签
+  window.addEventListener('hashchange', function () {
+    showTab((location.hash || '#account').slice(1), false);
+  });
 })();
 </script>

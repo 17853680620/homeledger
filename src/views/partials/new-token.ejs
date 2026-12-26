@@ -29,7 +29,12 @@
       ta.style.cssText = 'position:fixed;opacity:0';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); done(); }
+      try {
+        // 返回 false 表示没复制进去：不能当成功，否则提示「已复制 ✓」而剪贴板是空的 ——
+        // 令牌明文只显示这一次，丢了就只能吊销重签
+        if (!document.execCommand('copy')) throw new Error('execCommand 复制失败');
+        done();
+      }
       catch (e) { window.prompt('复制失败，请手动复制：', real); }
       document.body.removeChild(ta);
     }

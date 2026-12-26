@@ -253,8 +253,13 @@ check('归档账本的订阅不发扣费提醒', subs.checkReminders(today) === 
 
 /* --- 统计与视图 --- */
 const sums = subs.overview(ledgerId);
-const liveMonthly = sums.live.reduce((s, x) => s + Number(x.monthly_cents), 0);
-check('月度合计 = 各项月均之和', sums.monthlyTotal === liveMonthly, `${sums.monthlyTotal} vs ${liveMonthly}`);
+// 合计只算本位币订阅：外币没有汇率折算（FX_UNSUPPORTED 时根本不入账），加进去就是 $15 + ¥15 = 30。
+// 本套件的数据本位币固定是 CNY，所以这里直接按 CNY 过滤。
+const baseLiveMonthly = sums.live
+  .filter((x) => String(x.currency || 'CNY').toUpperCase() === 'CNY')
+  .reduce((s, x) => s + Number(x.monthly_cents), 0);
+check('月度合计 = 本位币各项月均之和（外币不计入）', sums.monthlyTotal === baseLiveMonthly,
+  `${sums.monthlyTotal} vs ${baseLiveMonthly}，外币 ${sums.foreignLiveCount} 项`);
 check('年度合计 = 月度合计 × 12（四舍五入）', Math.abs(sums.annualTotal - sums.monthlyTotal * 12) <= sums.live.length, `${sums.annualTotal}`);
 check('暂停/取消的订阅不计入月度合计', !sums.live.some((x) => x.status === 'paused' || x.status === 'canceled'));
 check('已按状态分组', sums.active.length + sums.trials.length + sums.paused.length + sums.canceled.length === sums.items.length,
@@ -410,6 +415,20 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('年付按 1/12 摊平显示月均', r.text.includes('月均') && /74\.00/.test(r.text), '期望月均 ¥74.00');
   check('展示「每年 / 年付月份」信息', r.text.includes(yearlyDate));
   const idAdobe = (r.text.match(/\/subscriptions\/(\d+)\/charge/) || [])[1];
+
+  /* 外币订阅不进本位币合计：直接相加会把 $15 和 ¥15 加成 30，卡片上还没有任何币种提示 */
+  {
+    const fxCreated = await req('POST', '/subscriptions', { form: {
+      _csrf: csrf, name: '外币回归订阅', icon: '💵', amount: '15.00', currency: 'USD',
+      cycle: 'monthly', cycle_n: '1', anchor_day: '1', next_charge_at: shift(30),
+      status: 'active', reminder_days: '5', auto_renew: '1', account_id: httpAccountId,
+    } });
+    check('（前置）外币订阅建得出来', fxCreated.status === 302, `HTTP ${fxCreated.status}`);
+    const fxPage = await req('GET', '/subscriptions');
+    check('外币订阅不计入本位币合计，并说明有几项没算进去',
+      /另有\s*\d+\s*项外币订阅未计入/.test(fxPage.text) && fxPage.text.includes('外币回归订阅'),
+      (fxPage.text.match(/另有[^<]{0,40}外币订阅未计入/) || ['没出现提示'])[0]);
+  }
   check('取到订阅 id', !!idAdobe, String(idAdobe));
 
   /* 新建：月付订阅 + 试用 */
@@ -632,6 +651,38 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   const recStale = await req('POST', `/recurring/${idRecHttp}/run`, { form: { _csrf: csrfOf(r.text), period: shift(-1) } });
   r = await req('GET', '/recurring');
   check('带旧日期的周期账单补记请求被拒绝', recStale.status === 302 && r.text.includes('积压已经变了'), `HTTP ${recStale.status}`);
+
+  /* 「立即扣费」防重入：页面带上的扣费日与库里不一致就拒绝（重放 / 后退重提 / 两个标签页各点一次） */
+  {
+    // 全程只看页面：这个套件的测试进程库（src/db）与服务进程不是同一份数据，按库筛订阅会挑错。
+    // 先建一条本位币订阅，再按名字从页面上定位它自己的「立即扣费」表单（同一个小块内取 id 与 expect_next）。
+    await req('POST', '/subscriptions', { form: {
+      _csrf: csrf, name: '防重入回归订阅', icon: '🧪', amount: '9.90', currency: 'CNY', cycle: 'monthly', cycle_n: '1',
+      anchor_day: '1', next_charge_at: shift(30), status: 'active', reminder_days: '5', auto_renew: '1', account_id: httpAccountId,
+    } });
+    r = await req('GET', '/subscriptions');
+    const m = r.text.match(
+      /action="\/subscriptions\/(\d+)\/charge"[^>]*data-confirm="[^"]*防重入回归订阅[^"]*"[\s\S]{0,400}?name="expect_next" value="([^"]*)"/
+    );
+    const subId = m ? Number(m[1]) : null;
+    const expectNext = m ? m[2] : null;
+    check('（前置）建出本位币订阅，且页面上的「立即扣费」带上了当前扣费日', !!subId && !!expectNext, `${subId} / ${expectNext}`);
+    if (subId && expectNext) {
+      const csrfNow = csrfOf(r.text);
+      const flashOf = (html) => (html.match(/class="flash[^"]*"[\s\S]{0,160}/) || [''])[0].replace(/\s+/g, ' ');
+      const first = await req('POST', `/subscriptions/${subId}/charge`, { form: { _csrf: csrfNow, expect_next: expectNext } });
+      const afterFirst = await req('GET', '/subscriptions');
+      check('首次「立即扣费」成功（没有报错）',
+        first.status === 302 && !/flash error/.test(flashOf(afterFirst.text)),
+        `HTTP ${first.status} ${flashOf(afterFirst.text).slice(0, 140)}`);
+      // 重放同一个请求：库里扣费日已经推进，页面带的还是旧值
+      await req('POST', `/subscriptions/${subId}/charge`, { form: { _csrf: csrfNow, expect_next: expectNext } });
+      const afterReplay = await req('GET', '/subscriptions');
+      const f2 = flashOf(afterReplay.text);
+      check('重放同一个「立即扣费」请求被拒绝，不会连扣两期',
+        /flash error/.test(f2) && /扣费日已经变了/.test(f2), f2.slice(0, 140));
+    }
+  }
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败\n`);
   cleanupSubDataDir();

@@ -24,6 +24,23 @@ function parseDetail(raw) {
   return { results: [], late: false };
 }
 
+/** 放弃一期时给账本的可写成员留一条站内通知（去重键保证同一期只提醒一次） */
+function notifyGiveUp(freq, key, ledgerId, state) {
+  const dedupeKey = `digest-giveup:${freq}:${key}`;
+  if (auth.alreadyNotified(dedupeKey)) return;
+  const failed = (state.results || []).filter((r) => !r.ok).map((r) => r.channel).join('、') || '未知渠道';
+  for (const uid of auth.ledgerWriterIds(ledgerId)) {
+    auth.notify(uid, {
+      kind: 'warn',
+      ledgerId,
+      title: `账单小结发送失败已放弃（${cfgLib.FREQ_LABEL[freq] || freq}）`,
+      body: `这一期（${key}）连续 ${state.attempts} 次发送失败，已不再重试。失败渠道：${failed}。请到设置里检查通知配置。`,
+      link: '/settings#notify',
+      dedupeKey,
+    });
+  }
+}
+
 function runState(freq, key, ledgerId) {
   const row = get('SELECT status, attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
   if (!row) return { done: false, attempts: 0, status: '', results: [] };
@@ -113,7 +130,14 @@ async function runDueDigests(now = new Date()) {
       if (!due && !late) continue;
       const { key } = periodRange(freq, now);
       const state = runState(freq, key, ledgerId);
-      if (state.done || state.attempts >= MAX_ATTEMPTS) continue;
+      if (state.done) continue;
+      if (state.attempts >= MAX_ATTEMPTS) {
+        // 连续 3 次都失败 → 这一期永久不再发。原来这里直接 continue：没有站内通知、没有日志，
+        // 用户以为只是这期没收到，下一期照常从头来，没人知道这一期已经被放弃了
+        console.error(`[notify] ${freq} ${key} 已重试 ${state.attempts} 次仍失败，放弃这一期`);
+        notifyGiveUp(freq, key, ledgerId, state);
+        continue;
+      }
       // partial 只重发上次失败的渠道：已成功的渠道不能收到第二封
       let only = null;
       if (state.status === 'partial') {

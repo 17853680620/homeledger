@@ -26,7 +26,7 @@
   <form method="post" action="/tags" class="inline-form">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="field"><label for="f-tag-name">标签名称</label><input type="text" name="name" required id="f-tag-name" style="width:200px"></div>
-    <div class="field"><input type="color" name="color" value="#4f7cff"></div>
+    <div class="field"><input type="color" name="color" value="#4f7cff" aria-label="标签颜色"></div>
     <div class="field"><button class="btn btn-primary" type="submit">创建</button></div>
   </form>
 </div>

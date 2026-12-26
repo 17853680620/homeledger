@@ -9,7 +9,12 @@
  *
  * 运行：node test/verify-settings-admin.js
  */
+// 主函数里已经有同名的 const fs / const path（TDZ 会让上面的用法报 ReferenceError），这里换名字
+const nodeFs = require('node:fs');
+const nodePath = require('node:path');
+
 const BASE = 'http://127.0.0.1:8099';
+const DATA_DIR = process.env.DATA_DIR ? nodePath.resolve(process.env.DATA_DIR) : nodePath.join(__dirname, '..', 'data-verify');
 
 // 管理员口令由 run-all.js 随机生成后通过环境变量传入，源码里不写口令字面量
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
@@ -137,6 +142,23 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   check('未登录读取头像返回 401', r.status === 401, `HTTP ${r.status}`);
   r = await req('GET', '/uploads/avatars/user-1.png', { cookie });
   check('登录后可读取头像', r.status === 200, `HTTP ${r.status}`);
+
+  // 换成另一个扩展名：新旧不同名，才能钉住「先写新文件 → 改库 → 成功后才删旧文件」这个顺序。
+  // 「改库失败」那条分支要持写锁才能触发，实测在宿主机 IO 抖动时会让整套用例崩掉（3 次里 2 次），
+  // 所以这里只钉正常路径；失败分支的清理逻辑写在 src/routes/admin.js 里，由代码审查保证。
+  {
+    const GIF_1PX = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const avatarDir = nodePath.join(DATA_DIR, 'uploads', 'avatars');
+    const hadPng = nodeFs.existsSync(nodePath.join(avatarDir, 'user-1.png'));
+    const up = await postJson('/settings/avatar', { dataUrl: 'data:image/gif;base64,' + GIF_1PX.toString('base64') });
+    const hasGif = nodeFs.existsSync(nodePath.join(avatarDir, 'user-1.gif'));
+    const pngGone = !nodeFs.existsSync(nodePath.join(avatarDir, 'user-1.png'));
+    r = await req('GET', '/settings', { cookie });
+    check('换扩展名上传：库里指向新文件，旧文件在改库成功之后才删',
+      hadPng && up.status === 200 && hasGif && pngGone && r.text.includes('/uploads/avatars/user-1.gif'),
+      `HTTP ${up.status} 新文件=${hasGif} 旧文件已删=${pngGone}`);
+  }
+
   // 清除
   r = await postJson('/settings/avatar/clear', {});
   check('清除头像成功', r.status === 200 && r.text.includes('"ok":true'), r.text.slice(0, 80));

@@ -4,6 +4,7 @@
  * 纯后端：Express + EJS 服务端渲染 + SQLite，零前端框架、零原生依赖
  */
 const path = require('node:path');
+const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 // 先加载 .env，再引入会读取环境变量的模块
@@ -26,7 +27,7 @@ const ROOT = __dirname;
 const APP_VERSION = require('./package.json').version;
 
 /** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
-const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+const { envBool } = util;
 const COOKIE_SECURE = envBool('COOKIE_SECURE');
 
 /** 静态资源缓存戳：应用版本 + 文件 mtime（36 进制），文件一改就变 */
@@ -182,9 +183,13 @@ app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
 app.get('/healthz', (req, res) => {
   try {
     db.get('SELECT 1 AS ok FROM settings LIMIT 1');
+    // 截图目录不可写（磁盘满、挂载掉线）时服务照样起得来，但一记账就炸：探针要提前发现。
+    // 目录不存在（首次启动还没建）不算故障。
+    const uploads = path.join(db.DATA_DIR, 'uploads');
+    if (fs.existsSync(uploads)) fs.accessSync(uploads, fs.constants.W_OK);
     res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
   } catch {
-    res.status(503).json({ ok: false, error: 'database unavailable' });
+    res.status(503).json({ ok: false, error: 'database or storage unavailable' });
   }
 });
 
@@ -249,6 +254,8 @@ app.use((req, res, next) => {
   res.locals.canManage = auth.canManage;
   res.locals.siteName = db.getSetting('site.name', '家账簿');
   res.locals.baseCurrency = db.getSetting('site.currency', 'CNY');
+  // 前端的 AI 请求超时跟着它走：写死 90 秒的话，设置页调到 120 秒后服务端还没超时前端就先放弃了
+  res.locals.aiTimeoutMs = Number(db.getSetting('ai.timeout_ms', 90000)) || 90000;
   res.locals.today = db.todayStr();
   res.locals.now = db.nowStr();
   res.locals.activeNav = '';
@@ -341,8 +348,11 @@ app.use((err, req, res, _next) => {
   if (err && err.type === 'entity.too.large') {
     return res.status(413).json({ ok: false, error: '请求体过大' });
   }
-  // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息
-  console.error('[error]', err);
+  // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息。
+  // 带上方法 / URL / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因
+  console.error('[error]', req.method, req.originalUrl,
+    'uid=' + (req.session ? req.session.userId : '-'),
+    'ledger=' + (res.locals && res.locals.ledger ? res.locals.ledger.id : '-'), err);
   const message = '服务器内部错误，请稍后重试';
   if ((req.headers.accept || '').includes('application/json') || req.xhr) {
     return res.status(500).json({ ok: false, error: message });
@@ -351,6 +361,12 @@ app.use((err, req, res, _next) => {
 });
 
 /* ---------------------------------- 启动 ---------------------------------- */
+
+// 兜底：还有 async 路径没走 asyncRoute 时，别让一次数据库抖动把整个服务带走
+// （进程退出会让容器重启、在途请求全部断开，而这类错误往往只是瞬时的）
+process.on('unhandledRejection', (e) => {
+  console.error('[fatal] 未处理的 Promise rejection：', e);
+});
 
 const server = app.listen(PORT, HOST, () => {
   const name = db.getSetting('site.name', '家账簿');
@@ -372,7 +388,9 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
       try { db.db.close(); } catch { /* ignore */ }
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 3000).unref?.();
+    // 兜底退出：compose 没配 stop_grace_period 时 docker 默认 10 秒后 SIGKILL，这里留 9 秒给在途请求
+    // （备份恢复、导入提交、AI 识别都可能跑几十秒）与关库；原来 3 秒就把它们腰斩了
+    setTimeout(() => process.exit(0), 9000).unref?.();
   });
 }
 

@@ -148,8 +148,11 @@ function buildWhere(ledgerId, f = {}) {
   if (f.minCents) { where.push('t.amount_base_cents >= ?'); params.push(f.minCents); }
   if (f.maxCents) { where.push('t.amount_base_cents <= ?'); params.push(f.maxCents); }
   if (f.keyword) {
-    where.push('(t.note LIKE ? OR t.merchant LIKE ? OR c.name LIKE ? OR pc.name LIKE ? OR a.name LIKE ? OR CAST(t.amount_base_cents AS TEXT) LIKE ?)');
-    const kw = `%${f.keyword}%`;
+    // 关键词里的 % 与 _ 要转义（连同反斜杠本身），否则搜「50%」会匹配所有含 50 的备注、
+    // 「a_b」会匹配「axb」，搜「%」还会让三条 SQL 一起退化成全表扫 —— 结果错，不是注入（值是绑定的）
+    const kw = `%${String(f.keyword).replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+    where.push("(t.note LIKE ? ESCAPE '\\' OR t.merchant LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\'"
+      + " OR pc.name LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR CAST(t.amount_base_cents AS TEXT) LIKE ? ESCAPE '\\')");
     params.push(kw, kw, kw, kw, kw, kw);
   }
   if (f.reimbursable === 'yes') where.push('t.is_reimbursable = 1 AND t.reimbursed_at IS NULL');
@@ -699,7 +702,7 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
 
 function applyTags(txnId, ledgerId, tagsInput, replace = false) {
   // 流水必须属于当前账本：否则「批量打标签」能把标签挂到别的账本的流水上
-  if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId)) return;
+  if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId)) return false;
   const names = String(tagsInput || '')
     .split(/[,，\s]+/)
     .map((s) => s.trim())
@@ -713,12 +716,13 @@ function applyTags(txnId, ledgerId, tagsInput, replace = false) {
       const info = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, colorFromName(name));
       tag = { id: info.lastInsertRowid };
     }
-    try {
-      if (run('INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?,?)', txnId, tag.id).changes > 0) changed = true;
-    } catch { /* ignore */ }
+    // INSERT OR IGNORE 已经忽略重复主键，不需要再包一层 try/catch：
+    // 原来那个 catch 把真实的数据库错误（锁超时、磁盘满）吞掉，调用方还提示「已为 N 笔添加标签」
+    if (run('INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?,?)', txnId, tag.id).changes > 0) changed = true;
   }
   // 标签真的变了才动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔刚被打上标签」
   if (changed) run('UPDATE transactions SET updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), txnId, ledgerId);
+  return changed;
 }
 
 function colorFromName(name) {

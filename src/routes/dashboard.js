@@ -43,7 +43,9 @@ router.get('/', auth.requireLogin, (req, res) => {
   });
 
   const recent = txn.listTransactions(ledgerId, { pageSize: 8, page: 1 }).rows;
-  require('../lib/attachments').attachCounts(recent);
+  // 按日期分组：最近 8 笔常常跨好几天，原来模板把它们全挂在最新一天的标题下，用户会照着错的日期核对金额。
+  // groupByDate 内部会补「关联了几张截图」，不用再单独调一次 attachCounts。
+  const recentGroups = txn.groupByDate(recent);
   const todayList = txn.listTransactions(ledgerId, { from: todayStr(), to: todayStr(), pageSize: 100 }).rows;
 
   const debts = all(
@@ -78,6 +80,7 @@ router.get('/', auth.requireLogin, (req, res) => {
     overview,
     budgets,
     recent,
+    recentGroups,
     todayList,
     debts,
     goals,

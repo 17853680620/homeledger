@@ -10,7 +10,7 @@
  */
 const crypto = require('node:crypto');
 const express = require('express');
-const { all, get, run, todayStr } = require('../db');
+const { all, get, run, tx, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const asr = require('../lib/asr');
@@ -116,15 +116,18 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   }
 
   // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建（300 笔实测阻塞 10.3 秒）
-  const batch = txn.createTransactions(ledgerId, userId, list);
+  // 入库与关联图片放同一个事务（createTransactions 自带 tx()，嵌套时是 SAVEPOINT）。
+  // 原来关联图片在事务外：中途抛错时流水已落库、截图却没挂上，指纹也没记，用户再点一次就整批重复记账。
+  const { batch, linked } = tx(() => {
+    const b = txn.createTransactions(ledgerId, userId, list);
+    // 附件关联：数量一致时一一对应，否则全部挂到第一笔
+    return { batch: b, linked: att.linkImagesToTxns({ ledgerId, imageIds, txnIds: b.ids }) };
+  });
   const created = batch.ids;
   const errors = batch.errors.map((e) => {
     const it = items[e.index] || {};
     return `${it.merchant || it.note || '一笔'}：${e.message}`;
   });
-
-  // 附件关联：数量一致时一一对应，否则全部挂到第一笔
-  const linked = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: created });
 
   auth.audit(req, 'ai.confirm', { ledgerId, detail: `入库 ${created.length} 笔，失败 ${errors.length}` });
   // failed_indexes 相对请求里的 items 顺序：页面据此把已入库的草稿摘掉，只留失败的让用户改了重试
@@ -193,6 +196,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     const result = await ai.analyzeBill({ images: kept, text, ledgerId });
     // 笔数上限：下面逐笔 normalizeItem 要跑 1–5 次全表查询，2000 行文本就是几千次
     if (result.items.length > MAX_AI_ITEMS) {
+      // 早退也要把这次存下的截图回滚掉：它们没挂到任何流水上，留在库里就是等 30 天后清理的孤儿
+      // （这个函数只在 catch 里回滚，正常 return 的分支都漏了）
+      rollbackImages(ledgerId, saved);
       return res.status(400).json({
         ok: false, code: 'too_many',
         error: `一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${result.items.length} 笔），请拆成多次`,
@@ -243,6 +249,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     }
     let created = [];
     let errors = [];
+    let linked = [];
     if (autoSave) {
       const list = usable.map((it) => ({
         type: it.type || 'expense',
@@ -262,18 +269,24 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
       }));
       // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建
-      const batch = txn.createTransactions(ledgerId, req.session.userId, list);
+      // 入库与关联图片同事务（与确认分支同一口径：关联失败不能留下「流水已入库、截图没挂上」的半截状态）
+      const { batch, linked: linkedNow } = tx(() => {
+        const b = txn.createTransactions(ledgerId, req.session.userId, list);
+        // 附件关联：数量一致时一一对应，否则挂到第一笔
+        return {
+          batch: b,
+          linked: b.ids.length
+            ? att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: b.ids })
+            : [],
+        };
+      });
       created = batch.ids;
       errors = batch.errors.map((e) => {
         const it = items[e.index] || {};
         return `${it.merchant || it.note || '一笔'}：${e.message}`;
       });
+      linked = linkedNow;
     }
-
-    // 附件关联：数量一致时一一对应，否则挂到第一笔（未入库时不关联，等确认后再关联）
-    const linked = created.length
-      ? att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: created })
-      : [];
 
     auth.audit(req, 'ai.chat', {
       ledgerId, entity: 'transaction', entityId: created[0] || null,

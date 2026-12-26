@@ -41,7 +41,6 @@ function readForm(body) {
     is_reimbursable: body.is_reimbursable ? 1 : 0,
     tags: body.tags || '',
     splits,
-    group_id: body.group_id || null,
     // 网页表单没有 source 字段；只认 manual，防止手工请求把流水伪装成 import 之类、干扰导入去重
     source: 'manual',
   };
@@ -238,6 +237,12 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     const backToList = auth.safeNext(req.body.back) || '/transactions';
     return res.redirect(backToList);
   }
+  // 逐笔循环的分支（删除 / 恢复 / 标签 / 报销）没有分批：一次勾几万条会让事件循环被独占几十秒，
+  // 期间所有请求（含 /healthz）全部挂住。给个上限，超出提示分批。
+  if (ids.length > 2000) {
+    res.flash('error', `一次最多处理 2000 笔（这次选了 ${ids.length} 笔），请分批操作`);
+    return res.redirect(auth.safeNext(req.body.back) || '/transactions');
+  }
   // 分批：ids 超过 SQLite 变量上限（32766）时 prepare 直接抛，整批操作 500（purge 走内核，本来就分批）
   const chunks = txn.chunkOf(ids, 200);
   switch (action) {
@@ -271,9 +276,12 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     case 'tag': {
       const tag = String(req.body.tag || '').trim();
       if (!tag) { res.flash('error', '请输入标签名'); break; }
-      for (const id of ids) txn.applyTags(id, ledgerId, tag, false);
-      auth.audit(req, 'txn.bulk_tag', { entity: 'transaction', ledgerId, detail: `批量加标签「${tag}」，${ids.length} 笔` });
-      res.flash('success', `已为 ${ids.length} 笔添加标签「${tag}」`);
+      // 按实际生效的条数报：原来用 ids.length，一笔都没加进去也提示「已为 N 笔添加标签」
+      let tagged = 0;
+      for (const id of ids) if (txn.applyTags(id, ledgerId, tag, false)) tagged++;
+      auth.audit(req, 'txn.bulk_tag', { entity: 'transaction', ledgerId, detail: `批量加标签「${tag}」，${tagged} 笔` });
+      if (tagged) res.flash('success', `已为 ${tagged} 笔添加标签「${tag}」`);
+      else res.flash('error', `没有一笔新增标签「${tag}」：这些流水可能已经带这个标签，或不属于当前账本`);
       break;
     }
     case 'reimburse': {

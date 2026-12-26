@@ -59,7 +59,11 @@ function advanceRule(rule) {
  */
 const ruleMarker = (ruleId) => JSON.stringify({ recurring_rule_id: Number(ruleId) });
 
-/** 把一条规则的明细写成流水（不推进执行日、不开事务）；返回入账笔数 */
+/**
+ * 把一条规则的明细写成流水（不推进执行日、不开事务）；返回入账笔数。
+ * 币种一律取当前本位币：明细表单没有币种选择，payload 里那个值是创建时的本位币，之后改了站点本位币
+ * 它就过期了 —— 配上 rate:1 会把旧币种金额当成新本位币记进账本，报表与净资产整体错一个汇率且没有提示。
+ */
 function insertRuleItems(rule, items, userId, date) {
   let n = 0;
   for (const p of items) {
@@ -67,7 +71,7 @@ function insertRuleItems(rule, items, userId, date) {
     const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
     if (!amount || !Number.isFinite(amount)) continue;
     txn.insertTxnRow(rule.ledger_id, userId, {
-      type, amount_cents: amount, currency: p.currency || txn.baseCurrency(), rate: 1,
+      type, amount_cents: amount, currency: txn.baseCurrency(), rate: 1,
       account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: p.category_id || null,
       txn_date: date, note: p.note || rule.name, merchant: p.merchant || null,
       status: 'cleared', source: 'recurring', ai_json: ruleMarker(rule.id),
@@ -210,20 +214,28 @@ function runDueRecurring(today = todayStr()) {
     }
     // 补扣与余额重算同生共死：分开的话重算失败会留下「流水已入库、执行日已推进、余额停在旧值」，
     // 而下一轮轮询不会再补（日期已经推走），用户只看到余额不对。postRule 自带 tx()，嵌套时是 SAVEPOINT。
-    const posted = tx(() => {
-      let periods = 0;
-      let n = 0;
-      let current = rule;
-      while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
-        n += postRule(current, items, postAs);
-        periods++;
-        const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
-        if (!next || !next.is_active) break;
-        current = next;
-      }
-      if (periods) recalcBalances(rule.ledger_id);
-      return { n, periods };
-    });
+    let posted;
+    try {
+      posted = tx(() => {
+        let periods = 0;
+        let n = 0;
+        let current = rule;
+        while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
+          n += postRule(current, items, postAs);
+          periods++;
+          const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
+          if (!next || !next.is_active) break;
+          current = next;
+        }
+        if (periods) recalcBalances(rule.ledger_id);
+        return { n, periods };
+      });
+    } catch (e) {
+      // 单条规则失败不能带走同轮其它规则：原来这里抛出去整个 runDueRecurring 就中断了，
+      // 排在它后面的规则这一轮都不入账；这条坏规则每轮都失败的话，后面的规则就永远入不了账。
+      console.error(`[scheduler] 周期账单「${rule.name}」(#${rule.id}，账本 ${rule.ledger_id}) 入账失败：`, e && e.message);
+      continue;
+    }
     created += posted.n;
     const periods = posted.periods;
     if (periods > 1) {
@@ -562,16 +574,22 @@ function cleanup() {
 let extraJobs = [];
 
 function runDaily() {
-  const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, dueDays: 0, billDays: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 } };
-  try { r.recurring = runDueRecurring(); } catch (e) { console.error('[scheduler] 周期账单失败:', e.message); }
-  try { r.subscriptions = runSubscriptions(); } catch (e) { console.error('[scheduler] 订阅扣费失败:', e.message); }
-  try { r.budgets = checkBudgets(); } catch (e) { console.error('[scheduler] 预算检查失败:', e.message); }
-  try { r.debts = checkDebts(); } catch (e) { console.error('[scheduler] 借贷检查失败:', e.message); }
-  try { r.goals = checkGoals(); } catch (e) { console.error('[scheduler] 目标检查失败:', e.message); }
+  const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, dueDays: 0, billDays: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 }, errors: [] };
+  // 每一步失败都记进 r.errors：只 console.error 的话，管理员点「立即执行」看到「周期账单 0 笔」，
+  // 与「本来就没有到期的」完全无法区分（runDaily 每步都 catch、永不 reject，路由里的 fail 是死代码）
+  const note = (step, e) => {
+    console.error(`[scheduler] ${step}失败:`, e && e.message);
+    r.errors.push({ step, message: String((e && e.message) || e).slice(0, 120) });
+  };
+  try { r.recurring = runDueRecurring(); } catch (e) { note('周期账单', e); }
+  try { r.subscriptions = runSubscriptions(); } catch (e) { note('订阅扣费', e); }
+  try { r.budgets = checkBudgets(); } catch (e) { note('预算检查', e); }
+  try { r.debts = checkDebts(); } catch (e) { note('借贷检查', e); }
+  try { r.goals = checkGoals(); } catch (e) { note('目标检查', e); }
   // 账单日 / 还款日各占一步：某一步挂了（比如老库缺列）不影响另一条提醒
-  try { r.dueDays = checkDueDays(); } catch (e) { console.error('[scheduler] 还款日提醒失败:', e.message); }
-  try { r.billDays = checkBillDays(); } catch (e) { console.error('[scheduler] 账单日提醒失败:', e.message); }
-  try { cleanup(); } catch { /* ignore */ }
+  try { r.dueDays = checkDueDays(); } catch (e) { note('还款日提醒', e); }
+  try { r.billDays = checkBillDays(); } catch (e) { note('账单日提醒', e); }
+  try { cleanup(); } catch (e) { note('清理', e); }
   // 附加任务是异步的（要发网络请求）：不 await，失败只记日志，不拖住主调度
   for (const job of extraJobs) {
     try {
@@ -620,4 +638,4 @@ function initScheduler(opts = {}) {
   return timer;
 }
 
-module.exports = { initScheduler, runDaily, runDailyAsync, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, checkDueDays, checkBillDays, nextDayOfMonth, budgetPeriodRange, budgetUsedInRange, advanceDate, ruleItems, postRuleNow };
+module.exports = { initScheduler, runDaily, runDailyAsync, runDueRecurring, runSubscriptions, checkBudgets, checkDebts, checkGoals, checkDueDays, checkBillDays, nextDayOfMonth, budgetPeriodRange, budgetUsedInRange, advanceDate, ruleItems, insertRuleItems, postRuleNow };

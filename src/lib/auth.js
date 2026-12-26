@@ -394,15 +394,31 @@ function issueAnonCsrf() {
   return tsHex + nonceHex + anonCsrfSign(tsHex, nonceHex);
 }
 
-/** 只读一个 cookie 值（不引入 cookie-parser；本模块自己写的令牌是纯十六进制，无需解码） */
-function readCookie(req, name) {
+/**
+ * 只读一个 cookie 值（不引入 cookie-parser）。
+ * decode=true 时做 decodeURIComponent：两处调用方的 cookie 编码方式不同 ——
+ * 匿名 CSRF cookie 是纯十六进制（无需解码），一次性口令 cookie 是编码过的。
+ */
+function readCookie(req, name, { decode = false } = {}) {
   const raw = req?.headers?.cookie;
   if (!raw) return '';
   for (const part of String(raw).split(';')) {
     const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+    if (i > 0 && part.slice(0, i).trim() === name) {
+      const val = part.slice(i + 1).trim();
+      if (!decode) return val;
+      try { return decodeURIComponent(val); } catch { return ''; }
+    }
   }
   return '';
+}
+
+/**
+ * 开放 API 令牌的摘要：签发（admin.js）与鉴权（openapi.js）必须共用这一份 ——
+ * 两边各写一份的话，改其中一份（加 pepper、换算法）会让签发与鉴权对不上，所有令牌当场失效。
+ */
+function hashToken(plain) {
+  return crypto.createHash('sha256').update(String(plain)).digest('hex');
 }
 
 function verifyAnonCsrf(cookieToken, formToken) {
@@ -535,4 +551,5 @@ module.exports = {
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
   notify, ledgerWriterIds, alreadyNotified,
   tooManyAttempts, recordFailure, clearFailures,
+  readCookie, hashToken,
 };

@@ -2,6 +2,7 @@
 /** 通用格式化 / 日期 / 金额辅助函数（服务端与模板共用） */
 const crypto = require('node:crypto');
 const dns = require('node:dns');
+const fs = require('node:fs');
 
 const CURRENCY_SYMBOL = {
   CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: '¥', GBP: '£',
@@ -411,6 +412,7 @@ const AUDIT_ACTIONS = {
   'goal.deposit': '储蓄目标存入 / 取出',
   'goal.delete': '删除储蓄目标',
   'category.create': '新增分类',
+  'category.restore': '恢复已归档分类',
   'txn.create': '记一笔账',
   'txn.update': '修改账目',
   'txn.delete': '删除账目',
@@ -528,8 +530,30 @@ function avatarStyle(bg) {
   return `background:${ink.bg};color:${ink.fg}`;
 }
 
+/**
+ * async 路由包装：Express 4 不捕获 handler 返回的 rejection，它会变成未处理 rejection，
+ * 在 Node ≥ 22 的默认策略下直接终止进程（容器重启、在途请求全断）。包一层把错误转给错误中间件。
+ */
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+/** 文件字节数；读不到（不存在 / 没权限）当 0 —— 只用于展示占用空间，不该因为一个文件抛错 */
+function safeSize(p) {
+  try { return fs.statSync(p).size; } catch { return 0; }
+}
+
+/**
+ * 环境变量当布尔读：白名单解析（true/1/yes/on）。
+ * 不能写 `Boolean(process.env.X)` —— 那样 "false" / "0" 也会被当成 true。
+ * 全仓只有这一处实现：db.js / server.js / admin.js 原来各写了一份，改一处漏两处。
+ */
+function envBool(name) {
+  return ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+}
+
 module.exports = {
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, asyncRoute, safeSize, envBool,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,

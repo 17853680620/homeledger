@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const {
   BASE, requireAdminPassword, check, summary, makeClient, openDb, one, many,
 } = require('./lib/harness');
@@ -440,6 +441,27 @@ try {
   check('随机口令至少 16 位 base64url（≈96 bit）', newPw.length >= 16, `长度 ${newPw.length}`);
   check('口令明文不进 sessions 表',
     !!newPw && !many(db, 'SELECT data FROM sessions').some((s) => String(s.data || '').includes(newPw)), '');
+
+  // 没有 link 的通知也要能单条标为已读：原来页面只在 n.link 存在时给按钮，只能靠「全部已读」，
+  // 侧栏未读角标一直挂着。openDb 是只读连接，这里另开一个可写连接往服务库里插一条。
+  {
+    const dbFile = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data-verify'), 'homeledger.db');
+    const wdb = new DatabaseSync(dbFile);
+    const info = wdb.prepare("INSERT INTO notifications (user_id, ledger_id, kind, title, body, link, dedupe_key, created_at) VALUES (?,?,?,?,?,?,?, datetime('now','localtime'))")
+      .run(adminId, ledgerId, 'info', '无链接回归通知', '这条通知没有 link', null, null);
+    const id = Number(info.lastInsertRowid);
+    wdb.close();
+    const page = await admin.get('/notifications');
+    const hasBtn = page.text.includes('标为已读');
+    check('没有 link 的通知也给出「标为已读」按钮', page.status === 200 && hasBtn, `HTTP ${page.status} id=${id}`);
+    if (hasBtn) {
+      const done = await admin.post(`/notifications/${id}/read`, {});
+      // 无 link 时路由用 safeNext 兜底回通知页 —— link 是库里的值，以后若变成用户可控就是开放重定向，
+      // 这里钉住「没有 link 就老老实实回通知页」
+      check('点「标为已读」后回到通知页（无 link 时不跳转外站）',
+        done.status === 200 && done.text.includes('通知'), `HTTP ${done.status}`);
+    }
+  }
 
   await http1.close();
   await smtp.close();

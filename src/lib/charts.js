@@ -67,7 +67,10 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
   const gap = compact ? 3 : 4;
   const labelStep = compact && n > 7 ? 2 : 1;
 
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">`;
+  // role="img" 没有可访问名称时读屏只会念「图片」：用系列名与数据点范围拼一句摘要
+  const ariaLabel = `${series.map((x) => x.name).join('、') || '图表'}：${labels.length} 个数据点`
+    + (labels.length ? `（${labels[0]} 至 ${labels[labels.length - 1]}）` : '');
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
   // 网格线 + Y 轴刻度
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
@@ -131,7 +134,10 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
   const xAt = (i) => padL + (n === 1 ? innerW / 2 : (innerW * i) / (n - 1));
   const yAt = (v) => padT + innerH - ((Number(v || 0) - min) / span) * innerH;
 
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">`;
+  // 同 barChart：读屏需要可访问名称
+  const ariaLabel = `${series.map((x) => x.name).join('、') || '图表'}：${labels.length} 个数据点`
+    + (labels.length ? `（${labels[0]} 至 ${labels[labels.length - 1]}）` : '');
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
   const gradientIds = series.map(nextGradientId);
   s += `<defs>`;
   series.forEach((se, si) => {
@@ -181,7 +187,10 @@ function donutChart(items = [], { size = 200, thickness = 26, centerTitle = '', 
   const cx = size / 2, cy = size / 2;
   const circ = 2 * Math.PI * r;
   let offset = 0;
-  let s = `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" style="display:block">`;
+  // 同上：读屏需要可访问名称
+  const ariaLabel = `${centerTitle || '占比'}：${items.length} 项`
+    + (items.length ? `（${items.slice(0, 3).map((x) => x.name).join('、')}${items.length > 3 ? ' 等' : ''}）` : '');
+  let s = `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
   if (total <= 0) {
     s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${C.grid}" stroke-width="${thickness}"/>`;
   } else {
@@ -273,7 +282,9 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
   const W = cols * cell + (cols - 1) * 0;
   const H = rows * (cell * 0.86 + gapY) + 26;
 
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">`;
+  // 同上：读屏需要可访问名称
+  const ariaLabel = `${month} 的每日支出热力图：${days.length} 天有记录`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
   ['日', '一', '二', '三', '四', '五', '六'].forEach((wd, i) => {
     s += `<text x="${i * cell + cell / 2}" y="12" font-size="12" style="fill:${C.axis}" text-anchor="middle">${wd}</text>`;
   });

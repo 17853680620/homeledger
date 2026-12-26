@@ -526,6 +526,58 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     form: { _csrf: 'a'.repeat(40), username: ADMIN_USER, password: ADMIN_PW }, noFollow: true,
   });
   check('伪造匿名 CSRF 令牌被拒（403）', forged.status === 403, `HTTP ${forged.status}`);
+  /* ------------------------------ 规划类删除 / 开关：跨账本越权 ------------------------------ */
+  // 这 6 条路由原先零用例。它们的 SQL 都带 ledger_id 条件：别的账本成员拿 admin 账本的 id 来调，
+  // 一条都不该生效（条件被改坏的话就是跨账本误删）。
+  {
+    const accId = Number(one(db, 'SELECT id AS i FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId).i);
+    await admin.post('/budgets', { name: '越权预算', scope: 'overall', period: 'monthly', amount: '50', trigger_type: 'expense', alert_pct: '80' });
+    await admin.post('/recurring', {
+      name: '越权规则', item_type: 'expense', item_amount: '1', item_account_id: accId,
+      frequency: 'monthly', next_run_at: localDate(), auto_post: '1',
+    });
+    await admin.post('/debts', { counterparty: '越权台账', amount: '5.00', direction: 'payable' });
+    await admin.post('/goals', { name: '越权目标', target_amount: '100', saved_amount: '0' });
+    const idOf = (sql) => Number(one(db, sql).i);
+    const bId = idOf("SELECT id AS i FROM budgets WHERE name = '越权预算' ORDER BY id DESC LIMIT 1");
+    const rId = idOf("SELECT id AS i FROM recurring_rules WHERE name = '越权规则' ORDER BY id DESC LIMIT 1");
+    const dId = idOf("SELECT id AS i FROM debts WHERE counterparty = '越权台账' ORDER BY id DESC LIMIT 1");
+    const gId = idOf("SELECT id AS i FROM goals WHERE name = '越权目标' ORDER BY id DESC LIMIT 1");
+    check('（前置）四条规划记录都建得出来', [bId, rId, dId, gId].every((v) => v > 0), `${bId}/${rId}/${dId}/${gId}`);
+
+    await bob.get('/'); // 确保 bob 的会话里有当前账本，否则请求会停在「没有账本」而不是走到 SQL 条件
+    const cases = [
+      ['预算删除', `/budgets/${bId}/delete`, 'budgets', bId],
+      ['预算停用', `/budgets/${bId}/toggle`, 'budgets', bId],
+      ['周期账单停用', `/recurring/${rId}/toggle`, 'recurring_rules', rId],
+      ['周期账单删除', `/recurring/${rId}/delete`, 'recurring_rules', rId],
+      ['台账删除', `/debts/${dId}/delete`, 'debts', dId],
+      ['目标删除', `/goals/${gId}/delete`, 'goals', gId],
+    ];
+    for (const [label, path, table, id] of cases) {
+      await bob.post(path, {});
+      const alive = count(`SELECT COUNT(*) AS c FROM ${table} WHERE id = ?`, id) === 1;
+      check(`${label}：别的账本成员操作不了`, alive, `${table}#${id} ${alive ? '还在' : '被删了'}`);
+    }
+    // 停用类的还要确认状态没被翻转（行在不代表没被改）
+    check('预算没被别的账本成员停用', count('SELECT COUNT(*) AS c FROM budgets WHERE id = ? AND is_active = 1', bId) === 1);
+    check('周期账单没被别的账本成员停用', count('SELECT COUNT(*) AS c FROM recurring_rules WHERE id = ? AND is_active = 1', rId) === 1);
+  }
+
+  /* ------------------------------ 通知「全部已读」只动本人 ------------------------------ */
+  // read-all 原来零用例：WHERE user_id 写漏就是跨用户标记已读
+  {
+    // 给 bob 造一条未读：bob 建一条「仅提醒」周期账单，admin 跑调度器时会给账本的可写成员发通知
+    await bob.post('/recurring', { name: 'bob 的提醒', item_type: 'expense', item_amount: '1', frequency: 'monthly', next_run_at: localDate() });
+    await admin.post('/admin/run-scheduler', {});
+    const unread = (uid) => count('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', uid);
+    const bobBefore = unread(bobId);
+    check('（前置）bob 有未读通知', bobBefore > 0, `未读 ${bobBefore}`);
+    await admin.post('/notifications/read-all', {});
+    check('全部已读：管理员自己的未读归零', unread(adminId) === 0, `未读 ${unread(adminId)}`);
+    check('全部已读：别人的未读一条没少', unread(bobId) === bobBefore, `${bobBefore} → ${unread(bobId)}`);
+  }
+
   db.close();
   process.exit(summary('权限与安全'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

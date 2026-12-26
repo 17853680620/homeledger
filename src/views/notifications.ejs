@@ -31,12 +31,12 @@
           <div class="tiny muted mt8"><%= helpers.fmtDateTime(n.created_at) %></div>
         </div>
         <div class="right">
-          <% if (n.link) { %>
-            <form method="post" action="/notifications/<%= n.id %>/read" style="display:inline">
-              <input type="hidden" name="_csrf" value="<%= csrf %>">
-              <button class="btn btn-sm" type="submit">查看</button>
-            </form>
-          <% } %>
+          <%# 没有 link 的通知原来不给任何入口：只能靠「全部标为已读」，侧栏未读角标一直挂着。
+              路由本来就支持无 link（safeNext 拿不到就回通知页），这里统一给按钮 %>
+          <form method="post" action="/notifications/<%= n.id %>/read" style="display:inline">
+            <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <button class="btn btn-sm" type="submit"><%= n.link ? '查看' : '标为已读' %></button>
+          </form>
         </div>
       </div>
     <% }); %>

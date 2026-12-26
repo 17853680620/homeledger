@@ -56,10 +56,13 @@
                 </select>
                 <button class="btn btn-sm btn-primary" type="submit"><%= d.direction === 'receivable' ? '收款核销' : '还款核销' %></button>
               </form>
+              <%# 系统自动汇总的行由流水核销维护、单独删不掉（路由也拦），不显示按钮免得点了没反应 %>
+              <% if (d.note !== '系统自动汇总') { %>
               <form method="post" action="/debts/<%= d.id %>/delete" data-confirm="删除该台账记录？">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-ghost">删除</button>
               </form>
+              <% } %>
             </div>
           <% } %>
         </div>

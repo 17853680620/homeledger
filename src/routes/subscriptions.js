@@ -152,6 +152,13 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
   // 页面打开后后台可能已经自动补记过（next_charge_at 变了），再按旧日期补会重复扣一期，还会把扣费日改回过去
   const rawDate = String(req.body.date || '').trim();
   const due = String(sub.next_charge_at || '').slice(0, 10);
+  // 「立即扣费」原来没有任何防重入：网络重放、后退重提、两个标签页各点一次，都会连扣两期。
+  // 页面带上打开时的扣费日，提交时与库里不一致就说明状态已经变了，直接拒绝。
+  const expectNext = String(req.body.expect_next || '').trim().slice(0, 10);
+  if (expectNext && expectNext !== due) {
+    res.flash('error', '这条订阅的扣费日已经变了（可能刚扣过一次，或后台已自动补记），请刷新页面后再操作');
+    return res.redirect('/subscriptions');
+  }
   let date = today;
   if (rawDate) {
     if (!subs.DAY_RE.test(rawDate) || rawDate !== due || due > today) {

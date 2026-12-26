@@ -182,12 +182,12 @@
           <div class="cat-section <%= kind === catKind ? '' : 'hidden' %>" data-cat-kind="<%= kind %>">
             <div class="type-tabs mb12" style="background:transparent;border:0;padding:0;gap:6px">
               <% (kind === 'expense' ? form.expenseTree : form.incomeTree).forEach(function(root, idx){ %>
-                <span class="chip cat-parent" style="cursor:pointer"><%= root.icon %> <%= root.name %></span>
+                <span class="chip cat-parent" style="cursor:pointer" data-root-id="<%= root.id %>"><%= root.icon %> <%= root.name %></span>
               <% }); %>
             </div>
             <div class="scroll-x" style="max-height:460px;overflow-y:auto">
               <% (kind === 'expense' ? form.expenseTree : form.incomeTree).forEach(function(root){ %>
-                <div class="cat-group mb12">
+                <div class="cat-group mb12" data-root-id="<%= root.id %>">
                   <div class="small bold muted mb8"><%= root.icon %> <%= root.name %></div>
                   <div class="cat-grid">
                     <% root.children.forEach(function(c){ %>
@@ -312,11 +312,9 @@
   document.querySelectorAll('.cat-parent').forEach(function(p){
     p.addEventListener('click', function(e){
       e.preventDefault();
-      var name = p.textContent.trim().replace(/^\S+\s*/, '');
-      document.querySelectorAll('.cat-group').forEach(function(g){
-        var head = g.querySelector('.small.bold');
-        if (head && head.textContent.indexOf(name) >= 0) g.scrollIntoView({ behavior:'smooth', block:'start' });
-      });
+      // 按 id 精确匹配：按名字 indexOf 的话，「医疗」会把「医疗保健」也一起滚过去（最后停在后者）
+      var target = document.querySelector('.cat-group[data-root-id="' + p.dataset.rootId + '"]');
+      if (target) target.scrollIntoView({ behavior:'smooth', block:'start' });
     });
   });
   // 外币必须给汇率：服务端才是权威（会拒绝），这里只是提前把汇率框清空并标为必填，避免提交后才发现

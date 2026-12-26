@@ -65,9 +65,4 @@ function txFormData(ledgerId) {
   };
 }
 
-/** 分析用：该笔交易的收支归属 */
-function kindOf(type) {
-  return ['income', 'interest', 'refund', 'reimburse'].includes(type) ? 'income' : 'expense';
-}
-
-module.exports = { categoryTree, flatCategories, accounts, archivedAccounts, members, tags, txFormData, kindOf };
+module.exports = { categoryTree, flatCategories, accounts, archivedAccounts, members, tags, txFormData };

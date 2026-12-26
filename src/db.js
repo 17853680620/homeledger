@@ -11,7 +11,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'homeledger.db');
 
 /** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
-const envBool = (name) => ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+const { envBool } = require('./lib/util');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
@@ -73,7 +73,11 @@ function tx(fn) {
       db.exec(`RELEASE ${name}`);
       return r;
     } catch (e) {
-      try { db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); } catch { /* ignore */ }
+      try { db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); } catch (rollbackErr) {
+        // 事务可能已被 SQLite 自动回滚（致命错误会让 SAVEPOINT 变成新事务的起点）：
+        // 静默吞掉会让调用方以为内层干净回滚了、接着往下写，其实已经退化成自动提交
+        console.error('[db] 回滚 SAVEPOINT 失败，事务可能已失效：', rollbackErr && rollbackErr.message);
+      }
       throw e;
     } finally {
       txDepth--;
@@ -86,11 +90,25 @@ function tx(fn) {
     db.exec('COMMIT');
     return r;
   } catch (e) {
-    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    try { db.exec('ROLLBACK'); } catch (rollbackErr) {
+      console.error('[db] ROLLBACK 失败，事务可能已被 SQLite 自动回滚：', rollbackErr && rollbackErr.message);
+    }
     throw e;
   } finally {
     txDepth = 0;
   }
+}
+
+// SQLite 主结果码里「事务已经不可用」的那几个：撞上它们 SQLite 会自动回滚整个事务，
+// 之后同一个 tx() 里的语句退化成自动提交、末尾 COMMIT 直接抛 cannot commit。
+// 逐行 try/catch 的批量写入（如账单导入）必须把它们原样抛出去整批回滚，
+// 否则表现是「导入失败」，库里却留下半份流水。
+const FATAL_SQLITE_CODES = new Set([5, 6, 7, 8, 9, 10, 11, 13, 14, 26]);
+// BUSY · LOCKED · NOMEM · READONLY · INTERRUPT · IOERR · CORRUPT · FULL · CANTOPEN · NOTADB
+function isFatalSqliteError(e) {
+  if (!e || e.code !== 'ERR_SQLITE_ERROR') return false;
+  // errcode 可能是扩展码（如 SQLITE_IOERR_WRITE = 778），取低 8 位得主结果码
+  return FATAL_SQLITE_CODES.has(Number(e.errcode) & 0xff);
 }
 
 /* ---------------------------------- 建表 ---------------------------------- */
@@ -1167,7 +1185,7 @@ function init() {
 }
 
 module.exports = {
-  db, all, get, run, tx,
+  db, all, get, run, tx, isFatalSqliteError,
   DATA_DIR, DB_FILE, nowStr, todayStr,
   // tableColumns：测试用它核对增量迁移（ensureColumn）有没有真的补上列
   tableColumns,

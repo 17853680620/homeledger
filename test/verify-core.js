@@ -103,6 +103,205 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('手动「立即记一笔」入账', count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring'") === 2 && run.text.includes('已立即记账 1 笔'));
   check('手动执行后执行日落在未来', one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', ruleId).n > today);
 
+  /* ------------------------------ 周期账单币种：一律按当前本位币 ------------------------------ */
+  // 明细表单没有币种选择，payload 里的 currency 是创建时的本位币；之后改过站点本位币它就过期了，
+  // 配上 rate:1 会把旧币种金额当成新本位币记进账本。这里把 payload 手工改成过期币种，验证入账不看它。
+  {
+    await admin.post('/recurring', {
+      name: '币种回归', item_type: 'expense', item_amount: '12.34', item_category_id: catId, item_account_id: accId,
+      frequency: 'monthly', next_run_at: today, auto_post: '1',
+    });
+    const curRuleId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '币种回归'").id);
+    const baseCur = String(one(db, "SELECT value AS v FROM settings WHERE key = 'site.currency'").v || 'CNY').toUpperCase();
+    const raw = JSON.parse(one(db, 'SELECT payload AS p FROM recurring_rules WHERE id = ?', curRuleId).p);
+    (Array.isArray(raw) ? raw : (raw.items || [])).forEach((p) => { p.currency = 'USD'; });
+    // openDb 是只读连接：改 payload 要另开一个可写连接，用完立刻关
+    const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
+    try { wdb.prepare('UPDATE recurring_rules SET payload = ? WHERE id = ?').run(JSON.stringify(raw), curRuleId); }
+    finally { wdb.close(); }
+    await admin.post(`/recurring/${curRuleId}/run`, {});
+    const curRow = one(db, "SELECT currency, rate FROM transactions WHERE source = 'recurring' AND note LIKE '%币种回归%' ORDER BY id DESC LIMIT 1");
+    check('周期账单入账按当前本位币，不沿用 payload 里过期的币种',
+      !!curRow && String(curRow.currency).toUpperCase() === baseCur && Number(curRow.rate) === 1,
+      curRow ? `${curRow.currency} / rate ${curRow.rate}（本位币 ${baseCur}）` : '没有入账');
+  }
+
+  /* ------------------------------ 借贷台账：到期日与币种要过校验 ------------------------------ */
+  // 非法到期日原样入库的话，checkDebts 的日期比较永远不成立，借贷到期提醒就永久静默了
+  {
+    const debtCount = () => count('SELECT COUNT(*) AS c FROM debts WHERE ledger_id = ?', ledgerId);
+    const before = debtCount();
+    const badDate = await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', due_date: 'abc' });
+    check('非法到期日被拒绝且不入库', badDate.status === 200 && debtCount() === before && badDate.text.includes('到期日不是有效日期'),
+      `HTTP ${badDate.status} / 台账 ${before} → ${debtCount()}`);
+    const badCur = await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', currency: 'x' });
+    check('非法币种被拒绝且不入库', badCur.status === 200 && debtCount() === before && badCur.text.includes('币种只能是'),
+      `HTTP ${badCur.status} / 台账 ${before} → ${debtCount()}`);
+    await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', due_date: '2026-12-31', currency: 'usd' });
+    const okRow = one(db, "SELECT due_date, currency FROM debts WHERE counterparty = '校验回归' ORDER BY id DESC LIMIT 1");
+    check('合法到期日与币种照常入库（币种统一成大写）',
+      !!okRow && okRow.due_date === '2026-12-31' && okRow.currency === 'USD',
+      okRow ? `${okRow.due_date} / ${okRow.currency}` : '没入库');
+  }
+
+  /* ------------------------------ 规划类删除 / 开关：停用与删除后的行为 ------------------------------ */
+  // 这 6 条路由原先零用例：SQL 条件写错（漏 ledger_id）或守卫被改的话，「删不掉」「停用后还在入账」
+  // 都不会被发现。跨账本越权在 verify-security 里断言，这里只管本账本内的正例。
+  {
+    // 预算：停用 → 启用 → 删除
+    await admin.post('/budgets', { name: '开关回归预算', scope: 'overall', period: 'monthly', amount: '100', trigger_type: 'expense', alert_pct: '80' });
+    const bRow = one(db, "SELECT id AS i FROM budgets WHERE name = '开关回归预算' ORDER BY id DESC LIMIT 1");
+    check('（前置）预算建得出来', !!bRow);
+    if (bRow) {
+      const bId = Number(bRow.i);
+      await admin.post(`/budgets/${bId}/toggle`, {});
+      check('预算停用后 is_active 变 0', count('SELECT COUNT(*) AS c FROM budgets WHERE id = ? AND is_active = 0', bId) === 1);
+      await admin.post(`/budgets/${bId}/toggle`, {});
+      check('再点一次恢复启用', count('SELECT COUNT(*) AS c FROM budgets WHERE id = ? AND is_active = 1', bId) === 1);
+      await admin.post(`/budgets/${bId}/delete`, {});
+      check('预算删除后行真的没了', count('SELECT COUNT(*) AS c FROM budgets WHERE id = ?', bId) === 0);
+    }
+
+    // 周期账单：停用后调度器不再入账；删除后规则没了、已入账的流水不动
+    await admin.post('/recurring', {
+      name: '开关回归规则', item_type: 'expense', item_amount: '1.11', item_category_id: catId, item_account_id: accId,
+      frequency: 'monthly', next_run_at: today, auto_post: '1',
+    });
+    const rRow = one(db, "SELECT id AS i FROM recurring_rules WHERE name = '开关回归规则' ORDER BY id DESC LIMIT 1");
+    check('（前置）周期账单建得出来', !!rRow);
+    if (rRow) {
+      const rId = Number(rRow.i);
+      const postedOf = () => count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%开关回归规则%'");
+      await admin.post(`/recurring/${rId}/toggle`, {});
+      const offBefore = postedOf();
+      await admin.post('/admin/run-scheduler', {});
+      check('周期账单停用后调度器不再入账',
+        postedOf() === offBefore && count('SELECT COUNT(*) AS c FROM recurring_rules WHERE id = ? AND is_active = 0', rId) === 1,
+        `入账 ${offBefore} → ${postedOf()}`);
+      await admin.post(`/recurring/${rId}/delete`, {});
+      check('周期账单删除后规则没了、已入账的流水不动',
+        count('SELECT COUNT(*) AS c FROM recurring_rules WHERE id = ?', rId) === 0 && postedOf() === offBefore);
+    }
+
+    // 借贷台账：删除后行没了
+    await admin.post('/debts', { counterparty: '开关回归台账', amount: '5.00', direction: 'payable' });
+    const dRow = one(db, "SELECT id AS i FROM debts WHERE counterparty = '开关回归台账' ORDER BY id DESC LIMIT 1");
+    check('（前置）台账建得出来', !!dRow);
+    if (dRow) {
+      await admin.post(`/debts/${Number(dRow.i)}/delete`, {});
+      check('台账删除后行真的没了', count('SELECT COUNT(*) AS c FROM debts WHERE id = ?', Number(dRow.i)) === 0);
+    }
+
+    // 储蓄目标：删除后行没了、流水一条不动（存进去的那笔不能跟着目标一起消失）
+    await admin.post('/goals', { name: '开关回归目标', target_amount: '100', saved_amount: '0' });
+    const gRow = one(db, "SELECT id AS i FROM goals WHERE name = '开关回归目标' ORDER BY id DESC LIMIT 1");
+    check('（前置）目标建得出来', !!gRow);
+    if (gRow) {
+      const gId = Number(gRow.i);
+      await admin.post(`/goals/${gId}/deposit`, { amount: '10' });
+      const txnTotal = () => count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', ledgerId);
+      const before = txnTotal();
+      await admin.post(`/goals/${gId}/delete`, {});
+      check('目标删除后行真的没了、流水一条不动',
+        count('SELECT COUNT(*) AS c FROM goals WHERE id = ?', gId) === 0 && before > 0 && txnTotal() === before,
+        `流水 ${before} → ${txnTotal()}`);
+    }
+  }
+
+  /* ------------------------------ 外币账户的余额按本位币符号显示 ------------------------------ */
+  // 余额数值一律是本位币（txnEffects 按 amount_base_cents 折算），账户币种只是标签、不参与计算：
+  // 用账户币种打符号会让「USD 账户」显示成 $600，而那个 600 其实是本位币金额。
+  {
+    await admin.post('/accounts', { name: '符号回归账户', type: 'debit', currency: 'USD', initial_balance: '0' });
+    const accRow = one(db, "SELECT id AS i FROM accounts WHERE name = '符号回归账户' ORDER BY id DESC LIMIT 1");
+    check('（前置）外币账户建得出来', !!accRow);
+    if (accRow) {
+      await createTxn({ type: 'expense', amount: '10.00', account_id: Number(accRow.i), note: '符号回归' });
+      const bal = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', Number(accRow.i)).b);
+      const page = await admin.get('/accounts');
+      const dollarAmount = /\$\s?-?[\d,]+\.\d{2}/.test(page.text);
+      check('外币账户的余额用本位币符号（账户币种只是标签，数值是本位币）',
+        bal !== 0 && !dollarAmount,
+        `余额 ${bal} / 页面${dollarAmount ? '出现了 $ 金额' : '没有 $ 金额'}`);
+    }
+  }
+
+  /* ------------------------------ 首页「最近记录」按日期分组 ------------------------------ */
+  // 原来模板把最近 8 笔全挂在最新一天的标题下：跨天时用户会照着错的日期核对金额
+  {
+    // 库里其它流水都是今天：造一笔明天的，保证最近 8 笔一定跨天（列表按日期倒序，明天的会排最前）
+    const tmr = new Date(Date.now() + 86400000);
+    const tomorrow = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, '0')}-${String(tmr.getDate()).padStart(2, '0')}`;
+    const t = await createTxn({ type: 'expense', amount: '1.00', txn_date: tomorrow, note: '分组回归' });
+    const recentDates = [...new Set(many(db,
+      'SELECT txn_date AS d FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY txn_date DESC, id DESC LIMIT 8',
+      ledgerId).map((r) => r.d))];
+    const home = await admin.get('/');
+    const dayCount = (home.text.match(/class="txn-day"/g) || []).length;
+    check('首页「最近记录」按日期分组（跨天的流水不挂在同一天标题下）',
+      !!(t.json && t.json.ok) && recentDates.length >= 2 && dayCount >= recentDates.length,
+      `最近 8 笔跨 ${recentDates.length} 天 / 页面 ${dayCount} 组`);
+    // 这笔只为验证分组：立刻软删，免得留在库里影响后面「全部支出合计」那类精确断言
+    if (t.json && t.json.id) {
+      await admin.post('/transactions/bulk', { action: 'delete', ids: [t.json.id], back: '/transactions' });
+    }
+  }
+
+  /* ------------------------------ AI 超时下发给前端 ------------------------------ */
+  // 前端写死 90 秒的话，设置页调到 120 秒后服务端还没超时前端就先放弃了
+  {
+    const home = await admin.get('/');
+    const m = (home.text.match(/<meta name="ai-timeout" content="(\d+)">/) || [])[1];
+    check('页面下发了 AI 超时（前端按它算，不再写死 90 秒）', !!m && Number(m) >= 5000, `ai-timeout=${m || '没有'}`);
+  }
+
+  /* ------------------------------ 批量加标签按实际生效条数报 ------------------------------ */
+  // 原来用 ids.length 报成功：一笔都没加进去（已有该标签 / 不属于本账本）也提示「已为 N 笔添加标签」
+  {
+    const someTxn = one(db, 'SELECT id AS i FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1', ledgerId);
+    check('（前置）找到一条可用于打标签的流水', !!someTxn);
+    if (someTxn) {
+      const id = Number(someTxn.i);
+      const first = await admin.post('/transactions/bulk', { action: 'tag', tag: '标签回归', ids: [id] });
+      check('首次批量加标签：按实际生效条数提示', first.text.includes('已为 1 笔添加标签'),
+        (first.text.match(/已为[^<]{0,30}标签/) || ['没出现提示'])[0]);
+      const again = await admin.post('/transactions/bulk', { action: 'tag', tag: '标签回归', ids: [id] });
+      check('重复加同一个标签：如实报「没有一笔新增」而不是「已为 1 笔添加」',
+        again.text.includes('没有一笔新增标签') && !again.text.includes('已为 1 笔添加标签'),
+        (again.text.match(/没有一笔新增标签[^<]{0,40}/) || ['没出现提示'])[0]);
+    }
+  }
+
+  /* ------------------------------ 批量操作有上限 ------------------------------ */
+  // 逐笔循环的分支没有分批：一次传几万条会让事件循环被独占几十秒，期间所有请求（含 /healthz）全部挂住。
+  // 用 JSON 提交：表单提交会被 express 的 parameterLimit（1000 个参数）先截断，压根到不了这个上限。
+  {
+    const tooMany = Array.from({ length: 2001 }, (_, i) => 1000000 + i);
+    const r = await admin.postJson('/transactions/bulk', { action: 'tag', tag: '上限回归', ids: tooMany, back: '/transactions' });
+    check('批量操作超过 2000 笔时被拒绝并提示分批',
+      r.status === 200 && r.text.includes('一次最多处理 2000 笔'),
+      (r.text.match(/一次最多处理[^<]{0,40}/) || ['没出现提示'])[0]);
+  }
+
+  /* ------------------------------ 账本币种要过校验 ------------------------------ */
+  // 原来只 slice(0,8)：任意字符串都能写进 ledgers.currency，还会复制到默认账户与金额前缀
+  {
+    const ledgersBefore = count('SELECT COUNT(*) AS c FROM ledgers');
+    const bad = await admin.post('/ledgers', { name: '币种校验回归', currency: 'x' });
+    check('账本币种不合法时被拒绝且不建账本',
+      bad.status === 200 && /币种须是/.test(bad.text) && count('SELECT COUNT(*) AS c FROM ledgers') === ledgersBefore,
+      (bad.text.match(/币种须是[^<]{0,40}/) || ['没出现提示'])[0]);
+  }
+
+  /* ------------------------------ 调度器失败要说出来 ------------------------------ */
+  // runDaily 每步都 catch、永不 reject：某一步挂了时计数停在 0，与「本来就没有到期的」在页面上长得一模一样
+  {
+    const r = await admin.post('/admin/run-scheduler', {});
+    check('手动执行调度器：没有失败步骤时给成功提示（有失败会带「有 N 步失败」）',
+      r.status === 200 && r.text.includes('已执行：') && !/有\s*\d+\s*步失败/.test(r.text),
+      (r.text.match(/已执行：[^<]{0,60}/) || ['没出现提示'])[0]);
+  }
+
   await admin.post('/recurring', {
     name: '仅提醒账单', item_type: 'expense', item_amount: '99', item_account_id: accId, frequency: 'monthly', next_run_at: today,
   });
@@ -391,7 +590,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const leftovers = DATA_DIR ? fs.readdirSync(DATA_DIR).filter((f) => /^backup-.*\.db-(wal|shm)$/.test(f)) : [];
   check('备份不再残留 backup-*.db-wal/-shm', leftovers.length === 0, leftovers.join(','));
 
-  /* ------------------------------ 删用户连带清理其独享账本（回归） ------------------------------ */
+  /* ------------------------------ 删用户：独享账本转给执行者而不是被删掉（回归） ------------------------------ */
+  // 旧实现：账本没有其他可写成员时直接级联硬删（流水 / 账户 / 订阅 / 磁盘截图一起没），而确认文案写的是「转交」。
+  // 注册时自动建的个人账本只有本人一个成员，所以每个被删用户都命中。现在与硬删分支同一口径：
+  // 转给执行删除的管理员并补上成员关系（写权限只看 ledger_members.role）。
   const victim = makeClient();
   const vName = `victim${Date.now()}`;
   const vPw = crypto.randomBytes(12).toString('base64url'); // 口令随机生成，源码里不写口令字面量
@@ -410,13 +612,20 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check('待删用户名下有订阅', count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ?', vLedger.id) === 1);
     const delUser = await admin.post(`/admin/users/${vUser.id}`, { action: 'delete', hard: '1' });
     check('删除用户成功', delUser.status === 200, `HTTP ${delUser.status}`);
-    check('其独享账本已级联清理（订阅 / 流水 / 账户都不留孤儿）',
-      count('SELECT COUNT(*) AS c FROM ledgers WHERE id = ?', vLedger.id) === 0
-      && count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ?', vLedger.id) === 0
-      && count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) === 0
-      && count('SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ?', vLedger.id) === 0);
+    const adminId = Number(one(db, 'SELECT id FROM users WHERE username = ?', ADMIN_USER).id);
+    const afterLedger = one(db, 'SELECT owner_id FROM ledgers WHERE id = ?', vLedger.id);
+    check('其独享账本没有被删掉，转给了执行删除的管理员',
+      !!afterLedger && Number(afterLedger.owner_id) === adminId
+      && count('SELECT COUNT(*) AS c FROM ledger_members WHERE ledger_id = ? AND user_id = ? AND role = ?', vLedger.id, adminId, 'owner') === 1,
+      `owner=${afterLedger ? afterLedger.owner_id : '账本没了'} / 期望 ${adminId}`);
+    check('账本里的订阅与账户一条都没丢',
+      count('SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ?', vLedger.id) === 1
+      && count('SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ?', vLedger.id) > 0);
+    check('被删用户不再是该账本成员',
+      count('SELECT COUNT(*) AS c FROM ledger_members WHERE ledger_id = ? AND user_id = ?', vLedger.id, vUser.id) === 0);
     await admin.post('/admin/run-scheduler', {});
-    check('清理后不再为已删账本产生扣费', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) === 0);
+    check('账本仍然活着：调度器照常为它的订阅扣费，不再产生指向已删账本的孤儿流水',
+      count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', vLedger.id) > 0);
   }
 
   /* ------------------------------ 净资产口径一致（回归） ------------------------------ */
@@ -837,6 +1046,12 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const miss = await admin.get(`/search?account_id=${firstAcc.id}&q=` + encodeURIComponent('查不到' + marker));
     check('有条件但查不到时给「没有找到」而不是空状态',
       miss.status === 200 && miss.text.includes('没有找到匹配的记录') && !miss.text.includes('输入关键词或选择条件开始搜索'), `HTTP ${miss.status}`);
+    // 关键词里的 % 与 _ 必须按字面匹配：否则搜「50%」会命中所有含 50 的备注，搜「%」直接退化成全表扫
+    const pct = '百分号回归-' + crypto.randomBytes(3).toString('hex') + ' 50%';
+    await createTxn({ type: 'expense', amount: '1.00', merchant: pct, note: pct, account_id: Number(firstAcc.id) });
+    const byPct = await admin.get('/search?q=' + encodeURIComponent('50%'));
+    check('关键词里的 % 按字面匹配（不当作通配符）',
+      byPct.status === 200 && byPct.text.includes(pct) && !byPct.text.includes(marker), `HTTP ${byPct.status}`);
   }
 
   db.close();

@@ -269,6 +269,108 @@ function readServerLog() {
         else if (!(await page.content()).includes(marker)) problems.push(`[${current}] 被删的这笔没进回收站`);
       }
     }
+
+    // 窄屏下用户菜单按钮里只剩头像可见：点头像必须展开菜单，否则手机上打不开设置与退出登录（全站唯一入口）。
+    // 用 evaluate 触发点击：修复没生效时它会弹文件选择框，page.click 会挂在 filechooser 上
+    current = '窄屏用户菜单';
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    const narrow = await page.evaluate(() => window.matchMedia('(max-width: 820px)').matches);
+    if (!narrow) {
+      problems.push('[窄屏] 视口改成 390 宽后 820px 断点仍不命中（冒烟环境的视口没生效）');
+    } else {
+      await page.evaluate(() => document.querySelector('#userMenuAvatar').click());
+      if (!(await page.locator('#userMenuDrop').isVisible())) {
+        problems.push('[窄屏] 点顶栏头像没有展开用户菜单 —— 手机上打不开设置与退出登录');
+      } else if ((await page.locator('#userMenuDrop form[action="/logout"] button').count()) === 0) {
+        problems.push('[窄屏] 用户菜单里没有退出登录按钮');
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 非安全上下文（局域网 http 访问）走 execCommand 兜底：返回 false 表示没复制进去，
+    // 不能提示「已复制 ✓」—— 用户以为复制好了，剪贴板其实是空的
+    current = '复制失败提示';
+    await page.goto(`${BASE}/members`, { waitUntil: 'load' });
+    if ((await page.locator('[data-copy]').count()) === 0) {
+      // 先建一条邀请记录：页面上没有 data-copy 按钮时这条断言就没东西可点
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'load' }).catch(() => {}),
+        page.evaluate(() => {
+          const f = document.querySelector('form[action="/members/invite"]');
+          if (f) f.requestSubmit();
+        }),
+      ]);
+    }
+    const copyBtn = page.locator('[data-copy]').first();
+    if ((await copyBtn.count()) === 0) {
+      problems.push('[复制] 建了邀请之后 /members 仍然没有 data-copy 按钮，这条断言没跑起来');
+    } else {
+      await page.evaluate(() => {
+        // 强制走 execCommand 兜底分支，并让它返回 false
+        Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+        document.execCommand = () => false;
+        window.__prompted = 0;
+        window.prompt = () => { window.__prompted += 1; return ''; };
+      });
+      await copyBtn.click();
+      const prompted = await page.evaluate(() => window.__prompted);
+      const label = ((await copyBtn.textContent()) || '').trim();
+      if (!prompted) problems.push('[复制] execCommand 返回 false 时没有提示手动复制');
+      else if (/已复制/.test(label)) problems.push(`[复制] execCommand 返回 false 却把按钮改成了「${label}」`);
+    }
+
+    // 导入预览竞态：解析大文件要几秒，期间再选一个文件，两个响应谁后到谁覆盖 token 与预览。
+    // 这里让第一个请求慢返回：没有序号校验的话，后到的甲会盖掉乙 —— 用户核对的是乙的明细，
+    // 提交入账的却是甲。预览不写库，这段不会给测试账本留数据。
+    current = '导入预览竞态';
+    await page.goto(`${BASE}/import`, { waitUntil: 'load' });
+    let previewHits = 0;
+    const slowFirst = async (route) => {
+      previewHits += 1;
+      if (previewHits === 1) await new Promise((r) => setTimeout(r, 1200));
+      await route.continue();
+    };
+    await page.route('**/api/import/preview', slowFirst);
+    const csvOf = (merchant, day) => `日期,收/支,金额,交易对方,收/付款方式,状态\n${day},支出,1.00,${merchant},支付宝,支付成功\n`;
+    await page.setInputFiles('#import-file', { name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from(csvOf('竞态甲', '2026-05-01'), 'utf8') });
+    await page.setInputFiles('#import-file', { name: 'b.csv', mimeType: 'text/csv', buffer: Buffer.from(csvOf('竞态乙', '2026-05-02'), 'utf8') });
+    await page.waitForTimeout(3000);
+    const previewHtml = await page.content();
+    await page.unroute('**/api/import/preview', slowFirst);
+    if (previewHits < 2) problems.push(`[导入预览] 只发出 ${previewHits} 个预览请求，这条断言没跑起来`);
+    else if (!previewHtml.includes('竞态乙')) problems.push('[导入预览] 快速选两个文件后，预览显示的不是最后一次选的文件（响应乱序覆盖）');
+    else if (previewHtml.includes('竞态甲')) problems.push('[导入预览] 预览里同时出现了两个文件的内容');
+
+    // 无障碍与误操作防护：图表要有可访问名称（否则读屏只念「图片」）、报表要有窄屏版图表、
+    // 吊销令牌要有二次确认（库里只存摘要，误点一次就永久作废）
+    current = '无障碍与误操作防护';
+    await page.goto(`${BASE}/reports`, { waitUntil: 'load' });
+    const svgs = await page.locator('svg[role="img"]').count();
+    const labelled = await page.locator('svg[role="img"][aria-label]').count();
+    if (svgs === 0) problems.push('[无障碍] 报表页没有 role="img" 的图表，这条断言没跑起来');
+    else if (labelled !== svgs) problems.push(`[无障碍] ${svgs} 个图表里有 ${svgs - labelled} 个没有 aria-label`);
+    if ((await page.locator('.chart-narrow').count()) === 0) problems.push('[报表] 窄屏版图表容器不见了');
+
+    await page.goto(`${BASE}/settings`, { waitUntil: 'load' });
+    const revokeForms = await page.locator('form[action*="/revoke"]').count();
+    if (revokeForms > 0) {
+      const confirmed = await page.locator('form[action*="/revoke"][data-confirm]').count();
+      if (confirmed !== revokeForms) problems.push(`[误操作] ${revokeForms} 个吊销表单里有 ${revokeForms - confirmed} 个没有二次确认`);
+    }
+
+    // 只差 hash 的跳转不会重载页面（浏览器前进后退、别处点 /settings#ai）：
+    // 不监听 hashchange 的话地址栏变了而面板还停在上一个标签
+    current = '设置页 hash 切换';
+    await page.goto(`${BASE}/settings#account`, { waitUntil: 'load' });
+    await page.evaluate(() => { location.hash = '#ai'; });
+    await page.waitForTimeout(300);
+    if (!(await page.locator('[data-tab="ai"]').isVisible())) {
+      problems.push('[设置页] 只改 hash 后面板没有跟着切换');
+    }
+    if (await page.locator('[data-tab="account"]').isVisible()) {
+      problems.push('[设置页] 切到 #ai 后账号面板仍然可见');
+    }
   } catch (e) {
     problems.push(`[${current}] 冒烟中断：${e.message}`);
   } finally {

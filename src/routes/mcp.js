@@ -36,11 +36,13 @@ const rpcReject = (res, message) => res.status(400).json({ jsonrpc: '2.0', id: n
  * 也能看到 retryable —— 只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
  */
 function failResult(e) {
-  const status = e && e.status ? e.status : 400;
+  // 同 sendApiError：数据库故障是瞬态的，映射成 400 + retryable:false 会让模型放弃重试
+  const dbDown = !!e && e.code === 'ERR_SQLITE_ERROR';
+  const status = dbDown ? 503 : (e && e.status ? e.status : 400);
   return toolError({
     ok: false,
-    error: (e && e.message) || '操作失败',
-    code: (e && e.code) || 'invalid_request',
+    error: dbDown ? '数据库暂时不可用，请稍后重试' : ((e && e.message) || '操作失败'),
+    code: dbDown ? 'db_unavailable' : ((e && e.code) || 'invalid_request'),
     retryable: status === 429 || status >= 500,
   });
 }

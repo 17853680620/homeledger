@@ -58,7 +58,9 @@
                 </div>
               </a>
               <div class="right">
-                <div class="amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, a.currency) %></div>
+                <%# 余额数值一律是本位币（txnEffects 按 amount_base_cents 折算），账户币种只是标签、不参与任何计算：
+                    符号跟账户币种会让「USD 账户」显示成 $600 而实际是 ¥600 的本位币金额。符号统一用本位币。 %>
+                <div class="amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, baseCurrency) %></div>
                 <div class="tiny muted">近30天 −<%= helpers.fmtAmount(a.flow.out) %> / +<%= helpers.fmtAmount(a.flow.inflow) %></div>
               </div>
             </div>

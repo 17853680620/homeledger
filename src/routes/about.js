@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const express = require('express');
 const { all, get, DATA_DIR, DB_FILE } = require('../db');
 const auth = require('../lib/auth');
+const u = require('../lib/util');
 const about = require('../lib/about');
 
 const router = express.Router();
@@ -13,9 +14,7 @@ const VERSION = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')
 ).version;
 
-function safeSize(p) {
-  try { return fs.statSync(p).size; } catch { return 0; }
-}
+// 占用空间统一走 u.safeSize（原来这里和 admin.js 各写了一份）
 
 router.get('/about', auth.requireLogin, (req, res) => {
   // 统计口径：只算当前用户能看到的账本。自助注册开着时任何登录用户都能打开这一页，
@@ -30,7 +29,7 @@ router.get('/about', auth.requireLogin, (req, res) => {
     attachments: Number(get(`SELECT COUNT(*) AS c FROM attachments WHERE ${inLedgers}`, ...ledgerIds)?.c || 0),
     // 附件体积按可见账本的附件行求和；数据库文件大小是全站的，只给管理员
     dataSize: Number(get(`SELECT COALESCE(SUM(size), 0) AS s FROM attachments WHERE ${inLedgers}`, ...ledgerIds)?.s || 0)
-      + (res.locals.isAdmin ? safeSize(DB_FILE) : 0),
+      + (res.locals.isAdmin ? u.safeSize(DB_FILE) : 0),
   };
   // 运行天数：从自己第一笔记账（或自己第一个账本创建）算起（created_at 为本地时间）
   const first = get(

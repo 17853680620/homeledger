@@ -195,11 +195,19 @@ function saveDataUrlImage({ dataUrl, ledgerId, userId, name, kind = 'screenshot'
   fs.writeFileSync(abs, buf);
 
   const rel = path.relative(uploadsRoot(), abs).split(path.sep).join('/');
-  const info = run(
-    `INSERT INTO attachments (ledger_id, txn_id, user_id, kind, file_name, rel_path, mime, size, ai_status, created_at)
-     VALUES (?,NULL,?,?,?,?,?,?,?,?)`,
-    Number(ledgerId), Number(userId), kind, name || fileName, rel, mime, buf.length, aiStatus, nowStr()
-  );
+  let info;
+  try {
+    info = run(
+      `INSERT INTO attachments (ledger_id, txn_id, user_id, kind, file_name, rel_path, mime, size, ai_status, created_at)
+       VALUES (?,NULL,?,?,?,?,?,?,?,?)`,
+      Number(ledgerId), Number(userId), kind, name || fileName, rel, mime, buf.length, aiStatus, nowStr()
+    );
+  } catch (e) {
+    // 写库失败（锁超时、磁盘满）时把刚落盘的文件摘掉：没有 attachments 行的文件，清理任务按表扫不到、
+    // 账本配额也按表算不到，只会一直占着磁盘直到把数据卷写满
+    try { fs.unlinkSync(abs); } catch { /* 删不掉也不能盖掉原始错误 */ }
+    throw e;
+  }
   return { id: Number(info.lastInsertRowid), rel, url: webUrl(rel), size: buf.length, mime, file_name: name || fileName };
 }
 
@@ -215,11 +223,13 @@ function linkImagesToTxns({ ledgerId, imageIds = [], txnIds = [], aiStatus = 'li
   const pairs = [];
   ids.forEach((aid, i) => {
     const target = txns.length === ids.length ? txns[i] : txns[0];
-    run(
+    // 只认真的更新到了的行：命中 0 行（图片属于别的账本、已被删、id 不存在）时不能算「已关联」，
+    // 否则响应里说图片挂上了某笔流水，实际 txn_id 还是 NULL，30 天后被「未关联截图」清理掉
+    const updated = run(
       'UPDATE attachments SET txn_id = ?, ai_status = ? WHERE id = ? AND ledger_id = ?',
       target, aiStatus, aid, Number(ledgerId)
     );
-    pairs.push({ image_id: aid, txn_id: target });
+    if (updated.changes > 0) pairs.push({ image_id: aid, txn_id: target });
   });
   return pairs;
 }

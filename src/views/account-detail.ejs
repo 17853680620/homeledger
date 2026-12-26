@@ -1,18 +1,18 @@
 <div class="grid grid-4 mb16">
   <div class="stat">
     <div class="label">当前余额</div>
-    <div class="value amount <%= Number(acc.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(acc.balance_cents, acc.currency) %></div>
+    <div class="value amount <%= Number(acc.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(acc.balance_cents, baseCurrency) %></div>
     <div class="delta"><%= typeLabel %><%= acc.card_no ? ' · 尾号 ' + acc.card_no : '' %></div>
   </div>
   <div class="stat">
     <div class="label">初始余额</div>
-    <div class="value amount"><%= helpers.money(acc.initial_cents, acc.currency) %></div>
+    <div class="value amount"><%= helpers.money(acc.initial_cents, baseCurrency) %></div>
     <div class="delta">创建于 <%= helpers.fmtDate(acc.created_at) %></div>
   </div>
   <% if (acc.credit_limit) { %>
   <div class="stat">
     <div class="label">可用额度</div>
-    <div class="value amount"><%= helpers.money(Number(acc.credit_limit) + Number(acc.balance_cents), acc.currency) %></div>
+    <div class="value amount"><%= helpers.money(Number(acc.credit_limit) + Number(acc.balance_cents), baseCurrency) %></div>
     <div class="delta">额度 <%= helpers.money(acc.credit_limit) %></div>
   </div>
   <% } else { %>
@@ -39,8 +39,8 @@
     <a class="btn" href="/accounts">返回账户列表</a>
     <span class="spacer"></span>
     <form method="get" action="/accounts/<%= acc.id %>" class="inline-form">
-      <div class="field"><input type="date" name="from" value="<%= f.from %>"></div>
-      <div class="field"><input type="date" name="to" value="<%= f.to %>"></div>
+      <div class="field"><input type="date" name="from" value="<%= f.from %>" aria-label="起始日期"></div>
+      <div class="field"><input type="date" name="to" value="<%= f.to %>" aria-label="结束日期"></div>
       <div class="field"><button class="btn" type="submit">筛选</button></div>
     </form>
   </div>

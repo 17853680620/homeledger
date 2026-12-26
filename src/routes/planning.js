@@ -120,28 +120,15 @@ function dueDates(rule, today) {
 
 /**
  * 补记一期：按这一期自己的计划日期入账，执行日只推进一个周期（与 scheduler.postRule 同一写法）。
- * scheduler.js 目前没有导出 postRule / insertRuleItems，只能照抄一份；导出后应改成复用，避免两处漂移。
+ * 入账本身复用 scheduler.insertRuleItems —— 原来这里照抄了一份，改一处漏一处就会让两条路径
+ * 写出不同形状的流水，而「已入账次数」是按 ai_json 里的规则 id 精确统计的，漂移会直接让计数对不上。
  * @returns {{count:number, next:string}} 入账笔数与新的执行日
  */
 function postRulePeriod(rule, items, userId) {
   const date = String(rule.next_run_at).slice(0, 10);
   const next = sch.advanceDate(date, rule);
   const count = tx(() => {
-    let n = 0;
-    for (const p of items) {
-      const type = Object.hasOwn(TXN_TYPE_MAP, p.type) ? p.type : 'expense';
-      const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
-      if (!amount || !Number.isFinite(amount)) continue;
-      txn.insertTxnRow(rule.ledger_id, userId, {
-        type, amount_cents: amount, currency: p.currency || txn.baseCurrency(), rate: 1,
-        account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: p.category_id || null,
-        txn_date: date, note: p.note || rule.name, merchant: p.merchant || null,
-        status: 'cleared', source: 'recurring',
-        // 与 scheduler.ruleMarker 同一标记：本页「已入账次数」按规则 id 精确统计
-        ai_json: JSON.stringify({ recurring_rule_id: Number(rule.id) }),
-      });
-      n++;
-    }
+    const n = sch.insertRuleItems(rule, items, userId, date);
     run('UPDATE recurring_rules SET last_run_at = ?, next_run_at = ? WHERE id = ?', date, next, rule.id);
     return n;
   });
@@ -240,7 +227,7 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
         category_path: cats.find((c) => Number(c.id) === Number(i.category_id))?.path || '未分类',
         account_name: accs.find((a) => Number(a.id) === Number(i.account_id))?.name || '—',
         to_account_name: i.to_account_id ? (accs.find((a) => Number(a.id) === Number(i.to_account_id))?.name || '—') : '',
-        type_label: require('../db').TXN_TYPE_MAP[i.type]?.label || i.type,
+        type_label: TXN_TYPE_MAP[i.type]?.label || i.type,
       })),
     };
   });
@@ -390,11 +377,23 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     res.flash('success', '已记一笔并同步到借贷台账');
     return res.redirect('/debts');
   }
+  // 到期日与币种原来原样入库：非法日期让借贷到期提醒永久静默（checkDebts 的日期比较永远不成立），
+  // 非法币种会原样拼进金额前缀。与内核同一口径：日期过 isValidDate，币种只认 3–5 位字母。
+  const dueDate = req.body.due_date ? String(req.body.due_date).trim() : null;
+  if (dueDate && !txn.isValidDate(dueDate)) {
+    res.flash('error', '到期日不是有效日期，请填 2026-01-31 这样的格式');
+    return res.redirect('/debts');
+  }
+  const debtCurrency = String(req.body.currency || 'CNY').trim().toUpperCase();
+  if (!/^[A-Z]{3,5}$/.test(debtCurrency)) {
+    res.flash('error', '币种只能是 3–5 位字母的代码');
+    return res.redirect('/debts');
+  }
   run(
     `INSERT INTO debts (ledger_id, direction, counterparty, principal_cents, balance_cents, currency, account_id, due_date, status, note, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ledgerId, direction, counterparty.slice(0, 40), amount, amount, req.body.currency || 'CNY',
-    accountId, req.body.due_date || null, 'open',
+    ledgerId, direction, counterparty.slice(0, 40), amount, amount, debtCurrency,
+    accountId, dueDate, 'open',
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
   res.flash('success', '已新增台账记录（未生成流水）');
@@ -417,8 +416,15 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
 });
 
 router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
-  run('DELETE FROM debts WHERE id = ? AND ledger_id = ? AND note != ?', Number(req.params.id), Number(res.locals.ledger.id), '系统自动汇总');
-  res.flash('success', '台账已删除');
+  // note 为 NULL 的台账（手工建、没填备注）也要能删：SQL 里 `note != 'x'` 遇到 NULL 的结果是 NULL 而不是 true，
+  // 原来的条件把这些行一并挡掉了 —— 表现是点「删除」没反应，却提示「已删除」。
+  const removed = run(
+    'DELETE FROM debts WHERE id = ? AND ledger_id = ? AND (note IS NULL OR note != ?)',
+    Number(req.params.id), Number(res.locals.ledger.id), '系统自动汇总'
+  );
+  // 影响 0 行也报成功会让用户以为删掉了：系统自动汇总的行由流水核销维护、不能单独删，跨账本或不存在的 id 同理
+  if (removed.changes) res.flash('success', '台账已删除');
+  else res.flash('error', '这条台账没有删掉：它可能已被删除或属于别的账本；系统自动汇总的记录由流水核销维护，不能单独删除');
   res.redirect('/debts');
 });
 

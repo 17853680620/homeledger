@@ -58,6 +58,7 @@ const SUITES = [
   'verify-subscriptions.js',
   'verify-notify.js',
   'verify-ratelimit.js',
+  'verify-outbound-http.js',
   'verify-config.js',
 ];
 

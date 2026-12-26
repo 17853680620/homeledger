@@ -328,6 +328,81 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     missing.length === 0, missing.join(', ') || '');
 }
 
+// 时间戳格式化只能有一份实现：草稿过期是拿 expires_at 与 nowStr() 做字符串比较的，
+// 第二份实现一旦漂移（格式 / 时区），草稿要么永不过期要么立即过期，而且不会有任何报错
+{
+  const impls = jsFiles
+    .filter((p) => /function\s+nowStr\s*\(/.test(fs.readFileSync(p, 'utf8')))
+    .map((p) => path.relative(ROOT, p));
+  ok('时间戳格式化只有 src/db.js 一处实现',
+    impls.length === 1 && /src[\\/]db\.js$/.test(impls[0]), impls.join(', ') || '一处都没有');
+}
+
+// 令牌摘要与 cookie 读取只能各有一份实现：签发（admin.js）与鉴权（openapi.js）各写一份的话，
+// 改其中一份（加 pepper、换算法）会让两边对不上，所有令牌当场失效
+{
+  const implsOf = (name) => jsFiles
+    .filter((p) => new RegExp(`function\\s+${name}\\s*\\(`).test(fs.readFileSync(p, 'utf8')))
+    .map((p) => path.relative(ROOT, p));
+  const tokenImpls = implsOf('hashToken');
+  const cookieImpls = implsOf('readCookie');
+  ok('令牌摘要只有 src/lib/auth.js 一处实现',
+    tokenImpls.length === 1 && /lib[\\/]auth\.js$/.test(tokenImpls[0]), tokenImpls.join(', ') || '一处都没有');
+  ok('cookie 读取只有 src/lib/auth.js 一处实现',
+    cookieImpls.length === 1 && /lib[\\/]auth\.js$/.test(cookieImpls[0]), cookieImpls.join(', ') || '一处都没有');
+}
+
+// 优雅退出：SIGTERM 后不能几秒就硬退 —— 部署 / 重启时在途请求（备份恢复、导入提交、AI 识别）会被腰斩，
+// 库也来不及关（WAL 不 checkpoint）。compose 没配 stop_grace_period，docker 默认 10 秒后 SIGKILL。
+{
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const m = serverSrc.match(/setTimeout\(\(\) => process\.exit\(0\), (\d+)\)/);
+  const ms = m ? Number(m[1]) : 0;
+  ok('SIGTERM 兜底退出时间不少于 5 秒', ms >= 5000, `${ms}ms`);
+}
+
+// 三条只有代码级保证的修复（构造失败场景的代价高于收益），用静态断言钉住「清理 / 留痕逻辑不许被删掉」。
+// 弱于行为断言，但能拦住「有人重构时顺手把这段删了」这类回归。
+{
+  const adminSrc = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  const runnerSrc = fs.readFileSync(path.join(ROOT, 'src/lib/notify/runner.js'), 'utf8');
+
+  // 头像：改库失败时要摘掉刚写的新文件，否则它成了没人引用的残留（清理任务不覆盖 avatars 目录）
+  const avatarCleanup = /catch \(e\) \{[\s\S]{0,240}?fs\.unlinkSync\(abs\)/.test(adminSrc);
+  ok('头像改库失败时会摘掉新文件', avatarCleanup,
+    avatarCleanup ? 'admin.js 的 catch 里有 unlinkSync(abs)' : '没找到失败清理');
+
+  // 删用户：账本转交 / 删成员 / 清会话 / 吊销令牌 / 禁用改名必须在同一个事务里，
+  // 中途失败会留下「账本已转交、成员已删、但用户还是正常」的半截状态
+  const start = adminSrc.indexOf("case 'delete':");
+  const end = adminSrc.indexOf('default:', start);
+  const branch = start > 0 && end > start ? adminSrc.slice(start, end) : '';
+  const steps = ['DELETE FROM ledger_members', 'DELETE FROM sessions', 'revokeUserTokens', "status = 'disabled'"];
+  const outside = steps.filter((s) => {
+    const i = branch.indexOf(s);
+    if (i < 0) return true;
+    const before = branch.slice(0, i);
+    return before.lastIndexOf('tx(() => {') < before.lastIndexOf('});');
+  });
+  ok('删用户的各步骤都在同一个事务里', !!branch && outside.length === 0,
+    outside.length ? `跑在事务外：${outside.join(', ')}` : (branch ? `${steps.length} 步都在 tx 内` : '分支没找到'));
+
+  // 账单小结：连续失败后放弃这一期时要留痕（站内通知 + 日志），不能静默跳过
+  const giveUp = /attempts >= MAX_ATTEMPTS/.test(runnerSrc) && /notifyGiveUp\(/.test(runnerSrc);
+  ok('账单小结放弃分支会留痕', giveUp,
+    giveUp ? 'runner.js 的放弃分支调用了 notifyGiveUp' : '没找到放弃留痕');
+}
+
+// 吊销令牌不可恢复（库里只存摘要）：每个吊销表单都必须带二次确认。
+// 用静态断言而不是浏览器断言 —— 页面上没有令牌时表单根本不渲染，运行时检查会悄悄跳过。
+{
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  const forms = [...settingsSrc.matchAll(/<form[^>]*action="\/settings\/api-tokens\/[^"]*\/revoke"[^>]*>/g)].map((m) => m[0]);
+  const noConfirm = forms.filter((f) => !/data-confirm=/.test(f));
+  ok(`设置页的 ${forms.length} 个吊销令牌表单都带二次确认`,
+    forms.length > 0 && noConfirm.length === 0, noConfirm.join(' | '));
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

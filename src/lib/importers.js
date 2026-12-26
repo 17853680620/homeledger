@@ -6,7 +6,7 @@
  *  - 通用 CSV（按表头智能匹配）
  * 自动识别编码、自动映射分类与账户、自动去重
  */
-const { all, run, tx, nowStr, recalcBalances, ACCOUNT_TYPE_MAP } = require('../db');
+const { all, run, tx, nowStr, recalcBalances, isFatalSqliteError, ACCOUNT_TYPE_MAP } = require('../db');
 const { safeCents, inferAccountType } = require('./util');
 const { classifyByKeywords, guessAccountName, resolveCategoryId, resolveAccountId } = require('./ai');
 const txn = require('./txn');
@@ -587,6 +587,10 @@ function importRecords({
         dupSet.add(fp);
         imported++;
       } catch (e) {
+        // 致命错误不能吞：SQLite 撞上这几种结果码会自动回滚整个事务，之后同一个 tx() 里的语句退化成
+        // 自动提交、末尾 COMMIT 直接抛 cannot commit —— 表现是「导入失败」，库里却留下半份流水、
+        // 且没有导入记录。整批回滚才是对的。
+        if (isFatalSqliteError(e)) throw e;
         failed++;
         // 原来把异常整个吞掉，用户只看到「写入失败」，无从判断是数据库忙还是数据有问题。
         // 只取异常的第一行并截断：SQLite 的报错不含账本内容，但也不能把整段堆栈塞进返回体
