@@ -146,3 +146,31 @@ NAS 应用商店更新 `:latest` 会同时换掉这 5 条路径的 docker CLI �
 （或用环境变量 `HELPER_ID_EXPECTED` 覆盖）。要彻底摆脱对应用商店的依赖，可以把帮手镜像收进仓库
 （`deploy/helper.Dockerfile` + 流水线构建推 Harbor —— 那时才有 digest 可钉）。
 
+## 还原演练（备份没验证过 = 没有备份）
+
+设置页的「导出备份」只自动化到「落出 `restore-pending.db` + 安全备份」为止，真正换库是三步手工操作
+（停容器 → 覆盖 → **删掉 `-wal` / `-shm`** → 起容器）。这三步没有任何脚本、也从来没被验证过 ——
+真出事那天才发现走不通，第一次演练就是事故现场。
+
+`scripts/restore-drill.sh` 把「拿一份备份起起来」变成一条可重复执行的命令：
+
+```sh
+# 在 NAS 上跑（需要 docker；不动线上容器、不动线上数据）
+sudo bash scripts/restore-drill.sh /path/to/备份.db            # 镜像缺省取线上正在跑的那个
+sudo bash scripts/restore-drill.sh /path/to/备份.db <镜像>     # 或显式指定
+```
+
+它做的事：校验魔数 → 临时目录 + 一次性容器（独立端口 5199、独立数据目录）→ 等 `/healthz` →
+只读核对（用户 / 账本 / 账户 / 流水数 / 余额合计）→ 清理。**通过只说明「手上这份备份在当前镜像下起得来、
+读得动、数据完整」**，不代表备份策略本身没问题（有没有定期做、做在哪、谁能拿到，都是另一回事）。
+
+两个已实测的坑（脚本里都有处理）：
+
+- 容器以非 root（UID 1000）运行，而演练目录常是 root 建的 —— 不放宽权限的话应用启动时
+  `PRAGMA journal_mode = WAL` 直接报 `attempt to write a readonly database`。脚本对临时目录 `chmod -R 777`
+  （用完即删，没有安全影响）。
+- 备份旁边如果留着 `-wal` / `-shm`，说明它不是通过应用下载的（`/backup/db` 用 `safeCopyDb` 已 checkpoint 进主库），
+  可能漏了 WAL 里还没落盘的数据。脚本会警告，并且**照样只放主库** —— 通过了也不代表这份备份完整。
+
+建议按月跑一次（NAS 定时任务），失败要能被人看到。
+
