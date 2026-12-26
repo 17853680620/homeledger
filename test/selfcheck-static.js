@@ -403,6 +403,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     forms.length > 0 && noConfirm.length === 0, noConfirm.join(' | '));
 }
 
+// 部署 / 回滚 / 冒烟脚本只在真需要时才执行：语法错要等到救火那一刻才暴露。
+// 环境里没有 bash 时跳过（CI 的 node:slim 镜像不保证有），不做成硬闸门。
+{
+  const shDir = path.join(ROOT, 'scripts');
+  const shFiles = fs.readdirSync(shDir).filter((f) => f.endsWith('.sh'));
+  let bashOk = true;
+  try { execFileSync('bash', ['-c', 'true'], { stdio: 'pipe' }); } catch { bashOk = false; }
+  if (!bashOk) {
+    ok(`scripts/ 下 ${shFiles.length} 个 .sh 的语法检查`, true, '跳过：当前环境没有 bash');
+  } else {
+    const bad = shFiles.filter((f) => {
+      try { execFileSync('bash', ['-n', path.join(shDir, f)], { stdio: 'pipe' }); return false; }
+      catch { return true; }
+    });
+    ok(`scripts/ 下 ${shFiles.length} 个 .sh 都能过 bash -n`, shFiles.length > 0 && bad.length === 0, bad.join(', ') || '');
+  }
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -41,6 +41,7 @@ trap 'docker rm -f -v "$SMOKE_C" >/dev/null 2>&1 || true' EXIT
 # check <容器名> <宿主端口> <标签>
 check() {
   local name="$1" port="$2" label="$3" i status health img img_repo img_tag out ok=0
+  local login_body root_code js_code css_code
 
   # ① 跑的就是本次构建的镜像 —— 部署失败已回滚、或被别的构建覆盖时，这里红（而不是照样绿）
   img="$(docker inspect -f '{{.Config.Image}}' "$name" 2>/dev/null || true)"
@@ -98,6 +99,24 @@ check() {
   else
     log "⚠ ${label}：读不到 ${name} 的日志（docker logs 失败），跳过这条判据"
   fi
+
+  # ⑤ 只读功能探针（不含任何凭据、不写任何数据）：能起来 ≠ 能用。
+  #    模板渲染错、某个查询在生产数据上炸掉这类问题，/healthz 那一条 SQL 是发现不了的 ——
+  #    容器会 healthy、/healthz 会通，但用户打开全是 500。
+  #    四条都不需要登录：登录页能打开且带 CSRF 令牌、未登录访问首页应 302、两个静态资源要能取到。
+  login_body="$(docker exec "$SMOKE_C" curl -fsS -m 10 "http://127.0.0.1:${port}/login" 2>/dev/null || true)"
+  [ -n "$login_body" ] || fail "${label}：/login 读不到正文（页面渲染可能坏了）"
+  case "$login_body" in
+    *'name="_csrf"'*) : ;;
+    *) fail "${label}：/login 没有 CSRF 令牌（模板渲染可能坏了）" ;;
+  esac
+  root_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null || echo 000)"
+  [ "$root_code" = 302 ] || fail "${label}：未登录访问 / 返回 ${root_code}（应为 302 到登录页）"
+  js_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/js/app.js" 2>/dev/null || echo 000)"
+  [ "$js_code" = 200 ] || fail "${label}：/static/js/app.js 返回 ${js_code}（应为 200）"
+  css_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/css/app.css" 2>/dev/null || echo 000)"
+  [ "$css_code" = 200 ] || fail "${label}：/static/css/app.css 返回 ${css_code}（应为 200）"
+  log "✓ ${label}：只读功能探针通过（/login 带令牌、/ 302、app.js 与 app.css 200）"
 }
 
 case "$SMOKE_TARGET" in
