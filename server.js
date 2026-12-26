@@ -62,12 +62,15 @@ function bootstrapAdmin() {
     return;
   }
   if (password.length < 8) console.warn('  ⚠️  ADMIN_PASSWORD 少于 8 位，建议换更强的密码');
-  const info = db.run(
-    'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
-    username, auth.hashPassword(password), username, util.colorFor(username), db.nowStr()
-  );
-  db.createDefaultLedger(info.lastInsertRowid, username);
-  db.setSetting('site.initialized', 'true');
+  // 建用户与建默认账本同生共死：原来两步各自提交，中途失败会留下「管理员存在但没有账本」的孤儿。
+  // createDefaultLedger 自带 tx，嵌套时是 SAVEPOINT。
+  db.tx(() => {
+    const info = db.run(
+      'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
+      username, auth.hashPassword(password), username, util.colorFor(username), db.nowStr()
+    );
+    db.createDefaultLedger(info.lastInsertRowid, username);
+  });
   console.log('');
   console.log('  ✅ 已为你创建初始管理员账号');
   console.log(`     用户名：${username}`);

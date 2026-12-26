@@ -574,17 +574,23 @@ router.post('/ledgers', auth.requireLogin, (req, res) => {
   let currency;
   try { currency = parseCurrency(req.body.currency, getSetting('site.currency', 'CNY')); }
   catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
-  const info = run(
-    'INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)',
-    name.slice(0, 30),
-    ['personal', 'family', 'business', 'travel', 'project'].includes(req.body.kind) ? req.body.kind : 'personal',
-    currency, u.safeIcon(req.body.icon, '📒'), u.safeColor(req.body.color, u.colorFor(name)), req.session.userId,
-    req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
-  );
-  addLedgerMember(info.lastInsertRowid, req.session.userId, 'owner');
-  if (req.body.with_default_accounts !== '0') createDefaultAccounts(info.lastInsertRowid, currency);
-  req.session.ledgerId = info.lastInsertRowid;
-  auth.audit(req, 'ledger.create', { entity: 'ledger', entityId: info.lastInsertRowid, detail: name });
+  // 建账本 + 加成员 + 建默认账户同生共死：原来三步各自提交，中途失败（SQLITE_BUSY / 磁盘满 / 外键）
+  // 会留下「账本行存在但没有任何成员」的孤儿 —— 谁都看不到、也删不掉（列表按成员查），只能进库手工清。
+  // createDefaultAccounts 自带 tx，嵌套时是 SAVEPOINT。
+  const ledgerId = tx(() => {
+    const info = run(
+      'INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)',
+      name.slice(0, 30),
+      ['personal', 'family', 'business', 'travel', 'project'].includes(req.body.kind) ? req.body.kind : 'personal',
+      currency, u.safeIcon(req.body.icon, '📒'), u.safeColor(req.body.color, u.colorFor(name)), req.session.userId,
+      req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
+    );
+    addLedgerMember(info.lastInsertRowid, req.session.userId, 'owner');
+    if (req.body.with_default_accounts !== '0') createDefaultAccounts(info.lastInsertRowid, currency);
+    return Number(info.lastInsertRowid);
+  });
+  req.session.ledgerId = ledgerId;
+  auth.audit(req, 'ledger.create', { entity: 'ledger', entityId: ledgerId, detail: name });
   res.flash('success', `账本「${name}」已创建`);
   res.redirect('/ledgers');
 });

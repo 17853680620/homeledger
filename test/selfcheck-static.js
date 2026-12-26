@@ -695,6 +695,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     openapi.includes(': tx(produce)'), '');
 }
 
+// 建账本 / 注册 / 初始化：建用户与建账本必须同生共死，否则中途失败会留下「没有成员的账本」
+//（谁都看不到、也删不掉）或「没有账本的用户」（落在引导页，界面上没有删除入口）
+{
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  const createLedger = (dbJs.match(/function createDefaultLedger[\s\S]*?\n\}/) || [''])[0];
+  ok('建默认账本的三步在同一个事务里', createLedger.includes('return tx(() => {'), '');
+  const authRoutes = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+  ok('注册与初始化都是「建用户 + 建账本」同一个事务',
+    (authRoutes.match(/const \{ userId, ledgerId \} = tx\(/g) || []).length === 2, '');
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  ok('bootstrapAdmin 也是同一个事务，且不再写没人读的 site.initialized',
+    srv.includes('db.tx(() => {') && !srv.includes('site.initialized'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

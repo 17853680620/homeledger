@@ -1,7 +1,7 @@
 'use strict';
 /** 登录 / 注册 / 初始化 / 账本切换 / 邀请加入 */
 const express = require('express');
-const { get, run, nowStr, getSetting } = require('../db');
+const { get, run, tx, nowStr, getSetting, setSetting, createDefaultLedger } = require('../db');
 const auth = require('../lib/auth');
 const ratelimit = require('../lib/ratelimit');
 const util = require('../lib/util');
@@ -167,15 +167,20 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   // 哈希异步算（匿名入口不能同步跑 scrypt）；算完再查一次重名——异步窗口里可能被并发注册占了名字
   auth.hashPasswordAsync(password).then((hash) => {
     if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
-    const info = run(
-      'INSERT INTO users (username, email, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,0,?)',
-      username, email, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
-    );
-    const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
-    auth.audit(req, 'user.register', { entity: 'user', entityId: info.lastInsertRowid, detail: username });
+    // 建用户与建默认账本同生共死：原来两步各自提交，中途失败（SQLITE_BUSY / 磁盘满 / 外键）会留下
+    // 「用户存在但没有账本」—— 他登录后落在「还没有账本」引导页，而界面上没有删除这个空用户的入口。
+    // createDefaultLedger 自带 tx，嵌套时是 SAVEPOINT。
+    const { userId, ledgerId } = tx(() => {
+      const info = run(
+        'INSERT INTO users (username, email, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,0,?)',
+        username, email, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
+      );
+      return { userId: Number(info.lastInsertRowid), ledgerId: createDefaultLedger(info.lastInsertRowid, displayName) };
+    });
+    auth.audit(req, 'user.register', { entity: 'user', entityId: userId, detail: username });
     req.session.regenerate((err) => {
       if (err) return res.redirect('/login?next=' + encodeURIComponent(nextUrl));
-      req.session.userId = info.lastInsertRowid;
+      req.session.userId = userId;
       req.session.ledgerId = ledgerId;
       req.session.csrf = util.uid(40);
       req.session.flash = { type: 'success', message: '注册成功，已为你创建默认账本与账户。' };
@@ -255,16 +260,19 @@ router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
   // 哈希异步算；算完再确认一次没人抢先初始化（并发提交时第二个请求必须失败，不能出现两个管理员）
   auth.hashPasswordAsync(password).then((hash) => {
     if (Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0) return res.redirect('/login');
-    const info = run(
-      'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
-      username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
-    );
-    const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
-    if (siteName) require('../db').setSetting('site.name', siteName.slice(0, 20));
-    auth.audit(req, 'setup.done', { entity: 'user', entityId: info.lastInsertRowid });
+    // 建用户与建默认账本同生共死（与 /register 同一口径）：中途失败会留下「用户存在但没有账本」的孤儿
+    const { userId, ledgerId } = tx(() => {
+      const info = run(
+        'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
+        username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
+      );
+      return { userId: Number(info.lastInsertRowid), ledgerId: createDefaultLedger(info.lastInsertRowid, displayName) };
+    });
+    if (siteName) setSetting('site.name', siteName.slice(0, 20));
+    auth.audit(req, 'setup.done', { entity: 'user', entityId: userId });
     req.session.regenerate((err) => {
       if (err) return res.redirect('/login');
-      req.session.userId = info.lastInsertRowid;
+      req.session.userId = userId;
       req.session.ledgerId = ledgerId;
       req.session.csrf = util.uid(40);
       req.session.save(() => res.redirect('/'));

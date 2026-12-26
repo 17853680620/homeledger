@@ -1086,14 +1086,19 @@ function addLedgerMember(ledgerId, userId, role = 'member', nickname = null) {
 
 /** 新用户注册后自动给一个默认账本 */
 function createDefaultLedger(userId, displayName) {
-  const id = run(
-    `INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at)
-     VALUES (?,?,?,?,?,?,?,?)`,
-    `${displayName}的账本`, 'personal', getSetting('site.currency', 'CNY'), '📒', '#4f7cff', userId, '注册时自动创建', nowStr()
-  ).lastInsertRowid;
-  addLedgerMember(id, userId, 'owner');
-  createDefaultAccounts(id, getSetting('site.currency', 'CNY'));
-  return id;
+  // 三步同生共死：原来各自提交，中途失败（SQLITE_BUSY / 磁盘满 / 外键）会留下「账本行存在但没有任何
+  // 成员」的孤儿 —— 任何人（含创建者）都看不到它、也删不掉（列表按成员查），只能进库手工清。
+  // createDefaultAccounts 自带 tx，嵌套时是 SAVEPOINT。
+  return tx(() => {
+    const id = run(
+      `INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      `${displayName}的账本`, 'personal', getSetting('site.currency', 'CNY'), '📒', '#4f7cff', userId, '注册时自动创建', nowStr()
+    ).lastInsertRowid;
+    addLedgerMember(id, userId, 'owner');
+    createDefaultAccounts(id, getSetting('site.currency', 'CNY'));
+    return id;
+  });
 }
 
 /* ------------------------------- 余额重算引擎 -------------------------------- */
