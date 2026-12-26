@@ -137,9 +137,15 @@
             <div class="field" style="flex:1;min-width:120px">
               <label for="f-currency">币种</label>
               <select name="currency" id="f-currency">
-                <% ['CNY','USD','EUR','HKD','JPY','GBP','KRW','SGD','AUD','CAD','TWD'].forEach(function(c){ %>
+                <% var CURRENCY_OPTIONS = ['CNY','USD','EUR','HKD','JPY','GBP','KRW','SGD','AUD','CAD','TWD']; %>
+                <% CURRENCY_OPTIONS.forEach(function(c){ %>
                   <option value="<%= c %>" <%= t.currency === c ? 'selected' : '' %>><%= c %></option>
                 <% }); %>
+                <%# 开放 API / MCP / AI 能写入这 11 个之外的币种（如 CHF）：不补这一项的话浏览器会静默选中第一项 CNY，
+                    用户只改备注保存就把外币按 1:1 记成本位币（100 CHF × 8.2 变成 100 元，余额直接少一大截） %>
+                <% if (t.currency && CURRENCY_OPTIONS.indexOf(t.currency) < 0) { %>
+                  <option value="<%= t.currency %>" selected><%= t.currency %>（当前值）</option>
+                <% } %>
               </select>
             </div>
             <div class="field" style="flex:1;min-width:120px">

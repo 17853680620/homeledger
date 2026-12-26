@@ -525,8 +525,8 @@ router.post('/transactions/batch', (req, res) => {
 
 const MAX_IMAGES = 6;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-/** 单次识别最多入库的笔数（限流按请求计数，不设上限一次就能写上百笔） */
-const MAX_AI_ITEMS = 50;
+/** 单次识别最多入库的笔数（限流按请求计数，不设上限一次就能写上百笔）。截断在 lib/ai.js 的 analyzeBill 里 */
+const MAX_AI_ITEMS = ai.MAX_AI_ITEMS;
 
 /**
  * 截图 / 文本识别记账（REST 与 MCP 共用）：confirm=false 只出草稿，confirm=true 直接入库。
@@ -608,9 +608,11 @@ async function runOpenAiBillInner(req, body) {
     engine = result.engine;
     model = result.model || null;
     analyzeWarnings = result.warnings || [];
-    // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批
-    if (items.length > MAX_AI_ITEMS) {
-      throw badRequest(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${items.length} 笔），请拆成多次调用`);
+    // 限流按请求计数（120 次 / 分钟），一次识别就能写上百笔的话，这道闸等于没有：超限让调用方分批。
+    // analyzeBill 内部已在归一之前截断到 MAX+1 笔，total 是截断前的真实笔数
+    const total = result.total ?? items.length;
+    if (total > MAX_AI_ITEMS) {
+      throw badRequest(`一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${total} 笔），请拆成多次调用`);
     }
   }
   const warnings = [...analyzeWarnings, ...saveWarnings];

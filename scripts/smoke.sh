@@ -99,13 +99,17 @@ check() {
   #    所以容器会 healthy、/healthz 会通，但库其实停在未迁移的结构上 —— 只有日志能看出来。
   #    ⚠️ 读不到日志**不算红**（docker logs 偶发失败不该把一次正常部署判死），只警告；
   #    真的看到失败标记才红。
-  if logs="$(docker logs --tail 200 "$name" 2>&1)"; then
+  #    ⚠️ 取**开头** 200 行而不是 --tail 200：同 sha 跳过时容器根本没重建（remote-deploy.sh 的跳过路径），
+  #    可能已经跑了几个星期，启动日志早就被挤出 --tail 的窗口 —— 那时这条判据恒为「无迁移失败」，是假绿。
+  #    `|| true`：head 提前关管道会让 docker logs 收到 SIGPIPE，不能因此判成「读不到日志」。
+  logs="$(docker logs "$name" 2>&1 | head -200 || true)"
+  if [ -n "$logs" ]; then
     if printf '%s' "$logs" | grep -q '外键迁移失败'; then
       fail "${label}：${name} 启动日志里有「外键迁移失败」—— 库停在了未迁移的结构上（见 src/db.js 的迁移段与 deploy/README.md）"
     fi
     log "✓ ${label}：${name} 启动日志无迁移失败"
   else
-    log "⚠ ${label}：读不到 ${name} 的日志（docker logs 失败），跳过这条判据"
+    log "⚠ ${label}：读不到 ${name} 的日志（docker logs 失败或为空），跳过这条判据"
   fi
 
   # ⑤ 只读功能探针（不含任何凭据、不写任何数据）：能起来 ≠ 能用。

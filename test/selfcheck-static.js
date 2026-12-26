@@ -411,7 +411,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   let bashOk = true;
   try { execFileSync('bash', ['-c', 'true'], { stdio: 'pipe' }); } catch { bashOk = false; }
   if (!bashOk) {
-    ok(`scripts/ 下 ${shFiles.length} 个 .sh 的语法检查`, true, '跳过：当前环境没有 bash');
+    // 硬闸门：没有 bash 就判红。这几个脚本只在救火时执行，语法错要等到那一刻才暴露；
+    // 跳过还报 PASS 等于闸门静默消失（CI 换镜像 / 换 runner 就会发生）
+    ok(`scripts/ 下 ${shFiles.length} 个 .sh 的语法检查`, false, '当前环境没有 bash，无法校验部署脚本语法');
   } else {
     const bad = shFiles.filter((f) => {
       try { execFileSync('bash', ['-n', path.join(shDir, f)], { stdio: 'pipe' }); return false; }
@@ -433,6 +435,14 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     passesVars ? '' : '没找到 `PREV_TAG="$PREV_TAG" … sh /staging/check-rollback-schema.sh`');
   ok('自动回滚只在判据明确判不兼容（exit 3）时才拦', onlyExit3,
     onlyExit3 ? '' : '没找到 `[ "$rc" = 3 ]` 判断 —— 判据自身故障会变成「不回滚」');
+  // 手动回滚（rollback.sh）必须同一口径：它原先是 `if ! sh …`（任何非 0 都拦），
+  // 判据自身故障（docker 命令不存在、权限变化、shell 报错返回 1/2/127）就会把救火路径堵死。
+  // 这段在 sh -c 的双引号字符串里（源码是 \"\$rc\" 形式），用 includes 比正则稳：转义层数太多容易判错
+  const rb = fs.readFileSync(path.join(ROOT, 'scripts/rollback.sh'), 'utf8');
+  const rbOnly3 = rb.includes('check-rollback-schema.sh || rc=') && rb.includes('= 3 ]');
+  const rbBlanket = rb.includes('if ! sh /staging/check-rollback-schema.sh');
+  ok('手动回滚也只在判据明确判不兼容（exit 3）时才拦', rbOnly3 && !rbBlanket,
+    rbOnly3 && !rbBlanket ? '' : 'rollback.sh 还是「任何非 0 都拦」或没找到 exit 3 判断 —— 判据自身故障会堵死手动回滚');
 }
 
 // 展示层的金额必须按本位币显示：helpers.money / signedMoney / compactMoney 不传第二参数时默认 CNY，
@@ -596,6 +606,44 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const block = (admin.match(/runDailyAsync\(\)[\s\S]{0,900}?res\.redirect\('\/settings#admin'\);/) || [''])[0];
   ok('后台任务某步失败时点名具体步骤（不只是报计数）',
     /r\.errors/.test(block) && /errors\.length/.test(block) && /x\.step/.test(block) && /flash\('error'/.test(block), '');
+}
+
+// 多角度盘查修的一批：逐条锁住，防止回退（判据尽量用 includes —— 源码里的正则字面量转义层数太多）
+{
+  const util = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
+  const clean = (util.match(/function cleanAmount[\s\S]*?\n\}/) || [''])[0];
+  ok('金额里的逗号只在合法千分位时才剥（否则「12,5」静默变 125 元）',
+    clean.includes('\\d{1,3}(,\\d{3})+') && !clean.includes("replace(/[\\s,，"), '');
+
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const kwBlock = (txnJs.match(/if \(f\.keyword\)[\s\S]{0,900}?params\.push\(\.\.\.ps\);/) || [''])[0];
+  ok('搜索金额按元精确匹配（不是拿「分」的十进制串做子串）',
+    kwBlock.includes('t.amount_base_cents = ?') && !kwBlock.includes('CAST(t.amount_base_cents AS TEXT) LIKE'), '');
+
+  const txRoutes = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  const reimb = (txRoutes.match(/case 'reimbursable'[\s\S]{0,1600}?break;/) || [''])[0];
+  const pre = (txRoutes.match(/const picked = all\([^\n]*\)/) || [''])[0];
+  ok('批量标记待报销与改分类预检查都只算未删的流水',
+    reimb.includes('deleted_at IS NULL') && pre.includes('deleted_at IS NULL'), '');
+
+  const aiJs = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
+  ok('AI 笔数上限在逐笔归一之前截断（放在结果之后检查等于没设）',
+    (aiJs.match(/slice\(0, MAX_AI_ITEMS \+ 1\)\.map/g) || []).length === 2, '');
+  ok('AI 草稿的币种收敛成 3 位字母（模型回「人民币」会被误判成外币）',
+    aiJs.includes('/^[A-Za-z]{3}$/'), '');
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const zoneClick = (appJs.match(/zone\.addEventListener\('click'[\s\S]{0,240}?\}\);/) || [''])[0];
+  ok('导入区点击不会因合成 click 冒泡而无限递归', zoneClick.includes('e.target === input'), '');
+
+  const asJs = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  ok('AI 草稿的失败索引换算回原始下标（外币被剔除后下标会错位）',
+    asJs.includes('indexMap') && asJs.includes('failedOrig'), '');
+  ok('未知币种符号在拼进 innerHTML 前转义', asJs.includes('esc(cur)'), '');
+
+  const form = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  ok('编辑页为 11 个之外的币种补当前值选项（否则静默按 1:1 记成本位币）',
+    form.includes('当前值') && form.includes('CURRENCY_OPTIONS.indexOf'), '');
 }
 
 console.log(out.join('\n'));

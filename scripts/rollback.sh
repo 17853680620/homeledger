@@ -91,11 +91,18 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
       exit 1
     fi
     # 回滚只换镜像、不回库结构：库里已跑过更新的迁移时，回旧镜像会坏（见 check-rollback-schema.sh 头部）。
-    # 明确不安全就不回滚，保留失败版本让人工处理；读不到版本只警告、放行。
+    # ⚠️ 只有 exit 3（明确判定「库比目标镜像新」）才拦；其余非 0 一律当作「判据本身跑不起来」→ 警告并放行。
+    # 判据站在救火路上，它自己出故障绝不能变成「不回滚」—— 与 remote-deploy.sh 的自动回滚同一口径
+    # （那里早就改成只拦 exit 3，这里一直是「任何非 0 都拦」，判据一抖就把手动回滚堵死）。
+    # `|| rc=\$?`：这段在 set -eu 里，裸调用返回非 0 会直接让脚本退出。
     export PREV_TAG
-    if ! sh /staging/check-rollback-schema.sh; then
-      echo '[rollback][ERROR] schema 校验不通过：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）' >&2
+    rc=0
+    sh /staging/check-rollback-schema.sh || rc=\$?
+    if [ \"\$rc\" = 3 ]; then
+      echo '[rollback][ERROR] schema 校验不通过（库比目标镜像新）：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）' >&2
       exit 1
+    elif [ \"\$rc\" != 0 ]; then
+      echo \"[rollback] ⚠ 库结构判据没能跑完（退出码 \$rc），按「无法判定」放行 —— 回滚继续\" >&2
     fi
     # 上一版的 compose：部署时备份过；没有备份就沿用现在的（compose 里的镜像是 \${IMAGE}:\${TAG} 变量，指向旧 tag 也能跑）
     if [ -f ./.docker-compose.yaml.bak ]; then

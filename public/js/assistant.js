@@ -448,7 +448,9 @@
   /** 金额按币种显示符号：写死 ¥ 的话，本位币不是 CNY 的站点与外币条目都会标错 */
   function fmtCents(c, currency) {
     const cur = String(currency || baseCurrency()).toUpperCase();
-    const sym = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' }[cur] || `${cur} `;
+    const known = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' }[cur];
+    // 未知币种要拼进 innerHTML：必须转义（服务端 normalizeItem 已收敛成 3 位字母，这里是第二道）
+    const sym = known || `${esc(cur)} `;
     return sym + (Number(c || 0) / 100).toFixed(2);
   }
 
@@ -521,14 +523,19 @@
    * 把识别结果转成 /api/ai/confirm 需要的字段。
    * 外币条目**不提交**：内核要求外币必须给真实汇率（rate 不能为 1），而 AI 草稿没有汇率输入框 ——
    * 提交上去只会整批失败，报错还让用户去填一个界面上不存在的字段。
-   * @returns {{drafts: object[], skippedForeign: number}} skippedForeign 是被跳过的外币条数
+   * @returns {{drafts: object[], skippedForeign: number, indexMap: number[]}}
+   *   skippedForeign 是被跳过的外币条数；indexMap[i] 是 drafts[i] 在 items 里的下标 ——
+   *   服务端的 failed_indexes 相对的是**提交上去的 drafts**，要换算回 items 才能过滤（见 bindConfirm）
    */
   function toDrafts(items) {
     const base = String(baseCurrency()).toUpperCase();
     const drafts = [];
+    const indexMap = [];
     let skippedForeign = 0;
-    for (const it of items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
       if (it.currency && String(it.currency).toUpperCase() !== base) { skippedForeign += 1; continue; }
+      indexMap.push(i);
       drafts.push({
         type: it.type || 'expense',
         amount_cents: Number(it.amount_cents) || 0,
@@ -543,7 +550,7 @@
         merchant: it.merchant || '',
       });
     }
-    return { drafts, skippedForeign };
+    return { drafts, skippedForeign, indexMap };
   }
 
   /** 暂填账户的下拉：改选后写回 data.items，toDrafts() 与「确认记入」才会按用户选的那个账户入账 */
@@ -597,7 +604,7 @@
       okBtn.disabled = true;
       okBtn.textContent = '记入中…';
       try {
-        const { drafts, skippedForeign } = toDrafts(data.items);
+        const { drafts, skippedForeign, indexMap } = toDrafts(data.items);
         if (!drafts.length) {
           // 全是外币：提交上去只会被内核整批拒（外币必须给真实汇率，草稿没有汇率输入框）
           throw new Error(`这 ${skippedForeign} 笔都是外币：AI 入口不填汇率，请到「记一笔」页手动录入`);
@@ -621,10 +628,13 @@
         // 已经挂到流水上的截图也不能再传 —— linkImagesToTxns 会无条件覆盖 txn_id，重传会把图从成功的流水上挪走。
         const failed = Array.isArray(out.failed_indexes) ? out.failed_indexes.map(Number) : [];
         if (failed.length) {
+          // failed_indexes 相对的是**提交上去的 drafts**（已剔除外币），必须换算回 data.items 的下标才能过滤。
+          // 不换算的话：真正失败的那笔会被当成已入库摘掉、留下的反而是外币那笔 —— 再点确认又整批被剔除，用户卡死。
+          const failedOrig = failed.map((i) => indexMap[i]).filter((i) => Number.isInteger(i));
           const linkedIds = new Set((out.linked || []).map((p) => Number(p.image_id)));
           const next = {
             ...data,
-            items: (data.items || []).filter((_, i) => failed.includes(i)),
+            items: (data.items || []).filter((_, i) => failedOrig.includes(i)),
             images: (data.images || []).filter((im) => !linkedIds.has(Number(im.id))),
             needs_confirm: true,
             created: out.created,

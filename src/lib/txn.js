@@ -1,7 +1,7 @@
 'use strict';
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting } = require('../db');
-const { lastMonths, toBase, uid } = require('./util');
+const { lastMonths, toBase, uid, strictCents } = require('./util');
 const attach = require('./attachments');
 
 /** 入库金额上限（分）：防止 Infinity 或超出整数范围的数值写进库 */
@@ -151,9 +151,18 @@ function buildWhere(ledgerId, f = {}) {
     // 关键词里的 % 与 _ 要转义（连同反斜杠本身），否则搜「50%」会匹配所有含 50 的备注、
     // 「a_b」会匹配「axb」，搜「%」还会让三条 SQL 一起退化成全表扫 —— 结果错，不是注入（值是绑定的）
     const kw = `%${String(f.keyword).replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-    where.push("(t.note LIKE ? ESCAPE '\\' OR t.merchant LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\'"
-      + " OR pc.name LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR CAST(t.amount_base_cents AS TEXT) LIKE ? ESCAPE '\\')");
-    params.push(kw, kw, kw, kw, kw, kw);
+    const parts = [
+      "t.note LIKE ? ESCAPE '\\'", "t.merchant LIKE ? ESCAPE '\\'", "c.name LIKE ? ESCAPE '\\'",
+      "pc.name LIKE ? ESCAPE '\\'", "a.name LIKE ? ESCAPE '\\'",
+    ];
+    const ps = [kw, kw, kw, kw, kw];
+    // 金额按「元」精确匹配。原先是 CAST(amount_base_cents AS TEXT) LIKE —— 拿「分」的十进制串做子串匹配：
+    // 搜 100 会命中 1.00 / 10.00 / 100.00 / 110.00 一整屏，搜 35.20 反而一条都搜不到（库里是 3520）。
+    // 关键词本身是合法金额写法时才参与金额匹配，否则只搜文本。
+    const cents = strictCents(f.keyword);
+    if (cents !== null) { parts.push('t.amount_base_cents = ?'); ps.push(cents); }
+    where.push(`(${parts.join(' OR ')})`);
+    params.push(...ps);
   }
   if (f.reimbursable === 'yes') where.push('t.is_reimbursable = 1 AND t.reimbursed_at IS NULL');
   if (f.reimbursable === 'done') where.push('t.is_reimbursable = 1 AND t.reimbursed_at IS NOT NULL');

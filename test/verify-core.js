@@ -1159,6 +1159,37 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       !!untouched && Number(untouched.ledger_id) === otherLedgerId && Number(untouched.is_archived) === 0, JSON.stringify(untouched));
   }
 
+  /* ------------------------------ 金额写法 / 搜索金额 / 批量标记（本轮盘查修）------------------------------ */
+  {
+    const { strictCents } = require('../src/lib/util');
+    // 「12,5」这种欧洲式小数点写法原来会被无条件剥掉逗号变成 125 元（10 倍），现在必须被拒
+    check('金额「12,5」被拒（原来静默记成 125 元）', strictCents('12,5') === null, String(strictCents('12,5')));
+    check('金额「1,234,56」被拒（原来静默记成 123456 元）', strictCents('1,234,56') === null, String(strictCents('1,234,56')));
+    check('合法千分位「1,234.56」照常解析成 123456 分', strictCents('1,234.56') === 123456, String(strictCents('1,234.56')));
+
+    // 搜索金额：原来按「分」的十进制串做子串匹配 —— 搜 100 会命中 1.00 / 10.00 / 100.00 / 110.00，
+    // 搜 35.20 反而一条都搜不到（库里是 3520）。备注里故意不含数字，避免文本匹配干扰判据。
+    const marker = '金额搜索回归固定串';
+    const small = await createTxn({ type: 'expense', amount: '1.00', note: `${marker}小额` });
+    const exact = await createTxn({ type: 'expense', amount: '100.00', note: `${marker}整百` });
+    check('两笔搜索夹具已建', !!(small.json && small.json.ok && exact.json && exact.json.ok), JSON.stringify(small.json));
+    const byNum = await admin.get('/search?q=100');
+    check('搜 100 只命中 100 元那笔（不命中 1.00 元）',
+      byNum.status === 200 && byNum.text.includes(`${marker}整百`) && !byNum.text.includes(`${marker}小额`), `HTTP ${byNum.status}`);
+    const byDec = await admin.get('/search?q=' + encodeURIComponent('100.00'));
+    check('搜 100.00 能命中（原来按分匹配时搜不到）',
+      byDec.status === 200 && byDec.text.includes(`${marker}整百`), `HTTP ${byDec.status}`);
+
+    // 批量标记待报销：回收站里的行不该被标记并刷新 updated_at
+    // （开放 API 的 /changes 轮询会把它当「刚改过」推给智能体，智能体据此重新同步一笔用户已删的账）
+    const tr = await createTxn({ type: 'expense', amount: '5.00', note: '待报销回收站回归' });
+    await admin.post('/transactions/bulk', { action: 'delete', ids: [tr.json.id], back: '/transactions' });
+    const mark = await admin.post('/transactions/bulk', { action: 'reimbursable', ids: [tr.json.id], back: '/transactions' });
+    const flag = one(db, 'SELECT is_reimbursable FROM transactions WHERE id = ?', tr.json.id);
+    check('回收站里的流水不会被批量标记待报销',
+      Number(flag.is_reimbursable) === 0 && mark.text.includes('没有一笔被标记'), `is_reimbursable=${flag.is_reimbursable}`);
+  }
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

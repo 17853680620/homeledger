@@ -49,7 +49,15 @@ function compactMoney(cents, code = 'CNY') {
 function cleanAmount(input) {
   if (input === null || input === undefined) return null;
   // 只剥掉已知的排版符号：不能把「1e5」里的 e 一起删掉（那会变成 15 元且不报错）
-  const cleaned = String(input).replace(/[\s,，¥￥$€£元圆块]/g, '');
+  let cleaned = String(input).replace(/[\s¥￥$€£元圆块]/g, '');
+  // 逗号（半角 / 全角）只当千分位用，必须整体符合「三位一组」才剥掉。
+  // 原来无条件剥逗号：「12,5」被拼成 125、「1,234,56」拼成 123456、「12,50」拼成 1250 ——
+  // 金额静默放大 10–1000 倍且不报错（欧洲式小数点写法正是这么写的，用户以为在记 12.5 元）。
+  if (/[,，]/.test(cleaned)) {
+    const grouped = cleaned.replace(/，/g, ',');
+    if (!/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(grouped)) return null;
+    cleaned = grouped.replace(/,/g, '');
+  }
   return /^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned) ? cleaned : null;
 }
 

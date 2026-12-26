@@ -202,10 +202,12 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
         env: { ...process.env, ...NEUTRAL_ENV, DATA_DIR: dataDir, HL_TEST_ADMIN_PASSWORD: ADMIN_PASSWORD, HL_TEST_ADMIN_USER: ADMIN_USER },
       }, SUITE_TIMEOUT_MS);
       const m = out.match(/(\d+)\s*通过\s*\/\s*(\d+)\s*失败/);
-      // 进程被系统强杀（无退出码）不算通过：断言全过但崩溃退出也要标红；超时同样标红
+      // 进程被系统强杀（无退出码）不算通过：断言全过但崩溃退出也要标红；超时同样标红。
+      // 断言数为 0 / 解析不到也不算通过：套件将来若多一条「条件不满足就 return」的早退路径，
+      // 会变成「0 通过 / - 失败」却仍判绿（本轮实测 verify-config 就出现过计数为空的情况）
       res = {
         suite,
-        ok: code === 0 && !timedOut,
+        ok: code === 0 && !timedOut && !!m && Number(m[1]) > 0,
         pass: m ? Number(m[1]) : null,
         fail: m ? Number(m[2]) : null,
         tail: (timedOut ? `TIMEOUT ${SUITE_TIMEOUT_MS}ms  ` : '') + out.trim().split('\n').slice(-3).join(' | '),

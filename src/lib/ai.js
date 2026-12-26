@@ -869,7 +869,12 @@ function normalizeItem(raw, ledgerId) {
     draft_id: uid(10),
     type,
     amount_cents: Math.abs(amountCents || 0),
-    currency: raw.currency || txn.baseCurrency(),
+    // 币种收敛成 3 位字母代码：模型可能回「人民币」「RMB」甚至带标签的内容，原样带下去会
+    // ① 让草稿被误判成外币（前端 toDrafts 按 currency !== 本位币 剔除，用户只看到「这 N 笔都是外币」）
+    // ② 在 fmtCents 里拼进 innerHTML
+    currency: /^[A-Za-z]{3}$/.test(String(raw.currency || '').trim())
+      ? String(raw.currency).trim().toUpperCase()
+      : txn.baseCurrency(),
     // 只接受真实存在的日历日期（2026-02-30 这类会一路带到入库被内核拦下）；草稿会在界面上显示日期让用户确认，回退到今天不算静默
     txn_date: isRealDateStr(raw.txn_date) ? raw.txn_date : todayStr(),
     merchant: raw.merchant ? String(raw.merchant).slice(0, 60) : null,
@@ -901,6 +906,14 @@ function normalizeItem(raw, ledgerId) {
  * @param {string} o.text
  * @param {number} o.ledgerId
  */
+/**
+ * 一次识别的笔数上限。normalizeItem 逐笔要跑 1–5 次「拉整张分类表 / 账户表」的全表查询，
+ * 4000 字符的文本能解析出 2000 行 —— 单进程同步跑几千次查询会把全站（含 /healthz）挂住几秒。
+ * 所以必须在归一**之前**截断：调用方（routes/ai.js、routes/openapi.js）在结果出来之后才检查上限，
+ * 那时最贵的活已经干完，等于没限。留 1 笔余量，调用方仍能判出「超了」。
+ */
+const MAX_AI_ITEMS = 50;
+
 async function analyzeBill({ images = [], text = '', ledgerId }) {
   const cfg = getAiConfig();
   const ctx = buildContext(ledgerId);
@@ -937,7 +950,9 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       const parsed = extractJson(out);
       const items = Array.isArray(parsed) ? parsed : parsed?.items;
       if (Array.isArray(items) && items.length) {
-        const drafts = items.map((it) => normalizeItem(it, ledgerId));
+        // 先截断再归一：见 MAX_AI_ITEMS 的说明（超限时只归一 51 笔，不是全部）
+        const total = items.length;
+        const drafts = items.slice(0, MAX_AI_ITEMS + 1).map((it) => normalizeItem(it, ledgerId));
         // 把握不足的条目打上标记，交给调用方按「自动入库 / 出草稿」决定取舍：
         // 自动入库不能把不确定的账写进出账本；出草稿时要留给用户对照原图核对后再确认 ——
         // 直接丢掉等于逼用户手工补录，而草稿本来就要人工点「确认记入」才入库。
@@ -955,6 +970,7 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
             engine: 'llm',
             model: cfg.model,
             items: drafts,
+            total,
             warnings,
             low_confidence: lowConfidence,
           };
@@ -983,7 +999,10 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
 
   // 2) 规则兜底
   if (text) {
-    const items = parseTextByRules(text, { today }).map((it) => normalizeItem(it, ledgerId));
+    // 同样先截断再归一（见 MAX_AI_ITEMS）
+    const raw = parseTextByRules(text, { today });
+    const total = raw.length;
+    const items = raw.slice(0, MAX_AI_ITEMS + 1).map((it) => normalizeItem(it, ledgerId));
     if (items.length) {
       // 规则引擎不换算汇率、也不知道对方账户：这两类句子只能按面值 / 单边记，出声提醒，别让它静默入账
       if (items.some((it) => it.currency !== txn.baseCurrency())) {
@@ -992,10 +1011,10 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       if (/提现|还款|还贷|还信用卡|借给|借钱|借入|借出|还我|还他|还她/.test(text)) {
         warnings.push('「提现 / 还款 / 借贷」是账户之间的搬钱：规则引擎只识别得出一方账户，请核对类型与账户。');
       }
-      return { engine: 'rule', model: null, items, warnings, low_confidence: lowConfidence };
+      return { engine: 'rule', model: null, items, total, warnings, low_confidence: lowConfidence };
     }
   }
-  return { engine: 'rule', model: null, items: [], warnings, low_confidence: lowConfidence };
+  return { engine: 'rule', model: null, items: [], total: 0, warnings, low_confidence: lowConfidence };
 }
 
 /**
@@ -1092,6 +1111,7 @@ async function listModels(override = {}) {
 }
 
 module.exports = {
+  MAX_AI_ITEMS,
   getAiConfig, isAiReady, isAiUsable, isLocalUrl, analyzeBill, testConnection,
   classifyByKeywords, guessAccountName, parseDateWords, parseTextByRules,
   resolveCategoryId, resolveAccountId, normalizeItem, buildContext,

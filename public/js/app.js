@@ -1199,7 +1199,13 @@
       });
     }
 
-    zone.addEventListener('click', () => input && input.click());
+    // input.click() 派发的合成 click 会冒泡回 dropzone（input 就在 dropzone 里面）：
+    // 不拦住就是无限递归 —— 每次点击上千条未捕获异常 + 主线程卡顿，文件框还会弹好几遍。
+    // 冒烟测试用 setInputFiles 绕过点击，所以这条一直没被暴露出来。
+    zone.addEventListener('click', (e) => {
+      if (e.target === input) return;
+      if (input) input.click();
+    });
     // 上传区原来只有鼠标能点：键盘用户（外接键盘的平板）没有任何办法选文件
     zone.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;

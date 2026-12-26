@@ -26,10 +26,9 @@ const bigJson = express.json({ limit: '64mb' });
 // 流式分片：单段上限 2MB（见下面 chunk 分支），base64 之后约 2.7MB，留到 4MB。
 // 这条路径也在 SKIP_GLOBAL_BODY 里（全局解析器只有 4MB 且排在鉴权之前），所以必须自己挂一个。
 const streamJson = express.json({ limit: '4mb' });
-// 一次识别的笔数上限，与开放 API 同一口径（openapi.js 的 MAX_AI_ITEMS）：
-// text 上限 4000 字符能解析出 2000 行，而逐笔 normalizeItem 要跑 1–5 次「拉整张分类表 / 账户表」的全表查询，
-// 一个请求就是几千次 —— 加上限比事后限流更直接。
-const MAX_AI_ITEMS = 50;
+// 一次识别 / 保存的笔数上限。截断已经在 lib/ai.js 的 analyzeBill 里做掉了（归一之前），
+// 这里的检查只是把超限的结果如实拒掉并回滚截图 —— 放在结果出来之后才检查，最贵的活已经干完了。
+const MAX_AI_ITEMS = ai.MAX_AI_ITEMS;
 
 /* --------------------------------- 页面 ---------------------------------- */
 
@@ -198,14 +197,16 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
 
     // 只把留档成功的图发给模型：解析失败的图塞进去只会让模型返回 400
     const result = await ai.analyzeBill({ images: kept, text, ledgerId });
-    // 笔数上限：下面逐笔 normalizeItem 要跑 1–5 次全表查询，2000 行文本就是几千次
-    if (result.items.length > MAX_AI_ITEMS) {
+    // 笔数上限：analyzeBill 内部已经在归一之前截断到 MAX+1 笔（见 lib/ai.js 的 MAX_AI_ITEMS），
+    // 这里只是把超限如实拒掉；total 是截断前的真实笔数，报给用户要报真的
+    const total = result.total ?? result.items.length;
+    if (total > MAX_AI_ITEMS) {
       // 早退也要把这次存下的截图回滚掉：它们没挂到任何流水上，留在库里就是等 30 天后清理的孤儿
       // （这个函数只在 catch 里回滚，正常 return 的分支都漏了）
       rollbackImages(ledgerId, saved);
       return res.status(400).json({
         ok: false, code: 'too_many',
-        error: `一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${result.items.length} 笔），请拆成多次`,
+        error: `一次最多识别 ${MAX_AI_ITEMS} 笔（本次 ${total} 笔），请拆成多次`,
       });
     }
     // 每张留档的图都要标识别状态：原来只更第一张，其余的永远停在 pending
