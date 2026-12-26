@@ -203,7 +203,14 @@ router.post('/subscriptions/:id/skip', auth.requireLogin, auth.requireLedgerWrit
   const sub = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!sub) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
   const next = subs.advance(sub.next_charge_at, sub);
-  run('UPDATE subscriptions SET next_charge_at = ? WHERE id = ?', next, sub.id);
+  // 乐观守卫：扣费日必须还是读到的那个，不一致就拒绝。作用范围同 charge：
+  // 单进程同步 DB 下 HTTP 请求是串行的，用户点两次仍会跳两期（预期行为），
+  // 它防的是同一请求内的重入与未来异步化 / 多进程后的真并发。
+  const moved = run('UPDATE subscriptions SET next_charge_at = ? WHERE id = ? AND next_charge_at = ?', next, sub.id, sub.next_charge_at).changes;
+  if (!moved) {
+    res.flash('error', '这条订阅的扣费日刚被改过（可能双击或另一个标签页操作），请刷新后重试');
+    return res.redirect('/subscriptions');
+  }
   res.flash('success', `已跳过本期，下次扣费顺延至 ${next}`);
   res.redirect('/subscriptions');
 });
@@ -221,10 +228,16 @@ router.post('/subscriptions/:id/toggle', auth.requireLogin, auth.requireLedgerWr
   // 试用期还没结束的订阅，恢复后仍是「试用中」，不能直接变成生效
   const back = sub.status === 'paused' || sub.status === 'canceled';
   const restored = back && sub.trial_ends_on && sub.trial_ends_on >= today ? 'trial' : 'active';
-  run(
-    'UPDATE subscriptions SET status = ?, next_charge_at = ?, canceled_at = ? WHERE id = ?',
-    back ? restored : 'paused', back ? next : sub.next_charge_at, back ? null : sub.canceled_at, sub.id
-  );
+  // 乐观守卫：状态与扣费日必须还是读到的那个，不一致就拒绝（作用范围同 skip / charge：
+  // 单进程同步 DB 下 HTTP 请求串行，挡不住用户点两次，防的是同一请求内的重入与未来真并发）
+  const moved = run(
+    'UPDATE subscriptions SET status = ?, next_charge_at = ?, canceled_at = ? WHERE id = ? AND status = ? AND next_charge_at = ?',
+    back ? restored : 'paused', back ? next : sub.next_charge_at, back ? null : sub.canceled_at, sub.id, sub.status, sub.next_charge_at
+  ).changes;
+  if (!moved) {
+    res.flash('error', '这条订阅的状态刚被改过（可能双击或另一个标签页操作），请刷新后重试');
+    return res.redirect('/subscriptions');
+  }
   res.flash('success', back
     ? `「${sub.name}」已恢复订阅，下次扣费 ${next}`
     : `「${sub.name}」已暂停，不再自动扣费`);

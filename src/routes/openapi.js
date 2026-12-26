@@ -502,7 +502,10 @@ function createOpenTransactions(req, body) {
     });
     return { created: created.length, items: created, errors, accounts_created: createdAccounts };
   };
-  return key ? withIdempotency(req, key, body, produce) : produce();
+  // 不带幂等键时也要包事务：resolveAccount 会自动建账户（各自提交），批量写入若整体回滚
+  // （致命 SQLite 错误 / 所有笔都校验失败），账本里就留下一批没有任何流水的账户，
+  // 而 createdAccounts 也不会返回给调用方。带键时 withIdempotency 自己就有 tx，账户会跟着回滚。
+  return key ? withIdempotency(req, key, body, produce) : tx(produce);
 }
 
 router.post('/transactions', (req, res) => {

@@ -683,6 +683,18 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adminJs.includes('sweepPreRestoreBackups'), '');
 }
 
+// 原子性与防重入：订阅的三个写操作都要有乐观守卫，开放 API 批量记账不带幂等键时也要包事务
+{
+  const subsLib = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  const subsRoutes = fs.readFileSync(path.join(ROOT, 'src/routes/subscriptions.js'), 'utf8');
+  ok('订阅扣费 / 跳过 / 暂停恢复都有乐观守卫（双击或重放不会连扣两期、跳两期）',
+    subsLib.includes('ALREADY_CHARGED') && subsRoutes.includes('AND next_charge_at = ?')
+    && subsRoutes.includes('AND status = ? AND next_charge_at = ?'), '');
+  const openapi = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 批量记账不带幂等键时也包事务（自动建的账户不会在批量回滚后留下）',
+    openapi.includes(': tx(produce)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

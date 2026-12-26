@@ -350,10 +350,21 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
         status: 'cleared', source: 'subscription', subscription_id: Number(sub.id),
       }
     );
-    run(
-      'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1 WHERE id = ?',
-      date, advance(date, sub), Number(sub.id)
-    );
+    // 乐观守卫：扣费日必须还是进来时那个，不一致就抛错回滚（流水与扣费日同生共死，不会连扣两期）。
+    // 作用范围要说清：单进程 + 同步 DB 下 HTTP 请求本身是串行的，第二个请求会读到新值，
+    // 所以它挡不住「用户点两次」—— 那是预期行为（点一次扣一期）。它防的是同一请求内的重入
+    // （调度器循环里 charge 前后有别的写操作改了扣费日）以及未来异步化 / 多进程后的真并发。
+    // 比对用原样值（sub 来自库里，调度器传的 cursor 也是库里的原值）。
+    const moved = run(
+      'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1'
+      + ' WHERE id = ? AND next_charge_at = ?',
+      date, advance(date, sub), Number(sub.id), sub.next_charge_at
+    ).changes;
+    if (!moved) {
+      const err = new Error(`订阅「${sub.name}」的扣费日已经变了（并发扣费或重复提交），本次未入账`);
+      err.code = 'ALREADY_CHARGED';
+      throw err;
+    }
     return rowId;
   });
   if (!silent) {
