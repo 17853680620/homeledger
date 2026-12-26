@@ -618,6 +618,8 @@
       <div class="label">占用空间</div>
       <div class="value" style="font-size:18px"><%= ((admin.stats.dbSize + admin.stats.uploadsSize) / 1024 / 1024).toFixed(2) %> MB</div>
       <div class="delta">数据库 <%= (admin.stats.dbSize / 1024).toFixed(0) %> KB · 附件 <%= (admin.stats.uploadsSize / 1024 / 1024).toFixed(2) %> MB</div>
+      <%# 通知与审计从不清理：把条数与最早一条的日期摆出来，管理员据此判断要不要定保留期 %>
+      <div class="delta">通知 <%= admin.stats.notifications %> 条<%= admin.stats.oldestNotification ? '（最早 ' + String(admin.stats.oldestNotification).slice(0, 10) + '）' : '' %> · 审计 <%= admin.stats.auditLogs %> 条<%= admin.stats.oldestAudit ? '（最早 ' + String(admin.stats.oldestAudit).slice(0, 10) + '）' : '' %> · 从不清理</div>
     </div>
   </div>
 

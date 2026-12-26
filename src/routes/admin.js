@@ -132,6 +132,11 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
         dbSize: u.safeSize(DB_FILE),
         uploadsSize: attachments.uploadsSize(),
+        // 通知与审计从不清理：给条数与最早一条的日期，让管理员判断要不要定保留期
+        notifications: Number(get('SELECT COUNT(*) AS c FROM notifications')?.c || 0),
+        auditLogs: Number(get('SELECT COUNT(*) AS c FROM audit_logs')?.c || 0),
+        oldestNotification: get('SELECT MIN(created_at) AS t FROM notifications')?.t || null,
+        oldestAudit: get('SELECT MIN(created_at) AS t FROM audit_logs')?.t || null,
       },
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
     };
