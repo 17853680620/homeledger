@@ -1195,6 +1195,50 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       badRange.status === 200 && !badRange.text.includes('2026-02-30 ~ 2026-03-31'), `HTTP ${badRange.status}`);
   }
 
+  /* ------------------------------ 周期账单 / 储蓄目标编辑（本轮补的入口）------------------------------ */
+  // 以前这两处只能「删除后重新创建」：周期账单会丢「已入账 N 笔」的归属（按规则 id 统计）与执行日连续性，
+  // 储蓄目标会连已存进度一起没，而 deposit 生成的流水还挂着指向它的备注。lib 里的 update* 早就有了，缺的是路由与入口。
+  {
+    await admin.post('/recurring', {
+      name: '编辑回归账单', frequency: 'monthly', interval_n: '1', next_run_at: today, auto_post: '1',
+      item_type: 'expense', item_amount: '3000', item_category_id: catId, item_account_id: accId,
+    });
+    const rid = Number(one(db, "SELECT id FROM recurring_rules WHERE ledger_id = ? AND name = '编辑回归账单' ORDER BY id DESC LIMIT 1", ledgerId).id);
+    const page = await admin.get(`/recurring/${rid}/edit`);
+    check('周期账单编辑页能打开并预填原值',
+      page.status === 200 && page.text.includes('编辑周期账单') && page.text.includes('编辑回归账单') && page.text.includes('3000.00'),
+      `HTTP ${page.status}`);
+    const saved = await admin.post(`/recurring/${rid}`, {
+      name: '编辑回归账单', frequency: 'monthly', interval_n: '2', next_run_at: today, auto_post: '1',
+      item_type: 'expense', item_amount: '3500', item_category_id: catId, item_account_id: accId,
+    });
+    const row = one(db, 'SELECT interval_n, payload FROM recurring_rules WHERE id = ?', rid);
+    const items = JSON.parse(row.payload).items;
+    check('周期账单编辑保存后金额与间隔都改了（规则 id 不变，归属不丢）',
+      saved.status === 200 && Number(row.interval_n) === 2 && items.length === 1 && Number(items[0].amount_cents) === 350000,
+      JSON.stringify(items));
+
+    await admin.post('/goals', { name: '编辑回归目标', icon: '🎯', target_amount: '10000', saved_amount: '0' });
+    const gid = Number(one(db, "SELECT id FROM goals WHERE ledger_id = ? AND name = '编辑回归目标' ORDER BY id DESC LIMIT 1", ledgerId).id);
+    const gpage = await admin.get(`/goals/${gid}/edit`);
+    check('储蓄目标编辑页能打开并预填原值',
+      gpage.status === 200 && gpage.text.includes('编辑储蓄目标') && gpage.text.includes('编辑回归目标'), `HTTP ${gpage.status}`);
+    const gsaved = await admin.post(`/goals/${gid}`, {
+      name: '编辑回归目标改名', icon: '🏠', target_amount: '12000', account_id: accId, target_date: '', note: '改过',
+    });
+    const grow = one(db, 'SELECT name, icon, target_cents, account_id, note, saved_cents FROM goals WHERE id = ?', gid);
+    check('储蓄目标编辑保存后名称/图标/目标金额/账户/备注都改了，已存金额不动',
+      gsaved.status === 200 && grow.name === '编辑回归目标改名' && grow.icon === '🏠' && Number(grow.target_cents) === 1200000
+      && Number(grow.account_id) === accId && grow.note === '改过' && Number(grow.saved_cents) === 0, JSON.stringify(grow));
+
+    // 编辑入口不存在的 id 要友好拒绝，而不是 500
+    const missR = await admin.get('/recurring/99999999/edit');
+    const missG = await admin.get('/goals/99999999/edit');
+    check('编辑不存在的周期账单 / 储蓄目标被拒（不 500）',
+      missR.status === 200 && missR.text.includes('周期账单不存在') && missG.status === 200 && missG.text.includes('储蓄目标不存在'),
+      `recurring ${missR.status} / goals ${missG.status}`);
+  }
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

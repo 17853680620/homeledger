@@ -197,7 +197,8 @@ const RECURRING_PRESETS = [
   { name: '零花钱', icon: '👛', frequency: 'monthly', type: 'expense', category: '其他支出/其他' },
 ];
 
-router.get('/recurring', auth.requireLogin, (req, res) => {
+/** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
+function renderRecurringPage(req, res, edit = null) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -239,9 +240,35 @@ router.get('/recurring', auth.requireLogin, (req, res) => {
   const today = todayStr();
   const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
-    title: '周期账单', activeNav: 'recurring', rules, presets, backlog,
-    form: fd.txFormData(ledgerId), today,
+    title: edit ? '编辑周期账单' : '周期账单', activeNav: 'recurring', rules, presets, backlog,
+    form: fd.txFormData(ledgerId), today, edit,
   });
+}
+
+router.get('/recurring', auth.requireLogin, (req, res) => renderRecurringPage(req, res, null));
+
+/** 编辑：与新建共用同一个表单（预填值），提交到 POST /recurring/:id */
+router.get('/recurring/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const row = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
+  if (!row) { res.flash('error', '周期账单不存在'); return res.redirect('/recurring'); }
+  let payload;
+  try { payload = JSON.parse(row.payload); } catch { payload = null; }
+  renderRecurringPage(req, res, { ...row, items: sch.ruleItems(payload) });
+});
+
+// 编辑保存：以前只能「删除后重新创建」，会丢掉「已入账 N 笔」的归属（按规则 id 统计）和执行日连续性
+router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  try {
+    const updated = planning.updateRecurring(ledgerId, id, req.body, req.session.userId);
+    auth.audit(req, 'recurring.update', { entity: 'recurring', entityId: id, ledgerId, detail: updated.name });
+    res.flash('success', `周期账单「${updated.name}」已更新，下次执行 ${updated.next}`);
+  } catch (e) {
+    res.flash('error', e.message);
+  }
+  res.redirect('/recurring');
 });
 
 router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
@@ -430,7 +457,8 @@ router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (re
 
 /* -------------------------------- 储蓄目标 -------------------------------- */
 
-router.get('/goals', auth.requireLogin, (req, res) => {
+/** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这个目标） */
+function renderGoalsPage(req, res, edit = null) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -451,7 +479,34 @@ router.get('/goals', auth.requireLogin, (req, res) => {
       needPerMonth: daysLeft && daysLeft > 0 ? Math.ceil((target - saved) / Math.max(1, daysLeft / 30)) : null,
     };
   });
-  res.render('goals', { title: '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId) });
+  res.render('goals', {
+    title: edit ? '编辑储蓄目标' : '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId), edit,
+  });
+}
+
+router.get('/goals', auth.requireLogin, (req, res) => renderGoalsPage(req, res, null));
+
+/** 编辑：与新建共用同一个表单（预填值），提交到 POST /goals/:id */
+router.get('/goals/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const row = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
+  if (!row) { res.flash('error', '储蓄目标不存在'); return res.redirect('/goals'); }
+  renderGoalsPage(req, res, row);
+});
+
+// 编辑保存：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着
+// 「储蓄目标「X」」的备注指向一个已不存在的目标
+router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  try {
+    const updated = planning.updateGoal(ledgerId, id, req.body);
+    auth.audit(req, 'goal.update', { entity: 'goal', entityId: id, ledgerId, detail: updated.name });
+    res.flash('success', `储蓄目标「${updated.name}」已更新`);
+  } catch (e) {
+    res.flash('error', e.message);
+  }
+  res.redirect('/goals');
 });
 
 router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {

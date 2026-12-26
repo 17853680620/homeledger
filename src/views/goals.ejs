@@ -41,6 +41,8 @@
             <label class="check tiny"><input type="checkbox" name="create_txn" value="1" checked> 生成流水</label>
             <button class="btn btn-sm btn-primary" type="submit">更新进度</button>
           </form>
+          <%# 编辑入口：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着指向它的备注 %>
+          <a class="btn btn-sm btn-ghost" href="/goals/<%= g.id %>/edit">编辑</a>
           <form method="post" action="/goals/<%= g.id %>/delete" data-confirm="删除储蓄目标「<%= g.name %>」？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost">删除</button>
@@ -52,25 +54,33 @@
 
   <div>
     <div class="card sticky-side">
-      <div class="card-head"><h2>新建储蓄目标</h2></div>
-      <form method="post" action="/goals">
+      <div class="card-head"><h2><%= edit ? '编辑储蓄目标' : '新建储蓄目标' %></h2></div>
+      <form method="post" action="<%= edit ? '/goals/' + edit.id : '/goals' %>">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <div class="row" style="gap:8px">
-          <div class="field" style="flex:0 0 70px"><label for="f-icon">图标</label><input type="text" name="icon" value="🎯" id="f-icon"></div>
-          <div class="field" style="flex:1"><label for="f-name">目标名称</label><input type="text" name="name" required id="f-name"></div>
+          <div class="field" style="flex:0 0 70px"><label for="f-icon">图标</label><input type="text" name="icon" value="<%= edit ? edit.icon : '🎯' %>" id="f-icon"></div>
+          <div class="field" style="flex:1"><label for="f-name">目标名称</label><input type="text" name="name" required id="f-name" value="<%= edit ? edit.name : '' %>"></div>
         </div>
-        <div class="field"><label for="f-target_amount">目标金额</label><input type="text" name="target_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-target_amount"></div>
+        <div class="field"><label for="f-target_amount">目标金额</label><input type="text" name="target_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-target_amount" value="<%= edit ? (Number(edit.target_cents) / 100).toFixed(2) : '' %>"></div>
+        <%# 已存金额只能走卡片的「更新进度」（它会一并记流水）：编辑时不提交这个字段 %>
+        <% if (!edit) { %>
         <div class="field"><label for="f-saved_amount">已存金额</label><input type="text" name="saved_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-saved_amount"></div>
+        <% } else { %>
+        <div class="field"><label>已存金额</label><div class="muted"><%= helpers.fmtAmount(edit.saved_cents) %>（在左边卡片上用「更新进度」改）</div></div>
+        <% } %>
         <div class="field">
           <label for="f-account_id">存入账户（可选）</label>
           <select name="account_id" id="f-account_id">
             <option value="">不指定</option>
-            <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.icon %> <%= a.name %></option><% }); %>
+            <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= edit && Number(edit.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
         </div>
-        <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date"></div>
-        <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note"></div>
-        <button class="btn btn-primary btn-block" type="submit">创建目标</button>
+        <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date" value="<%= edit && edit.target_date ? String(edit.target_date).slice(0, 10) : '' %>"></div>
+        <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note" value="<%= edit && edit.note ? edit.note : '' %>"></div>
+        <div class="row" style="gap:8px">
+          <button class="btn btn-primary btn-block" type="submit"><%= edit ? '保存修改' : '创建目标' %></button>
+          <% if (edit) { %><a class="btn btn-block" href="/goals">取消</a><% } %>
+        </div>
       </form>
     </div>
   </div>
