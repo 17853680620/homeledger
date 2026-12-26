@@ -1715,7 +1715,26 @@
     });
   }
 
+  /**
+   * 软键盘高度写进 CSS 变量 --kb：AI 面板是 position:fixed，键盘弹起时会被盖住 ——
+   * 输入框、发送按钮和最后两条气泡都在键盘后面，用户看不见自己在打什么。
+   * viewport 的 interactive-widget=resizes-content 只在 Chrome ≥108 生效（那时 innerHeight 会跟着缩，
+   * 差值为 0，不会重复抬高）；iOS Safari 与老内核要靠 visualViewport 自己算。
+   */
+  function initKeyboardOffset() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      document.documentElement.style.setProperty('--kb', kb + 'px');
+    };
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    sync();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
+    initKeyboardOffset();
     initSubmitGuard();
     initSidebar();
     initNavDrawer();

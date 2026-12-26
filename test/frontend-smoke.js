@@ -371,6 +371,12 @@ function readServerLog() {
     if (await page.locator('[data-tab="account"]').isVisible()) {
       problems.push('[设置页] 切到 #ai 后账号面板仍然可见');
     }
+
+    // 软键盘高度要写进 --kb（AI 面板靠它抬底边）；没弹键盘时应该是 0px
+    current = '软键盘偏移变量';
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    const kb = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--kb').trim());
+    if (kb !== '0px') problems.push(`[软键盘] --kb 应为 0px（没弹键盘时），实际「${kb || '未写入'}」`);
   } catch (e) {
     problems.push(`[${current}] 冒烟中断：${e.message}`);
   } finally {

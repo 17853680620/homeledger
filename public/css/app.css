@@ -629,8 +629,10 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .ai-fab .ic { width: 24px; height: 24px; }
 
 .ai-panel {
-  position: fixed; right: 22px; bottom: 88px; z-index: 70;
-  width: 372px; max-width: calc(100vw - 32px); height: 520px; max-height: calc(100vh - 120px);
+  /* --kb 是软键盘占用的高度（app.js 的 initKeyboardOffset 写）：不抬底边的话键盘弹起时
+     输入框、发送按钮和最后两条气泡都在键盘后面，用户看不见自己在打什么 */
+  position: fixed; right: 22px; bottom: calc(88px + var(--kb, 0px)); z-index: 70;
+  width: 372px; max-width: calc(100vw - 32px); height: 520px; max-height: calc(100vh - 120px - var(--kb, 0px));
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
   box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
   animation: aiPop .18s ease;
@@ -806,7 +808,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
   /* AI 记账：避开底部导航 */
   .ai-fab { right: 14px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; }
-  .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px)); height: min(480px, calc(100vh - 170px)); }
+  .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px) + var(--kb, 0px)); height: min(480px, calc(100vh - 170px - var(--kb, 0px))); }
 }
 
 @media (max-width: 520px) {

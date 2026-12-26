@@ -466,6 +466,18 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   for (const [name, re, text] of pairs) ok(name, re.test(text), '');
 }
 
+// AI 面板是 position:fixed，软键盘弹起时会被盖住（输入框、发送按钮和最后两条气泡都在键盘后面）：
+// viewport 要声明 interactive-widget=resizes-content（Chrome ≥108），CSS 的底边与高度要跟着 --kb 抬，
+// app.js 要真的在写 --kb（iOS Safari 与老内核的兜底）
+{
+  const layout = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  const js = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('viewport 声明了 interactive-widget=resizes-content', /interactive-widget=resizes-content/.test(layout), '');
+  ok('AI 面板的底边与高度跟着 --kb 抬', /\.ai-panel[\s\S]{0,400}?var\(--kb/.test(css), '');
+  ok('app.js 在写 --kb（visualViewport 兜底）', /initKeyboardOffset[\s\S]{0,400}?setProperty\('--kb'/.test(js), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

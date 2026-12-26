@@ -2,7 +2,9 @@
 <html lang="zh-CN" data-theme="<%= (user && user.theme) || 'light' %>">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<%# interactive-widget=resizes-content：Chrome ≥108 起软键盘弹起时布局视口跟着缩，position:fixed 的
+    AI 面板会自动上移；iOS Safari 与老内核不认它，靠 app.js 的 initKeyboardOffset 写 --kb 兜底 %>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="csrf" content="<%= csrf %>">
 <%# AI 请求的前端超时按它算（见 assistant.js 的 aiTimeoutMs）：写死 90 秒会在服务端还没超时时就放弃 %>
 <meta name="ai-timeout" content="<%= aiTimeoutMs %>">
