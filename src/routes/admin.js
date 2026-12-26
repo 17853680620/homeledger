@@ -573,7 +573,7 @@ router.post('/ledgers', auth.requireLogin, (req, res) => {
     'INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)',
     name.slice(0, 30),
     ['personal', 'family', 'business', 'travel', 'project'].includes(req.body.kind) ? req.body.kind : 'personal',
-    currency, req.body.icon || '📒', req.body.color || u.colorFor(name), req.session.userId,
+    currency, u.safeIcon(req.body.icon, '📒'), u.safeColor(req.body.color, u.colorFor(name)), req.session.userId,
     req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
   );
   addLedgerMember(info.lastInsertRowid, req.session.userId, 'owner');
@@ -593,10 +593,14 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (
   let newCurrency;
   try { newCurrency = parseCurrency(req.body.currency, l.currency); }
   catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
+  // kind 走白名单（创建路径有、编辑路径原来没有）；icon / color 走 safeIcon / safeColor ——
+  // 原来 icon 没有长度上限（全局 body 4MB，一个图标能存几 MB），而 layout 每次请求都把所有账本的
+  // icon 渲染进 <select>，页面体积会被一个字段拖垮（转义过所以不是 XSS）
+  const newKind = ['personal', 'family', 'business', 'travel', 'project'].includes(req.body.kind) ? req.body.kind : l.kind;
   run('UPDATE ledgers SET name=?, kind=?, currency=?, icon=?, color=?, note=?, sort_order=? WHERE id=?',
-    newName, req.body.kind || l.kind,
+    newName, newKind,
     newCurrency,
-    req.body.icon || l.icon, req.body.color || l.color,
+    u.safeIcon(req.body.icon, l.icon), u.safeColor(req.body.color, l.color),
     req.body.note ? String(req.body.note).slice(0, 200) : null,
     Number(req.body.sort_order) || l.sort_order, id);
   // 账本信息改动要留痕（原来只有创建与删除有审计）：名称与币种会影响对账，单独点名

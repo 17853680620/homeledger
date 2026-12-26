@@ -318,6 +318,12 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
   } catch (e) {
     // 请求失败时本次存下的截图不能留着：文件和 attachments 行会一直挂到 30 天后的定期清理
     rollbackImages(ledgerId, saved);
+    // 数据库故障是瞬态的：报 400 会让调用方当成「参数错了、别重试」；原始消息也不能给客户端
+    // （SQLite 的报错带表名 / 列名 / 约束名）。AI 自己抛的校验类错误照旧 400 + 原文案。
+    if (e && e.code === 'ERR_SQLITE_ERROR') {
+      console.error('[ai/chat] 数据库故障：', e.message);
+      return res.status(503).json({ ok: false, error: '数据库暂时不可用，请稍后重试' });
+    }
     res.status(400).json({ ok: false, error: e.message });
   }
 });
@@ -334,6 +340,11 @@ router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, 
     const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh' });
     res.json({ ok: true, text });
   } catch (e) {
+    // 同 /api/ai/chat：数据库故障报 503 + 通用文案，别把 SQLite 的表名 / 列名回给客户端
+    if (e && e.code === 'ERR_SQLITE_ERROR') {
+      console.error('[ai/asr] 数据库故障：', e.message);
+      return res.status(503).json({ ok: false, error: '数据库暂时不可用，请稍后重试' });
+    }
     res.status(400).json({ ok: false, error: e.message });
   }
 });
@@ -365,6 +376,11 @@ router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, as
     if (op === 'cancel') { asrStream.cancel(session, userId); return res.json({ ok: true }); }
     return res.status(400).json({ ok: false, error: '未知操作' });
   } catch (e) {
+    // 同上：数据库故障报 503 + 通用文案，别把 SQLite 的表名 / 列名回给客户端
+    if (e && e.code === 'ERR_SQLITE_ERROR') {
+      console.error('[ai/asr/stream] 数据库故障：', e.message);
+      return res.status(503).json({ ok: false, error: '数据库暂时不可用，请稍后重试' });
+    }
     return res.status(400).json({ ok: false, error: e.message });
   }
 });
