@@ -265,12 +265,20 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
         mismatch += picked.filter((r) => { const k = txn.typeKind(r.type); return k && k !== c.kind; }).length;
       }
       if (mismatch) { res.flash('error', `所选分类与其中 ${mismatch} 笔记录的类型不匹配，未修改`); break; }
+      let changed = 0;
       for (const part of chunks) {
         const ph = part.map(() => '?').join(',');
-        run(`UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND id IN (${ph})`, cid, require('../db').nowStr(), ledgerId, ...part);
+        // 加 deleted_at IS NULL：回收站里的流水不该被批量改分类并刷新 updated_at
+        // （开放 API 的 /changes 轮询会把它当「刚改过」推给智能体）
+        changed += run(
+          `UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND deleted_at IS NULL AND id IN (${ph})`,
+          cid, require('../db').nowStr(), ledgerId, ...part,
+        ).changes;
       }
-      auth.audit(req, 'txn.bulk_category', { entity: 'transaction', ledgerId, detail: `批量改分类 ${cid}，${ids.length} 笔` });
-      res.flash('success', `已修改 ${ids.length} 笔的分类`);
+      auth.audit(req, 'txn.bulk_category', { entity: 'transaction', ledgerId, detail: `批量改分类 ${cid}，${changed} 笔` });
+      // 按实际生效条数报：原来用 ids.length，一行都没改（都在回收站 / 不属于本账本）也提示「已修改 N 笔」
+      if (changed) res.flash('success', `已修改 ${changed} 笔的分类`);
+      else res.flash('error', '没有一笔被改分类：这些记录可能已进回收站，或不属于当前账本');
       break;
     }
     case 'tag': {

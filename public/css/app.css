@@ -217,7 +217,12 @@ svg { vertical-align: middle; }
   padding: 14px 22px;
   /* 全面屏安全区：APK 里状态栏会盖住顶栏，这层内边距把顶栏内容让到状态栏下面（桌面浏览器为 0） */
   padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  /* 老内核（Chrome <111 / Safari <16.2）不认 color-mix：简写会回落成 transparent，顶栏就全透明、
+     滚动内容从后面穿过去叠字。先给一条静态回退，再用 color-mix 覆盖；
+     backdrop-filter 补 -webkit- 前缀（iOS 15.5–16.1 只认带前缀的） */
+  background: var(--bg);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: saturate(150%) blur(10px);
   backdrop-filter: saturate(150%) blur(10px);
   border-bottom: 1px solid var(--border);
 }
@@ -777,7 +782,10 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   /* 移动端底部导航 */
   .mobile-nav {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    /* 同 .topbar：老内核不认 color-mix，底栏会回落成全透明 */
+    background: var(--card);
     background: color-mix(in srgb, var(--card) 94%, transparent);
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--border);
     padding: 5px 4px calc(5px + env(safe-area-inset-bottom));

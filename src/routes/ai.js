@@ -373,7 +373,9 @@ router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, as
 
 router.get('/attachments', auth.requireLogin, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const page = Math.max(1, Number(req.query.page) || 1);
+  // page=1e308 / 1.5 会让 OFFSET 变成 Infinity / 非整数，SQLite 直接 datatype mismatch（500）：
+  // 与 txn.listTransactions 同一口径（取整 + 上限）。全站只有这条分页路由漏了这道闸
+  const page = Math.min(Math.max(Math.trunc(Number(req.query.page)) || 1, 1), 1e6);
   const pageSize = 36;
   const total = Number(get('SELECT COUNT(*) AS c FROM attachments WHERE ledger_id = ?', ledgerId)?.c || 0);
   const rows = all(

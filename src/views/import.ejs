@@ -34,7 +34,9 @@
     <div class="empty" style="padding:20px">还没有导入过账单</div>
   <% } else { %>
     <div class="scroll-x">
-    <table class="table responsive">
+    <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「跳过 / 失败 / 说明」—— 导入失败了几条、为什么失败，
+        手机上就完全看不到了。外面已套 .scroll-x，横向滚动即可 %>
+    <table class="table">
       <thead><tr><th>时间</th><th>来源</th><th>文件</th><th class="num">成功</th><th class="num">跳过</th><th class="num">失败</th><th>说明</th></tr></thead>
       <tbody>
         <% jobs.forEach(function(j){ %>
