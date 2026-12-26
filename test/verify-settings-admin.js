@@ -297,6 +297,14 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
         const pr = await req('GET', p, { cookie: uCookie });
         check(`无账本时 ${p} 回首页引导页（不 500）`, pr.status === 302 && pr.location === '/', `${pr.status} ${pr.location}`);
       }
+
+      // 账户明细：守卫排在「查这个账户」之前，所以用任意 id 都能验证 —— 没有守卫的话这里会
+      // 先读 res.locals.ledger.id（null.id）直接 500，而不是走到「账户不存在」的 404
+      for (const id of ['1', '999999']) {
+        const detail = await req('GET', `/accounts/${id}`, { cookie: uCookie });
+        check(`无账本时 /accounts/${id}（任意账户 id）回首页引导页（不 500）`,
+          detail.status === 302 && detail.location === '/', `${detail.status} ${detail.location}`);
+      }
     }
   }
 
