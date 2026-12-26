@@ -121,7 +121,11 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
   }
   const monthSummary = txn.summary(ledgerId, `${month}-01`, `${month}-31`);
   const maxExpense = Math.max(...days.map((d) => d.expense), 1);
-  const selected = req.query.date || todayStr();
+  // 没传 date 时取「所看月份」的一天：原来一律取今天，翻到别的月份时右侧「当天明细」还显示今天，
+  // 点「＋ 补记」跳到记一笔页预填的也是今天 —— 想补记上个月的账，结果记到今天去了
+  const selected = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || ''))
+    ? req.query.date
+    : (month === monthOfToday() ? todayStr() : `${month}-01`);
   const selectedRows = txn.listTransactions(ledgerId, { from: selected, to: selected, pageSize: 100 }).rows;
 
   res.render('calendar', {

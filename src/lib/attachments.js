@@ -302,16 +302,20 @@ function resolveFile(ledgerId, id) {
   return { abs, row };
 }
 
-/** 删除附件：先删文件再删行 */
+/** 删除附件：先删行再删文件 */
 function removeById(ledgerId, id) {
   const row = get('SELECT * FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), Number(ledgerId));
   if (!row) return false;
+  // 顺序有讲究：原来先删文件再删行，删行抛错（SQLITE_BUSY / 磁盘满 / 外部持锁）会留下
+  // 「行还在、文件没了」—— 页面显示裂图、2GB 配额继续被这一行占着、清理任务也不会再管它
+  // （清理只挑 txn_id 为空的行）。先删行的话，删文件失败只留一个磁盘上的孤儿文件，不影响配额与页面。
+  // 三个调用方（rollbackImages、清理未关联截图、单条删除路由）都不在事务里，可以直接这么改。
+  run('DELETE FROM attachments WHERE id = ?', row.id);
   const root = path.resolve(uploadsRoot());
   const abs = path.resolve(root, String(row.rel_path));
   if (abs.startsWith(root + path.sep)) {
     try { fs.unlinkSync(abs); } catch { /* 文件可能已被手工删除 */ }
   }
-  run('DELETE FROM attachments WHERE id = ?', row.id);
   return true;
 }
 

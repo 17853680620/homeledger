@@ -90,7 +90,15 @@ async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNo
   const fresh = await dispatch(cfg, msg, only ? { only } : {});
   const results = only ? mergeResults(prevResults, fresh) : fresh;
   const status = statusOf(results);
-  recordRun(freq, data.key, ledgerId, status, results, late);
+  // 留痕失败不能让 sendDigest reject：dispatch 已经把邮件 / 飞书 / webhook 发出去了，
+  // reject 会让 runDueDigests 整轮失败 → 这一期没有任何留痕 → 下一轮 runState 说「没发过」→ 再发一次。
+  // 一次数据库写抖动 = 家里每 30 分钟收到同一期小结。先重试（BUSY 多是瞬时的），仍失败只记日志。
+  let recorded = false;
+  for (let i = 0; i < 3 && !recorded; i += 1) {
+    try { recordRun(freq, data.key, ledgerId, status, results, late); recorded = true; } catch (e) {
+      if (i === 2) console.error(`[notify] 小结已发出但留痕失败（${freq} ${data.key}），下一轮可能重发：`, e && e.message);
+    }
+  }
   // 站内通知：账本里能写的成员都看得到；渠道没配好时这是唯一的落地
   const body = msg.text.length > 900 ? `${msg.text.slice(0, 900)}…` : msg.text;
   for (const uid of auth.ledgerWriterIds(ledgerId)) {

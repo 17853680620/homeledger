@@ -111,13 +111,16 @@
                 <div class="tiny muted mt8">
                   <span class="chip <%= it.statusKind %>" style="margin-right:6px"><%= it.statusLabel %></span>
                   <span class="chip" style="margin-right:6px"><%= it.cycleLabel %></span>
-                  <% if (it.auto_renew) { %><span class="chip primary">到期自动记账</span><% } else { %><span class="chip warn">仅提醒</span><% } %>
+                  <%# 外币订阅永远不会自动扣费（订阅表没有汇率字段）：勾了自动续费也不能显示「到期自动记账」 %>
+                  <% var itFx = String(it.currency || '').toUpperCase() !== String(baseCurrency).toUpperCase(); %>
+                  <% if (itFx) { %><span class="chip warn">外币 · 不自动扣费</span><% } else if (it.auto_renew) { %><span class="chip primary">到期自动记账</span><% } else { %><span class="chip warn">仅提醒</span><% } %>
                   <% if (it.trial_ends_on) { %><span class="chip <%= it.trialDue ? 'warn' : '' %>">试用至 <%= it.trial_ends_on %></span><% } %>
                 </div>
               </div>
             </div>
             <div class="right">
-              <div class="amount expense" style="font-size:18px"><%= helpers.fmtAmount(it.amount_cents) %></div>
+              <%# 金额按币种显示符号：不带币种的话外币订阅会被当成人民币读 %>
+              <div class="amount expense" style="font-size:18px"><%= helpers.money(it.amount_cents, it.currency) %></div>
               <div class="tiny muted"><%= it.cycleLabel %> · 月均 <%= helpers.fmtAmount(it.monthly_cents) %></div>
             </div>
           </div>
@@ -237,6 +240,8 @@
                 <option value="<%= c %>" <%= val('currency', baseCurrency) === c ? 'selected' : '' %>><%= c %></option>
               <% }); %>
             </select>
+            <%# 选外币前就说清楚：订阅表没有汇率字段，外币订阅永远不会自动扣费（原来只在到期后的积压清单里才解释） %>
+            <div class="tiny muted mt4">外币订阅不自动扣费，到期只提醒</div>
           </div>
         </div>
 

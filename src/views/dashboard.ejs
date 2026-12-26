@@ -9,16 +9,25 @@
   <div class="stat">
     <div class="label">本月支出</div>
     <div class="value amount expense"><%= helpers.fmtAmount(cur.expense) %></div>
-    <div class="delta <%= expDelta > 0 ? 'up' : 'down' %>">
-      环比上月 <%= expDelta >= 0 ? '↑' : '↓' %> <%= Math.abs(expDelta).toFixed(1) %>%
-    </div>
+    <%# 上月为 0 时不能显示「↑ 0.0%」：那读起来像「没涨，好事」，实际是从 0 涨到本月这个数（报表页同样情况显示「—」） %>
+    <% if (prev.expense > 0) { %>
+      <div class="delta <%= expDelta > 0 ? 'up' : (expDelta < 0 ? 'down' : '') %>">
+        <% if (expDelta === 0) { %>环比上月 持平<% } else { %>环比上月 <%= expDelta > 0 ? '↑' : '↓' %> <%= Math.abs(expDelta).toFixed(1) %>%<% } %>
+      </div>
+    <% } else { %>
+      <div class="delta">上月无支出</div>
+    <% } %>
   </div>
   <div class="stat">
     <div class="label">本月收入</div>
     <div class="value amount income"><%= helpers.fmtAmount(cur.income) %></div>
-    <div class="delta <%= incDelta > 0 ? 'down' : 'up' %>">
-      环比上月 <%= incDelta >= 0 ? '↑' : '↓' %> <%= Math.abs(incDelta).toFixed(1) %>%
-    </div>
+    <% if (prev.income > 0) { %>
+      <div class="delta <%= incDelta > 0 ? 'down' : (incDelta < 0 ? 'up' : '') %>">
+        <% if (incDelta === 0) { %>环比上月 持平<% } else { %>环比上月 <%= incDelta > 0 ? '↑' : '↓' %> <%= Math.abs(incDelta).toFixed(1) %>%<% } %>
+      </div>
+    <% } else { %>
+      <div class="delta">上月无收入</div>
+    <% } %>
   </div>
   <div class="stat">
     <div class="label">本月结余</div>

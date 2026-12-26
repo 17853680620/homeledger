@@ -8,6 +8,7 @@ const auth = require('../lib/auth');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
+const txn = require('../lib/txn');
 
 const router = express.Router();
 
@@ -113,7 +114,12 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
   try {
     const d = subs.createSubscription(ledgerId, req.body, req.session.userId);
     auth.audit(req, 'subscription.create', { entity: 'subscription', ledgerId, detail: d.name });
-    res.flash('success', `订阅「${d.name}」已添加，下次扣费 ${d.next_charge_at}` + (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）'));
+    // 外币订阅永远不会自动扣费（内核要求真实汇率，订阅表没有汇率字段）：成功提示不能承诺「到期自动记账」，
+    // 否则用户以为配好了，等到期才发现只有一条提醒（积压清单里才有解释）
+    const isFx = String(d.currency || '').toUpperCase() !== String(txn.baseCurrency()).toUpperCase();
+    res.flash('success', `订阅「${d.name}」已添加，下次扣费 ${d.next_charge_at}` + (isFx
+      ? '（外币：不会自动记账，到期只提醒，请手动记一笔带汇率的流水）'
+      : (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）')));
   } catch (e) {
     res.flash('error', e.message);
   }
