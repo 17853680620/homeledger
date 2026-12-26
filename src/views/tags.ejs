@@ -11,7 +11,8 @@
           <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:<%= t.color %>"></span>
           <a href="/transactions?tag_id=<%= t.id %>" style="color:inherit"><%= t.name %></a>
           <span class="muted tiny"><%= t.cnt %> 笔 · <%= helpers.fmtAmount(t.total) %></span>
-          <form method="post" action="/tags/<%= t.id %>/delete" style="display:inline" data-confirm="删除标签「<%= t.name %>」？记录不会被删除。">
+          <%# 确认框要说清后果：这 N 笔流水会永久失去这个标签（流水本身保留），且没有撤销 %>
+          <form method="post" action="/tags/<%= t.id %>/delete" style="display:inline" data-confirm="删除标签「<%= t.name %>」？它会从 <%= t.cnt %> 笔流水上被摘掉（流水本身保留），且无法恢复。">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost btn-xs" title="删除标签" aria-label="删除标签"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
           </form>

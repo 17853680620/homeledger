@@ -152,8 +152,9 @@
       <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
       <select name="category_id" style="width:auto" aria-label="把所选流水改到哪个分类">
         <option value="">改分类为…</option>
-        <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
-        <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
+        <%# 一级分类也要能选（后端 case 'category' 的 kind 校验能兜住类型不匹配）；原来只列二级 %>
+        <% form.expenseCats.forEach(function(c){ %><option value="<%= c.id %>"><%= c.parent_id ? c.path : '📁 ' + c.name %></option><% }); %>
+        <% form.incomeCats.forEach(function(c){ %><option value="<%= c.id %>"><%= c.parent_id ? c.path : '📁 ' + c.name %></option><% }); %>
       </select>
       <button class="btn btn-sm" name="action" value="category" type="submit">应用</button>
       <input type="text" name="tag" aria-label="标签名" style="width:110px">

@@ -8,7 +8,14 @@
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.prototype.slice.call((r || document).querySelectorAll(s));
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
-  const money = (cents) => '¥' + (Math.abs(Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // 货币符号跟着站点本位币走（layout 注入了 meta[name=base-currency]）：写死 ¥ 的话，
+  // 本位币改成 USD / EUR / HKD / SGD 之后，导入预览等处的合计还标着 ¥，与页面别处对不上
+  const CURRENCY_SYMBOL = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' };
+  const baseCur = () => {
+    const m = document.querySelector('meta[name="base-currency"]');
+    return (m && m.content) || 'CNY';
+  };
+  const money = (cents) => (CURRENCY_SYMBOL[baseCur()] || baseCur() + ' ') + (Math.abs(Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // inert 是 2022 年才进标准的新属性：老内核上给它赋值只是挂了个普通属性、不生效，
@@ -1031,7 +1038,7 @@
       let h = '<div class="card"><div class="card-head"><h2>' + esc(title) + '</h2><span class="chip">' + (total || rows.length) + ' 条</span></div>';
       // notice 走 esc()：这张卡片是拼进 innerHTML 的，将来传服务端数据时这里就是现成的 XSS 口子
       h += '<div class="notice mb12">' + esc(notice) + '</div>';
-      h += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>商家/说明</th><th>订单号</th><th>原因</th></tr></thead><tbody>';
+      h += '<div class="scroll-x"><table class="table"><thead><tr><th>日期</th><th class="num">金额</th><th>商家/说明</th><th>订单号</th><th>原因</th></tr></thead><tbody>';
       rows.forEach((r) => {
         h += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
           '<td class="num amount">' + money(r.amount_cents) + '</td>' +
@@ -1108,7 +1115,7 @@
               '方向记反比不记更糟，所以跳过。' : '') +
             '</div>';
         }
-        html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th class="num">金额</th><th>说明</th><th>转出</th><th>转入</th></tr></thead><tbody>';
+        html += '<div class="scroll-x"><table class="table"><thead><tr><th>日期</th><th class="num">金额</th><th>说明</th><th>转出</th><th>转入</th></tr></thead><tbody>';
         res.neutralSample.forEach((r) => {
           const st = r.guess_to_status;
           const mark = st === 'new' ? ' <span class="chip warn">需新建</span>'
@@ -1143,7 +1150,7 @@
         html += '<div class="flash warn">其中 <b>' + res.guessedAccountCount + '</b> 笔账单没写收/付款方式，' +
           '账户是从说明文字里猜的（标了「猜的」）：导入后请到明细里核对，猜错的改一下账户即可。</div>';
       }
-      html += '<div class="scroll-x"><table class="table responsive"><thead><tr><th>日期</th><th>类型</th><th class="num">金额</th><th>商家/说明</th><th>建议分类</th><th>账户</th></tr></thead><tbody>';
+      html += '<div class="scroll-x"><table class="table"><thead><tr><th>日期</th><th>类型</th><th class="num">金额</th><th>商家/说明</th><th>建议分类</th><th>账户</th></tr></thead><tbody>';
       res.sample.slice(0, 60).forEach((r) => {
         html += '<tr><td class="nowrap">' + esc(r.txn_date) + '</td>' +
           '<td><span class="chip ' + (r.type === 'income' ? 'income' : r.type === 'transfer' ? '' : 'expense') + '">' + esc(r.type_label) + '</span></td>' +
@@ -1389,7 +1396,15 @@
           // 报销入账会新建一笔收入流水并改账户余额（撤销要自己找到那笔新流水删掉），与删除同等地要确认。
           // 原来只拦 delete：金额在事后 flash 里才出现，用户没有反悔的机会
           const sel = bulkForm.querySelector('select[name="account_id"]');
-          const acc = sel && sel.value ? sel.options[sel.selectedIndex].textContent : '所选账户';
+          if (!sel || !sel.value) {
+            // 没选账户就别提交：原来文案写「记一笔收入到「所选账户」」（占位词），点确定之后服务端
+            // 才报「请选择账户」，用户不知道是哪个字段
+            e.preventDefault();
+            toast('请先在批量条里选择报销入账的账户', 'warn');
+            if (sel) sel.focus();
+            return;
+          }
+          const acc = sel.options[sel.selectedIndex].textContent;
           if (!confirm(`确认把选中的 ${n} 笔标记为已报销，并把合计金额记一笔收入到「${acc}」？\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) e.preventDefault();
         }
       });

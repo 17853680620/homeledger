@@ -64,7 +64,8 @@
         <div class="field">
           <label for="f-amount">金额</label>
           <div class="amount-input">
-            <span class="cur">¥</span>
+            <%# 符号跟着站点本位币走：写死 ¥ 的话，本位币改成 USD/EUR/HKD/SGD 后这里还挂着 ¥ %>
+            <span class="cur"><%= helpers.currencySymbol(baseCurrency) %></span>
             <input type="text" name="amount" id="f-amount" inputmode="decimal" value="<%= amountValue %>" required autocomplete="off">
           </div>
         </div>

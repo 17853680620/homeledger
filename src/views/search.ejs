@@ -27,9 +27,15 @@
     </select></div>
     <div class="field"><label for="f-category_id">分类</label><select name="category_id" id="f-category_id">
       <option value="">全部</option>
-      <% form.expenseCats.concat(form.incomeCats).forEach(function(c){ if (c.parent_id) { %>
-        <option value="<%= c.id %>" <%= Number(f.categoryId) === Number(c.id) ? 'selected' : '' %>><%= c.kind === 'income' ? '收' : '支' %> · <%= c.path %></option>
-      <% } }); %>
+      <%# 一级分类也要能选（选了「餐饮」会连它的二级一起筛，后端 buildWhere 支持）；原来只列二级，
+          与账单明细页的下拉口径不一致，用户想看某一整类时选不到 %>
+      <% var allCats = form.expenseCats.concat(form.incomeCats); %>
+      <% allCats.filter(function(c){ return !c.parent_id; }).forEach(function(c){ %>
+        <option value="<%= c.id %>" <%= Number(f.categoryId) === Number(c.id) ? 'selected' : '' %>><%= c.kind === 'income' ? '收' : '支' %> · 📁 <%= c.name %></option>
+        <% allCats.filter(function(x){ return Number(x.parent_id) === Number(c.id); }).forEach(function(x){ %>
+          <option value="<%= x.id %>" <%= Number(f.categoryId) === Number(x.id) ? 'selected' : '' %>>　<%= x.kind === 'income' ? '收' : '支' %> · <%= x.path %></option>
+        <% }); %>
+      <% }); %>
     </select></div>
     <div class="field"><label for="f-account_id">账户</label><select name="account_id" id="f-account_id">
       <option value="">全部</option>

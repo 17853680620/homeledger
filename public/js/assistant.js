@@ -88,6 +88,9 @@
     });
   }
   $('aiClear').addEventListener('click', () => {
+    // 有未确认的识别结果时先问一句：清空会把「确认记入 / 取消」一起删掉，只能重新识别
+    // （重新调模型、重新上传图片）。手机上垃圾桶紧挨着「收起」，很容易点错。
+    if (msgs.querySelector('.ai-confirm-btn') && !confirm('清空对话？还没确认记入的识别结果会丢失，需要重新识别。')) return;
     while (msgs.children.length > 1) msgs.removeChild(msgs.lastChild);
   });
 

@@ -547,7 +547,7 @@
   <div class="row wrap mt8" style="gap:8px;align-items:center">
     <span class="muted small">立即发一期 / 预览：</span>
     <% notify.freqs.forEach(function (f) { %>
-      <form method="post" action="/settings/notify/send" style="display:inline">
+      <form method="post" action="/settings/notify/send" style="display:inline" data-confirm="立即发送<%= f.label %>？会真的发到已启用的所有渠道（邮件 / 飞书 / Webhook）；这一期如果已经发过，会重复发送。">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <input type="hidden" name="freq" value="<%= f.key %>">
         <button class="btn btn-sm" type="submit">发<%= f.label %></button>
@@ -650,12 +650,13 @@
               <td><% if (u2.status === 'active') { %><span class="chip income">正常</span><% } else { %><span class="chip expense">已禁用</span><% } %></td>
               <td>
                 <div class="row wrap" style="gap:6px">
-                  <form method="post" action="/admin/users/<%= u2.id %>">
+                  <%# 提权与封禁原来点了立刻生效、没有确认：管理员能管理所有用户并下载整库备份，误点代价很大 %>
+                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="<%= u2.is_admin ? '取消 ' + u2.display_name + ' 的管理员权限？对方将不能再管理用户、下载整库备份。' : '把 ' + u2.display_name + ' 设为管理员？对方将能管理所有用户、下载整库备份。' %>">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
                     <input type="hidden" name="action" value="<%= u2.is_admin ? 'demote' : 'promote' %>">
                     <button class="btn btn-sm"><%= u2.is_admin ? '取消管理员' : '设为管理员' %></button>
                   </form>
-                  <form method="post" action="/admin/users/<%= u2.id %>">
+                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="<%= u2.status === 'active' ? '禁用 ' + u2.display_name + '？对方将立刻无法登录，其开放 API 令牌也会失效。' : '启用 ' + u2.display_name + '？对方可以重新登录。' %>">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
                     <input type="hidden" name="action" value="<%= u2.status === 'active' ? 'disable' : 'enable' %>">
                     <button class="btn btn-sm"><%= u2.status === 'active' ? '禁用' : '启用' %></button>

@@ -15,6 +15,8 @@
           <input type="date" name="to" value="<%= today %>" id="f-to">
         </div>
       </div>
+      <%# 页面上原来不说默认范围：预填的是「本年」，旁边下载 JSON 却是全量，两个卡片口径看着一样 %>
+      <div class="tiny muted mb8">默认导出本年；把上面两个日期清空 = 导出全部时间</div>
       <div class="row wrap" style="gap:12px">
         <div class="field" style="flex:1;min-width:140px">
           <label for="f-type">类型（可选）</label>

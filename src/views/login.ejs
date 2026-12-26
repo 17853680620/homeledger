@@ -19,8 +19,8 @@
   <button class="btn btn-primary btn-block btn-lg" type="submit">登录</button>
 </form>
 
-<% if (allowRegister) { %>
 <div class="auth-foot">
-  还没有账号？<a href="/register<%= next && next !== '/' ? '?next=' + encodeURIComponent(next) : '' %>">注册一个</a>
+  <% if (allowRegister) { %>还没有账号？<a href="/register<%= next && next !== '/' ? '?next=' + encodeURIComponent(next) : '' %>">注册一个</a><br><% } %>
+  <%# 家里老人忘密码时页面上原来一点线索都没有（管理员能重置，但没人知道去哪重置） %>
+  忘记密码？请联系账本管理员在「设置 → 系统管理」里重置
 </div>
-<% } %>
