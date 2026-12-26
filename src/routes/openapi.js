@@ -18,6 +18,7 @@ const sch = require('../lib/scheduler');
 const planningLib = require('../lib/planning');
 const subsLib = require('../lib/subscriptions');
 const rateLimit = require('../lib/ratelimit');
+const { isNotFound } = require('../lib/errors');
 const u = require('../lib/util');
 const { MIME_EXT } = att;
 
@@ -1094,7 +1095,8 @@ function accountRow(ledgerId, id) {
 
 /** 核心抛的错转成带状态码的 API 错误：账户不存在是 404，其余是参数问题 */
 function accountErr(e) {
-  const notFound = e.message === '账户不存在';
+  // 优先看机器可读的 code，文案比对只作兜底（万一有新增路径忘了带 code，不会退化成 400）
+  const notFound = isNotFound(e) || e.message === '账户不存在';
   return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
 }
 
@@ -1218,7 +1220,8 @@ function patchIds(ledgerId, body) {
 
 /** 内核抛的错转成带状态码的 API 错误：notFoundMessage 那一类是 404，其余是参数问题 */
 function planErr(e, notFoundMessage) {
-  const notFound = e.message === notFoundMessage;
+  // 同上：优先机器可读的 code，文案比对只作兜底
+  const notFound = isNotFound(e) || e.message === notFoundMessage;
   return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
 }
 
@@ -1569,7 +1572,7 @@ function depositOpenGoalOnce(req, id, body) {
       create_txn: body.create_txn === true || body.create_txn === 'true',
     }, userId);
   } catch (e) {
-    const notFound = e.message === '目标不存在';
+    const notFound = isNotFound(e) || e.message === '目标不存在';
     throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
   }
   auth.audit(req, 'goal.deposit', { ledgerId, entity: 'goal', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.saved}` });
@@ -1604,7 +1607,7 @@ function settleOpenDebtOnce(req, id, body) {
   try {
     r = planningLib.settleDebt(ledgerId, id, { ...body, account_id: accountId, amount: amt(body.amount) }, userId);
   } catch (e) {
-    const notFound = e.message === '台账不存在';
+    const notFound = isNotFound(e) || e.message === '台账不存在';
     throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
   }
   auth.audit(req, 'debt.settle', { ledgerId, entity: 'debt', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.amount}` });

@@ -8,6 +8,7 @@ const { get, run, tx, nowStr, todayStr } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
 const sch = require('./scheduler');
+const { notFound } = require('./errors');
 
 /**
  * 预算预警线：夹到 1–100（500 永不预警、负数恒预警）。
@@ -78,7 +79,7 @@ function createBudget(ledgerId, body = {}) {
  */
 function updateBudget(ledgerId, id, body = {}) {
   const b = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!b) throw new Error('预算不存在');
+  if (!b) throw notFound('预算不存在');
   // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
   const amount = body.amount ? u.positiveCents(body.amount) : Number(b.amount_cents);
   if (!amount) throw new Error('预算金额须大于 0');
@@ -228,7 +229,7 @@ function createRecurring(ledgerId, body = {}, userId) {
  */
 function updateRecurring(ledgerId, id, body = {}, userId) {
   const old = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!old) throw new Error('周期账单不存在');
+  if (!old) throw notFound('周期账单不存在');
   let payload;
   try { payload = JSON.parse(old.payload); } catch { payload = null; }
   const name = String(body.name === undefined ? old.name : body.name || '').trim();
@@ -289,7 +290,7 @@ function deleteRecurring(ledgerId, id) {
  */
 function settleDebt(ledgerId, id, body = {}, userId) {
   const d = get('SELECT * FROM debts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!d) throw new Error('台账不存在');
+  if (!d) throw notFound('台账不存在');
   // 留空 = 按未结余额全额核销；填了却解析不出来（输入框的 pattern 放行「1.2.3」「¥」这类写法）
   // 或填了 0/负数，必须报错——原来 parseAmountToCents 返回 0 时会静默当成「全额」，
   // 粘个「1.2.3」就把整笔债一次性结清了
@@ -364,7 +365,7 @@ function createGoal(ledgerId, body = {}) {
  */
 function updateGoal(ledgerId, id, body = {}) {
   const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!g) throw new Error('目标不存在');
+  if (!g) throw notFound('目标不存在');
   const name = String(body.name === undefined ? g.name : body.name || '').trim();
   const target = body.target_amount === undefined ? Number(g.target_cents) : u.positiveCents(body.target_amount);
   if (!name || !target) throw new Error('请填写目标名称与目标金额（金额须大于 0）');
@@ -406,7 +407,7 @@ function deleteGoal(ledgerId, id) {
  */
 function depositGoal(ledgerId, id, body = {}, userId) {
   const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!g) throw new Error('目标不存在');
+  if (!g) throw notFound('目标不存在');
   // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义
   const delta = u.safeCents(body.amount);
   if (!delta) throw new Error('请填写金额（取出请填负数）');

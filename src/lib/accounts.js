@@ -7,6 +7,7 @@
 const { get, run, tx, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
+const { notFound } = require('./errors');
 
 /** 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去 */
 function clampDay(value) {
@@ -71,7 +72,7 @@ function createAccount(ledgerId, body = {}) {
  */
 function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!acc) throw new Error('账户不存在');
+  if (!acc) throw notFound('账户不存在');
   // 编辑表单总会带上初始余额：留空 = 0；填了但写法非法必须报错——原来 safeCents 把非法写法当 0，
   // 改个账户名就把初始余额清零，recalcBalances 之后账面余额跟着变
   const rawInitial = body.initial_balance === undefined ? null : String(body.initial_balance).trim();
@@ -130,7 +131,7 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
  */
 function adjustBalance(ledgerId, id, body = {}, userId) {
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!acc) throw new Error('账户不存在');
+  if (!acc) throw notFound('账户不存在');
   // 写法非法或留空都不能当成 0：原来 safeCents 把「1.2.3」和空串当 0，等于一键把账户余额清零
   const actual = u.strictCents(body.actual_balance);
   if (actual === null) throw new Error('实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
@@ -151,7 +152,7 @@ function adjustBalance(ledgerId, id, body = {}, userId) {
 /** 停用 / 恢复账户（历史记录保留） */
 function setArchived(ledgerId, id, archived) {
   const acc = get('SELECT id FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!acc) throw new Error('账户不存在');
+  if (!acc) throw notFound('账户不存在');
   run('UPDATE accounts SET is_archived = ? WHERE id = ? AND ledger_id = ?', archived ? 1 : 0, id, ledgerId);
   return { id: Number(id), is_archived: archived ? 1 : 0 };
 }

@@ -21,6 +21,7 @@ const { all, get, run, tx, nowStr, todayStr } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
+const { notFound } = require('./errors');
 
 /** 计费周期 → 月数（weekly 单独算） */
 const CYCLE_MONTHS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12 };
@@ -628,7 +629,7 @@ function createSubscription(ledgerId, body, userId) {
  */
 function updateSubscription(ledgerId, id, body = {}, userId) {
   const old = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!old) throw new Error('订阅不存在');
+  if (!old) throw notFound('订阅不存在');
   // 显式传了 undefined 的键不该盖掉旧值（{...base, ...body} 会把 undefined 一起铺上去）
   const patch = Object.fromEntries(Object.entries(body || {}).filter(([, v]) => v !== undefined));
   const merged = {

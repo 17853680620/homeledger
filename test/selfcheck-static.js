@@ -723,6 +723,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && adR.includes('bigInflight, ...restoreBody'), '');
 }
 
+// 领域层的「不存在」必须带机器可读的 code：以前是拿给用户看的中文文案当错误码
+//（`e.message === '账户不存在'`），改个标点或说法，开放 API 的 404 就静默退化成
+// 400 invalid_request + retryable:false，智能体会判定「参数错了，重试没意义」而放弃。
+{
+  const bare = [];
+  for (const f of ['accounts.js', 'planning.js', 'subscriptions.js', 'txn.js']) {
+    const s = fs.readFileSync(path.join(ROOT, 'src/lib', f), 'utf8');
+    for (const m of s.matchAll(/throw new Error\('[^']*不存在'\)/g)) bare.push(`${f}: ${m[0]}`);
+  }
+  ok('领域层抛「不存在」时带机器可读的 code（不拿中文文案当错误码）', bare.length === 0, bare.join(' | '));
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('openapi 的 404 判断优先看 code，文案比对只作兜底',
+    (op.match(/isNotFound\(e\) \|\|/g) || []).length >= 4, '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

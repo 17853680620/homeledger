@@ -2,6 +2,7 @@
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting } = require('../db');
 const { lastMonths, toBase, uid, strictCents } = require('./util');
+const { notFound } = require('./errors');
 const attach = require('./attachments');
 
 /** 入库金额上限（分）：防止 Infinity 或超出整数范围的数值写进库 */
@@ -443,7 +444,7 @@ function createTransactions(ledgerId, userId, list) {
 
 function updateTransaction(id, ledgerId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
-  if (!old) throw new Error('记录不存在');
+  if (!old) throw notFound('记录不存在');
   const type = Object.hasOwn(TXN_TYPE_MAP, d.type) ? d.type : old.type;
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
@@ -756,7 +757,7 @@ function colorFromName(name) {
 function saveSplits(ledgerId, txnId, groupId, splits) {
   // 它被导出、可能被直接调用：这里再校验一次，避免负数或超额分摊绕过写入路径
   const txn = get('SELECT amount_cents FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId);
-  if (!txn) throw new Error('记录不存在');
+  if (!txn) throw notFound('记录不存在');
   assertSplits(Number(txn.amount_cents), splits);
   // 只沿用「本账本 + 本交易」已有的分账组：否则下面的 DELETE 会把别的账本里同名的组删掉
   const own = groupId
