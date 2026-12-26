@@ -478,6 +478,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('app.js 在写 --kb（visualViewport 兜底）', /initKeyboardOffset[\s\S]{0,400}?setProperty\('--kb'/.test(js), '');
 }
 
+// 吸顶的日期条不能被顶栏盖住：偏移要等于顶栏实际高度（宽屏 69px = padding 14×2 + 按钮 40 + 边框 1；
+// 窄屏 65px = padding 12×2 + 按钮 44 + 边框 1）。写死旧值时日期条上沿会被半透明顶栏糊掉 12px
+{
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('吸顶日期条的偏移等于顶栏高度（69px / 65px）',
+    /top: calc\(69px \+ env\(safe-area-inset-top/.test(css) && /\.txn-day-head \{ top: calc\(65px/.test(css), '');
+}
+
+// 首页「日均」按已过天数算：当前月除以今天几号（3 号花 300 → 日均 100，不是 300/31=9.68）
+{
+  const dashJs = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
+  const dashEjs = fs.readFileSync(path.join(ROOT, 'src/views/dashboard.ejs'), 'utf8');
+  ok('首页日均按已过天数算（不是整月天数）',
+    /daysForAvg/.test(dashJs) && /cur\.expense \/ daysForAvg/.test(dashEjs), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

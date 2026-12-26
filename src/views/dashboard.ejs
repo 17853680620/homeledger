@@ -23,7 +23,7 @@
   <div class="stat">
     <div class="label">本月结余</div>
     <div class="value amount <%= cur.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(cur.net) %></div>
-    <div class="delta">共 <%= cur.count %> 笔 · 日均 <%= helpers.fmtAmount(Math.round(cur.expense / daysInMonth)) %></div>
+    <div class="delta">共 <%= cur.count %> 笔 · 日均 <%= helpers.fmtAmount(Math.round(cur.expense / daysForAvg)) %></div>
   </div>
   <div class="stat">
     <div class="label">净资产</div>

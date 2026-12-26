@@ -88,7 +88,11 @@ router.get('/', auth.requireLogin, (req, res) => {
     pendingReimburse: { count: Number(pendingReimburse?.c || 0), sum: Number(pendingReimburse?.s || 0) },
     subs,
     aiReady,
-    daysInMonth: u.daysInMonth(month),
+    // 日均按「已过天数」算：当前月除以今天几号（3 号花 300 → 日均 100，不是 300/31=9.68），
+    // 历史月仍是整月天数
+    daysForAvg: month === todayStr().slice(0, 7)
+      ? Math.max(1, Number(todayStr().slice(8, 10)))
+      : u.daysInMonth(month),
     today: todayStr(),
   });
 });

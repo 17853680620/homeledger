@@ -405,7 +405,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-day-head {
   display: flex; align-items: center; gap: 8px;
   padding: 9px 2px 7px; font-size: var(--fs-sm); color: var(--muted);
-  background: var(--card); position: sticky; top: calc(57px + env(safe-area-inset-top, 0px)); z-index: 5;
+  /* 顶栏实际高度 69px（上下 padding 14×2 + 用户菜单按钮 40 + 边框 1）：写死 57px 时吸顶的日期条
+     上沿会被半透明顶栏盖住 12px、日期文字顶部被模糊带糊掉 */
+  background: var(--card); position: sticky; top: calc(69px + env(safe-area-inset-top, 0px)); z-index: 5;
 }
 .txn-day-head .day-sum { margin-left: auto; display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
 
@@ -764,7 +766,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .chart-wide { display: none; }
   .chart-narrow { display: block; }
   .card { padding: 13px; }
-  .txn-day-head { top: calc(53px + env(safe-area-inset-top, 0px)); }
+  .txn-day-head { top: calc(65px + env(safe-area-inset-top, 0px)); }
   .stat .value { font-size: var(--fs-xl); }
   /* 日历格：左右内边距收到 2px，六位数金额（如 -121.82）才不会被截成「-121…」 */
   .cal-cell { min-height: 52px; padding: 3px 2px; }
