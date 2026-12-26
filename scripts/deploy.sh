@@ -96,7 +96,9 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     DOCKER_CONFIG=\"\$(mktemp -d)\"
     export DOCKER_CONFIG
     printf '%s' \"\$HARBOR_PASS\" | docker login \"\$REGISTRY\" -u \"\$HARBOR_USER\" --password-stdin
-    # 备份旧 compose（回滚基准）
+    # 备份旧 compose（回滚基准）—— 必须在覆盖之前：remote-deploy.sh 拿到部署锁时 compose 已经是
+    # 流水线同步过来的新版，在那里备份会把回滚基准记成新版，失败时「还原」等于把刚失败的新 compose 再跑一遍。
+    # 并发部署由共享库的 disableConcurrentBuilds() 挡在前面，锁外备份的窗口够用。
     [ -f ./docker-compose.yaml ] && cp ./docker-compose.yaml ./.docker-compose.yaml.bak || true
     cp /staging/docker-compose.yaml ./docker-compose.yaml
     [ -f /staging/README.md ] && cp /staging/README.md ./README.md || true

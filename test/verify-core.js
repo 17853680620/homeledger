@@ -1143,6 +1143,20 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
     const miss = await admin.post('/categories/99999999/restore', {});
     check('不存在的分类恢复被拒', miss.status === 200 && miss.text.includes('只能恢复本账本自己建的分类'), `HTTP ${miss.status}`);
+
+    // 跨账本：别的账本自己建的分类，从当前账本发恢复请求必须被拒（否则能把别人账本的分类翻出来）
+    await admin.post('/ledgers', { name: '跨账本恢复回归', kind: 'travel', currency: 'CNY', with_default_accounts: '1' });
+    const otherLedgerId = Number(one(db, "SELECT id FROM ledgers WHERE name = '跨账本恢复回归' ORDER BY id DESC LIMIT 1").id);
+    await admin.post('/ledgers/switch', { ledger_id: otherLedgerId, back: '/' });
+    await admin.post('/categories', { name: '他账本分类', kind: 'expense' });
+    const otherCatId = Number(one(db, 'SELECT id FROM categories WHERE ledger_id = ? AND name = ? ORDER BY id DESC LIMIT 1', otherLedgerId, '他账本分类').id);
+    await admin.post('/ledgers/switch', { ledger_id: ledgerId, back: '/' });
+    const cross = await admin.post(`/categories/${otherCatId}/restore`, {});
+    check('别的账本的分类不能从当前账本恢复',
+      cross.status === 200 && cross.text.includes('只能恢复本账本自己建的分类'), `HTTP ${cross.status}`);
+    const untouched = one(db, 'SELECT is_archived, ledger_id FROM categories WHERE id = ?', otherCatId);
+    check('被拒后那个分类没被动过（仍属于原账本、未归档）',
+      !!untouched && Number(untouched.ledger_id) === otherLedgerId && Number(untouched.is_archived) === 0, JSON.stringify(untouched));
   }
 
   db.close();

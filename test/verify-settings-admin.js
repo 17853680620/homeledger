@@ -255,6 +255,8 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
     const after = await req('GET', '/settings', { cookie });
     const reported = after.status === 200 && after.text.includes('已执行：周期账单');
     check('手动触发后页面报出执行结果', reported, reported ? '' : `HTTP ${after.status}，页面上没有执行结果提示`);
+    // 反向确认：这一轮没有整体性失败，页面不该出现失败提示（失败分支只在 r.errors 非空时走）
+    check('没有失败步骤时页面不出现「步失败」', reported && !after.text.includes('步失败'), '出现了失败提示，但这次调度不该有失败步骤');
   }
 
   /* --- 无账本用户：首页给引导页，侧栏各页面回首页而不是 500 --- */

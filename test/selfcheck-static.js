@@ -572,6 +572,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('EJS 表单控件都有 accessible name（label for / aria-label / 被 label 包住）', hits.length === 0, hits.slice(0, 8).join(' | '));
 }
 
+// 部署：同版本跳过时必须把 compose 还原成部署前那份。deploy.sh 无条件把 compose 覆盖成新版，
+// 跳过又没重建容器 —— 不还原的话文件与线上容器不一致，而且下次部署失败时 .bak 会被记成这个
+// 「从未生效过的新版」，回滚就成了「旧镜像 + 新 compose」。回滚基准本身必须由 deploy.sh 在
+// **覆盖之前**备份：remote-deploy.sh 拿到锁时 compose 已经是新版，在那里备份等于把基准记成新版。
+{
+  const rd = fs.readFileSync(path.join(ROOT, 'scripts/remote-deploy.sh'), 'utf8');
+  const skipBlock = (rd.match(/跳过重启[\s\S]{0,1500}?docker compose ps/) || [''])[0];
+  ok('同版本跳过时把 compose 还原成部署前那份（否则回滚基准错一版）',
+    /cp "\$COMPOSE_BAK" "\$\{SERVICE_DIR\}\/docker-compose\.yaml"/.test(skipBlock), '');
+  const dp = fs.readFileSync(path.join(ROOT, 'scripts/deploy.sh'), 'utf8');
+  // 只拦「把东西写进 .bak」：cp 的**目标**是 "$COMPOSE_BAK"。rollback 里 cp "$COMPOSE_BAK" "…" 是从 .bak 读，方向相反、不该拦
+  ok('compose 回滚基准只由 deploy.sh 在覆盖之前备份（remote-deploy.sh 不写 .bak）',
+    /cp \.\/docker-compose\.yaml \.\/\.docker-compose\.yaml\.bak/.test(dp) && !/cp\s+("[^"]*"|\S+)\s+"\$COMPOSE_BAK"/.test(rd), '');
+}
+
+// 后台任务：某一步整体失败时必须点名具体步骤。只报计数的话，管理员看到的「周期账单 0 笔」
+// 和「这一步挂了」在页面上长得一模一样。真实触发某一步整体失败只能靠破坏库结构，
+// 端到端测代价太高，所以这里锁分支本身（配合 verify-settings-admin 的反向断言）。
+{
+  const admin = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  // 从 runDailyAsync() 开始框：fail() 里那个更早的 redirect 不在范围内
+  const block = (admin.match(/runDailyAsync\(\)[\s\S]{0,900}?res\.redirect\('\/settings#admin'\);/) || [''])[0];
+  ok('后台任务某步失败时点名具体步骤（不只是报计数）',
+    /r\.errors/.test(block) && /errors\.length/.test(block) && /x\.step/.test(block) && /flash\('error'/.test(block), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

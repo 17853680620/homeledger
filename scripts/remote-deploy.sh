@@ -75,8 +75,9 @@ PREV_TAG=""
 [ -f "$STATE_FILE" ] && PREV_TAG="$(cat "$STATE_FILE" 2>/dev/null || true)"
 log "当前版本=${PREV_TAG:-<首次部署>}"
 
-# compose 的回滚备份由编排方（deploy.sh）在覆盖之前生成
 COMPOSE_BAK="${COMPOSE_BAK:-${SERVICE_DIR}/.docker-compose.yaml.bak}"
+# 回滚基准必须由编排方（deploy.sh）在**覆盖之前**备份：这里拿到锁时 compose 已经是流水线同步过来的
+# 新版，在这里备份会把基准记成新版，失败时「还原」等于把刚失败的新 compose 再跑一遍。
 [ -f "$COMPOSE_BAK" ] && log "compose 回滚基准=${COMPOSE_BAK}" || log "无 compose 回滚基准"
 
 # ---------- 健康检查 ----------
@@ -124,6 +125,11 @@ PREV_SHA="${PREV_TAG##*-}"
 if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
   if service_ok; then
     log "同一版本已部署且服务健康（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
+    # ⚠️ 跳过时 compose 文件已经被 deploy.sh 覆盖成新版，但容器没换 —— 文件与线上容器不一致；
+    #   更要命的是下次部署失败时 .bak 会被记成这个「从未生效过的新版」，回滚就成了「旧镜像 + 新 compose」。
+    #   所以跳过时把 compose 还原成部署前那份（.bak 正是它）。还原失败只告警：跳过本身是成功路径。
+    cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml" \
+      || log "⚠️ 还原部署前的 compose 失败：文件仍是新版，与线上容器不一致，下次回滚基准会错一版"
     # ⚠️ 跳过时**不要**把本次 TAG 写进 .deploy-state：它同时是下次部署失败时的自动回滚基准（PREV_TAG）。
     #   跳过意味着容器没换，线上跑的仍是 ${PREV_TAG}；把没部署过的 ${TAG} 写进去，
     #   下次部署失败就会「回滚」到一个从未跑过的镜像（Harbor 里拉得到，但线上从没验证过它）。
