@@ -127,10 +127,13 @@
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <input type="hidden" name="back" value="<%= path + qs({}) %>">
   <div class="card">
+    <%# 只读成员不显示全选与批量条：里面的操作全是写操作，点了只会跳 403 整页错误 %>
+    <% if (canWrite(ledger && ledger.role)) { %>
     <div class="row mb12">
       <label class="check"><input type="checkbox" id="bulk-all"> 全选本页</label>
       <span class="muted tiny">勾选后可用下方批量操作</span>
     </div>
+    <% } %>
     <%- include('partials/txn-list', { groups: groups, bulk: true, emptyHint: hasFilter ? '没有符合筛选条件的记录' : '' }) %>
   </div>
 
@@ -147,6 +150,7 @@
     </div>
   <% } %>
 
+  <% if (canWrite(ledger && ledger.role)) { %>
   <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">
       <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
@@ -169,4 +173,5 @@
       <button class="btn btn-sm btn-danger" name="action" value="delete" type="submit">删除</button>
     </div>
   </div>
+  <% } %>
 </form>

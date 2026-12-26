@@ -25,7 +25,9 @@
 <link rel="icon" href="/static/icons/icon-512.png" sizes="512x512" type="image/png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f7cff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5h9l5 5v17H9z'/%3E%3Cpath d='M18 5v5h5'/%3E%3Cpath d='M13 16h7'/%3E%3Cpath d='M13 21h5'/%3E%3C/g%3E%3C/svg%3E" type="image/svg+xml">
 </head>
-<body>
+<%# 只读成员：CSS 按 action 前缀隐藏写操作表单（见 app.css 的 body.readonly 段）。
+    服务端 requireLedgerWrite 仍逐条拦，这里只是不把点了必跳 403 整页错误的入口摆出来 %>
+<body class="<%= ledger && !canWrite(ledger.role) ? 'readonly' : '' %>">
 <%# 跳到主内容：键盘/读屏用户按 Tab 第一下就能跳过侧栏二十多个链接 %>
 <a class="skip-link" href="#main">跳到主内容</a>
 <div class="shell">
@@ -53,7 +55,10 @@
       <div class="nav-group">
         <div class="nav-title">记账</div>
         <a class="nav-item <%= activeNav === 'home' ? 'active' : '' %>" href="/"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6.5 9.5V20h11V9.5"/></svg>总览</a>
+        <%# 只读成员不显示「记一笔」入口：点了只会跳 403 整页错误 %>
+        <% if (ledger && canWrite(ledger.role)) { %>
         <a class="nav-item <%= activeNav === 'new' ? 'active' : '' %>" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>记一笔</a>
+        <% } %>
         <a class="nav-item <%= activeNav === 'transactions' ? 'active' : '' %>" href="/transactions"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></svg>账单明细</a>
         <a class="nav-item <%= activeNav === 'calendar' ? 'active' : '' %>" href="/calendar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17"/><path d="M8 3v4"/><path d="M16 3v4"/></svg>记账日历</a>
         <a class="nav-item <%= activeNav === 'ai' ? 'active' : '' %>" href="/ai"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI 记账</a>
@@ -125,7 +130,7 @@
         <% if (typeof sub !== 'undefined' && sub) { %><div class="sub"><%= sub %></div><% } %>
       </div>
       <a class="btn btn-sm" href="/search" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
-      <a class="btn btn-sm btn-primary" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a>
+      <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a><% } %>
       <div class="user-menu" id="userMenu">
         <button class="user-menu-btn" type="button" id="userMenuBtn" aria-haspopup="true">
           <% if (helpers.avatarUrl(user)) { %>
@@ -175,7 +180,7 @@
 <nav class="mobile-nav">
   <a href="/" class="<%= activeNav === 'home' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6.5 9.5V20h11V9.5"/></svg>总览</a>
   <a href="/transactions" class="<%= activeNav === 'transactions' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></svg>明细</a>
-  <a href="/transactions/new" class="fab" aria-label="记一笔"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></a>
+  <% if (ledger && canWrite(ledger.role)) { %><a href="/transactions/new" class="fab" aria-label="记一笔"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></a><% } %>
   <a href="/reports" class="<%= activeNav === 'reports' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M9 16v-5"/><path d="M13.5 16V7"/><path d="M18 16v-8"/></svg>报表</a>
   <a href="/ai" class="<%= activeNav === 'ai' ? 'active' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg>AI 记账</a>
 </nav>

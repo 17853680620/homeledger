@@ -553,7 +553,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 {
   // 已知不需要名字的一处：.hidden{display:none!important} 且 app.js 全文件只取它、从不移除该 class，
   // 永远不进无障碍树；外层 #import-dropzone 已有 role="button" + aria-label 承担名字
-  const WITHOUT_NAME = new Set(['import.ejs:13']);
+  // 按 id 匹配而不是行号：这一行被包进 canWrite 条件后行号会变（原来写死 import.ejs:13 就失配过）
+  const WITHOUT_NAME_IDS = new Set(['import.ejs#import-file']);
   const hits = [];
   for (const v of views) {
     const src = fs.readFileSync(path.join(viewsDir, v), 'utf8');
@@ -573,7 +574,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
         const idm = attrs.match(/\bid="([^"]+)"/);
         if (idm && labelFors.has(idm[1].trim())) continue;
         const key = `${v}:${i + 1}`;
-        if (WITHOUT_NAME.has(key)) continue;
+        if (idm && WITHOUT_NAME_IDS.has(`${v}#${idm[1].trim()}`)) continue;
         hits.push(`${key} <${tag}> ${(attrs.match(/\bname="([^"]+)"/) || [null, '(无 name)'])[1]}`);
       }
       depth = Math.max(0, depth + (line.match(/<label\b/g) || []).length - (line.match(/<\/label>/g) || []).length);

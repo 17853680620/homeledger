@@ -23,10 +23,12 @@
       <% typeFixes.forEach(function(f){ %>
         <div class="tiny mt8"><%= f.name %>：<%= f.fromLabel %> → <b><%= f.toLabel %></b>（图标 <%= f.icon %>）</div>
       <% }); %>
+      <% if (canWrite(ledger && ledger.role)) { %>
       <form method="post" action="/accounts/fix-types" class="mt12" data-confirm="按名称纠正这 <%= typeFixes.length %> 个账户的类型？余额、流水与「计入净资产」都不动。">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <button class="btn btn-sm btn-primary" type="submit">一键纠正</button>
       </form>
+      <% } %>
     </div>
   </div>
 <% } %>
@@ -66,6 +68,8 @@
             </div>
             <div class="row tiny mt8 acc-actions" style="gap:8px">
               <a href="/accounts/<%= a.id %>">明细</a>
+              <%# 只读成员只留「明细」：编辑 / 余额调整 / 停用 / 删除点了都会跳 403 整页错误 %>
+              <% if (canWrite(ledger && ledger.role)) { %>
               <a href="#" class="acc-edit" data-id="<%= a.id %>">编辑</a>
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>">余额调整</a>
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
@@ -76,8 +80,10 @@
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
               </form>
+              <% } %>
             </div>
 
+            <% if (canWrite(ledger && ledger.role)) { %>
             <div class="acc-edit-form hidden mt12" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
@@ -113,6 +119,7 @@
                 <button class="btn btn-sm btn-primary" type="submit">确认调整</button>
               </form>
             </div>
+            <% } %>
           </div>
         <% }); %>
       </div>
@@ -130,16 +137,20 @@
     <div class="row wrap" style="gap:8px">
       <% archived.forEach(function(a){ %>
         <span class="chip"><%= a.icon %> <%= a.name %>
+          <% if (canWrite(ledger && ledger.role)) { %>
           <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost btn-xs">恢复</button>
           </form>
+          <% } %>
         </span>
       <% }); %>
     </div>
   </div>
 <% } %>
 
+<%# 只读成员不显示新建表单：填完点「创建账户」只会跳 403 整页错误 %>
+<% if (canWrite(ledger && ledger.role)) { %>
 <div class="card" id="new-account">
   <div class="card-head"><h2>添加账户</h2></div>
   <form method="post" action="/accounts">
@@ -175,6 +186,7 @@
     </div>
   </form>
 </div>
+<% } %>
 
 <script nonce="<%= cspNonce %>">
 (function(){

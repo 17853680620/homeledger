@@ -953,3 +953,21 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
     transition-duration: .01ms !important; scroll-behavior: auto !important;
   }
 }
+
+/* 只读成员（body.readonly）：不摆出点了必跳 403 整页错误的写操作入口。
+   服务端 requireLedgerWrite 仍逐条拦 —— 隐藏只是界面，不改变权限。
+   按 action 前缀匹配，不碰只读也要用的表单：账本切换（/ledgers/switch）、主题、退出登录、通知已读、个人设置。
+   行内的编辑 / 删除按钮与导航里的「记一笔」不是 form，已在模板里按 canWrite 处理。 */
+body.readonly form[action^="/accounts"],
+body.readonly form[action^="/categories"],
+body.readonly form[action^="/tags"],
+body.readonly form[action^="/budgets"],
+body.readonly form[action^="/recurring"],
+body.readonly form[action^="/subscriptions"],
+body.readonly form[action^="/debts"],
+body.readonly form[action^="/goals"],
+body.readonly form[action^="/transactions"],
+body.readonly form[action^="/import"],
+body.readonly form[action^="/ai"],
+body.readonly form[action^="/members"],
+body.readonly form[action^="/ledgers/"]:not([action="/ledgers/switch"]) { display: none !important; }

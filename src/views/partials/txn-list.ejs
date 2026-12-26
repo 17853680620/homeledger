@@ -29,7 +29,8 @@
       </div>
       <% g.items.forEach(function(t){ %>
         <div class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
-          <% if (showCheckbox) { %>
+          <%# 只读成员不显示勾选框：批量条里的操作全是写操作，点了只会跳 403 整页错误 %>
+          <% if (showCheckbox && canWrite(ledger && ledger.role)) { %>
             <input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>">
           <% } %>
           <div class="txn-ico" style="background:<%= t.category_color ? t.category_color + '18' : 'var(--card-2)' %>"><%= t.category_icon || t.type_icon %></div>
@@ -81,10 +82,13 @@
             <%# 只给外币行挂币种标签：写死 CNY 的话，本位币不是 CNY 的站点会给每一笔都挂一个 %>
             <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %></div><% } %>
           </div>
+          <%# 只读成员不显示编辑 / 删除：点了只会跳 403 整页错误（邀请流程把只读当正式角色给，进去却处处撞墙） %>
+          <% if (canWrite(ledger && ledger.role)) { %>
           <div class="txn-act">
             <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit" title="编辑" aria-label="编辑"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></a>
             <button class="btn btn-sm btn-ghost" type="button" data-del-txn="<%= t.id %>" title="删除" aria-label="删除"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg></button>
           </div>
+          <% } %>
         </div>
       <% }); %>
     </div>
