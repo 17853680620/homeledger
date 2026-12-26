@@ -66,11 +66,11 @@
     <div class="field" style="flex:1;min-width:150px">
       <input type="search" name="q" value="<%= f.keyword %>" aria-label="搜索备注、商家、分类或金额">
     </div>
-    <div class="field"><select name="type">
+    <div class="field"><select name="type" aria-label="按类型筛选">
       <option value="">全部类型</option>
       <% TXN_TYPES.forEach(function(t){ %><option value="<%= t.key %>" <%= f.type === t.key ? 'selected' : '' %>><%= t.icon %> <%= t.label %></option><% }); %>
     </select></div>
-    <div class="field"><select name="category_id">
+    <div class="field"><select name="category_id" aria-label="按分类筛选">
       <option value="">全部分类</option>
       <optgroup label="支出">
         <% form.expenseCats.filter(function(c){ return !c.parent_id; }).forEach(function(c){ %>
@@ -89,15 +89,15 @@
         <% }); %>
       </optgroup>
     </select></div>
-    <div class="field"><select name="account_id">
+    <div class="field"><select name="account_id" aria-label="按账户筛选">
       <option value="">全部账户</option>
       <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= Number(f.accountId) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
     </select></div>
-    <div class="field"><select name="member_id">
+    <div class="field"><select name="member_id" aria-label="按成员筛选">
       <option value="">全部成员</option>
       <% form.members.forEach(function(m){ %><option value="<%= m.user_id %>" <%= Number(f.memberId) === Number(m.user_id) ? 'selected' : '' %>><%= m.display_name %></option><% }); %>
     </select></div>
-    <div class="field"><select name="sort">
+    <div class="field"><select name="sort" aria-label="排序方式">
       <option value="date_desc" <%= f.sort === 'date_desc' ? 'selected' : '' %>>最新在前</option>
       <option value="date_asc" <%= f.sort === 'date_asc' ? 'selected' : '' %>>最早在前</option>
       <option value="amount_desc" <%= f.sort === 'amount_desc' ? 'selected' : '' %>>金额从大到小</option>
@@ -150,7 +150,7 @@
   <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">
       <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
-      <select name="category_id" style="width:auto">
+      <select name="category_id" style="width:auto" aria-label="把所选流水改到哪个分类">
         <option value="">改分类为…</option>
         <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
         <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>"><%= c.path %></option><% } }); %>
@@ -159,7 +159,7 @@
       <input type="text" name="tag" aria-label="标签名" style="width:110px">
       <button class="btn btn-sm" name="action" value="tag" type="submit">加标签</button>
       <button class="btn btn-sm" name="action" value="reimbursable" type="submit">标记待报销</button>
-      <select name="account_id" style="width:auto">
+      <select name="account_id" style="width:auto" aria-label="报销入账到哪个账户">
         <option value="">报销入账到…</option>
         <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
       </select>

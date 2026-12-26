@@ -48,7 +48,8 @@
 
     <% result.rows.forEach(function(t){ %>
       <div class="txn">
-        <input type="checkbox" class="trash-item" name="ids" value="<%= t.id %>" form="trash-bulk">
+        <%# aria-label 与 partials/txn-list.ejs 的批量勾选框同一写法：读屏要能听出「选的是哪一笔」 %>
+        <input type="checkbox" class="trash-item" name="ids" value="<%= t.id %>" form="trash-bulk" aria-label="选择 <%= helpers.relDate(t.txn_date) %> 的 <%= t.merchant || t.note || t.category_path %> <%= helpers.money(t.amount_cents, t.currency) %>">
         <div class="txn-ico" style="background:var(--card-2)"><%= t.type_icon %></div>
         <div class="txn-main">
           <div class="txn-title">

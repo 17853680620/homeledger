@@ -377,6 +377,75 @@ function readServerLog() {
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     const kb = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--kb').trim());
     if (kb !== '0px') problems.push(`[软键盘] --kb 应为 0px（没弹键盘时），实际「${kb || '未写入'}」`);
+
+    // 无障碍：toast 的 live region 必须常驻（读屏只在已注册的 live region 内容变化时播报）
+    current = '无障碍';
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    const toastBox = await page.evaluate(() => {
+      const b = document.getElementById('toast-box');
+      return b ? { role: b.getAttribute('role'), live: b.getAttribute('aria-live') } : null;
+    });
+    if (!toastBox) problems.push('[无障碍] 页面加载后没有常驻的 #toast-box（live region 要先存在才播报）');
+    else if (toastBox.role !== 'status' || toastBox.live !== 'polite') {
+      problems.push(`[无障碍] #toast-box 的 live region 属性不对：role=${toastBox.role} aria-live=${toastBox.live}`);
+    }
+
+    // 跳到主内容：默认藏在视口外，聚焦后可见，点了之后焦点真的落到 main 上
+    const skip = await page.evaluate(() => {
+      const a = document.querySelector('.skip-link');
+      if (!a) return null;
+      return { bottom: a.getBoundingClientRect().bottom, href: a.getAttribute('href') };
+    });
+    if (!skip) problems.push('[无障碍] 没有「跳到主内容」链接');
+    else {
+      if (skip.bottom > 0) problems.push(`[无障碍] 跳到主内容链接默认就可见（底边 ${skip.bottom}px），应藏在视口外`);
+      await page.focus('.skip-link');
+      await page.waitForTimeout(250); // 等 top 的 .15s 过渡走完
+      const top = await page.evaluate(() => document.querySelector('.skip-link').getBoundingClientRect().top);
+      if (top < 0) problems.push(`[无障碍] 聚焦后跳到主内容链接仍不可见（top=${top}px）`);
+      await page.click('.skip-link');
+      const landed = await page.evaluate(() => (document.activeElement && document.activeElement.id) || '');
+      if (landed !== 'main') problems.push(`[无障碍] 点跳到主内容后焦点落在「${landed}」，应落在 main`);
+    }
+
+    // AI 面板：dialog 语义 + 焦点管理 + 背景锁定
+    if (await page.locator('#aiFab').count() === 0) {
+      problems.push('[无障碍] 首页没有渲染 AI 面板（#aiFab 缺失），dialog 语义与焦点管理未验证');
+    } else {
+      await page.click('#aiFab');
+      await page.waitForTimeout(250);
+      const opened = await page.evaluate(() => {
+        const p = document.getElementById('aiPanel');
+        return {
+          hidden: p.classList.contains('hidden'),
+          role: p.getAttribute('role'),
+          modal: p.getAttribute('aria-modal'),
+          focusIsPanel: document.activeElement === p,
+          mainInert: document.querySelector('main.main').inert === true,
+          log: document.getElementById('aiMsgs').getAttribute('role'),
+        };
+      });
+      if (opened.hidden) problems.push('[无障碍] 点了 AI 入口但面板仍是隐藏的');
+      if (opened.role !== 'dialog' || opened.modal !== 'true') {
+        problems.push(`[无障碍] AI 面板缺 dialog 语义：role=${opened.role} aria-modal=${opened.modal}`);
+      }
+      if (!opened.focusIsPanel) problems.push('[无障碍] 打开面板后焦点没落在面板容器上');
+      if (!opened.mainInert) problems.push('[无障碍] 面板打开时正文没锁成不可聚焦（Tab 会漏进被遮住的页面）');
+      if (opened.log !== 'log') problems.push(`[无障碍] AI 对话区 role 应为 log，实际 ${opened.log}`);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+      const closed = await page.evaluate(() => {
+        const p = document.getElementById('aiPanel');
+        return {
+          hidden: p.classList.contains('hidden'),
+          focusIsFab: document.activeElement === document.getElementById('aiFab'),
+          mainInert: document.querySelector('main.main').inert === true,
+        };
+      });
+      if (!closed.hidden) problems.push('[无障碍] 按 Esc 后面板没收起');
+      if (!closed.focusIsFab) problems.push('[无障碍] 收起面板后焦点没还给入口按钮');
+      if (closed.mainInert) problems.push('[无障碍] 面板收起后正文仍被锁成不可聚焦');
+    }
   } catch (e) {
     problems.push(`[${current}] 冒烟中断：${e.message}`);
   } finally {

@@ -618,6 +618,17 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 /* 键盘焦点环用实色：原来 55% 透明度的主色在浅底上太淡，键盘用户找不到自己在哪 */
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
+/* 跳到主内容：默认移出视口，聚焦时滑入。z-index 高过 toast（200）与 AI 面板（70） */
+.skip-link {
+  position: fixed; left: 8px; top: -60px; z-index: 300;
+  padding: 9px 14px; border-radius: var(--radius-sm);
+  background: var(--primary); color: var(--on-primary); text-decoration: none;
+  transition: top .15s;
+}
+.skip-link:focus { top: 8px; }
+/* main 是 skip link 的落点、AI 面板是编程聚焦的落点：两者都不是可操作控件，不画焦点环 */
+#main:focus, .ai-panel:focus { outline: none; }
+
 /* --------------------------- AI 记账 --------------------------- */
 
 .ai-fab {

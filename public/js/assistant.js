@@ -44,12 +44,27 @@
 
   /* ------------------------------ 开合 ------------------------------ */
   let unregisterOverlay = null;
+  // 浮动形态下面板盖在正文之上：按对话框播报，并把背景（侧栏 / 正文 / 底栏）设为不可聚焦，
+  // 否则键盘 Tab 会从面板末尾跳进被遮住的页面。/ai 页的 inline 形态是页面内容，不做这两件事。
+  if (!inline) {
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.tabIndex = -1; // 只为编程聚焦：focus 一个 div 不会弹软键盘（输入框才会，用户明确要求别弹）
+  }
+  const lockBackdrop = (on) => {
+    if (typeof window.hlSetInert !== 'function') return; // app.js 没加载时退化成不锁背景
+    [document.getElementById('sidebar'), document.querySelector('main.main'), document.querySelector('.mobile-nav')]
+      .forEach((el) => window.hlSetInert(el, on));
+  };
   function open() {
     if (inline) return;
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;
-    // 不主动 focus 输入框：手机上会自动弹键盘，把面板顶掉一半（用户 2026-12-20 明确要求别弹）
+    // 不主动 focus 输入框：手机上会自动弹键盘，把面板顶掉一半（用户 2026-12-20 明确要求别弹）。
+    // 焦点给面板容器本身：键盘用户的 Tab 从面板内开始，也不会漏回被遮住的正文。
+    panel.focus();
+    lockBackdrop(true);
     // 进浮层栈：安卓返回键先关面板，而不是后退离开页面（app.js 没加载时没有这个函数，退化成普通关闭）
     if (typeof window.hlPushOverlay === 'function') unregisterOverlay = window.hlPushOverlay(close);
   }
@@ -60,6 +75,9 @@
     // 面板收起了就别让麦克风继续开着、也别让在途的转写继续上传计费：
     // 「转写中」收起面板同样要取消，否则结果会写进已经隐藏的输入框
     if (voiceUi.state !== 'idle') cancelTalk();
+    lockBackdrop(false);
+    // 焦点还给入口：否则键盘用户收起面板后焦点落回 body，得从头 Tab 一遍
+    fab.focus();
     if (unregisterOverlay) { unregisterOverlay(); unregisterOverlay = null; }
   }
   if (!inline) {

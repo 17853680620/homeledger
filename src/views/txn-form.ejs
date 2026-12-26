@@ -62,7 +62,7 @@
         </div>
 
         <div class="field">
-          <label>金额</label>
+          <label for="f-amount">金额</label>
           <div class="amount-input">
             <span class="cur">¥</span>
             <input type="text" name="amount" id="f-amount" inputmode="decimal" value="<%= amountValue %>" required autocomplete="off">
@@ -160,7 +160,8 @@
             <div class="row split-row mb8">
               <input type="text" name="split_name" value="<%= s.member_name || '' %>" aria-label="分摊人" style="flex:1">
               <input type="text" name="split_amount" inputmode="decimal" value="<%= s.share_cents ? (s.share_cents/100).toFixed(2) : '' %>" aria-label="分摊金额" style="flex:1">
-              <button type="button" class="btn btn-sm btn-ghost del-split">✕</button>
+              <%# aria-label 与 app.js 新增分摊行的写法保持一致，否则读屏只念「乘号」 %>
+              <button type="button" class="btn btn-sm btn-ghost del-split" aria-label="删掉这一行">✕</button>
             </div>
           <% }); %>
         </div>

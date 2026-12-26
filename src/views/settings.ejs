@@ -93,7 +93,8 @@
           <input type="text" name="ai.model" id="ai-model" value="<%= cfg.model %>" autocomplete="off">
           <div class="row wrap mt8" style="gap:6px;align-items:center">
             <button class="btn btn-sm" type="button" id="ai-models-btn">获取可用模型</button>
-            <select id="ai-model-select" class="hidden" style="max-width:280px"></select>
+            <%# 这个下拉初始隐藏、点「获取可用模型」后由 app.js 显示出来，显示后同样要有名字 %>
+            <select id="ai-model-select" class="hidden" style="max-width:280px" aria-label="选择可用模型"></select>
           </div>
           <div class="help">
             模型名可自由填写；点「获取可用模型」会向该接口读取全部模型（能读图的会标 ✅），选中即填入上方。
@@ -102,7 +103,7 @@
         </div>
       </div>
       <div class="field">
-        <label>API Key</label>
+        <label for="ai-api-key">API Key</label>
         <%# 注意：真实 Key 与掩码都不回填到 value，避免用户只是改了别的字段却在保存时把掩码当成 Key 提交 %>
         <input type="password" name="ai.api_key" id="ai-api-key" value="" autocomplete="new-password">
         <div class="help">粘贴服务商发给你的 API Key；本地 Ollama / 局域网模型可以留空。</div>
@@ -187,7 +188,7 @@
   <% if (apiTokens.length) { %>
     <div class="scroll-x">
       <table class="table responsive">
-        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>创建时间</th><th class="col-act"></th></tr></thead>
+        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of apiTokens) { %>
             <tr>
@@ -298,7 +299,7 @@
   <% if (mcpTokens.length) { %>
     <div class="scroll-x">
       <table class="table responsive">
-        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>创建时间</th><th class="col-act"></th></tr></thead>
+        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of mcpTokens) { %>
             <tr>

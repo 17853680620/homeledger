@@ -26,6 +26,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f7cff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5h9l5 5v17H9z'/%3E%3Cpath d='M18 5v5h5'/%3E%3Cpath d='M13 16h7'/%3E%3Cpath d='M13 21h5'/%3E%3C/g%3E%3C/svg%3E" type="image/svg+xml">
 </head>
 <body>
+<%# 跳到主内容：键盘/读屏用户按 Tab 第一下就能跳过侧栏二十多个链接 %>
+<a class="skip-link" href="#main">跳到主内容</a>
 <div class="shell">
 
   <aside class="sidebar" id="sidebar">
@@ -113,7 +115,8 @@
   </aside>
   <div class="nav-backdrop" id="navBackdrop"></div>
 
-  <main class="main">
+  <%# tabindex="-1"：让 skip link 的落点能真正接住焦点（否则浏览器只滚不动焦点，读屏仍停在侧栏） %>
+  <main class="main" id="main" tabindex="-1">
     <header class="topbar">
       <button class="btn btn-sm btn-icon nav-toggle" type="button" id="navToggle"
               aria-label="打开菜单" aria-expanded="false" aria-controls="sidebar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg></button>
@@ -189,7 +192,9 @@
     <button id="aiClear" class="ai-icon-btn" type="button" title="清空对话" aria-label="清空对话"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/></svg></button>
     <button id="aiClose" class="ai-icon-btn" type="button" title="收起" aria-label="收起"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
   </header>
-  <div id="aiMsgs" class="ai-msgs">
+  <%# role="log"：对话记录语义，隐含 aria-live=polite —— AI 回复和识别结果要能被读屏播报，
+      否则读屏用户只能听到自己的输入、听不到结果，核对不了金额 %>
+  <div id="aiMsgs" class="ai-msgs" role="log">
     <div class="ai-bubble bot">
       直接输入消费内容，或发账单截图 / 拍照。识别结果先列出来，核对后点「确认记入」入账；开了「识别后自动入库」就直接记。
     </div>

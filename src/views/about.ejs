@@ -114,11 +114,13 @@
       <summary class="small muted" style="cursor:pointer">技术细节（Node / 数据目录 / 运行时长）</summary>
       <table class="table small" style="margin-top:10px">
         <tbody>
-          <tr><td class="muted">Node 版本</td><td><%= envInfo.node %></td></tr>
-          <tr><td class="muted">运行平台</td><td><%= envInfo.platform %></td></tr>
-          <tr><td class="muted">时区</td><td><%= envInfo.tz %></td></tr>
-          <tr><td class="muted">本次运行时长</td><td><%= Math.floor(envInfo.uptime / 3600) %> 小时 <%= Math.floor(envInfo.uptime % 3600 / 60) %> 分钟</td></tr>
-          <% if (envInfo.dataDir) { %><tr><td class="muted">数据目录</td><td style="word-break:break-all"><code><%= envInfo.dataDir %></code></td></tr><% } %>
+          <%# role="rowheader" 而不是换成 <th>：.table tr:hover td / tr:last-child td 这些选择器只认 td，
+              换成 th 会丢掉悬停底色和末行分隔线；用 ARIA 角色声明「这一格是行标题」不碰视觉 %>
+          <tr><td class="muted" role="rowheader">Node 版本</td><td><%= envInfo.node %></td></tr>
+          <tr><td class="muted" role="rowheader">运行平台</td><td><%= envInfo.platform %></td></tr>
+          <tr><td class="muted" role="rowheader">时区</td><td><%= envInfo.tz %></td></tr>
+          <tr><td class="muted" role="rowheader">本次运行时长</td><td><%= Math.floor(envInfo.uptime / 3600) %> 小时 <%= Math.floor(envInfo.uptime % 3600 / 60) %> 分钟</td></tr>
+          <% if (envInfo.dataDir) { %><tr><td class="muted" role="rowheader">数据目录</td><td style="word-break:break-all"><code><%= envInfo.dataDir %></code></td></tr><% } %>
         </tbody>
       </table>
     </details>

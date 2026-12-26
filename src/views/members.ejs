@@ -27,7 +27,8 @@
             <div class="row mt8" style="gap:8px;flex-wrap:wrap">
               <form method="post" action="/members/<%= m.id %>" class="row" style="gap:6px" data-confirm="修改 <%= m.display_name %> 的角色？降为只读会一并吊销其在该账本的开放 API 令牌，对方装好的自动化会当场失效。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <select name="role" style="width:auto">
+                <%# 每行一个角色下拉：不带名字的话 N 个成员就是 N 个「未命名下拉」 %>
+                <select name="role" style="width:auto" aria-label="<%= m.display_name %> 的角色">
                   <option value="viewer" <%= m.role === 'viewer' ? 'selected' : '' %>>只读</option>
                   <option value="member" <%= m.role === 'member' ? 'selected' : '' %>>成员</option>
                   <option value="admin" <%= m.role === 'admin' ? 'selected' : '' %>>管理员</option>

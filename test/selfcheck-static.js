@@ -149,7 +149,7 @@ ok('批量删除有二次确认',
 const layoutSrc = fs.readFileSync(path.join(viewsDir, 'layout.ejs'), 'utf8');
 const appCss = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
 ok('窄屏侧栏是抽屉而不是隐藏（否则手机上 16 个页面与主题切换没有任何入口）',
-  layoutSrc.includes('id="navToggle"') && appJs.includes('initNavDrawer') && appJs.includes('sidebar.inert')
+  layoutSrc.includes('id="navToggle"') && appJs.includes('initNavDrawer') && appJs.includes('setInert(sidebar')
   && appCss.includes('body.nav-open .sidebar') && !/\.sidebar\s*\{\s*display:\s*none/.test(appCss));
 ok('触屏与键盘下交易行的编辑/删除按钮可见',
   appCss.includes('.txn:focus-within .txn-act') && appCss.includes('@media (hover: none)'));
@@ -500,6 +500,76 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   const hz = (srv.match(/app\.get\('\/healthz'[\s\S]*?\n\}\);/) || [''])[0];
   ok('/healthz 的存储探针真的写一次（测得到磁盘满）', /writeFileSync[\s\S]{0,160}?unlinkSync/.test(hz), '');
+}
+
+// 无障碍：toast 的 live region 必须在容器上、容器必须先于内容存在 —— 读屏只在「已注册的 live region
+// 内容变化」时播报，把 role/aria-live 加在新插入的 toast 元素上等于先插内容再声明，多数读屏不播报
+{
+  const js = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const box = (js.match(/function toastBox\(\)[\s\S]*?\n {2}\}/) || [''])[0];
+  ok('toast 容器在 DOMContentLoaded 就建好且自身是 live region（role=status + aria-live）',
+    /document\.addEventListener\('DOMContentLoaded'[\s\S]*?toastBox\(\)/.test(js) && /role', 'status'/.test(box) && /aria-live', 'polite'/.test(box), '');
+  const fn = (js.match(/function toast\(message, type\)[\s\S]*?\n {2}\}/) || [''])[0];
+  ok('toast 元素自身不再重复声明 live region', fn.length > 0 && !/aria-live|'role'/.test(fn), '');
+  ok('inert 有特性检测（老内核上赋值只是挂普通属性、不生效）',
+    /'inert' in HTMLElement\.prototype/.test(js) && /aria-hidden/.test(js), '');
+  const drawer = (js.match(/function initNavDrawer\(\)[\s\S]*?\n {2}\}/) || [''])[0];
+  ok('侧栏抽屉走 setInert（不再直接赋值 .inert）', drawer.length > 0 && !/\.inert = /.test(drawer) && /setInert\(/.test(drawer), '');
+}
+{
+  const as = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  ok('AI 面板浮动形态有 dialog 语义（role=dialog + aria-modal）',
+    /setAttribute\('role', 'dialog'\)/.test(as) && /setAttribute\('aria-modal', 'true'\)/.test(as), '');
+  const openFn = (as.match(/function open\(\)[\s\S]*?\n {2}\}/) || [''])[0];
+  const closeFn = (as.match(/function close\(\)[\s\S]*?\n {2}\}/) || [''])[0];
+  ok('AI 面板打开时聚焦容器并锁背景、关闭时解锁并把焦点还给入口',
+    /panel\.focus\(\)/.test(openFn) && /lockBackdrop\(true\)/.test(openFn)
+    && /lockBackdrop\(false\)/.test(closeFn) && /fab\.focus\(\)/.test(closeFn), '');
+  ok('AI 面板不聚焦输入框（用户要求别自动弹键盘）', openFn.length > 0 && !/textEl\.focus\(\)/.test(openFn), '');
+}
+{
+  const layout = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('有「跳到主内容」链接且落点能接住焦点',
+    /class="skip-link" href="#main"/.test(layout) && /<main class="main" id="main" tabindex="-1">/.test(layout) && /\.skip-link \{/.test(css), '');
+  ok('AI 对话区是 log 语义（读屏能听到 AI 的回复）', /id="aiMsgs"[^>]*role="log"/.test(layout), '');
+}
+
+// 无障碍：EJS 里每个表单控件都要有 accessible name（label for / aria-label / 被 label 包住）。
+// 逐条断言守不住「新增控件忘了起名」，所以直接扫全量模板。
+// 归一化把整块 <% … %> 换成占位符：表达式里的 `>` 会把标签截断（value="<%= x %>" 断在 %> 上，
+// 后面跟的 aria-label 就落在匹配之外）；for 与 id 两侧也必须用同一种归一化才比得上
+// （f-x-<%= id %> → f-x-EJS）。占位符要补回块内的换行数，否则跨行 EJS 会让后面行号整体偏移。
+{
+  // 已知不需要名字的一处：.hidden{display:none!important} 且 app.js 全文件只取它、从不移除该 class，
+  // 永远不进无障碍树；外层 #import-dropzone 已有 role="button" + aria-label 承担名字
+  const WITHOUT_NAME = new Set(['import.ejs:13']);
+  const hits = [];
+  for (const v of views) {
+    const src = fs.readFileSync(path.join(viewsDir, v), 'utf8');
+    const clean = src.replace(/<%[\s\S]*?%>/g, (blk) => 'EJS' + '\n'.repeat(blk.split('\n').length - 1));
+    const labelFors = new Set();
+    for (const m of clean.matchAll(/\bfor="([^"]+)"/g)) labelFors.add(m[1].trim());
+    let depth = 0;
+    clean.split(/\r?\n/).forEach((line, i) => {
+      for (const m of line.matchAll(/<(input|select|textarea)\b([^>]*)>/g)) {
+        const tag = m[1];
+        const attrs = m[2];
+        if (/<label\b/.test(line.slice(0, m.index)) || depth > 0) continue; // 被 label 包住
+        if (/\btype="(hidden|submit|button|reset)"/.test(attrs)) continue;
+        if (/\shidden(\s|>|$)/.test(attrs)) continue; // HTML hidden 属性：不进无障碍树
+        if (/\baria-hidden="true"/.test(attrs)) continue;
+        if (/\baria-label=/.test(attrs)) continue;
+        const idm = attrs.match(/\bid="([^"]+)"/);
+        if (idm && labelFors.has(idm[1].trim())) continue;
+        const key = `${v}:${i + 1}`;
+        if (WITHOUT_NAME.has(key)) continue;
+        hits.push(`${key} <${tag}> ${(attrs.match(/\bname="([^"]+)"/) || [null, '(无 name)'])[1]}`);
+      }
+      depth = Math.max(0, depth + (line.match(/<label\b/g) || []).length - (line.match(/<\/label>/g) || []).length);
+    });
+  }
+  ok('EJS 表单控件都有 accessible name（label for / aria-label / 被 label 包住）', hits.length === 0, hits.slice(0, 8).join(' | '));
 }
 
 console.log(out.join('\n'));

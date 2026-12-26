@@ -116,23 +116,23 @@
           <label>金额明细</label>
           <div id="rec-items">
             <div class="row rec-item mb8" style="gap:6px;flex-wrap:wrap">
-              <select name="item_type" style="flex:0 0 84px">
+              <select name="item_type" style="flex:0 0 84px" aria-label="这一项的收支类型">
                 <option value="expense">支出</option>
                 <option value="income">收入</option>
                 <option value="transfer">转账</option>
               </select>
               <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required aria-label="金额" style="flex:0 0 88px">
-              <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px">
+              <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px" aria-label="这一项的分类">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">支·<%= c.path %></option><% } }); %>
                 <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>">收·<%= c.path %></option><% } }); %>
               </select>
-              <select name="item_account_id" style="flex:1;min-width:96px">
+              <select name="item_account_id" style="flex:1;min-width:96px" aria-label="这一项的账户">
                 <option value="">账户…</option>
-                <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
+                <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% } ); %>
               </select>
               <%# 转账才需要转入账户：选「转账」时由脚本显示，选其他类型时隐藏且服务端不采用 %>
-              <select name="item_to_account_id" class="rec-to hidden" style="flex:1;min-width:96px">
+              <select name="item_to_account_id" class="rec-to hidden" style="flex:1;min-width:96px" aria-label="这一项的转入账户">
                 <option value="">转入账户…</option>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>"><%= a.name %></option><% }); %>
               </select>

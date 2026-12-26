@@ -11,6 +11,18 @@
   const money = (cents) => '¥' + (Math.abs(Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  // inert 是 2022 年才进标准的新属性：老内核上给它赋值只是挂了个普通属性、不生效，
+  // 键盘照样能 Tab 进被遮住的内容。检测不到时退回 aria-hidden（读屏至少跳过）。
+  // typeof 守卫：app.js 会被测试套件在 Node vm 里加载（那里没有 HTMLElement），顶层不能裸访问浏览器全局
+  const HAS_INERT = typeof HTMLElement !== 'undefined' && 'inert' in HTMLElement.prototype;
+  function setInert(el, on) {
+    if (!el) return;
+    if (HAS_INERT) el.inert = on;
+    else el.setAttribute('aria-hidden', on ? 'true' : 'false');
+  }
+  // 给 assistant.js 的 AI 面板复用同一份判据，避免两处各写一遍
+  window.hlSetInert = setInert;
+
   /* ------------------------------ 浮层栈 ------------------------------ */
   // 灯箱 / AI 面板 / 侧栏抽屉这类盖在页面上的东西：安卓返回键应该先关它们，而不是直接后退离开页面。
   // pushOverlay(close) 返回一个注销函数，浮层自己关闭时调用它把栈里的条目摘掉。
@@ -31,21 +43,28 @@
   window.hlPushOverlay = pushOverlay;
 
   /* ------------------------------ Toast ------------------------------ */
-  function toast(message, type) {
+  // live region 必须先于内容存在：读屏只在「已注册的 live region 内容变化」时播报。
+  // 原来把 role/aria-live 加在新插入的 toast 元素上，等于先插元素再声明自己是 live region，
+  // 多数读屏不播报。所以容器在 DOMContentLoaded 就建好并常驻（早于任何用户操作），toast 只是往里追加；
+  // 不在顶层建：app.js 会被测试套件在 Node vm 里加载，顶层不能碰 DOM。
+  function toastBox() {
     let box = $('#toast-box');
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'toast-box';
-      // 顶部要让开状态栏/刘海：APK 全屏、iPhone「添加到主屏幕」下 18px 会被状态栏盖住。
-      // 两条 top 是渐进增强：不认识 env() 的老内核会丢掉后一条、退回前一条
-      box.style.cssText = 'position:fixed;left:50%;top:18px;top:calc(18px + env(safe-area-inset-top, 0px));transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
-      document.body.appendChild(box);
-    }
+    if (box) return box;
+    box = document.createElement('div');
+    box.id = 'toast-box';
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-live', 'polite');
+    // 顶部要让开状态栏/刘海：APK 全屏、iPhone「添加到主屏幕」下 18px 会被状态栏盖住。
+    // 两条 top 是渐进增强：不认识 env() 的老内核会丢掉后一条、退回前一条
+    box.style.cssText = 'position:fixed;left:50%;top:18px;top:calc(18px + env(safe-area-inset-top, 0px));transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
+    document.body.appendChild(box);
+    return box;
+  }
+
+  function toast(message, type) {
+    const box = toastBox();
     const el = document.createElement('div');
     el.className = 'flash ' + (type || 'info');
-    // 提示要能被读屏播报：它是「操作结果」，用户可能正看着别处
-    el.setAttribute('role', 'status');
-    el.setAttribute('aria-live', 'polite');
     el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw';
     el.innerHTML = '<span>' + esc(message) + '</span>';
     // 最多留 4 条：循环里连调 toast() 会叠一屏（每条 3.2 秒才消失）
@@ -1612,13 +1631,12 @@
     // 收起时整块 inert：侧栏只是被移出屏幕，不处理的话键盘 Tab 会先落进一串看不见的链接
     const sync = () => {
       const open = document.body.classList.contains('nav-open');
-      if (sidebar) sidebar.inert = narrow.matches && !open;
-      // 打开时反过来把主区（开关按钮除外）设为 inert：否则 Tab 会从侧栏末尾跳进被遮住的正文
+      setInert(sidebar, narrow.matches && !open);
+      // 打开时反过来把主区（开关按钮除外）设为不可聚焦：否则 Tab 会从侧栏末尾跳进被遮住的正文
       const lock = narrow.matches && open;
       if (main) {
-        $$('.topbar > *', main).forEach((el) => { if (el !== btn) el.inert = lock; });
-        const content = $('.content', main);
-        if (content) content.inert = lock;
+        $$('.topbar > *', main).forEach((el) => { if (el !== btn) setInert(el, lock); });
+        setInert($('.content', main), lock);
       }
       // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
       document.body.style.overflow = lock ? 'hidden' : '';
@@ -1734,6 +1752,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    toastBox(); // live region 先注册好，之后的 toast 才播报得出来
     initKeyboardOffset();
     initSubmitGuard();
     initSidebar();
