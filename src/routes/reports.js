@@ -18,7 +18,10 @@ function parseRange(q, ledgerId) {
     const y = /^\d{4}$/.test(String(q.year || '')) ? q.year : today.slice(0, 4);
     return { start: `${y}-01-01`, end: `${y}-12-31`, label: `${y}年`, preset, key: y };
   }
-  if (preset === 'custom' && DAY_RE.test(String(q.from || '')) && DAY_RE.test(String(q.to || ''))) {
+  // 自定义区间：格式对还不够，日期必须真实存在 —— 2026-02-30 这类会被 DAY_RE 放行，
+  // 然后区间静默少一天，用户看到的合计与明细对不上（isValidDate 与记账内核同一口径）
+  if (preset === 'custom' && DAY_RE.test(String(q.from || '')) && DAY_RE.test(String(q.to || ''))
+    && txn.isValidDate(String(q.from)) && txn.isValidDate(String(q.to))) {
     const from = q.from <= q.to ? q.from : q.to;
     const to = q.from <= q.to ? q.to : q.from;
     return { start: from, end: to, label: `${from} ~ ${to}`, preset, key: `${from}_${to}` };

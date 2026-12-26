@@ -135,8 +135,12 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
     );
     // 返回自增 id：登录失败的聚合审计要靠它把后续次数写回同一行
     return Number(info?.lastInsertRowid) || null;
-  } catch {
-    return null; /* 审计失败不影响主流程 */
+  } catch (e) {
+    // 审计是这个应用唯一的事后追责手段（谁改的账、谁删的用户）。它静默丢失时没人知道，
+    // 事后查账才发现「关键操作没有痕迹」，而这本身没有任何信号。至少留一行日志。
+    // 不打 detail —— 里面可能有敏感内容；不影响主流程。
+    console.error(`[audit] 写审计失败 action=${action} entity=${entity}:`, e && e.message);
+    return null;
   }
 }
 
@@ -501,10 +505,17 @@ const DEDUPE_KEY_RE = /\|([A-Za-z][A-Za-z0-9_.-]*(?::[^\s|]+)+)$/;
  */
 function notify(userId, { kind = 'info', title, body = null, link = null, ledgerId = null, dedupeKey = null }) {
   const key = dedupeKey || (body ? (DEDUPE_KEY_RE.exec(String(body)) || [])[1] || null : null);
-  run(
-    'INSERT INTO notifications (user_id, ledger_id, kind, title, body, link, dedupe_key, created_at) VALUES (?,?,?,?,?,?,?,?)',
-    userId, ledgerId, kind, title, body, link, key, nowStr()
-  );
+  try {
+    run(
+      'INSERT INTO notifications (user_id, ledger_id, kind, title, body, link, dedupe_key, created_at) VALUES (?,?,?,?,?,?,?,?)',
+      userId, ledgerId, kind, title, body, link, key, nowStr()
+    );
+  } catch (e) {
+    // 一条通知写失败（SQLITE_BUSY / 磁盘满 / 外键拦下）不能打断整步调度：runDaily 的 try/catch 只能把
+    // **整步**记成失败，一条规则的通知写不进去，同一轮里它后面的所有订阅就都不再扣费、不再提醒。
+    // 记一行日志（title 截断，不打 body —— 里面可能带去重键与金额）后继续。
+    console.error(`[notify] 写通知失败 kind=${kind} title=${String(title).slice(0, 40)}:`, e && e.message);
+  }
 }
 
 /**

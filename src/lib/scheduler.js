@@ -147,7 +147,7 @@ function duePeriods(rule, today) {
   return dates;
 }
 
-function runDueRecurring(today = todayStr()) {
+function runDueRecurring(today = todayStr(), errors = null) {
   // 已归档的账本不再自动记账
   const rules = all(
     `SELECT r.*, l.owner_id AS ledger_owner_id FROM recurring_rules r
@@ -233,7 +233,23 @@ function runDueRecurring(today = todayStr()) {
     } catch (e) {
       // 单条规则失败不能带走同轮其它规则：原来这里抛出去整个 runDueRecurring 就中断了，
       // 排在它后面的规则这一轮都不入账；这条坏规则每轮都失败的话，后面的规则就永远入不了账。
+      const msg = String((e && e.message) || e).slice(0, 120);
       console.error(`[scheduler] 周期账单「${rule.name}」(#${rule.id}，账本 ${rule.ledger_id}) 入账失败：`, e && e.message);
+      // 但失败不能只留在容器日志里：事务回滚 → next_run_at 不推进 → 每 30 分钟重试一次、永远重试，
+      // 钱没进账、余额不动、报表少一块，家里没人知道（容器日志 20m×5 还会轮转掉）。
+      // 两处都补：进 r.errors（管理员点「立即执行」能点名）+ 站内通知（去重键按执行日，同一执行日只提醒一次）
+      if (errors) errors.push({ step: '周期账单', message: `「${rule.name}」入账失败：${msg}` });
+      const dedupeKey = `recurring:failed:${rule.id}:${rule.next_run_at}`;
+      if (!alreadyNotified(dedupeKey)) {
+        for (const uid of ledgerWriterIds(rule.ledger_id)) {
+          notify(uid, {
+            kind: 'warn', ledgerId: rule.ledger_id,
+            title: `周期账单「${rule.name}」自动记账失败`,
+            body: `计划日期 ${rule.next_run_at}：${msg}。请到周期账单里检查这条规则的明细（账户 / 分类是否还在） |${dedupeKey}`,
+            link: '/recurring',
+          });
+        }
+      }
       continue;
     }
     created += posted.n;
@@ -581,7 +597,8 @@ function runDaily() {
     console.error(`[scheduler] ${step}失败:`, e && e.message);
     r.errors.push({ step, message: String((e && e.message) || e).slice(0, 120) });
   };
-  try { r.recurring = runDueRecurring(); } catch (e) { note('周期账单', e); }
+  // 传 r.errors：单条规则入账失败要能点名（否则「立即执行」只显示「周期账单 0 笔」，与「本来就没有到期的」无法区分）
+  try { r.recurring = runDueRecurring(todayStr(), r.errors); } catch (e) { note('周期账单', e); }
   try { r.subscriptions = runSubscriptions(); } catch (e) { note('订阅扣费', e); }
   try { r.budgets = checkBudgets(); } catch (e) { note('预算检查', e); }
   try { r.debts = checkDebts(); } catch (e) { note('借贷检查', e); }

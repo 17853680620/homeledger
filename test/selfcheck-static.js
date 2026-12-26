@@ -646,6 +646,42 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     form.includes('当前值') && form.includes('CURRENCY_OPTIONS.indexOf'), '');
 }
 
+// 第二批（低风险中危）修的一批：静默失败、可点名、统计口径
+{
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  const notifyFn = (authJs.match(/function notify\([\s\S]*?\n\}/) || [''])[0];
+  ok('写通知失败不会打断整步调度（一条通知写不进去，同轮后面的订阅就都不再扣费）',
+    /try \{/.test(notifyFn) && /catch/.test(notifyFn) && /console\.error/.test(notifyFn), '');
+  const auditFn = (authJs.match(/function audit\([\s\S]*?\n\}/) || [''])[0];
+  ok('审计写失败会留日志（静默丢失时没人知道，事后查账才发现关键操作没痕迹）',
+    /catch[\s\S]{0,240}console\.error/.test(auditFn), '');
+
+  const accRoutes = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  const tagsSql = (accRoutes.match(/SELECT t\.\*[\s\S]{0,400}?FROM tags t/) || [''])[0];
+  ok('标签页的笔数不含回收站里的流水（否则显示「3 笔 · ¥0.00」点进去是空）',
+    tagsSql.includes('AS cnt') && tagsSql.split('AS cnt')[0].includes('x.deleted_at IS NULL'), '');
+  ok('分类页统计用本地日期而不是 date(\'now\')（UTC 会让凌晨 0–8 点的窗口偏移一天）',
+    !accRoutes.includes("date('now','-365 day')"), '');
+
+  const reports = fs.readFileSync(path.join(ROOT, 'src/routes/reports.js'), 'utf8');
+  const custom = (reports.match(/preset === 'custom'[\s\S]{0,320}?\) \{/) || [''])[0];
+  ok('报表自定义区间校验日期真实存在（2026-02-30 会被格式正则放行）',
+    custom.includes('txn.isValidDate'), '');
+
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const markDel = (txnJs.match(/function markDeleted[\s\S]*?\n\}/) || [''])[0];
+  ok('删报销入账时只清支出类的报销状态（related_id 也可能是手工核销的台账 id）',
+    markDel.includes('EXPENSE_TYPES'), '');
+
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('周期账单单条入账失败会进 r.errors 并发站内通知（否则永远静默重试）',
+    sched.includes('runDueRecurring(todayStr(), r.errors)') && sched.includes('recurring:failed:'), '');
+
+  const adminJs = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('pre-restore 备份有保留上限（每次还原留一份完整库副本，从不清理会写满数据卷）',
+    adminJs.includes('sweepPreRestoreBackups'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

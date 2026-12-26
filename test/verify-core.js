@@ -1188,6 +1188,11 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const flag = one(db, 'SELECT is_reimbursable FROM transactions WHERE id = ?', tr.json.id);
     check('回收站里的流水不会被批量标记待报销',
       Number(flag.is_reimbursable) === 0 && mark.text.includes('没有一笔被标记'), `is_reimbursable=${flag.is_reimbursable}`);
+
+    // 报表自定义区间：不存在的日期（2026-02-30）原来会被格式正则放行，区间静默少一天、合计与明细对不上
+    const badRange = await admin.get('/reports?preset=custom&from=2026-02-30&to=2026-03-31');
+    check('报表自定义区间不接受不存在的日期（2026-02-30）',
+      badRange.status === 200 && !badRange.text.includes('2026-02-30 ~ 2026-03-31'), `HTTP ${badRange.status}`);
   }
 
   db.close();

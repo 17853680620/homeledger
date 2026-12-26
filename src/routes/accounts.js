@@ -220,12 +220,13 @@ router.get('/categories', auth.requireLogin, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const expenseTree = fd.categoryTree(ledgerId, 'expense');
   const incomeTree = fd.categoryTree(ledgerId, 'income');
-  // 每个分类的笔数与金额（近一年）
+  // 每个分类的笔数与金额（近一年）。基准日传 todayStr() 而不是用 date('now')：
+  // 后者是 UTC，UTC+8 的用户在凌晨 0–8 点打开这页时统计窗口会整体偏移一天，笔数与金额和页面别处对不上
   const stats = all(
     `SELECT category_id, COUNT(*) AS cnt, COALESCE(SUM(amount_base_cents),0) AS total
-     FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date('now','-365 day')
+     FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-365 day')
      GROUP BY category_id`,
-    ledgerId
+    ledgerId, todayStr()
   );
   const statMap = new Map(stats.map((s) => [Number(s.category_id), s]));
   const decorate = (node) => ({
@@ -329,7 +330,8 @@ router.get('/tags', auth.requireLogin, (req, res) => {
   if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
   const tags = all(
-    `SELECT t.*, (SELECT COUNT(*) FROM transaction_tags tt WHERE tt.tag_id = t.id) AS cnt,
+    `SELECT t.*, (SELECT COUNT(*) FROM transaction_tags tt JOIN transactions x ON x.id = tt.transaction_id
+         WHERE tt.tag_id = t.id AND x.deleted_at IS NULL) AS cnt,
        (SELECT COALESCE(SUM(x.amount_base_cents),0) FROM transaction_tags tt JOIN transactions x ON x.id = tt.transaction_id
          WHERE tt.tag_id = t.id AND x.deleted_at IS NULL) AS total
      FROM tags t WHERE t.ledger_id = ? ORDER BY cnt DESC, t.id`,

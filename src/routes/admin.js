@@ -1007,6 +1007,24 @@ function sweepBackupTemps() {
 }
 sweepBackupTemps();
 
+/**
+ * pre-restore-* 的保留策略：每次还原都会留一份**完整的当前库副本**，从不清理的话反复排障
+ * （这是常见动作）会线性吃掉数据卷 —— 库到几百 MB 后几次就满，而 /healthz 只在已经写不进去时
+ * 才变红，发现即故障。保留最近 3 份（还原失败时够退回去），其余删掉。
+ */
+function sweepPreRestoreBackups(keep = 3) {
+  try {
+    const files = fs.readdirSync(DATA_DIR)
+      .filter((f) => /^pre-restore-.*\.db$/.test(f))
+      .map((f) => ({ f, mtime: fs.statSync(path.join(DATA_DIR, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const x of files.slice(keep)) {
+      try { fs.unlinkSync(path.join(DATA_DIR, x.f)); } catch { /* 删不掉就留到下次启动 */ }
+    }
+  } catch { /* 目录读不了不影响启动 */ }
+}
+sweepPreRestoreBackups();
+
 /** 备份：下载 SQLite 数据库文件 */
 router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
   const target = path.join(DATA_DIR, backupTempName());

@@ -520,7 +520,15 @@ function markDeleted(id, ledgerId) {
   // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
   // 相关支出的报销状态变了也要动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔又回到待报销」
   if (t.type === 'reimburse') {
-    run('UPDATE transactions SET reimbursed_at = NULL, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL', nowStr(), ledgerId, id);
+    // 只认支出类：related_id 还可能是指向 debts 的手工核销（id 与流水 id 各占一套号），撞车时不能误清。
+    // restoreTransactions 与 purgeRows 都带这道过滤，这里原来漏了 —— 会把一条无关流水的 reimbursed_at
+    // 清掉并刷新 updated_at，变更轮询因此多报一条「已修改」
+    const expensePh = EXPENSE_TYPES.map(() => '?').join(',');
+    run(
+      `UPDATE transactions SET reimbursed_at = NULL, updated_at = ? WHERE ledger_id = ? AND related_id = ?`
+      + ` AND deleted_at IS NULL AND type IN (${expensePh})`,
+      nowStr(), ledgerId, id, ...EXPENSE_TYPES
+    );
   }
   // 核销手工台账的还款流水被删：台账余额加回去
   adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
