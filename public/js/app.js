@@ -1353,7 +1353,10 @@
     const bulkForm = $('#bulk-form');
     if (bulkForm) {
       bulkForm.addEventListener('submit', (e) => {
-        const action = e.submitter && e.submitter.value;
+        // e.submitter 在 Safari <15.4 / Chrome <81 是 undefined：没有兜底的话这里直接 return，
+        // 不可恢复的批量删除就静默跳过了确认框
+        const submitter = e.submitter || document.activeElement;
+        const action = submitter && submitter.value;
         if (action !== 'delete') return;
         const n = Number(($('#bulk-count') || {}).textContent) || 0;
         if (!confirm(`确认删除选中的 ${n} 笔记录？`)) e.preventDefault();
@@ -1684,7 +1687,7 @@
   function initSubmitGuard() {
     const submitBtnText = ($('#submit-btn') || {}).textContent || '';
     document.addEventListener('submit', (e) => {
-      const btn = e.submitter;
+      const btn = e.submitter || document.activeElement;
       if (!btn || btn.disabled) return;
       // 被 data-confirm 的「取消」拦下的提交不算提交：initConfirm 挂在 form 上（target 阶段先跑）
       // 已经 preventDefault，这里再把按钮置灰的话，用户点一次取消按钮就永久点不动了，只能整页刷新。

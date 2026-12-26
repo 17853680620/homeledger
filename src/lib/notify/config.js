@@ -80,9 +80,14 @@ function viewConfig(cfg = getNotifyConfig()) {
   };
 }
 
-/** 汇总哪个账本：设置里选了用设置的，没选就用系统里第一个账本 */
+/**
+ * 汇总哪个账本：设置里选了用设置的，没选就用系统里第一个账本。
+ * 配了账本但它已被删 → 返回 0（调用方会报「没有可汇总的账本」），**不能兜底到别的账本** ——
+ * 那会把另一个账本的收支 / 净资产 / 账户余额发给原先配置的邮箱 / 飞书 / Webhook，
+ * 设置页与日志都没有任何提示。
+ */
 function resolveLedgerId(cfg = getNotifyConfig()) {
-  if (cfg.ledgerId && get('SELECT id FROM ledgers WHERE id = ?', cfg.ledgerId)) return cfg.ledgerId;
+  if (cfg.ledgerId) return get('SELECT id FROM ledgers WHERE id = ?', cfg.ledgerId) ? cfg.ledgerId : 0;
   const first = get('SELECT id FROM ledgers ORDER BY id LIMIT 1');
   return first ? Number(first.id) : 0;
 }

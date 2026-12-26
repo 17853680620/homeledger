@@ -155,18 +155,22 @@ rollback() {
     export TAG="$PREV_TAG"
     [ -f "$COMPOSE_BAK" ] && cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"
     # 回滚只换镜像、不回库结构：库里已跑过更新的迁移时，回旧镜像会坏（见 check-rollback-schema.sh 头部）。
-    # 与手动回滚（rollback.sh）用同一判据。判据本身 fail-open（读不到库版本只警告放行），
-    # 所以不会比现在更严 —— 现在是压根不查；只在明确不兼容时才拦住。
-    # ⚠️ 判据脚本缺变量会以非 0 退出（`: "${SERVICE:?}"`），那会被这里误当成「不兼容」而拦掉回滚 ——
-    # 所以脚本或变量不齐时一律跳过判据，行为与改动前完全一致。
-    if [ -f /staging/check-rollback-schema.sh ] \
-      && [ -n "${SERVICE:-}" ] && [ -n "${IMAGE:-}" ] && [ -n "${SERVICE_DIR:-}" ]; then
-      if ! sh /staging/check-rollback-schema.sh; then
-        err "schema 校验不通过：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）"
+    # 与手动回滚（rollback.sh）用同一判据。
+    # ⚠️ 只有 exit 3（明确判定「库比目标镜像新」）才拦；其余非 0 一律当作「判据本身跑不起来」→ 警告并放行。
+    # 判据站在救火路上，它自己出故障绝不能变成「不回滚」—— 那会让一次失败的部署直接变成服务下线
+    # （旧容器已被 compose up 停掉）。
+    # 变量用 `VAR=值 sh 脚本` 显式传：PREV_TAG / SERVICE_DIR / SERVICE 在本脚本里只是 shell 变量、从未 export，
+    # 子进程看不到会让判据死在 `: "${PREV_TAG:?}"` 上（上一版就是这么把自动回滚堵死的）。
+    if [ -f /staging/check-rollback-schema.sh ]; then
+      SERVICE="$SERVICE" IMAGE="$IMAGE" PREV_TAG="$PREV_TAG" SERVICE_DIR="$SERVICE_DIR" \
+        sh /staging/check-rollback-schema.sh
+      rc=$?
+      if [ "$rc" = 3 ]; then
+        err "schema 校验不通过（库比目标镜像新）：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）"
         return
+      elif [ "$rc" != 0 ]; then
+        log "⚠ 库结构判据没能跑完（退出码 ${rc}），按「无法判定」放行 —— 回滚继续"
       fi
-    else
-      log "回滚前未做库结构校验（判据脚本或所需变量不齐）—— 与改动前行为一致"
     fi
     if docker compose up -d --no-deps --force-recreate; then
       log "回滚完成 ✓ 版本=${PREV_TAG}"

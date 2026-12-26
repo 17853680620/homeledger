@@ -37,7 +37,7 @@ const rpcReject = (res, message) => res.status(400).json({ jsonrpc: '2.0', id: n
  */
 function failResult(e) {
   // 同 sendApiError：数据库故障是瞬态的，映射成 400 + retryable:false 会让模型放弃重试
-  const dbDown = !!e && e.code === 'ERR_SQLITE_ERROR';
+  const dbDown = !!e && (e.code === 'ERR_SQLITE_ERROR' || (e.dbCause && e.dbCause.code === 'ERR_SQLITE_ERROR'));
   const status = dbDown ? 503 : (e && e.status ? e.status : 400);
   return toolError({
     ok: false,
@@ -48,11 +48,7 @@ function failResult(e) {
 }
 const runTool = (fn) => { try { return toolResult(fn()); } catch (e) { return failResult(e); } };
 
-/** 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调） */
-const READ_ONLY_TOOLS = new Set([
-  'ping', 'list_recent_transactions', 'list_transactions', 'get_transaction', 'list_accounts', 'list_categories',
-  'list_budgets', 'list_recurring', 'list_subscriptions', 'list_goals', 'list_debts', 'list_changes',
-]);
+// 只读工具名单在 TOOL_DEFS 之后从 readOnlyHint 派生（单一来源）
 
 /**
  * 工具定义：名字 → { annotations, description, inputSchema }，都不带请求身份，模块加载时构建一次。
@@ -559,6 +555,17 @@ const TOOL_DEFS = {
     inputSchema: z.object({}),
   },
 };
+
+/**
+ * 只读工具名单：只读令牌只注册这些（写工具不注册，tools/list 里也不出现，模型看不到就不会去调）。
+ * 从 TOOL_DEFS 的 readOnlyHint 派生 —— 单一来源。原来硬编码一份，新增只读工具时忘了加进名单，
+ * 只读令牌就会拿到写工具、安全边界静默失效，而静态自检只校验工具名与 MCP_TOOLS 一一对应、抓不到。
+ */
+const READ_ONLY_TOOLS = new Set(
+  Object.entries(TOOL_DEFS)
+    .filter(([, def]) => def.annotations && def.annotations.readOnlyHint === true)
+    .map(([name]) => name),
+);
 
 /**
  * 不注入幂等键的工具：recognize_bill / import_bill 靠 draft_id / 预览令牌保证「只能用一次」

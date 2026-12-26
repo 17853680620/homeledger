@@ -283,10 +283,13 @@ function parseAmount(body, type) {
 const IDEMPOTENCY_KEY_RE = /^[\w.:@/-]{1,128}$/;
 
 /** 带状态码与错误码的异常：路由统一交给 sendApiError 转成结构化响应 */
-function apiErr(code, status, message) {
+function apiErr(code, status, message, cause) {
   const e = new Error(message);
   e.code = code;
   e.status = status;
+  // 原始异常挂在 dbCause 上：不少 catch 会把数据库故障重新包成 400 invalid_request，
+  // 那样 sendApiError / failResult 就看不到 ERR_SQLITE_ERROR，智能体会当成「参数错了、别重试」而放弃
+  if (cause) e.dbCause = cause;
   return e;
 }
 
@@ -303,7 +306,9 @@ function sendApiError(res, e) {
   // 数据库故障是瞬态的（外部进程持锁、磁盘 IO 抖动），不是参数错误：映射成 400 + retryable:false
   // 会让调用方判定「重试没意义」而放弃，而带幂等键重试本来是安全的。
   // 内核的校验错误同样没有 status，所以只能按错误来源区分（node:sqlite 的 code 固定是 ERR_SQLITE_ERROR）。
-  const dbDown = !!e && e.code === 'ERR_SQLITE_ERROR';
+  // 不少 catch 会把数据库故障重新包成 400 invalid_request（apiErr 的 dbCause 挂着原始异常）：
+  // 只看 e.code 的话这里认不出来，智能体照样当成「参数错了、别重试」而放弃
+  const dbDown = !!e && (e.code === 'ERR_SQLITE_ERROR' || (e.dbCause && e.dbCause.code === 'ERR_SQLITE_ERROR'));
   const status = dbDown ? 503 : (e.status || 400);
   res.status(status).json({
     ok: false,
@@ -777,7 +782,7 @@ function runOpenImport(req, body) {
         fileName: body.file_name || body.fileName,
       });
     } catch (e) {
-      throw apiErr('invalid_request', 400, e.message);
+      throw apiErr('invalid_request', 400, e.message, e);
     }
     const yuan = (cents) => Number(cents || 0) / 100;
     return {
@@ -833,7 +838,7 @@ function runOpenImport(req, body) {
       defaultAccountId: defId,
     });
   } catch (e) {
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   auth.audit(req, 'import.commit', { ledgerId, detail: `开放API·${req.openAuth.tokenName} ${r.fileName} 导入 ${r.imported} 笔` });
   return {
@@ -1247,7 +1252,7 @@ function createOpenBudgetOnce(req, body) {
       currency: body.currency || txn.baseCurrency(),
     });
   } catch (e) {
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   auth.audit(req, 'budget.create', { ledgerId, entity: 'budget', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
   return { id: created.id, name: created.name };
@@ -1300,7 +1305,7 @@ function createOpenRecurringOnce(req, body) {
   try {
     created = planningLib.createRecurring(ledgerId, built, userId);
   } catch (e) {
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   auth.audit(req, 'recurring.create', { ledgerId, entity: 'recurring', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
   return { id: created.id, name: created.name, next_run_at: created.next, auto_post: !!built.auto_post };
@@ -1342,7 +1347,7 @@ function createOpenSubscriptionOnce(req, body) {
   try {
     created = subsLib.createSubscription(ledgerId, built, userId);
   } catch (e) {
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   auth.audit(req, 'subscription.create', { ledgerId, entity: 'subscription', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
   return {
@@ -1513,7 +1518,7 @@ function createOpenGoalOnce(req, body) {
       target_amount: amt(body.target_amount), saved_amount: amt(body.saved_amount),
     });
   } catch (e) {
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   auth.audit(req, 'goal.create', { ledgerId, entity: 'goal', entityId: created.id, detail: `开放API·${req.openAuth.tokenName} ${created.name}` });
   return { id: created.id, name: created.name };
@@ -1643,7 +1648,7 @@ function attachOpenImageOnce(req, body) {
     });
   } catch (e) {
     // 解析层已经拦了格式 / 类型 / 8MB / 伪装成图片的非图片
-    throw apiErr('invalid_request', 400, e.message);
+    throw apiErr('invalid_request', 400, e.message, e);
   }
   // 记下来给 attachOpenImage 做失败补偿（单线程同步执行，模块级变量安全）
   attachPendingRel = saved.rel;
@@ -1742,15 +1747,18 @@ function idempotent(req, body, produce) {
 
 // 写操作统一走幂等入口：智能体超时重试时带上同一个键，同一次操作只生效一次
 function createOpenAccount(req, body) { return idempotent(req, body, () => createOpenAccountOnce(req, body)); }
-function updateOpenAccount(req, id, body) { return idempotent(req, body, () => updateOpenAccountOnce(req, id, body)); }
-function adjustOpenAccountBalance(req, id, body) { return idempotent(req, body, () => adjustOpenAccountBalanceOnce(req, id, body)); }
-function archiveOpenAccount(req, id, archived, body) { return idempotent(req, body, () => archiveOpenAccountOnce(req, id, archived)); }
+// 哈希里必须带上 id 与 archived：REST 侧用同一个 Idempotency-Key 头打两个不同 id、body 又相同
+// （archive / settle 的 body 可以是空的）时，不带 id 会让第二次直接回放第一次的响应 ——
+// 第二个账户 / 台账 / 目标根本没被操作，调用方看到的却是「成功」。与下面 transaction 那批同一写法。
+function updateOpenAccount(req, id, body) { return idempotent(req, { ...body, id }, () => updateOpenAccountOnce(req, id, body)); }
+function adjustOpenAccountBalance(req, id, body) { return idempotent(req, { ...body, id }, () => adjustOpenAccountBalanceOnce(req, id, body)); }
+function archiveOpenAccount(req, id, archived, body) { return idempotent(req, { ...body, id, archived }, () => archiveOpenAccountOnce(req, id, archived)); }
 function createOpenBudget(req, body) { return idempotent(req, body, () => createOpenBudgetOnce(req, body)); }
 function createOpenRecurring(req, body) { return idempotent(req, body, () => createOpenRecurringOnce(req, body)); }
 function createOpenSubscription(req, body) { return idempotent(req, body, () => createOpenSubscriptionOnce(req, body)); }
 function createOpenGoal(req, body) { return idempotent(req, body, () => createOpenGoalOnce(req, body)); }
-function depositOpenGoal(req, id, body) { return idempotent(req, body, () => depositOpenGoalOnce(req, id, body)); }
-function settleOpenDebt(req, id, body) { return idempotent(req, body, () => settleOpenDebtOnce(req, id, body)); }
+function depositOpenGoal(req, id, body) { return idempotent(req, { ...body, id }, () => depositOpenGoalOnce(req, id, body)); }
+function settleOpenDebt(req, id, body) { return idempotent(req, { ...body, id }, () => settleOpenDebtOnce(req, id, body)); }
 /**
  * 挂图的幂等入口。图片先落盘、attachments 行后插入，而 idempotent 把 produce 整体包在事务里：
  * 事务回滚（幂等键冲突、SQLITE_BUSY、进程被杀）会把行撤掉，文件却已经在了 —— 调度器的

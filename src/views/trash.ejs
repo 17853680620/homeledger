@@ -118,7 +118,10 @@
   var form = document.getElementById('trash-bulk');
   if (form) {
     form.addEventListener('submit', function(e){
-      var action = e.submitter && e.submitter.value;
+      // e.submitter 在 Safari <15.4 / Chrome <81 是 undefined：没有兜底的话这里直接 return，
+      // 不可恢复的彻底删除就静默跳过了确认框
+      var submitter = e.submitter || document.activeElement;
+      var action = submitter && submitter.value;
       if (action !== 'purge') return;
       var n = items.filter(function(c){ return c.checked; }).length;
       if (!confirm('⚠️ 彻底删除选中的 ' + n + ' 笔记录？\n记录、标签、分摊与账单截图会一并删除，且不可恢复！')) e.preventDefault();

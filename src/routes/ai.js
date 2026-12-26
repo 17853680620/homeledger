@@ -75,7 +75,11 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   const ledgerId = Number(res.locals.ledger.id);
   const userId = req.session.userId;
   const items = Array.isArray(req.body.items) ? req.body.items : [];
-  const imageIds = (Array.isArray(req.body.image_ids) ? req.body.image_ids : []).map(Number).filter(Boolean);
+  // image_ids 是客户端直传的裸数组：items 有 50 笔上限、images 有 6 张上限，唯独它没有。
+  // 传几十万个 id 会让 linkImagesToTxns 逐个 UPDATE 几十万次，confirmFingerprint 还要对它们做
+  // JSON.stringify + SHA-256 —— 同步 node:sqlite 下全站请求（含 /healthz）挂住十几秒。
+  const imageIds = (Array.isArray(req.body.image_ids) ? req.body.image_ids : [])
+    .map(Number).filter(Boolean).slice(0, MAX_AI_ITEMS);
   if (!items.length) return res.status(400).json({ ok: false, error: '没有可保存的记录' });
   if (items.length > MAX_AI_ITEMS) {
     return res.status(400).json({

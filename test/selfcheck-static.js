@@ -421,6 +421,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   }
 }
 
+// 自动回滚的库结构判据：变量必须显式传给判据脚本，且只有 exit 3（明确判不兼容）才拦。
+// PREV_TAG / SERVICE_DIR / SERVICE 在 remote-deploy.sh 里只是 shell 变量、从未 export，
+// 不显式传会让判据死在 `: "${PREV_TAG:?}"` 上 —— 那会被当成「不兼容」把自动回滚堵死，
+// 部署失败就等于服务下线（旧容器已被 compose up 停掉）。这条曾经真的发生过。
+{
+  const rd = fs.readFileSync(path.join(ROOT, 'scripts/remote-deploy.sh'), 'utf8');
+  const passesVars = /PREV_TAG="\$PREV_TAG"[\s\S]{0,160}?sh \/staging\/check-rollback-schema\.sh/.test(rd);
+  const onlyExit3 = /\[ "\$rc" = 3 \]/.test(rd);
+  ok('自动回滚的库结构判据：变量显式传给判据脚本', passesVars,
+    passesVars ? '' : '没找到 `PREV_TAG="$PREV_TAG" … sh /staging/check-rollback-schema.sh`');
+  ok('自动回滚只在判据明确判不兼容（exit 3）时才拦', onlyExit3,
+    onlyExit3 ? '' : '没找到 `[ "$rc" = 3 ]` 判断 —— 判据自身故障会变成「不回滚」');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

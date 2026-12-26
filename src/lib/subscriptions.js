@@ -197,7 +197,10 @@ function overview(ledgerId) {
   const baseCur = String(txn.baseCurrency()).toUpperCase();
   const baseLive = live.filter((s) => String(s.currency || baseCur).toUpperCase() === baseCur);
   const month = todayStr().slice(0, 7);
+  // 本月已扣与「每月固定支出 / 每年合计」同一口径：外币订阅没有汇率折算，
+  // 直接相加会把 $15 和 ¥100 加成 115（上一轮只过滤了那两个合计，漏了这个）
   const thisMonthCharged = items
+    .filter((s) => String(s.currency || baseCur).toUpperCase() === baseCur)
     .filter((s) => String(s.last_charge_at || '').slice(0, 7) === month)
     .reduce((sum, s) => sum + Number(s.amount_cents), 0);
 
@@ -307,6 +310,8 @@ function noteRecalcFailed(sub, when, e) {
  * @returns {number|null} 交易 id；外币订阅抛 Error（订阅表没有汇率字段，不能按 1:1 猜着折算）
  */
 function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
+  // 扣费日必须是真实日期：非法值写进 transactions.txn_date 会让报表口径分裂、日历上彻底消失
+  if (!txn.isValidDate(date)) throw new Error(`扣费日 ${date} 不是有效日期`);
   const amount = Math.abs(Number(sub.amount_cents) || 0);
   if (!amount) return null;
   // 没选扣费账户：扣费是绕过内核直接写表的，account_id 为空会生成「无账户流水」——
@@ -529,11 +534,21 @@ function buildSubscription(body, userId, ledgerId) {
   const cycleN = Math.max(1, Math.min(12, Number(body.cycle_n) || 1));
   const anchorDay = Math.max(1, Math.min(31, Number(body.anchor_day) || Number(todayStr().slice(8, 10))));
   const anchorMonth = body.anchor_month ? Math.max(1, Math.min(12, Number(body.anchor_month))) : null;
-  const trialEnds = DAY_RE.test(String(body.trial_ends_on || '')) ? body.trial_ends_on : null;
+  // 试用结束日 / 首次扣费日：格式对但日期不真实（2026-02-30、2026-13-45）必须报错 ——
+  // 原来只验格式（^\d{4}-\d{2}-\d{2}$），这类值会原样落库：报表口径当场分裂（strftime 归到 3 月、
+  // 字符串区间归到 2 月）、日历上彻底消失，advance() 还会静默跳过一整期；月份越界的值更会让订阅
+  // 永久卡在「未来」永不扣费也不提醒。格式本身不对时按「没填」处理（与原来一致），不因笔误拒绝整份表单。
+  const realDay = (v, field) => {
+    const s = String(v == null ? '' : v).trim();
+    if (!s || !DAY_RE.test(s)) return null;
+    if (!txn.isValidDate(s)) throw new Error(`${field}不是真实存在的日期（${s}），请填 2026-01-31 这样的日期`);
+    return s;
+  };
+  const trialEnds = realDay(body.trial_ends_on, '试用结束日');
   const status = ['trial', 'active', 'paused'].includes(body.status) ? body.status : 'active';
 
   // 首次扣费日：填了就用，填的日期已过则按周期顺延；试用中且未填则默认试用结束日
-  let next = DAY_RE.test(String(body.next_charge_at || '')) ? body.next_charge_at : '';
+  let next = realDay(body.next_charge_at, '首次扣费日') || '';
   if (!next && trialEnds) next = trialEnds;
   if (!next) {
     // 年付且填了「年付月份」：按锚点月归位。firstChargeDate 就是干这件事的，

@@ -502,7 +502,7 @@ router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireA
  * 测试连接：只用页面上填的值试一次，不写库。
  * 「测试」不该顺手把半截配置存下来
  */
-router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, async (req, res) => {
+router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, u.asyncRoute(async (req, res) => {
   const saved = ai.getAiConfig();
   const override = {};
   const baseUrl = String(req.body.base_url || '').trim();
@@ -525,7 +525,7 @@ router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdm
   }
   const r = await ai.testConnection({ ...saved, ...override, timeoutMs: 30000 });
   res.json(r.ok ? { ok: true, message: '连接成功，模型响应正常', raw: r.raw } : { ok: false, error: r.error });
-});
+}));
 
 /**
  * 拉取可用模型列表（只查询、不写库）
@@ -1158,6 +1158,8 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       const owned = all('SELECT id, name FROM ledgers WHERE owner_id = ?', id);
       const me = Number(req.session.userId);
       let takenOver = 0;
+      let moved = 0;
+      const hard = String(req.body.hard || '') === '1';
       // 这几步原来各自自动提交：中途失败会留下「账本已转交、成员关系已删、会话已清，但用户还是正常」的半截状态，
       // 重试一次又对着半截状态再跑一遍。包进同一个事务（下面硬删分支的 tx 嵌套时是 SAVEPOINT）。
       tx(() => {
@@ -1182,30 +1184,25 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
         run('DELETE FROM sessions WHERE user_id = ?', id);
         auth.revokeUserTokens(id);
         run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
-      });
-      // 硬删（页面上的「删除」不传 hard，只有接口 / 脚本会走到）：先把该用户名下的数据引用迁给接管人再删用户行。
-      // 接管人取当前管理员——页面上没有接管人选择，删除者本人是唯一确定存在、且不会是被删者的账号。
-      // 留着悬空的 user_id，按成员聚合的报表（txn.memberBreakdown 的 JOIN users）会把这些流水静默丢掉；
-      // 订阅的 created_by_user_id 更麻烦：之后的自动扣费会照着它继续记出新的孤儿流水。
-      // 个人通知与未确认的 AI 草稿直接删：它们只对本人有意义，迁给别人等于把私信交给别人。
-      // 审计日志不动（user_id 可空、页面 LEFT JOIN 显示）：审计痕迹不能跟着用户一起消失
-      // （外键是 SET NULL：行留着，user_id 变空）。令牌已在上面吊销；真正删掉用户行时，
-      // api_tokens 与它的 api_idempotency 幂等键会跟着外键 CASCADE 一起清掉，不会留新的悬空引用。
-      let moved = 0;
-      if (String(req.body.hard || '') === '1') {
-        const takeover = Number(req.session.userId);
-        moved = tx(() => {
-          const n = run('UPDATE transactions SET user_id = ? WHERE user_id = ?', takeover, id).changes;
-          run('UPDATE splits SET user_id = ? WHERE user_id = ?', takeover, id);
-          run('UPDATE attachments SET user_id = ? WHERE user_id = ?', takeover, id);
-          run('UPDATE import_jobs SET user_id = ? WHERE user_id = ?', takeover, id);
-          run('UPDATE subscriptions SET created_by_user_id = ? WHERE created_by_user_id = ?', takeover, id);
+        // 硬删（页面上的「删除」不传 hard，只有接口 / 脚本会走到）：先把该用户名下的数据引用迁给接管人
+        // （当前管理员 —— 页面上没有接管人选择，删除者本人是唯一确定存在、且不会是被删者的账号）再删用户行。
+        // 留着悬空的 user_id，按成员聚合的报表（txn.memberBreakdown 的 JOIN users）会把这些流水静默丢掉；
+        // 订阅的 created_by_user_id 更麻烦：之后的自动扣费会照着它继续记出新的孤儿流水。
+        // 个人通知与未确认的 AI 草稿直接删：它们只对本人有意义，迁给别人等于把私信交给别人。
+        // 审计日志不动（user_id 可空、页面 LEFT JOIN 显示）：审计痕迹不能跟着用户一起消失。
+        // 必须和上面几步同生共死 —— 原来是第二个独立事务（上面已提交才进 hard 分支）：硬删失败时
+        // 软删部分（账本已转交、会话令牌已清、账号已禁用改名）已经生效，管理员只看到 500，硬删退化成软删。
+        if (hard) {
+          moved = run('UPDATE transactions SET user_id = ? WHERE user_id = ?', me, id).changes;
+          run('UPDATE splits SET user_id = ? WHERE user_id = ?', me, id);
+          run('UPDATE attachments SET user_id = ? WHERE user_id = ?', me, id);
+          run('UPDATE import_jobs SET user_id = ? WHERE user_id = ?', me, id);
+          run('UPDATE subscriptions SET created_by_user_id = ? WHERE created_by_user_id = ?', me, id);
           run('DELETE FROM notifications WHERE user_id = ?', id);
           run('DELETE FROM ai_drafts WHERE user_id = ?', id);
           run('DELETE FROM users WHERE id = ?', id);
-          return n;
-        });
-      }
+        }
+      });
       res.flash('success', '用户已删除（其名下账本已转交）'
         + (takenOver ? `，其中 ${takenOver} 个没有其他成员、已转到你名下` : '')
         + (moved ? `；其 ${moved} 笔流水已转记到你的账号` : ''));

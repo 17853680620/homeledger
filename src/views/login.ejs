@@ -21,6 +21,6 @@
 
 <% if (allowRegister) { %>
 <div class="auth-foot">
-  还没有账号？<a href="/register">注册一个</a>
+  还没有账号？<a href="/register<%= next && next !== '/' ? '?next=' + encodeURIComponent(next) : '' %>">注册一个</a>
 </div>
 <% } %>

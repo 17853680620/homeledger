@@ -21,6 +21,11 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 // 列号闸门：解压闸门管的是字节数，管不到 r="ZZZZZZZZ1" 这种列号 —— 补空循环会按列号塞元素。
 // Excel 2007+ 的列上限是 XFD（第 16384 列，0 起始是 16383）。
 const MAX_COL_INDEX = 16384;
+// 单表单元格总数闸门：MAX_COL_INDEX 是每格闸门，挡不住「140 万行 × 每行 r="XFD1"」——
+// 每行都要补 16383 个空元素，累计几十亿次 push、约 170GB 指针数组，事件循环被独占直到 V8 OOM
+// （单进程 = 全站不可用，几十 KB 的上传就能打出来；MAX_IMPORT_ROWS 的行数闸门在解析之后才查，拦不住）。
+// 真实账单（一年微信流水约 2000 行 × 10 列）离这个上限差着几个数量级。
+const MAX_TOTAL_CELLS = 2_000_000;
 
 /** 读中央目录，只取元信息不解压（条目大小总是准的） */
 function readDirectory(buf) {
@@ -110,6 +115,7 @@ function colIndex(ref) {
 
 function parseSheet(xml, shared) {
   const rows = [];
+  let totalCells = 0;
   const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
   let rm;
   while ((rm = rowRe.exec(xml))) {
@@ -137,7 +143,13 @@ function parseSheet(xml, shared) {
       // 列号来自文件里的 r="A1"，不可信：一个 r="ZZZZZZZZ1" 就是 2e11，下面的补空循环会把单线程进程撑爆。
       // Excel 2007+ 的列上限是 XFD（第 16384 列），超过直接拒。
       if (col >= MAX_COL_INDEX) throw new Error(`xlsx 列号越界（${ref}）`);
+      const before = cells.length;
       while (cells.length < col) cells.push(''); // 稀疏单元格补空，保持列对齐
+      // 每格闸门挡不住「海量行 × 每行一个靠后的列号」：这里按累计单元格数再拦一道
+      totalCells += cells.length - before + 1;
+      if (totalCells > MAX_TOTAL_CELLS) {
+        throw new Error(`xlsx 单元格总数超过 ${MAX_TOTAL_CELLS}（稀疏列补空会撑爆内存），请删掉空白列后重试`);
+      }
       cells[col] = value;
     }
     rows.push(cells);

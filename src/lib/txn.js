@@ -170,8 +170,10 @@ function listTransactions(ledgerId, f = {}) {
   const sortMap = {
     date_desc: 't.txn_date DESC, t.id DESC',
     date_asc: 't.txn_date ASC, t.id ASC',
-    amount_desc: 't.amount_base_cents DESC',
-    amount_asc: 't.amount_base_cents ASC',
+    // 金额相同的行之间要有确定的先后：只按金额排的话 SQLite 不保证稳定，
+    // 查询计划一变或两页之间有行被改，就会同一笔在两页各出现一次、或某一笔被跳过（按金额对账时合计对不上）
+    amount_desc: 't.amount_base_cents DESC, t.id DESC',
+    amount_asc: 't.amount_base_cents ASC, t.id ASC',
     // 回收站：最近删的排前面
     deleted_desc: 't.deleted_at DESC, t.id DESC',
   };

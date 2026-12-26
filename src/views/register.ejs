@@ -7,6 +7,9 @@
 
 <form method="post" action="/register">
   <input type="hidden" name="_csrf" value="<%= csrf %>">
+  <%# 邀请链接流程：/join/CODE → 登录页带 next → 点「注册一个」不能把 next 丢了，
+      否则注册完落在空账本、邀请链接要回聊天记录里重找（手机端是主形态） %>
+  <input type="hidden" name="next" value="<%= next || '' %>">
   <% if (typeof inviteRequired !== 'undefined' && inviteRequired) { %>
   <div class="field">
     <label for="f-invite_code">邀请码</label>
@@ -35,4 +38,4 @@
   <button class="btn btn-primary btn-block btn-lg" type="submit">注册并开始记账</button>
 </form>
 
-<div class="auth-foot">已有账号？<a href="/login">直接登录</a></div>
+<div class="auth-foot">已有账号？<a href="/login<%= next && next !== '/' ? '?next=' + encodeURIComponent(next) : '' %>">直接登录</a></div>

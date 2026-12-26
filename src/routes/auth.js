@@ -109,18 +109,21 @@ router.post('/logout', auth.requireLogin, (req, res) => {
 
 router.get('/register', (req, res) => {
   if (res.locals.user) return res.redirect('/');
+  // 邀请链接流程不能丢 next：/join/CODE → 登录页带 next → 点「注册一个」→ 注册完要回到 /join/CODE
+  const next = auth.safeNext(req.query.next) || '/';
   if (String(getSetting('site.allow_register', 'false')) !== 'true') {
     return res.render('login', {
-      title: '登录', next: '/', layout: 'layout-blank', username: '', allowRegister: false,
+      title: '登录', next, layout: 'layout-blank', username: '', allowRegister: false,
       error: '本站未开放自助注册，请联系管理员邀请你加入账本。',
     });
   }
-  res.render('register', { title: '注册', layout: 'layout-blank', error: null, form: {}, inviteRequired: !!registerInviteCode() });
+  res.render('register', { title: '注册', layout: 'layout-blank', error: null, form: {}, inviteRequired: !!registerInviteCode(), next });
 });
 
 const registerFlooded = (req, res) => res.status(429).render('register', {
   title: '注册', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。',
   inviteRequired: !!registerInviteCode(),
+  next: auth.safeNext(req.body?.next) || '/',
   form: {
     username: String(req.body?.username || '').trim(),
     display_name: String(req.body?.display_name || '').trim(),
@@ -139,8 +142,14 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   const email = String(req.body.email || '').trim() || null;
   const inviteCode = registerInviteCode();
   const inviteRequired = !!inviteCode;
+  // 邀请链接流程：注册完要回到 /join/CODE（只接受站内路径，走 safeNext）。
+  // 变量名不能叫 next：这个路由的签名就是 (req, res, next)，撞名会直接 SyntaxError。
+  const nextUrl = auth.safeNext(req.body.next) || '/';
   // 回填的 form 只带用户名 / 昵称 / 邮箱：提交的邀请码既不回显，也不进日志与审计 detail
-  const fail = (error) => res.status(400).render('register', { title: '注册', layout: 'layout-blank', error, inviteRequired, form: { username, display_name: displayName, email } });
+  const fail = (error) => res.status(400).render('register', {
+    title: '注册', layout: 'layout-blank', error, inviteRequired, next: nextUrl,
+    form: { username, display_name: displayName, email },
+  });
 
   // 邀请码闸门排在所有校验与查库之前：没有邀请码的人连「用户名是否被占用」都不该问得出来。
   // 猜错同样已经计过一次 anonFlood（floodGuard 挂在最前面），不能靠无限试邀请码爆破。
@@ -165,12 +174,12 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
     const ledgerId = require('../db').createDefaultLedger(info.lastInsertRowid, displayName);
     auth.audit(req, 'user.register', { entity: 'user', entityId: info.lastInsertRowid, detail: username });
     req.session.regenerate((err) => {
-      if (err) return res.redirect('/login');
+      if (err) return res.redirect('/login?next=' + encodeURIComponent(nextUrl));
       req.session.userId = info.lastInsertRowid;
       req.session.ledgerId = ledgerId;
       req.session.csrf = util.uid(40);
       req.session.flash = { type: 'success', message: '注册成功，已为你创建默认账本与账户。' };
-      req.session.save(() => res.redirect('/'));
+      req.session.save(() => res.redirect(nextUrl));
     });
   }).catch(next);
 });

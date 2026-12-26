@@ -421,8 +421,17 @@
   const ICON_EXPENSE = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 19.5h15"/></svg>';
   const ICON_TRANSFER = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13"/><path d="M13.5 5.5 17 9l-3.5 3.5"/><path d="M20 15H7"/><path d="M10.5 11.5 7 15l3.5 3.5"/></svg>';
 
-  function fmtCents(c) {
-    return '¥' + (Number(c || 0) / 100).toFixed(2);
+  /** 站点本位币（layout 的 meta；老页面没有这个 meta 时按 CNY） */
+  function baseCurrency() {
+    const m = document.querySelector('meta[name="base-currency"]');
+    return m && m.content ? m.content : 'CNY';
+  }
+
+  /** 金额按币种显示符号：写死 ¥ 的话，本位币不是 CNY 的站点与外币条目都会标错 */
+  function fmtCents(c, currency) {
+    const cur = String(currency || baseCurrency()).toUpperCase();
+    const sym = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' }[cur] || `${cur} `;
+    return sym + (Number(c || 0) / 100).toFixed(2);
   }
 
   /** 暂填账户的下拉：选项来自 data.accounts（只在有暂填条目时才非空），选中项是服务端暂填的那个 */
@@ -455,12 +464,17 @@
         const shaky = it.low_confidence
           ? '<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 识别把握不足，请对照原图核对</span>'
           : '';
+        // 外币条目：AI 入口没有汇率输入框，内核又要求外币必须给真实汇率 → 提交必然失败。
+        // 草稿上先说清楚，别让用户点「确认记入」撞一堵墙、报错还让他去填一个界面上不存在的字段
+        const foreign = it.currency && String(it.currency).toUpperCase() !== String(baseCurrency()).toUpperCase()
+          ? `<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 外币（${esc(it.currency)}）：AI 入口不填汇率，这笔不会入库，请到「记一笔」页手动录入</span>`
+          : '';
         // 下拉单独占一行：塞进上面那个 span 会被 white-space:nowrap + overflow:hidden 裁掉后面的日期
         const picker = guessed ? guessedAccountSelect(accounts, it, i) : '';
         h += '<div class="ai-record">'
           + `<span class="ico">${income ? ICON_INCOME : transfer ? ICON_TRANSFER : ICON_EXPENSE}</span>`
-          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${picker}</div>`
-          + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents)}</span>`
+          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${foreign}${picker}</div>`
+          + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents, it.currency)}</span>`
           + '</div>';
       });
       h += '</div>';
@@ -485,21 +499,33 @@
     return h;
   }
 
-  /** 把识别结果转成 /api/ai/confirm 需要的字段 */
+  /**
+   * 把识别结果转成 /api/ai/confirm 需要的字段。
+   * 外币条目**不提交**：内核要求外币必须给真实汇率（rate 不能为 1），而 AI 草稿没有汇率输入框 ——
+   * 提交上去只会整批失败，报错还让用户去填一个界面上不存在的字段。
+   * @returns {{drafts: object[], skippedForeign: number}} skippedForeign 是被跳过的外币条数
+   */
   function toDrafts(items) {
-    return items.map((it) => ({
-      type: it.type || 'expense',
-      amount_cents: Number(it.amount_cents) || 0,
-      // 不传币种：服务端按本位币兜底。写死 CNY 的话，本位币不是 CNY 的站点会被外币门禁整批拦下
-      currency: it.currency || undefined,
-      txn_date: it.txn_date,
-      category_id: it.category_id || null,
-      account_id: it.account_id || null,
-      // 转账必须带上转入账户：漏了的话确认时内核直接拒，用户只能取消
-      to_account_id: it.to_account_id || null,
-      note: it.note || '',
-      merchant: it.merchant || '',
-    }));
+    const base = String(baseCurrency()).toUpperCase();
+    const drafts = [];
+    let skippedForeign = 0;
+    for (const it of items) {
+      if (it.currency && String(it.currency).toUpperCase() !== base) { skippedForeign += 1; continue; }
+      drafts.push({
+        type: it.type || 'expense',
+        amount_cents: Number(it.amount_cents) || 0,
+        // 不传币种：服务端按本位币兜底。写死 CNY 的话，本位币不是 CNY 的站点会被外币门禁整批拦下
+        currency: it.currency || undefined,
+        txn_date: it.txn_date,
+        category_id: it.category_id || null,
+        account_id: it.account_id || null,
+        // 转账必须带上转入账户：漏了的话确认时内核直接拒，用户只能取消
+        to_account_id: it.to_account_id || null,
+        note: it.note || '',
+        merchant: it.merchant || '',
+      });
+    }
+    return { drafts, skippedForeign };
   }
 
   /** 暂填账户的下拉：改选后写回 data.items，toDrafts() 与「确认记入」才会按用户选的那个账户入账 */
@@ -553,11 +579,16 @@
       okBtn.disabled = true;
       okBtn.textContent = '记入中…';
       try {
+        const { drafts, skippedForeign } = toDrafts(data.items);
+        if (!drafts.length) {
+          // 全是外币：提交上去只会被内核整批拒（外币必须给真实汇率，草稿没有汇率输入框）
+          throw new Error(`这 ${skippedForeign} 笔都是外币：AI 入口不填汇率，请到「记一笔」页手动录入`);
+        }
         const res = await fetchWithTimeout('/api/ai/confirm', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf, Accept: 'application/json' },
           body: JSON.stringify({
-            items: toDrafts(data.items),
+            items: drafts,
             image_ids: (data.images || []).map((i) => i.id),
             source: 'ai_chat',
           }),
