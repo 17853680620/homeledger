@@ -46,6 +46,8 @@ log "目标目录=${SERVICE_DIR}  镜像=${IMAGE}:${TAG}"
 mkdir -p "$STAGE_IN_CONTAINER"
 cp "$COMPOSE_SRC" "${STAGE_IN_CONTAINER}/docker-compose.yaml"
 cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
+# 回滚前的库结构判据：自动回滚（remote-deploy.sh 的 rollback）要与手动回滚（rollback.sh）用同一套
+cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollback-schema.sh"
 [ -f "${SRC_DIR}/README.md" ] && cp "${SRC_DIR}/README.md" "${STAGE_IN_CONTAINER}/README.md" || true
 
 # ---------- 帮手容器：同路径挂宿主目录 + docker.sock + host 网络 + compose 插件 ----------

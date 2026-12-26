@@ -154,6 +154,20 @@ rollback() {
     log "回滚到 ${PREV_TAG}"
     export TAG="$PREV_TAG"
     [ -f "$COMPOSE_BAK" ] && cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"
+    # 回滚只换镜像、不回库结构：库里已跑过更新的迁移时，回旧镜像会坏（见 check-rollback-schema.sh 头部）。
+    # 与手动回滚（rollback.sh）用同一判据。判据本身 fail-open（读不到库版本只警告放行），
+    # 所以不会比现在更严 —— 现在是压根不查；只在明确不兼容时才拦住。
+    # ⚠️ 判据脚本缺变量会以非 0 退出（`: "${SERVICE:?}"`），那会被这里误当成「不兼容」而拦掉回滚 ——
+    # 所以脚本或变量不齐时一律跳过判据，行为与改动前完全一致。
+    if [ -f /staging/check-rollback-schema.sh ] \
+      && [ -n "${SERVICE:-}" ] && [ -n "${IMAGE:-}" ] && [ -n "${SERVICE_DIR:-}" ]; then
+      if ! sh /staging/check-rollback-schema.sh; then
+        err "schema 校验不通过：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）"
+        return
+      fi
+    else
+      log "回滚前未做库结构校验（判据脚本或所需变量不齐）—— 与改动前行为一致"
+    fi
     if docker compose up -d --no-deps --force-recreate; then
       log "回滚完成 ✓ 版本=${PREV_TAG}"
     else
