@@ -738,6 +738,36 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     (op.match(/isNotFound\(e\) \|\|/g) || []).length >= 4, '');
 }
 
+// 新增一个 MCP 工具要改 6 处，其中 2 处漏了不会报错：
+// · 工厂注入表（openapi.js）与 mcp.js 的解构各手写一份名字 —— 漏一边，工具运行时 `xxx is not a function`，
+//   被 runTool 吞成 isError（不崩，但工具永远坏）
+// · 写实现的 *Once 必须走幂等包装 —— 漏了的话 delete_* 类工具超时重试会拿到 404「记录不存在或已删除」
+//   （智能体据此判定操作已完成或参数错了），正是 openapi.js 里注释说已经修过的那类 bug
+{
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  const mcp = fs.readFileSync(path.join(ROOT, 'src/routes/mcp.js'), 'utf8');
+
+  const inject = ((op.match(/require\('\.\/mcp'\)\(\{([\s\S]*?)\}\)/) || ['', ''])[1])
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  const destruct = ((mcp.match(/module\.exports = \(\{([\s\S]*?)\}\) =>/) || ['', ''])[1])
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  const onlyInject = inject.filter((n) => !destruct.includes(n));
+  const onlyDestruct = destruct.filter((n) => !inject.includes(n));
+  ok('MCP 工厂注入表与 mcp.js 解构的名字一一对应（漏一边工具永远坏）',
+    inject.length > 0 && onlyInject.length === 0 && onlyDestruct.length === 0,
+    `只在注入表：${onlyInject.join(',') || '无'}；只在解构：${onlyDestruct.join(',') || '无'}`);
+
+  const once = [...op.matchAll(/function (\w+Once)\(/g)].map((m) => m[1]);
+  // 两种写法都算：idempotent(...) 辅助函数，或直接 withIdempotency(..., () => xOnce(...))
+  const wrapped = [
+    ...[...op.matchAll(/idempotent\([\s\S]{0,120}?=>\s*(\w+Once)\(/g)].map((m) => m[1]),
+    ...[...op.matchAll(/withIdempotency\([\s\S]{0,160}?=>\s*(\w+Once)\(/g)].map((m) => m[1]),
+  ];
+  const missing = once.filter((n) => !wrapped.includes(n));
+  ok('所有 *Once 实现都走幂等包装（漏了的工具超时重试会重复写或拿到 404）',
+    once.length > 0 && missing.length === 0, missing.join(', '));
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
