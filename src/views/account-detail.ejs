@@ -13,7 +13,7 @@
   <div class="stat">
     <div class="label">可用额度</div>
     <div class="value amount"><%= helpers.money(Number(acc.credit_limit) + Number(acc.balance_cents), baseCurrency) %></div>
-    <div class="delta">额度 <%= helpers.money(acc.credit_limit) %></div>
+    <div class="delta">额度 <%= helpers.money(acc.credit_limit, baseCurrency) %></div>
   </div>
   <% } else { %>
   <div class="stat">

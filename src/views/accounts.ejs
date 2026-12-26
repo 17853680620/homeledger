@@ -1,17 +1,17 @@
 <div class="grid grid-3 mb16">
   <div class="stat">
     <div class="label">净资产</div>
-    <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.money(overview.net) %></div>
+    <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.money(overview.net, baseCurrency) %></div>
     <div class="delta">资产 − 负债</div>
   </div>
   <div class="stat">
     <div class="label">总资产</div>
-    <div class="value amount"><%= helpers.money(overview.assets) %></div>
+    <div class="value amount"><%= helpers.money(overview.assets, baseCurrency) %></div>
     <div class="delta">所有余额非负且计入净资产的账户</div>
   </div>
   <div class="stat">
     <div class="label">总负债</div>
-    <div class="value amount expense"><%= helpers.money(overview.liabilities) %></div>
+    <div class="value amount expense"><%= helpers.money(overview.liabilities, baseCurrency) %></div>
     <div class="delta">所有负余额账户（信用卡欠款、贷款、透支）</div>
   </div>
 </div>
@@ -42,7 +42,7 @@
       <div class="card">
         <div class="card-head"><h2><%= tp.icon %> <%= tp.label %></h2>
           <span class="muted small">
-            合计 <%= helpers.money(groups[tp.key].reduce(function(s,a){ return s + Number(a.balance_cents); }, 0)) %>
+            合计 <%= helpers.money(groups[tp.key].reduce(function(s,a){ return s + Number(a.balance_cents); }, 0), baseCurrency) %>
           </span>
         </div>
         <% groups[tp.key].forEach(function(a){ %>

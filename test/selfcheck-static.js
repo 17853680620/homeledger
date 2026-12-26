@@ -435,6 +435,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     onlyExit3 ? '' : '没找到 `[ "$rc" = 3 ]` 判断 —— 判据自身故障会变成「不回滚」');
 }
 
+// 展示层的金额必须按本位币显示：helpers.money / signedMoney / compactMoney 不传第二参数时默认 CNY，
+// 本位币不是 CNY 的站点会把净资产 / 借贷 / 报表全部标成 ¥
+{
+  const hits = [];
+  const walkViews = (dir) => {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) { walkViews(p); continue; }
+      if (!f.name.endsWith('.ejs')) continue;
+      fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => {
+        if (/helpers\.(money|signedMoney|compactMoney)\(([^,()]+)\)/.test(line)) hits.push(`${path.relative(ROOT, p)}:${i + 1}`);
+      });
+    }
+  };
+  walkViews(path.join(ROOT, 'src/views'));
+  ok('视图里的金额调用都带币种（不依赖默认的 CNY）', hits.length === 0, hits.slice(0, 6).join(', '));
+}
+
+// 危险操作的确认文案必须说清实际后果（确认文案要等于实际作用域）
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const pairs = [
+    ['重置密码的确认文案写明令牌会被清除', /的密码？[^"]*令牌/, read('src/views/settings.ejs')],
+    ['移出账本的确认文案写明令牌会被吊销', /移出该账本？[^"]*令牌/, read('src/views/members.ejs')],
+    ['改角色的确认文案写明降为只读会吊销令牌', /的角色？[^"]*令牌/, read('src/views/members.ejs')],
+    ['分类删除的确认文案写明可能改为归档', /删除分类「[^"]*归档/, read('src/views/categories.ejs')],
+    ['批量报销入账有二次确认', /action === 'reimburse'/, read('public/js/app.js')],
+  ];
+  for (const [name, re, text] of pairs) ok(name, re.test(text), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

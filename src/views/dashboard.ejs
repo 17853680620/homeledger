@@ -27,11 +27,11 @@
   </div>
   <div class="stat">
     <div class="label">净资产</div>
-    <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.compactMoney(overview.net) %></div>
-    <div class="delta">资产 <%= helpers.compactMoney(overview.assets) %> · 负债 <%= helpers.compactMoney(overview.liabilities) %></div>
+    <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.compactMoney(overview.net, baseCurrency) %></div>
+    <div class="delta">资产 <%= helpers.compactMoney(overview.assets, baseCurrency) %> · 负债 <%= helpers.compactMoney(overview.liabilities, baseCurrency) %></div>
     <%# 应收 / 应付已计入上面两个数里，单独点出来免得「借出一万净资产就少一万」看着像亏了 %>
     <% if (overview.receivable || overview.payable) { %>
-      <div class="delta">含应收 <%= helpers.compactMoney(overview.receivable) %> · 应付 <%= helpers.compactMoney(overview.payable) %></div>
+      <div class="delta">含应收 <%= helpers.compactMoney(overview.receivable, baseCurrency) %> · 应付 <%= helpers.compactMoney(overview.payable, baseCurrency) %></div>
     <% } %>
   </div>
 </div>
@@ -82,7 +82,7 @@
       <% } else { %>
         <div class="row" style="gap:20px;align-items:flex-start;flex-wrap:wrap">
           <div style="flex:0 0 200px">
-            <%- charts.donutChart(donutItems, { size: 190, thickness: 26, centerValue: helpers.compactMoney(cur.expense), centerTitle: '本月支出' }) %>
+            <%- charts.donutChart(donutItems, { size: 190, thickness: 26, centerValue: helpers.compactMoney(cur.expense, baseCurrency), centerTitle: '本月支出' }) %>
           </div>
           <div style="flex:1;min-width:230px">
             <%- charts.donutLegend(donutItems, cur.expense / 100) %>
@@ -116,7 +116,7 @@
       <div class="card-head"><h2>待报销</h2></div>
       <div class="row between">
         <span><%= pendingReimburse.count %> 笔待报销</span>
-        <span class="amount"><%= helpers.money(pendingReimburse.sum) %></span>
+        <span class="amount"><%= helpers.money(pendingReimburse.sum, baseCurrency) %></span>
       </div>
       <a class="btn btn-sm btn-block mt12" href="/transactions?reimbursable=yes">去处理</a>
     </div>
@@ -198,7 +198,7 @@
       <% debts.forEach(function(d){ %>
         <div class="row between" style="padding:5px 0">
           <span><%= d.direction === 'receivable' ? '📥 别人欠我' : '📤 我欠别人' %>（<%= d.cnt %>）</span>
-          <span class="amount <%= d.direction === 'receivable' ? 'income' : 'expense' %>"><%= helpers.money(d.total) %></span>
+          <span class="amount <%= d.direction === 'receivable' ? 'income' : 'expense' %>"><%= helpers.money(d.total, baseCurrency) %></span>
         </div>
       <% }); %>
     </div>

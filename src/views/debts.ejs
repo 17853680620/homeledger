@@ -1,17 +1,17 @@
 <div class="grid grid-3 mb16">
   <div class="stat">
     <div class="label">别人欠我（应收）</div>
-    <div class="value amount income"><%= helpers.money(receivable) %></div>
+    <div class="value amount income"><%= helpers.money(receivable, baseCurrency) %></div>
     <div class="delta">未结清的借出款项</div>
   </div>
   <div class="stat">
     <div class="label">我欠别人（应付）</div>
-    <div class="value amount expense"><%= helpers.money(payable) %></div>
+    <div class="value amount expense"><%= helpers.money(payable, baseCurrency) %></div>
     <div class="delta">未结清的借入款项</div>
   </div>
   <div class="stat">
     <div class="label">净头寸</div>
-    <div class="value amount"><%= helpers.money(receivable - payable) %></div>
+    <div class="value amount"><%= helpers.money(receivable - payable, baseCurrency) %></div>
     <div class="delta">应收 − 应付</div>
   </div>
 </div>
@@ -41,7 +41,7 @@
               </div>
             </div>
             <div class="right">
-              <div class="amount <%= d.direction === 'receivable' ? 'income' : 'expense' %>"><%= helpers.money(d.balance_cents) %></div>
+              <div class="amount <%= d.direction === 'receivable' ? 'income' : 'expense' %>"><%= helpers.money(d.balance_cents, baseCurrency) %></div>
               <div class="tiny muted">本金 <%= helpers.fmtAmount(d.principal_cents) %></div>
             </div>
           </div>

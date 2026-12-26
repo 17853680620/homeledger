@@ -578,6 +578,31 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check('全部已读：别人的未读一条没少', unread(bobId) === bobBefore, `${bobBefore} → ${unread(bobId)}`);
   }
 
+  // 页面上的「删除」不传 hard = 软删：账号被禁用并改名，但那一行不该再出现在用户管理里，
+  // 也不该能被「启用」复活（原来能：列表不过滤、enable 只把 status 改回 active，等于把已删账号复活）
+  {
+    const vName = 'softdel_' + crypto.randomBytes(4).toString('hex');
+    const vPw = crypto.randomBytes(12).toString('base64url');
+    const victim = makeClient();
+    await victim.get('/register');
+    const reg = await victim.post('/register', {
+      username: vName, display_name: '待软删', password: vPw, password2: vPw, invite_code: INVITE_CODE,
+    });
+    const vid = reg.status === 200 ? Number(one(db, 'SELECT id AS i FROM users WHERE username = ?', vName)?.i || 0) : 0;
+    check('（前置）注册一个待软删的用户', vid > 0, `HTTP ${reg.status}`);
+    if (vid) {
+      await admin.post(`/admin/users/${vid}`, { action: 'delete' });
+      const row = one(db, 'SELECT username, status FROM users WHERE id = ?', vid);
+      const page = await admin.get('/settings');
+      check('软删后那一行不再出现在用户管理列表里',
+        !!row && String(row.username).includes('_deleted_') && !page.text.includes(`/admin/users/${vid}"`),
+        row ? `${row.username} / ${row.status}` : '行没了');
+      await admin.post(`/admin/users/${vid}`, { action: 'enable' });
+      const after = one(db, 'SELECT status AS s FROM users WHERE id = ?', vid);
+      check('软删的账号不能被「启用」复活', !!after && after.s === 'disabled', after ? after.s : '行没了');
+    }
+  }
+
   db.close();
   process.exit(summary('权限与安全'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

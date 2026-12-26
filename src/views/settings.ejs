@@ -659,7 +659,7 @@
                     <input type="hidden" name="action" value="<%= u2.status === 'active' ? 'disable' : 'enable' %>">
                     <button class="btn btn-sm"><%= u2.status === 'active' ? '禁用' : '启用' %></button>
                   </form>
-                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="重置 <%= u2.display_name %> 的密码？">
+                  <form method="post" action="/admin/users/<%= u2.id %>" data-confirm="重置 <%= u2.display_name %> 的密码？其登录会话与开放 API 令牌会一并清除，对方装好的自动化会当场失效。">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
                     <input type="hidden" name="action" value="reset">
                     <button class="btn btn-sm">重置密码</button>

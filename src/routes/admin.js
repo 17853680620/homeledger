@@ -123,10 +123,14 @@ router.get('/settings', auth.requireLogin, (req, res) => {
             u.status, u.last_login_at, u.created_at,
           (SELECT COUNT(*) FROM ledger_members m WHERE m.user_id = u.id) AS ledger_count,
           (SELECT COUNT(*) FROM transactions t WHERE t.user_id = u.id AND t.deleted_at IS NULL) AS txn_count
-         FROM users u ORDER BY u.id`
+         FROM users u
+         -- 已删除的账号（username 被改成 原名_deleted_N）不出现在列表里：软删后那一行本来还留着，
+         -- 行尾的「启用」会把已删账号复活。审计与流水仍按 user_id 关联，不受影响
+         WHERE instr(u.username, '_deleted_') = 0
+         ORDER BY u.id`
       ),
       stats: {
-        users: Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0),
+        users: Number(get("SELECT COUNT(*) AS c FROM users WHERE instr(username, '_deleted_') = 0")?.c || 0),
         ledgers: Number(get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0),
         txns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0),
         attachments: Number(get('SELECT COUNT(*) AS c FROM attachments')?.c || 0),
@@ -1124,6 +1128,11 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       res.flash('success', `${user.display_name} 已被禁用（登录会话与 API 令牌已清除）`);
       break;
     case 'enable':
+      // 已删除的账号不能复活：页面列表已经过滤掉它，但接口 / 脚本仍能打进来
+      if (String(user.username || '').includes('_deleted_')) {
+        res.flash('error', '这个账号已被删除，不能再启用');
+        break;
+      }
       run("UPDATE users SET status = 'active' WHERE id = ?", id);
       res.flash('success', `${user.display_name} 已启用`);
       break;

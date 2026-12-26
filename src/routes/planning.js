@@ -384,7 +384,7 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     res.flash('error', '到期日不是有效日期，请填 2026-01-31 这样的格式');
     return res.redirect('/debts');
   }
-  const debtCurrency = String(req.body.currency || 'CNY').trim().toUpperCase();
+  const debtCurrency = String(req.body.currency || txn.baseCurrency()).trim().toUpperCase();
   if (!/^[A-Z]{3,5}$/.test(debtCurrency)) {
     res.flash('error', '币种只能是 3–5 位字母的代码');
     return res.redirect('/debts');

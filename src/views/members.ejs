@@ -25,7 +25,7 @@
 
           <% if (canManage(ledger.role) && m.role !== 'owner') { %>
             <div class="row mt8" style="gap:8px;flex-wrap:wrap">
-              <form method="post" action="/members/<%= m.id %>" class="row" style="gap:6px">
+              <form method="post" action="/members/<%= m.id %>" class="row" style="gap:6px" data-confirm="修改 <%= m.display_name %> 的角色？降为只读会一并吊销其在该账本的开放 API 令牌，对方装好的自动化会当场失效。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <select name="role" style="width:auto">
                   <option value="viewer" <%= m.role === 'viewer' ? 'selected' : '' %>>只读</option>
@@ -36,7 +36,7 @@
                 <input type="text" name="nickname" value="<%= m.nickname || '' %>" id="f-nickname-<%= m.id %>" style="width:130px">
                 <button class="btn btn-sm" type="submit">保存</button>
               </form>
-              <form method="post" action="/members/<%= m.id %>/remove" data-confirm="把 <%= m.display_name %> 移出该账本？">
+              <form method="post" action="/members/<%= m.id %>/remove" data-confirm="把 <%= m.display_name %> 移出该账本？其在该账本的开放 API 令牌会一并吊销，对方装好的自动化会当场失效。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-danger">移出账本</button>
               </form>

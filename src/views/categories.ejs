@@ -14,7 +14,7 @@
             <span class="bold"><%= root.icon %> <%= root.name %>
               <%# 自建的一级分类也要能删（路由本来就支持连同二级分类一起删），否则建错了只能留着 %>
               <% if (Number(root.ledger_id) === ledger.id) { %>
-                <form method="post" action="/categories/<%= root.id %>/delete" style="display:inline" data-confirm="删除一级分类「<%= root.name %>」<%= root.children.length ? '及其 ' + root.children.length + ' 个二级分类' : '' %>？">
+                <form method="post" action="/categories/<%= root.id %>/delete" style="display:inline" data-confirm="删除一级分类「<%= root.name %>」<%= root.children.length ? '及其 ' + root.children.length + ' 个二级分类' : '' %>？若下面已有记录会改为归档（可在页面底部恢复）；仍被预算引用时不会删除。">
                   <input type="hidden" name="_csrf" value="<%= csrf %>">
                   <button class="btn btn-sm btn-ghost btn-xs" title="删除一级分类" aria-label="删除一级分类"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
                 </form>
@@ -28,7 +28,7 @@
                 <%= c.icon %> <%= c.name %>
                 <% if (Number(c.stat.cnt) > 0) { %><span class="muted tiny"><%= c.stat.cnt %></span><% } %>
                 <% if (Number(c.ledger_id) === ledger.id) { %>
-                  <form method="post" action="/categories/<%= c.id %>/delete" style="display:inline" data-confirm="删除分类「<%= c.name %>」？">
+                  <form method="post" action="/categories/<%= c.id %>/delete" style="display:inline" data-confirm="删除分类「<%= c.name %>」？若下面已有记录会改为归档（可在页面底部恢复）；仍被预算引用时不会删除。">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
                     <button class="btn btn-sm btn-ghost btn-xs" title="删除分类" aria-label="删除分类"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
                   </form>

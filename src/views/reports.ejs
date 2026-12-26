@@ -142,7 +142,7 @@
     <% } else { %>
       <div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
         <div style="flex:0 0 180px">
-          <%- charts.donutChart(donutItems, { size: 175, thickness: 24, centerValue: helpers.compactMoney(kind === 'expense' ? sum.expense : sum.income), centerTitle: kind === 'expense' ? '总支出' : '总收入' }) %>
+          <%- charts.donutChart(donutItems, { size: 175, thickness: 24, centerValue: helpers.compactMoney(kind === 'expense' ? sum.expense : sum.income, baseCurrency), centerTitle: kind === 'expense' ? '总支出' : '总收入' }) %>
         </div>
         <div style="flex:1;min-width:210px">
           <%- charts.donutLegend(donutItems, (kind === 'expense' ? sum.expense : sum.income) / 100) %>
@@ -244,11 +244,11 @@
     }) %>
   </div>
   <div class="row wrap" style="gap:16px">
-    <span class="small muted">当前净资产 <b class="amount"><%= helpers.money(overview.net) %></b></span>
-    <span class="small muted">总资产 <b class="amount"><%= helpers.money(overview.assets) %></b></span>
-    <span class="small muted">总负债 <b class="amount expense"><%= helpers.money(overview.liabilities) %></b></span>
+    <span class="small muted">当前净资产 <b class="amount"><%= helpers.money(overview.net, baseCurrency) %></b></span>
+    <span class="small muted">总资产 <b class="amount"><%= helpers.money(overview.assets, baseCurrency) %></b></span>
+    <span class="small muted">总负债 <b class="amount expense"><%= helpers.money(overview.liabilities, baseCurrency) %></b></span>
     <% if (overview.receivable || overview.payable) { %>
-      <span class="small muted">其中应收 <b class="amount"><%= helpers.money(overview.receivable) %></b> · 应付 <b class="amount expense"><%= helpers.money(overview.payable) %></b></span>
+      <span class="small muted">其中应收 <b class="amount"><%= helpers.money(overview.receivable, baseCurrency) %></b> · 应付 <b class="amount expense"><%= helpers.money(overview.payable, baseCurrency) %></b></span>
     <% } %>
   </div>
 </div>

@@ -78,7 +78,8 @@
           %>
           <div class="txn-amt amount <%= amtClass %>">
             <%= amtSign %><%= helpers.fmtAmount(amtValue) %>
-            <% if (t.currency !== 'CNY') { %><div class="tiny muted"><%= t.currency %></div><% } %>
+            <%# 只给外币行挂币种标签：写死 CNY 的话，本位币不是 CNY 的站点会给每一笔都挂一个 %>
+            <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %></div><% } %>
           </div>
           <div class="txn-act">
             <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit" title="编辑" aria-label="编辑"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></a>

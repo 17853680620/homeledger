@@ -1357,9 +1357,16 @@
         // 不可恢复的批量删除就静默跳过了确认框
         const submitter = e.submitter || document.activeElement;
         const action = submitter && submitter.value;
-        if (action !== 'delete') return;
         const n = Number(($('#bulk-count') || {}).textContent) || 0;
-        if (!confirm(`确认删除选中的 ${n} 笔记录？`)) e.preventDefault();
+        if (action === 'delete') {
+          if (!confirm(`确认删除选中的 ${n} 笔记录？`)) e.preventDefault();
+        } else if (action === 'reimburse') {
+          // 报销入账会新建一笔收入流水并改账户余额（撤销要自己找到那笔新流水删掉），与删除同等地要确认。
+          // 原来只拦 delete：金额在事后 flash 里才出现，用户没有反悔的机会
+          const sel = bulkForm.querySelector('select[name="account_id"]');
+          const acc = sel && sel.value ? sel.options[sel.selectedIndex].textContent : '所选账户';
+          if (!confirm(`确认把选中的 ${n} 笔标记为已报销，并把合计金额记一笔收入到「${acc}」？\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) e.preventDefault();
+        }
       });
       // 在输入框里按回车会触发表单的「第一个提交按钮」：删除按钮已挪到末尾，
       // 这里再把标签框的回车显式接到「加标签」上，免得用户想加标签却触发别的动作
