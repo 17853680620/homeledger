@@ -127,3 +127,22 @@ echo 'RUN_AS_USER=1000:1000' | sudo tee -a /volume1/docker/homeledger/.env
 - 以后若再起 staging：同一套约定，各自的 `data/` 各自 `chown`，**别把 staging 的 data 指到生产目录**
 - 改完请在 NAS 上确认一次：`docker compose ps` 起来是 `Up ... (healthy)`，且 `/healthz` 200 —— 写不进去时容器会直接退出，不会"看起来正常"
 
+## 帮手镜像（jenkins-jenkins:latest）
+
+5 个部署脚本（deploy / rollback / smoke / precheck-orphans / verify_deploy_state）都用同一个帮手容器镜像跑 NAS 侧的命令。
+它是 NAS 应用商店自建镜像（自带 docker CLI；官方 jenkins/jenkins 没有 docker 命令），**没有 RepoDigest，钉不了 digest**。
+
+NAS 应用商店更新 `:latest` 会同时换掉这 5 条路径的 docker CLI 与 entrypoint —— 多数情况让部署变红（可见），
+少数情况可能假绿（`smoke.sh` 靠镜像里的 HEALTHCHECK 当判据、`deploy.sh` 靠它的 entrypoint）。
+所以脚本启动时会比对镜像 ID，不一致就**警告**（不中止，免得一次更新让所有部署失败）：
+
+```
+[warn] 帮手镜像 ID 变了：sha256:…（预期 sha256:adaf9533…）—— NAS 应用商店可能更新过它
+```
+
+当前预期 ID：`sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52`（2026-12-26 记录）。
+
+看到警告后：核对新镜像是否还带 docker CLI 与 HEALTHCHECK；确认没问题就把这个 ID 更新到 5 个脚本里
+（或用环境变量 `HELPER_ID_EXPECTED` 覆盖）。要彻底摆脱对应用商店的依赖，可以把帮手镜像收进仓库
+（`deploy/helper.Dockerfile` + 流水线构建推 Harbor —— 那时才有 digest 可钉）。
+

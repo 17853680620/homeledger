@@ -23,6 +23,13 @@ TAG="${TAG:-}"
 DEPLOY_ROOT="${DEPLOY_ROOT:-/volume1/docker}"
 DIR="${DEPLOY_ROOT}/${SERVICE}"
 HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
+# 同 smoke.sh：帮手镜像没有 RepoDigest，NAS 应用商店更新 :latest 会换掉 docker CLI 与 entrypoint。
+# 只警告不中止；预期 ID 记在 deploy/README.md，或用环境变量 HELPER_ID_EXPECTED 覆盖。
+HELPER_ID_EXPECTED="${HELPER_ID_EXPECTED:-sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52}"
+HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
+if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
+  echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
+fi
 
 log() { printf '[verify-deploy-state] %s\n' "$*"; }
 

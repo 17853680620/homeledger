@@ -53,6 +53,15 @@ cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollbac
 # ---------- 帮手容器：同路径挂宿主目录 + docker.sock + host 网络 + compose 插件 ----------
 # 镜像用 jenkins-jenkins:latest（NAS 应用商店自建镜像，自带 docker CLI；官方 jenkins/jenkins 没有 docker 命令）
 # --group-add：docker.sock 的属组，否则容器内连不上宿主 daemon
+HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
+# 帮手镜像没有 RepoDigest（本地构建），钉不了 digest：NAS 应用商店更新 :latest 会换掉 docker CLI 与
+# entrypoint，5 条部署关键路径同时受影响。这里只警告不中止 —— 拦的话 NAS 一次更新就会让所有部署失败。
+# 预期 ID 记在 deploy/README.md，核对后更新这里（或用环境变量 HELPER_ID_EXPECTED 覆盖）。
+HELPER_ID_EXPECTED="${HELPER_ID_EXPECTED:-sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52}"
+HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
+if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
+  echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
+fi
 DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 log "启动帮手容器执行 NAS 侧部署（目录 ${SERVICE_DIR}）"
 # 用 `|| RC=$?` 而不是裸命令：裸的 docker run 失败时 set -e 会立刻退出，
@@ -81,7 +90,7 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
   -v "${STAGE_ON_HOST}:/staging:ro" \
   -v /usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins:ro \
   -w "${SERVICE_DIR}" \
-  jenkins-jenkins:latest sh -c "
+  "${HELPER_IMAGE}" sh -c "
     set -eu
     # 显式登录 Harbor 到临时凭据目录（口令走 stdin，不进命令行）；后面的 pull / compose 都用它
     DOCKER_CONFIG=\"\$(mktemp -d)\"

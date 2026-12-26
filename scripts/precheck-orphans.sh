@@ -153,12 +153,21 @@ command -v docker >/dev/null 2>&1 || { err "没有 docker 命令，没法预检 
 DOCKER_GID="${DOCKER_GID:-$(stat -c %g /var/run/docker.sock 2>/dev/null || true)}"
 [ -n "$DOCKER_GID" ] || { err "拿不到 /var/run/docker.sock 的属组（Jenkins 容器必须挂 docker.sock）→ 中止发布"; exit 2; }
 
+HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
+# 同 smoke.sh：帮手镜像没有 RepoDigest，NAS 应用商店更新 :latest 会换掉 docker CLI 与 entrypoint。
+# 只警告不中止；预期 ID 记在 deploy/README.md，或用环境变量 HELPER_ID_EXPECTED 覆盖。
+HELPER_ID_EXPECTED="${HELPER_ID_EXPECTED:-sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52}"
+HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
+if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
+  echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
+fi
+
 RC=0
 # 检查脚本走 stdin（`< "$JS_FILE"`）；帮手容器不挂部署目录 —— 读的是运行中容器里的库。
 # 退出码：0 = 无悬空；1 = 有悬空；2 = 预检做不下去；3 = 容器不存在 / 没在跑（跳过）。
 docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  jenkins-jenkins:latest sh -c '
+  "${HELPER_IMAGE}" sh -c '
     set -eu
     PS="$(docker ps -a --format "{{.Names}} {{.State}}")" \
       || { echo "[precheck][ERROR] docker ps 失败（连不上宿主 daemon？）"; exit 2; }

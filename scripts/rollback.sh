@@ -45,6 +45,15 @@ DEPLOY_LOCK="${SERVICE_DIR}/.deploy.lock"
 DEPLOY_LOCK_REQUIRE_SHARED=1
 HEALTH_URL="${HEALTH_URL:-}"
 export IMAGE SERVICE DEPLOY_ROOT SERVICE_DIR HEALTH_URL DEPLOY_LOCK DEPLOY_LOCK_REQUIRE_SHARED
+HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
+# 同 smoke.sh：帮手镜像没有 RepoDigest，NAS 应用商店更新 :latest 会换掉 docker CLI 与 entrypoint。
+# 只警告不中止；预期 ID 记在 deploy/README.md，或用环境变量 HELPER_ID_EXPECTED 覆盖。
+HELPER_ID_EXPECTED="${HELPER_ID_EXPECTED:-sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52}"
+HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
+if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
+  echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
+fi
+
 docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
   -e IMAGE -e SERVICE -e DEPLOY_ROOT -e SERVICE_DIR -e HEALTH_URL \
   -e DEPLOY_LOCK -e DEPLOY_LOCK_REQUIRE_SHARED \
@@ -54,7 +63,7 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
   -v "${STAGE_ON_HOST}:/staging:ro" \
   -v /usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins:ro \
   -w "${SERVICE_DIR}" \
-  jenkins-jenkins:latest sh -c "
+  "${HELPER_IMAGE}" sh -c "
     set -eu
     # 显式登录 Harbor 到临时凭据目录（口令走 stdin）：回滚要拉回上一版镜像
     DOCKER_CONFIG=\"\$(mktemp -d)\"
