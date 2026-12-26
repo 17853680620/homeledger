@@ -18,7 +18,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
 const { parseCurrency } = require('../lib/accounts');
-const { aiLimit } = require('../lib/ratelimit');
+const { aiLimit, bigInflight } = require('../lib/ratelimit');
 const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, describeAllowedTools } = require('../lib/mcp-tools');
 const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
@@ -1088,7 +1088,7 @@ const restoreBody = [
 ];
 
 /** 恢复：保存上传文件并替换数据库（需重启容器生效） */
-router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, ...restoreBody, (req, res) => {
+router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight, ...restoreBody, (req, res) => {
   // 前端用 fetch 调用：接受 JSON 时直接返回结果，否则走原来的「提示 + 回跳」
   const wantsJson = (req.headers.accept || '').includes('application/json');
   const fail = (message) => (wantsJson

@@ -183,7 +183,7 @@ router.use((req, res, next) => (BIG_OPEN_PATHS.test(req.path) ? next() : openJso
 
 // MCP 端点（Streamable HTTP）挂在鉴权与限流之后：只认 Bearer 令牌、不认 Cookie。
 // 共用函数显式注入，避免 mcp.js 反向 require 本文件形成循环依赖
-router.use('/mcp', bigJson, require('./mcp')({
+router.use('/mcp', rateLimit.bigInflight, bigJson, require('./mcp')({
   createOpenTransaction, createOpenTransactions, runOpenAiBill, recentOpenTransactions,
   listOpenTransactions, getOpenTransaction, updateOpenTransaction, deleteOpenTransaction,
   listOpenAccounts, createOpenAccount, updateOpenAccount, archiveOpenAccount,
@@ -245,6 +245,14 @@ function resolveAccount(ledgerId, name, { autoCreate = true, mustExist = false, 
   const accounts = fd.accounts(ledgerId);
   const acc = accounts.find((a) => a.name === s);
   if (acc) return Number(acc.id);
+  // 在用账户里没有：先看是不是「已停用的同名账户」。fd.accounts 只返回在用的（is_archived = 0），
+  // 原来这里直接往下走自动新建 —— 用户把「招商银行信用卡」停用后，智能体用同名记账会悄悄新建一个
+  // 同名账户并把钱记上去，而 list_accounts 只返回在用账户，智能体无从发现，钱就记到了用户明确
+  // 停用的账户之外的新账户上。宁可报错让调用方决定，也不要静默建重复账户。
+  const archived = get('SELECT id FROM accounts WHERE ledger_id = ? AND name = ? AND is_archived = 1', ledgerId, s);
+  if (archived) {
+    throw apiErr('account_archived', 409, `账户「${s}」已停用：请先在「账户管理」里恢复它，或换一个账户名（可用账户：${accounts.map((a) => a.name).join('、') || '（无）'}）`);
+  }
   if (!autoCreate) {
     // mustExist：调用方明确要求不自动建账户（auto_create_account=false），直接报错并列出可用账户
     if (mustExist) {
@@ -761,7 +769,7 @@ async function runOpenAiBill(req, body) {
   }
 }
 
-router.post('/ai/bill', bigJson, async (req, res) => {
+router.post('/ai/bill', rateLimit.bigInflight, bigJson, async (req, res) => {
   try {
     res.json(await runOpenAiBill(req, req.body || {}));
   } catch (e) {
@@ -865,7 +873,7 @@ function runOpenImport(req, body) {
   };
 }
 
-router.post('/import', bigJson, (req, res) => {
+router.post('/import', rateLimit.bigInflight, bigJson, (req, res) => {
   try {
     res.json({ ok: true, ...runOpenImport(req, req.body || {}) });
   } catch (e) {
@@ -1731,7 +1739,7 @@ function listOpenChanges(ledgerId, cursor) {
   };
 }
 
-router.post('/attachments', bigJson, (req, res) => {
+router.post('/attachments', rateLimit.bigInflight, bigJson, (req, res) => {
   try {
     res.json({ ok: true, ...attachOpenImage(req, req.body || {}) });
   } catch (e) {

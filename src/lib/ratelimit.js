@@ -64,4 +64,40 @@ const asrStreamLimit = middleware({
 const anonFlood = { max: 30, windowMs: 60 * 1000 };
 const anonFloodKey = (req) => `anon:${req.ip || 'unknown'}`;
 
-module.exports = { hit, middleware, aiLimit, asrStreamLimit, anonFlood, anonFloodKey };
+/**
+ * 在途请求数闸门：限流按「每分钟次数」计数，不限**同时在途**的请求数。
+ * body-parser 会把整个请求体读进内存再 JSON.parse，一次 64MB 的请求峰值约 130–200MB
+ * （原始串 + 解析后的对象 + base64 解码）；mem_limit 1g 下 6 个并发就被内核 OOM kill
+ * （退出码 137）—— restart 拉起来继续被打，形成重启循环，而且 OOM 不产生任何应用日志，没人被告知。
+ * 必须挂在 body 解析器**之前**：请求体还没读进内存就拒绝。超限直接 503，不排队（排队的请求体已经在内存里了）。
+ * @param {number} max 同时在途上限
+ */
+function inflight(max, message = '同时处理的大请求太多，请稍后重试') {
+  let n = 0;
+  return (req, res, next) => {
+    if (n >= max) {
+      // 带 warnings：AI 路由的调用方（前端与它的回归套件）按 warnings 里的「繁忙」判断被挡下的请求
+      res.status(503).json({ ok: false, code: 'busy', error: message, warnings: [message] });
+      return;
+    }
+    n += 1;
+    let released = false;
+    const release = () => { if (!released) { released = true; n -= 1; } };
+    // finish = 正常响应完；close = 客户端断开 / 连接被销毁。两者都要释放，否则一次断连就永久占一个名额
+    res.on('finish', release);
+    res.on('close', release);
+    next();
+  };
+}
+
+/** 大包体路由（MCP / 导入 / 附件 / 还原备份）共用一个全局名额池 */
+const bigInflight = inflight(2);
+
+/**
+ * AI 识别 / 语音：与 lib/ai.js 的 MAX_CONCURRENT（8）对齐。
+ * 那个上限在 callModel 里 —— 请求体那时已经读进内存了；这个挂在 body 解析器之前，
+ * 12 个并发 64MB 的请求体不会同时堆在内存里（mem_limit 1g 下会被内核 OOM kill）。
+ */
+const aiInflight = inflight(8, '模型服务繁忙，请稍后再试');
+
+module.exports = { hit, middleware, aiLimit, asrStreamLimit, anonFlood, anonFloodKey, inflight, bigInflight, aiInflight };

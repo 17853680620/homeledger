@@ -709,6 +709,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     srv.includes('db.tx(() => {') && !srv.includes('site.initialized'), '');
 }
 
+// 大包体路由的在途闸门：限流只管「每分钟次数」，不限同时在途的请求数；body-parser 会把整个请求体
+// 读进内存，1g mem_limit 下几个并发 64MB 请求就被内核 OOM kill（且 OOM 不产生任何应用日志）
+{
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  ok('有在途请求数闸门（bigInflight 通用 / aiInflight 与 MAX_CONCURRENT 对齐）',
+    rl.includes('function inflight') && rl.includes('bigInflight') && rl.includes('aiInflight'), '');
+  const aiR = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  const opR = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  const adR = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('闸门挂在 body 解析器之前（请求体还没读进内存就拒绝）',
+    aiR.includes('aiInflight, bigJson') && opR.includes('rateLimit.bigInflight, bigJson')
+    && adR.includes('bigInflight, ...restoreBody'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

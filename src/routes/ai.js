@@ -18,7 +18,7 @@ const asrStream = require('../lib/asr-stream');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
-const { aiLimit, asrStreamLimit } = require('../lib/ratelimit');
+const { aiLimit, asrStreamLimit, aiInflight } = require('../lib/ratelimit');
 
 const router = express.Router();
 // 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
@@ -164,7 +164,7 @@ function rollbackImages(ledgerId, saved) {
  * 网页端只有这一个识别入口（/ai 页与悬浮面板是同一个面板）；开关关闭时（默认）返回草稿，
  * 用户点「确认记入」后由前端调用 /api/ai/confirm 入库，避免一句话被误记成账
  */
-router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
+router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit, aiInflight, bigJson, async (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   // 声明在 try 外：请求中途失败时要靠它把本次已落盘的截图清掉
   const saved = [];
@@ -335,7 +335,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
  * 录音 → 文本：App 里系统语音不可用时的兜底（浏览器录音后上传到这里）。
  * 复用 AI 配置的接口地址与 Key（MiniMax 是 /speech_to_text），不新增凭据。
  */
-router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, bigJson, async (req, res) => {
+router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, aiInflight, bigJson, async (req, res) => {
   const body = req.body || {};
   try {
     const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh' });
