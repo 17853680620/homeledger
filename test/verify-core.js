@@ -1054,6 +1054,97 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       byPct.status === 200 && byPct.text.includes(pct) && !byPct.text.includes(marker), `HTTP ${byPct.status}`);
   }
 
+  /* ------------------------------ 账户编辑表单 ------------------------------ */
+  // 网页表单语义：编辑表单总会带上额度 / 账单日 / 还款日 / 计入净资产，留空或没勾就是清掉。
+  // 这是唯一能改这四个字段的入口（开放 API / MCP 走 patch=true 的 PATCH 语义）；
+  // 有人「顺手」把这里也改成 patch 的话，用户取消勾选「计入净资产」就会失效。
+  {
+    const name = '编辑表单回归账户';
+    await admin.post('/accounts', {
+      name, type: 'credit', currency: 'CNY', initial_balance: '0',
+      credit_limit: '3000', bill_day: '3', due_day: '20', include_in_net: '1',
+    });
+    const aid = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? AND name = ? ORDER BY id DESC LIMIT 1', ledgerId, name).id);
+    const col = () => one(db, 'SELECT credit_limit, bill_day, due_day, include_in_net, initial_cents FROM accounts WHERE id = ?', aid);
+
+    const full = await admin.post(`/accounts/${aid}`, {
+      name, type: 'credit', currency: 'CNY', initial_balance: '0',
+      credit_limit: '5000', bill_day: '5', due_day: '25', include_in_net: '1',
+    });
+    const a1 = col();
+    check('账户编辑：额度 / 账单日 / 还款日 / 计入净资产都写进去了',
+      full.status === 200 && Number(a1.credit_limit) === 500000 && Number(a1.bill_day) === 5
+      && Number(a1.due_day) === 25 && Number(a1.include_in_net) === 1, JSON.stringify(a1));
+
+    // 表单不带这四个字段 = 用户留空 / 没勾：必须清掉，不是保留原值
+    const bare = await admin.post(`/accounts/${aid}`, { name });
+    const a2 = col();
+    check('账户编辑：表单没带的字段按「清掉」处理（不是保留原值）',
+      bare.status === 200 && a2.credit_limit === null && a2.bill_day === null && a2.due_day === null
+      && Number(a2.include_in_net) === 0, JSON.stringify(a2));
+
+    // 取消勾选「计入净资产」：显式传空值同样清掉
+    await admin.post(`/accounts/${aid}`, { name, include_in_net: '1' });
+    const on = col();
+    await admin.post(`/accounts/${aid}`, { name, include_in_net: '' });
+    const off = col();
+    check('账户编辑：取消勾选「计入净资产」会生效',
+      Number(on.include_in_net) === 1 && Number(off.include_in_net) === 0,
+      `勾选后 ${on.include_in_net}，取消后 ${off.include_in_net}`);
+
+    // 越界的账单日 / 还款日被夹进 1–31（clampDay），不报错
+    const clamp = await admin.post(`/accounts/${aid}`, { name, bill_day: '99', due_day: '0' });
+    const a4 = col();
+    check('账户编辑：越界的账单日 / 还款日被夹进 1–31',
+      clamp.status === 200 && Number(a4.bill_day) === 31 && Number(a4.due_day) === 1, JSON.stringify(a4));
+
+    // 非法额度被拒且库里原值不动
+    const bad = await admin.post(`/accounts/${aid}`, { name, credit_limit: '-100' });
+    const a5 = col();
+    check('账户编辑：非法额度被拒且库里原值不动',
+      bad.status === 200 && bad.text.includes('信用额度须大于 0') && a5.credit_limit === null, JSON.stringify(a5));
+
+    // 初始余额写法非法被拒且余额不动（否则改个名字就把余额清零）
+    await admin.post(`/accounts/${aid}`, { name, initial_balance: '12.34' });
+    const beforeBad = col();
+    const badInit = await admin.post(`/accounts/${aid}`, { name: '改名', initial_balance: 'abc' });
+    const afterBad = col();
+    check('账户编辑：初始余额写法非法被拒且余额不动',
+      badInit.status === 200 && badInit.text.includes('初始余额格式不对')
+      && Number(afterBad.initial_cents) === Number(beforeBad.initial_cents),
+      `前 ${beforeBad.initial_cents} 后 ${afterBad.initial_cents}`);
+
+    await admin.post(`/accounts/${aid}/delete`, {});
+  }
+
+  /* ------------------------------ 分类恢复 ------------------------------ */
+  // 删除时下面已有记录的分类会改成「归档」而不是硬删；恢复必须整族一起恢复
+  // （只恢复一级的话二级还藏着，用户会以为子分类被删了）。
+  {
+    const pName = '恢复回归父' + crypto.randomBytes(2).toString('hex');
+    const cName = '恢复回归子' + crypto.randomBytes(2).toString('hex');
+    await admin.post('/categories', { name: pName, kind: 'expense' });
+    const pid = Number(one(db, 'SELECT id FROM categories WHERE ledger_id = ? AND name = ? ORDER BY id DESC LIMIT 1', ledgerId, pName).id);
+    await admin.post('/categories', { name: cName, kind: 'expense', parent_id: String(pid) });
+    const cid = Number(one(db, 'SELECT id FROM categories WHERE ledger_id = ? AND name = ? ORDER BY id DESC LIMIT 1', ledgerId, cName).id);
+    // 给子分类记一笔，让「删除」走归档分支（没有记录的话是硬删，就没有恢复这回事了）
+    const used = await createTxn({ type: 'expense', amount: '1.00', category_id: cid, note: '分类恢复回归' });
+    check('给新建的子分类记一笔', !!(used.json && used.json.ok), JSON.stringify(used.json));
+
+    const del = await admin.post(`/categories/${pid}/delete`, {});
+    const arch = many(db, 'SELECT id, is_archived FROM categories WHERE id IN (?, ?)', pid, cid);
+    check('有记录的分类删除时整族归档（父 + 子都还在库里）',
+      del.status === 200 && arch.length === 2 && arch.every((r) => Number(r.is_archived) === 1), JSON.stringify(arch));
+
+    const rs = await admin.post(`/categories/${pid}/restore`, {});
+    const back = many(db, 'SELECT id, is_archived FROM categories WHERE id IN (?, ?)', pid, cid);
+    check('恢复整族一起恢复（父 + 子都回到选择列表）',
+      rs.status === 200 && rs.text.includes('已恢复') && back.every((r) => Number(r.is_archived) === 0), JSON.stringify(back));
+
+    const miss = await admin.post('/categories/99999999/restore', {});
+    check('不存在的分类恢复被拒', miss.status === 200 && miss.text.includes('只能恢复本账本自己建的分类'), `HTTP ${miss.status}`);
+  }
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

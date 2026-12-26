@@ -388,6 +388,7 @@ router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, as
 /* -------------------------------- 附件操作 -------------------------------- */
 
 router.get('/attachments', auth.requireLogin, (req, res) => {
+  if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
   // page=1e308 / 1.5 会让 OFFSET 变成 Infinity / 非整数，SQLite 直接 datatype mismatch（500）：
   // 与 txn.listTransactions 同一口径（取整 + 上限）。全站只有这条分页路由漏了这道闸

@@ -12,6 +12,7 @@
 // 主函数里已经有同名的 const fs / const path（TDZ 会让上面的用法报 ReferenceError），这里换名字
 const nodeFs = require('node:fs');
 const nodePath = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 
 const BASE = 'http://127.0.0.1:8099';
 const DATA_DIR = process.env.DATA_DIR ? nodePath.resolve(process.env.DATA_DIR) : nodePath.join(__dirname, '..', 'data-verify');
@@ -244,6 +245,57 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
     const safetyFiles = fs.readdirSync(dataDir).filter((f) => f.startsWith('pre-restore-'));
     check('当前库已做安全备份', safetyFiles.length >= 1, safetyFiles.join(','));
     check('完整性检查的临时副本已清掉', !fs.readdirSync(dataDir).some((f) => f.startsWith('restore-check-')));
+  }
+
+  /* --- 后台任务手动触发：回跳 + 结果如实报出来 --- */
+  {
+    const page = await req('GET', '/settings', { cookie });
+    const runRes = await req('POST', '/admin/run-scheduler', { cookie, form: { _csrf: csrfOf(page.text) } });
+    check('手动触发后台任务回跳设置页', runRes.status === 302 && runRes.location === '/settings#admin', `${runRes.status} ${runRes.location}`);
+    const after = await req('GET', '/settings', { cookie });
+    const reported = after.status === 200 && after.text.includes('已执行：周期账单');
+    check('手动触发后页面报出执行结果', reported, reported ? '' : `HTTP ${after.status}，页面上没有执行结果提示`);
+  }
+
+  /* --- 无账本用户：首页给引导页，侧栏各页面回首页而不是 500 --- */
+  // 注册后系统会自动建默认账本，所以要先把账本删掉才进得了这个状态。
+  // 无账本时侧栏链接仍然可见，点进去必须回首页引导页 —— 以前 /categories、/tags 直接读 ledger.id 就是 500。
+  {
+    const uName = 'noledger_' + Date.now().toString(36);
+    const uPw = 'Pw-' + Date.now().toString(36) + '-x9';
+    // 用一个显式的匿名 cookie 走注册：默认 jar 可能还带着管理员会话，GET /register 对已登录用户会重定向，
+    // 那样取不到 CSRF，POST 就 403
+    const anon = await req('GET', '/register', { cookie: 'hl_anon=1' });
+    const anonCookie = anon.setCookie.map((c) => c.split(';')[0]).join('; ');
+    const reg = await req('POST', '/register', {
+      cookie: anonCookie,
+      form: {
+        _csrf: csrfOf(anon.text), username: uName, display_name: '无账本用户',
+        password: uPw, password2: uPw, invite_code: process.env.REGISTER_INVITE_CODE || '',
+      },
+    });
+    check('注册一个测试用户', reg.status === 302, `HTTP ${reg.status}`);
+    if (reg.status === 302) {
+      const uCookie = reg.setCookie.map((c) => c.split(';')[0]).join('; ');
+      const db = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'), { readOnly: true });
+      const row = db.prepare(
+        'SELECT l.id, l.name FROM ledgers l JOIN ledger_members m ON m.ledger_id = l.id JOIN users u ON u.id = m.user_id'
+        + ' WHERE u.username = ? ORDER BY l.id DESC LIMIT 1'
+      ).get(uName);
+      db.close();
+      const led = await req('GET', '/ledgers', { cookie: uCookie });
+      const del = await req('POST', `/ledgers/${row.id}/delete`, { cookie: uCookie, form: { _csrf: csrfOf(led.text), confirm: row.name } });
+      check('删掉自己的账本（此后该用户没有任何账本）', del.status === 302, `HTTP ${del.status}`);
+
+      const home = await req('GET', '/', { cookie: uCookie });
+      check('无账本时首页给引导页而不是报错',
+        home.status === 200 && home.text.includes('还没有账本') && home.text.includes('去创建账本'), `HTTP ${home.status}`);
+
+      for (const p of ['/transactions', '/accounts', '/categories', '/tags', '/reports', '/members', '/calendar', '/search', '/ai', '/attachments']) {
+        const pr = await req('GET', p, { cookie: uCookie });
+        check(`无账本时 ${p} 回首页引导页（不 500）`, pr.status === 302 && pr.location === '/', `${pr.status} ${pr.location}`);
+      }
+    }
   }
 
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);

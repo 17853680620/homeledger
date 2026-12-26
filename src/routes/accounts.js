@@ -192,6 +192,7 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
 
 /** 账户明细 */
 router.get('/accounts/:id', auth.requireLogin, (req, res) => {
+  if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!acc) return res.status(404).render('error', { title: '账户不存在', message: '该账户可能已被删除。' });
@@ -215,6 +216,7 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
 /* ---------------------------------- 分类 ---------------------------------- */
 
 router.get('/categories', auth.requireLogin, (req, res) => {
+  if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
   const expenseTree = fd.categoryTree(ledgerId, 'expense');
   const incomeTree = fd.categoryTree(ledgerId, 'income');
@@ -324,6 +326,7 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
 /* ---------------------------------- 标签 ---------------------------------- */
 
 router.get('/tags', auth.requireLogin, (req, res) => {
+  if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
   const tags = all(
     `SELECT t.*, (SELECT COUNT(*) FROM transaction_tags tt WHERE tt.tag_id = t.id) AS cnt,
