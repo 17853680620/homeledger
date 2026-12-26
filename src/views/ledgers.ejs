@@ -1,5 +1,8 @@
 <div class="row between mb12">
-  <div class="muted small">账本用于分隔不同用途的账目。每个账本可邀请成员共同记账。</div>
+  <%# 账本级的「币种」原来能改、有审计，但全库没有任何一处读它（金额一律走站点本位币）——
+      改了没有任何效果，界面上却给「成功」的反馈，是最坏的一种。按「不用的功能直接删」删掉，
+      这里写明真实口径，免得用户以为换个账本币种就能记外币 %>
+  <div class="muted small">账本用于分隔不同用途的账目。每个账本可邀请成员共同记账；金额一律按站点本位币（设置 → 站点设置）记账。</div>
   <a class="btn btn-primary btn-sm" href="#new-ledger">＋ 新建账本</a>
 </div>
 
@@ -14,7 +17,7 @@
           </h2>
           <div class="tiny muted mt8">
             <%= { personal:'个人', family:'家庭', business:'经营', travel:'旅行', project:'项目' }[l.kind] || l.kind %>
-            · <%= l.currency %> · <%= l.txn_count %> 笔记录 · <%= l.member_count %> 位成员 · <%= l.account_count %> 个账户
+            · <%= l.txn_count %> 笔记录 · <%= l.member_count %> 位成员 · <%= l.account_count %> 个账户
           </div>
           <% if (l.note) { %><div class="small muted mt8"><%= l.note %></div><% } %>
         </div>
@@ -49,9 +52,6 @@
               <% [['personal','个人'],['family','家庭'],['business','经营'],['travel','旅行'],['project','项目']].forEach(function(k){ %>
                 <option value="<%= k[0] %>" <%= l.kind === k[0] ? 'selected' : '' %>><%= k[1] %></option>
               <% }); %>
-            </select></div>
-            <div class="field" style="flex:1;min-width:90px"><label for="f-currency-<%= l.id %>">币种</label><select name="currency" id="f-currency-<%= l.id %>">
-              <% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= l.currency === c ? 'selected' : '' %>><%= c %></option><% }); %>
             </select></div>
           </div>
           <div class="field"><label for="f-note-<%= l.id %>">备注</label><input type="text" name="note" value="<%= l.note || '' %>" id="f-note-<%= l.id %>"></div>
@@ -94,10 +94,6 @@
         </select>
       </div>
       <div class="field" style="flex:0 0 80px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="📒" id="f-new-icon"></div>
-      <div class="field" style="flex:1;min-width:100px">
-        <label for="f-new-currency">币种</label>
-        <select name="currency" id="f-new-currency"><% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %><option value="<%= c %>"><%= c %></option><% }); %></select>
-      </div>
     </div>
     <div class="field"><label for="f-new-note">备注</label><input type="text" name="note" id="f-new-note"></div>
     <div class="row">

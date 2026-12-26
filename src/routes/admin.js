@@ -568,10 +568,11 @@ router.get('/ledgers', auth.requireLogin, (req, res) => {
 router.post('/ledgers', auth.requireLogin, (req, res) => {
   const name = String(req.body.name || '').trim();
   if (!name) { res.flash('error', '请填写账本名称'); return res.redirect('/ledgers'); }
-  // 币种原来只 slice(0,8)：任意字符串都能写进 ledgers.currency，还会复制到默认账户与金额前缀。
-  // 与账户 / 预算 / 订阅 / 流水同一口径：只认 3–5 位字母
+  // 账本级的币种已从界面删掉（它改了没有任何效果：金额一律走站点本位币，业务代码没有一处读它）。
+  // 兜底改用站点本位币 —— 这样自动创建的默认账户币种与实际记账口径一致（原来写死 CNY，
+  // 站点本位币是 USD 时新账本的默认账户会挂着 CNY 标签）。
   let currency;
-  try { currency = parseCurrency(req.body.currency, 'CNY'); }
+  try { currency = parseCurrency(req.body.currency, getSetting('site.currency', 'CNY')); }
   catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
   const info = run(
     'INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)',
