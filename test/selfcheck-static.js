@@ -494,6 +494,14 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     /daysForAvg/.test(dashJs) && /cur\.expense \/ daysForAvg/.test(dashEjs), '');
 }
 
+// /healthz 的存储探针要真的写一次：accessSync 只验权限位，磁盘满（ENOSPC）照样放行，
+// 而磁盘满时服务起得来、/healthz 也通，一记账才炸
+{
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const hz = (srv.match(/app\.get\('\/healthz'[\s\S]*?\n\}\);/) || [''])[0];
+  ok('/healthz 的存储探针真的写一次（测得到磁盘满）', /writeFileSync[\s\S]{0,160}?unlinkSync/.test(hz), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -186,7 +186,15 @@ app.get('/healthz', (req, res) => {
     // 截图目录不可写（磁盘满、挂载掉线）时服务照样起得来，但一记账就炸：探针要提前发现。
     // 目录不存在（首次启动还没建）不算故障。
     const uploads = path.join(db.DATA_DIR, 'uploads');
-    if (fs.existsSync(uploads)) fs.accessSync(uploads, fs.constants.W_OK);
+    if (fs.existsSync(uploads)) {
+      // 权限位够不代表有空间：accessSync 只回答「能不能写」，磁盘满（ENOSPC）照样放行 ——
+      // 而磁盘满时服务照样起得来、/healthz 也通，一记账才炸。真正写一个临时文件再删掉，
+      // 只读挂载 / 磁盘满 / 配额用尽都会在这里暴露。文件名带随机后缀：Docker HEALTHCHECK、
+      // 部署探测与外部监控可能并发打这个端点。
+      const probe = path.join(uploads, `.healthz-${crypto.randomBytes(4).toString('hex')}`);
+      fs.writeFileSync(probe, 'ok');
+      fs.unlinkSync(probe);
+    }
     res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
   } catch {
     res.status(503).json({ ok: false, error: 'database or storage unavailable' });
