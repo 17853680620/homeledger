@@ -131,9 +131,16 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
 router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  if (!get('SELECT id FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId)) {
+  const cur = get('SELECT id, next_charge_at FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!cur) {
     res.flash('error', '订阅不存在');
     return res.redirect('/subscriptions');
+  }
+  // 页面打开后调度器可能已经自动扣过一期：表单里的扣费日是旧的，原样写回去会把刚扣的那期盖掉（下一轮再扣一次）
+  const expectNext = String(req.body.expect_next || '').trim().slice(0, 10);
+  if (expectNext && expectNext !== String(cur.next_charge_at || '').slice(0, 10)) {
+    res.flash('error', '这条订阅的扣费日已经变了（后台刚自动扣过一期），请刷新页面后再保存');
+    return res.redirect(`/subscriptions/${id}/edit`);
   }
   try {
     // 勾选框不勾就不提交：显式补成 0，lib 里 undefined 是「保持原值」

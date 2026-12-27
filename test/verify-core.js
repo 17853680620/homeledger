@@ -292,6 +292,19 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
         count('SELECT COUNT(*) AS c FROM goals WHERE id = ?', gId) === 0 && before > 0 && txnTotal() === before,
         `流水 ${before} → ${txnTotal()}`);
     }
+
+    // 双击「更新进度」：表单带上打开页面时的已存金额，第二次与库里不一致就拒绝（否则进度加两次）
+    await admin.post('/goals', { name: '双击回归目标', target_amount: '100', saved_amount: '0' });
+    const gRow2 = one(db, "SELECT id AS i FROM goals WHERE name = '双击回归目标' ORDER BY id DESC LIMIT 1");
+    if (gRow2) {
+      const gId2 = Number(gRow2.i);
+      const firstDep = await admin.post(`/goals/${gId2}/deposit`, { amount: '10', expect_saved: '0' });
+      const staleDep = await admin.post(`/goals/${gId2}/deposit`, { amount: '10', expect_saved: '0' });
+      const savedNow = one(db, 'SELECT saved_cents AS s FROM goals WHERE id = ?', gId2);
+      check('双击「更新进度」：带着旧已存金额的第二次提交被拒，已存只加一次',
+        firstDep.status < 400 && staleDep.text.includes('已存金额已经变了') && Number(savedNow.s) === 1000,
+        `已存 ${savedNow.s} / 提示 ${staleDep.text.includes('已存金额已经变了')}`);
+    }
   }
 
   /* ------------------------------ 外币账户的余额按本位币符号显示 ------------------------------ */
@@ -859,6 +872,20 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post(`/debts/${manualC.id}/settle`, { amount: '50.00', account_id: accId });
   const manualC3 = one(db, 'SELECT * FROM debts WHERE id = ?', manualC.id);
   check('等于余额的核销正常完成', Number(manualC3.balance_cents) === 0 && manualC3.status === 'closed', JSON.stringify({ b: manualC3.balance_cents, s: manualC3.status }));
+
+  // 双击核销：表单带上打开页面时的未结余额，第二次提交与库里不一致就拒绝（否则会记两笔流水、台账只减一次）
+  const cpDbl = `对手方双击${Date.now()}`;
+  await admin.post('/debts', { counterparty: cpDbl, amount: '30.00', direction: 'receivable', account_id: accId, date: today, note: '双击测试' });
+  const manualDbl = one(db, "SELECT * FROM debts WHERE ledger_id = ? AND note != '系统自动汇总' AND counterparty = ? ORDER BY id DESC LIMIT 1", ledgerId, cpDbl);
+  const firstDbl = await admin.post(`/debts/${manualDbl.id}/settle`, { amount: '10.00', account_id: accId, expect_balance: String(manualDbl.balance_cents) });
+  const staleDbl = await admin.post(`/debts/${manualDbl.id}/settle`, { amount: '10.00', account_id: accId, expect_balance: String(manualDbl.balance_cents) });
+  const txnDbl = one(db, 'SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, cpDbl);
+  check('双击核销：带着旧余额的第二次提交被拒，只记一笔流水',
+    firstDbl.status < 400 && staleDbl.text.includes('余额已经变了') && Number(txnDbl.c) === 1,
+    `第二次提示 ${staleDbl.text.includes('余额已经变了')} / 流水 ${txnDbl.c}`);
+  const freshDbl = await admin.post(`/debts/${manualDbl.id}/settle`, { amount: '10.00', account_id: accId, expect_balance: '2000' });
+  const txnDbl2 = one(db, 'SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, cpDbl);
+  check('带上当前余额的核销照常成功', freshDbl.status < 400 && Number(txnDbl2.c) === 2, `流水 ${txnDbl2.c}`);
 
   // 金额填了但解析不出来（输入框的 pattern 放行「1.2.3」这类写法）：必须报错。
   // 原来 parseAmountToCents 返回 0 会被当成「留空 = 全额核销」，整笔债被一次结清

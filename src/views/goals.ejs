@@ -37,8 +37,12 @@
         <div class="row mt12" style="gap:8px;flex-wrap:wrap">
           <form method="post" action="/goals/<%= g.id %>/deposit" class="row" style="gap:6px" data-confirm="确认更新进度？勾选「生成流水」时会同时记一笔流水（取出请填负数）。">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <%# 双击 / 后退重提：带上打开页面时的已存金额，提交时与库里不一致就拒绝（否则会记两笔流水、进度只加一次） %>
+            <input type="hidden" name="expect_saved" value="<%= g.saved_cents %>">
             <input type="text" name="amount" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" required aria-label="存入金额，取出填负数" style="width:150px">
-            <label class="check tiny"><input type="checkbox" name="create_txn" value="1" checked> 生成流水</label>
+            <%# 目标没选存入账户时，勾了「生成流水」必然报「请选择账户」：默认不勾，并说明原因 %>
+            <label class="check tiny"><input type="checkbox" name="create_txn" value="1" <%= g.account_id ? 'checked' : '' %>> 生成流水</label>
+            <% if (!g.account_id) { %><span class="tiny muted">（这个目标没选存入账户，勾了会失败：先点「编辑」选一个）</span><% } %>
             <button class="btn btn-sm btn-primary" type="submit">更新进度</button>
           </form>
           <%# 编辑入口：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着指向它的备注 %>

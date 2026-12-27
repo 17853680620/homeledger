@@ -302,6 +302,12 @@ function settleDebt(ledgerId, id, body = {}, userId) {
   if (input !== null && input > balance) {
     throw new Error(`金额超过未结余额 ${u.money(balance)}，请核对后再核销；多收的部分请另记一笔流水`);
   }
+  // 双击 / 后退重提：表单带上打开页面时的未结余额，与库里不一致就说明已经核销过（或被别的操作改过）。
+  // 不拦的话两次都读到同一个余额、各记一笔流水，台账却只减一次 —— 账户多收一笔、台账却显示已结清。
+  const expectBalance = body.expect_balance === undefined || body.expect_balance === '' ? null : Number(body.expect_balance);
+  if (expectBalance !== null && Number.isFinite(expectBalance) && expectBalance !== balance) {
+    throw new Error('这条台账的余额已经变了（可能刚核销过一次），请刷新页面后再操作');
+  }
   const amount = input === null ? balance : input;
   if (!amount) throw new Error('金额无效');
 
@@ -323,7 +329,12 @@ function settleDebt(ledgerId, id, body = {}, userId) {
     // 优先核销手工台账
     const newBalance = Math.max(0, Number(d.balance_cents) - amount);
     if (d.note !== '系统自动汇总') {
-      run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ?', newBalance, newBalance <= 0 ? 'closed' : 'open', id);
+      // 乐观守卫：余额必须还是进来时那个，不一致就整笔回滚（流水与台账同生共死）
+      const moved = run(
+        'UPDATE debts SET balance_cents = ?, status = ? WHERE id = ? AND balance_cents = ?',
+        newBalance, newBalance <= 0 ? 'closed' : 'open', id, balance,
+      ).changes;
+      if (!moved) throw new Error('这条台账的余额已经变了（并发核销或重复提交），本次未入账');
     } else {
       txn.syncDebts(ledgerId);
     }
@@ -417,6 +428,12 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   if (delta < 0 && -delta > current) {
     throw new Error(`取出金额不能超过已存金额（当前已存 ${u.money(current)}）`);
   }
+  // 双击 / 后退重提：表单带上打开页面时的已存金额，与库里不一致就说明已经存过一次。
+  // 不拦的话两次都读到同一个已存金额、各记一笔流水，进度却只加一次 —— 账户多出一笔、进度不对。
+  const expectSaved = body.expect_saved === undefined || body.expect_saved === '' ? null : Number(body.expect_saved);
+  if (expectSaved !== null && Number.isFinite(expectSaved) && expectSaved !== current) {
+    throw new Error('这个目标的已存金额已经变了（可能刚存过一次），请刷新页面后再操作');
+  }
   // 流水与目标进度必须同生共死：任何一边写失败都要整体回滚，否则进度和流水对不上
   return tx(() => {
     if (body.create_txn) {
@@ -432,7 +449,9 @@ function depositGoal(ledgerId, id, body = {}, userId) {
     }
     const saved = current + delta;
     const status = saved >= Number(g.target_cents) ? 'done' : 'active';
-    run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, status, g.id);
+    // 乐观守卫：已存金额必须还是进来时那个，不一致就整笔回滚
+    const moved = run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ? AND saved_cents = ?', saved, status, g.id, current).changes;
+    if (!moved) throw new Error('这个目标的已存金额已经变了（并发存入或重复提交），本次未入账');
     return { id: Number(g.id), name: g.name, saved, status, justDone: status === 'done' && g.status !== 'done' };
   });
 }

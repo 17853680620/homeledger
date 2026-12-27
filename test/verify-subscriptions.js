@@ -347,6 +347,40 @@ addSub({
 check('没有过期项的账本不产生积压清单', subs.backlog(cleanLedgerId, today).length === 0);
 check('归档账本不列积压（与调度器口径一致）', subs.backlog(archivedLedgerId, today).length === 0);
 
+/* --- 立即扣费：下一期从库里那一期推进，不是从入账日（原来扣费日未到时推出来还是同一期，调度器到点再扣一次） --- */
+{
+  const futureDate = shift(40);
+  const idFuture = addSub({ name: '未到期的订阅', amount_cents: 3000, next_charge_at: futureDate, anchor_day: Number(futureDate.slice(8, 10)) });
+  subs.charge(db.get('SELECT * FROM subscriptions WHERE id = ?', idFuture), uid, { date: today });
+  const nextF = db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idFuture).next_charge_at;
+  check('扣费日未到就「立即扣费」：下一期从库里那一期推进',
+    nextF > futureDate, `${futureDate} → ${nextF}`);
+  check('立即扣费照样记一笔流水',
+    Number(db.get('SELECT COUNT(*) AS c FROM transactions WHERE subscription_id = ?', idFuture).c) === 1);
+
+  const year = Number(today.slice(0, 4)) + 1;
+  const idYearly = addSub({
+    name: '年付订阅', amount_cents: 12000, cycle: 'yearly', anchor_month: 6, anchor_day: 15, next_charge_at: `${year}-06-15`,
+  });
+  subs.charge(db.get('SELECT * FROM subscriptions WHERE id = ?', idYearly), uid, { date: today });
+  const nextY = db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idYearly).next_charge_at;
+  check('年付订阅立即扣费后仍落在锚点月份（原来会漂到入账日所在的月）', nextY.endsWith('-06-15'), nextY);
+}
+
+/* --- 编辑时把扣费日原样提交回来：值没变就不写这一列，积压的期数不被推走 --- */
+{
+  const backlogDate = shift(-40);
+  const idBacklog = addSub({ name: '积压的订阅', amount_cents: 1500, next_charge_at: backlogDate, anchor_day: 1 });
+  subs.updateSubscription(ledgerId, idBacklog, { next_charge_at: backlogDate }, uid);
+  const after = db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idBacklog).next_charge_at;
+  check('编辑订阅时扣费日原样提交回来：积压的期数不被推走（原来会被顺延到未来）',
+    after === backlogDate, `${backlogDate} → ${after}`);
+  const futureDate = shift(30);
+  subs.updateSubscription(ledgerId, idBacklog, { next_charge_at: futureDate }, uid);
+  const after2 = db.get('SELECT next_charge_at FROM subscriptions WHERE id = ?', idBacklog).next_charge_at;
+  check('编辑订阅时真的改了扣费日：按新值写', after2 === futureDate, `${futureDate} → ${after2}`);
+}
+
 /* ============================ B. HTTP 端到端 ============================ */
 
 const BASE = 'http://127.0.0.1:8099';

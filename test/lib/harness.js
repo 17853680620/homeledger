@@ -67,20 +67,30 @@ function encodeForm(form) {
 const REDIRECTS = [301, 302, 303, 307, 308];
 const cookieHeader = (setCookie) => [].concat(setCookie || []).map((c) => c.split(';')[0]).join('; ');
 
+/**
+ * 复用连接的专用 agent：整个回归要发几千个请求，每个请求独立连接会在本机堆出成千上万个
+ * TIME_WAIT 套接字（19 个套件还会反复重启服务实例），偶发 ECONNRESET；复用连接把量级压到几十个。
+ */
+const keepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 1000 });
+
 /** 单次请求到本地测试实例，不处理重定向 */
-function sendOnce(method, urlPath, headers, body) {
+function sendOnce(method, urlPath, headers, body, retried = false) {
   return new Promise((resolve, reject) => {
-    // agent: false —— 每个请求独立连接，不复用连接池里的空闲连接。
-    // Node 19+ 的全局 agent 默认 keepAlive：服务端一旦把池里的空闲连接关掉（keepAliveTimeout 到期，
-    // 或事件循环被长任务占住后集中回收 —— 例：数据库持锁用例让服务同步等锁 5 秒），
-    // 下一个请求就会拿到已关闭的连接，报 socket hang up / ECONNRESET。
-    // 那是客户端的连接复用竞态，不是被测服务的问题；不重试（重试非幂等的 POST 有重复执行的风险），直接不复用。
-    const req = http.request(localTestUrl(urlPath), { method, headers, agent: false }, (res) => {
+    const req = http.request(localTestUrl(urlPath), { method, headers, agent: keepAliveAgent }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      // 复用连接池里的空闲连接时，服务端可能刚好已经把它关掉（keepAliveTimeout 到期，或事件循环被长任务
+      // 占住后集中回收 —— 例：数据库持锁用例让服务同步等锁 5 秒）：这次请求服务端没处理过，
+      // 重试一次是安全的（req.reusedSocket 为真才重试，且只重试一次）。
+      if (!retried && req.reusedSocket && (err.code === 'ECONNRESET' || err.message === 'socket hang up')) {
+        sendOnce(method, urlPath, headers, body, true).then(resolve, reject);
+        return;
+      }
+      reject(err);
+    });
     if (body) req.write(body);
     req.end();
   });

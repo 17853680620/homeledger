@@ -279,6 +279,8 @@
           <div class="field" style="flex:1">
             <label for="f-next_charge_at">下次扣费日</label>
             <input type="date" name="next_charge_at" value="<%= val('next_charge_at', today) %>" id="f-next_charge_at">
+            <%# 页面打开后调度器可能已经自动扣过一期：提交时与库里不一致就拒绝保存，避免把刚扣的那期盖回去 %>
+            <input type="hidden" name="expect_next" value="<%= val('next_charge_at', today) %>">
           </div>
           <div class="field" style="flex:0 0 110px">
             <label for="f-status">状态</label>

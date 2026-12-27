@@ -239,6 +239,13 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('转账自动入库带上了转入账户',
     transferChat.json.created === 1 && (transferChat.json.errors || []).length === 0,
     `created=${transferChat.json.created} errors=${JSON.stringify(transferChat.json.errors || [])}`);
+  // 前端超时（2×服务端超时 + 15 秒）后用户重发同一句：第一次其实已经入库了，重发必须原样回放而不是再记一遍
+  const transferChat2 = await req('POST', '/api/ai/chat', { json: { text: '支付宝转账到微信钱包 500 元' }, cookie });
+  check('自动入库的防重：30 秒内同样内容重发不重复记账（原样回放上次结果）',
+    transferChat2.json.duplicate === true
+    && JSON.stringify(transferChat2.json.ids) === JSON.stringify(transferChat.json.ids)
+    && (transferChat2.json.warnings || []).some((w) => /没有重复记账/.test(w)),
+    `duplicate=${transferChat2.json.duplicate} ids=${JSON.stringify(transferChat2.json.ids)}`);
   check('再次关闭自动入库开关', (await setAutoSave(false)).status === 302);
 
   /* --- 规则引擎：收支方向、金额与日期口语（不配模型时走的就是它，方向错了余额和报表一起错）--- */

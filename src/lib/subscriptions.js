@@ -77,8 +77,16 @@ function advance(dateStr, sub = {}) {
   const anchorDay = Number(sub.anchor_day) || base.getDate();
   const year = base.getFullYear();
   const monthIdx = base.getMonth() + months;
-  const targetYear = year + Math.floor(monthIdx / 12);
-  const targetMonth = (monthIdx % 12) + 1; // 1-12
+  let targetYear = year + Math.floor(monthIdx / 12);
+  let targetMonth = (monthIdx % 12) + 1; // 1-12
+  // 年付且填了「年付月份」：扣费月份跟着锚点走，不跟着基准日走。
+  // 基准日不是扣费日时（历史 bug：立即扣费按「今天」推进），月份会永久漂到基准日所在的月，
+  // 与页面显示的「年付月份」和到期提醒对不上。
+  if (cycle === 'yearly' && Number(sub.anchor_month)) {
+    const am = Math.max(1, Math.min(12, Number(sub.anchor_month)));
+    targetYear = year + (base.getMonth() + 1 >= am ? 1 : 0) + (n - 1);
+    targetMonth = am;
+  }
   const day = Math.min(anchorDay, lastDayOf(targetYear, targetMonth));
   return `${targetYear}-${u.pad(targetMonth)}-${u.pad(day)}`;
 }
@@ -351,15 +359,20 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
         status: 'cleared', source: 'subscription', subscription_id: Number(sub.id),
       }
     );
+    // 下一期从**库里这一期**（sub.next_charge_at）推进，不是从入账日推进：
+    // 按入账日推进的话，扣费日还没到的订阅（页面上的「立即扣费」，入账日是今天）推出来的还是同一期，
+    // 调度器到点会再扣一次 —— 同一期扣两遍；年付还会把扣费月份带到入账日所在的月。
+    // 调度器与「补记一期」两条路径的入账日本来就等于这一期，行为不变。
     // 乐观守卫：扣费日必须还是进来时那个，不一致就抛错回滚（流水与扣费日同生共死，不会连扣两期）。
     // 作用范围要说清：单进程 + 同步 DB 下 HTTP 请求本身是串行的，第二个请求会读到新值，
     // 所以它挡不住「用户点两次」—— 那是预期行为（点一次扣一期）。它防的是同一请求内的重入
     // （调度器循环里 charge 前后有别的写操作改了扣费日）以及未来异步化 / 多进程后的真并发。
     // 比对用原样值（sub 来自库里，调度器传的 cursor 也是库里的原值）。
+    const nextDate = advance(String(sub.next_charge_at || date).slice(0, 10), sub);
     const moved = run(
       'UPDATE subscriptions SET last_charge_at = ?, next_charge_at = ?, charge_count = charge_count + 1'
       + ' WHERE id = ? AND next_charge_at = ?',
-      date, advance(date, sub), Number(sub.id), sub.next_charge_at
+      date, nextDate, Number(sub.id), sub.next_charge_at
     ).changes;
     if (!moved) {
       const err = new Error(`订阅「${sub.name}」的扣费日已经变了（并发扣费或重复提交），本次未入账`);
@@ -572,7 +585,7 @@ function buildSubscription(body, userId, ledgerId) {
       : todayStr();
   }
   let guard = 0;
-  while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay });
+  while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay, anchor_month: anchorMonth });
 
   return {
     name: name.slice(0, 40),
@@ -650,10 +663,12 @@ function updateSubscription(ledgerId, id, body = {}, userId) {
     throw new Error('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
   }
   const status = ['trial', 'active', 'paused', 'canceled'].includes(patch.status) ? patch.status : old.status;
-  // 没传下次扣费日就**不写这一列**：buildSubscription 会把过去的扣费日顺延到未来（写了就把积压的期数推走），
-  // 而「读旧值 + 全列 UPDATE」会把调度器刚推进的日期盖回去 —— 抢占守卫（WHERE next_charge_at = 读到的那期）
-  // 下一轮就会再匹配一次，同一期被扣两次
-  const keepNext = patch.next_charge_at === undefined;
+  // 没传下次扣费日、或传回来的值与库里一样，就**不写这一列**：buildSubscription 会把过去的扣费日顺延到未来
+  // （写了就把积压的期数推走），而「读旧值 + 全列 UPDATE」会把调度器刚推进的日期盖回去 ——
+  // 抢占守卫（WHERE next_charge_at = 读到的那期）下一轮就会再匹配一次，同一期被扣两次。
+  // 网页表单每次保存都会把扣费日原样提交回来，所以「值没变」必须按没传来处理。
+  const keepNext = patch.next_charge_at === undefined
+    || String(patch.next_charge_at).slice(0, 10) === String(old.next_charge_at || '').slice(0, 10);
   const nextChargeAt = keepNext ? old.next_charge_at : d.next_charge_at;
   run(
     `UPDATE subscriptions SET name=?, icon=?, plan=?, vendor_url=?, amount_cents=?, currency=?, cycle=?, cycle_n=?,

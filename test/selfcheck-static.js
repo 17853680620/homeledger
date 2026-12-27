@@ -1303,6 +1303,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     srv.includes("res.on('close', () => log(res.writableFinished ? String(res.statusCode) : 'aborted'))"), '');
 }
 
+// 第二十四批：会算错钱的五处（订阅扣费推进、编辑推走积压、核销 / 存入双击、AI 自动入库重发）
+{
+  const sub = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  ok('订阅下一期从库里那一期推进（原来按入账日推进：扣费日未到时原地不动，调度器到点再扣一次）',
+    sub.includes('const nextDate = advance(String(sub.next_charge_at || date).slice(0, 10), sub);'), '');
+  ok('年付推进时扣费月份跟着锚点走（原来会漂到基准日所在的月）',
+    sub.includes("if (cycle === 'yearly' && Number(sub.anchor_month)) {"), '');
+  ok('编辑订阅时扣费日与库里相同就不写这一列（否则积压的期数被静默推走）',
+    sub.includes("|| String(patch.next_charge_at).slice(0, 10) === String(old.next_charge_at || '').slice(0, 10);"), '');
+
+  const subRoute = fs.readFileSync(path.join(ROOT, 'src/routes/subscriptions.js'), 'utf8');
+  ok('编辑订阅带上打开页面时的扣费日，不一致就拒绝（调度器刚扣过一期时不能把旧日期写回去）',
+    subRoute.includes('expect_next') && subRoute.includes('扣费日已经变了（后台刚自动扣过一期）'), '');
+  const subView = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  ok('订阅编辑表单带 expect_next', subView.includes('name="expect_next"'), '');
+
+  const plan = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  ok('借贷核销带乐观守卫（余额必须还是进来时那个）',
+    plan.includes('WHERE id = ? AND balance_cents = ?') && plan.includes('expect_balance'), '');
+  ok('目标存入带乐观守卫（已存金额必须还是进来时那个）',
+    plan.includes('WHERE id = ? AND saved_cents = ?') && plan.includes('expect_saved'), '');
+  const goalsView = fs.readFileSync(path.join(ROOT, 'src/views/goals.ejs'), 'utf8');
+  const debtsView = fs.readFileSync(path.join(ROOT, 'src/views/debts.ejs'), 'utf8');
+  ok('核销与存入表单带上打开页面时的余额 / 已存金额',
+    debtsView.includes('name="expect_balance"') && goalsView.includes('name="expect_saved"'), '');
+
+  const ai = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  ok('AI 自动入库按输入指纹防重（前端超时后重发同一句不再记一遍）',
+    ai.includes('function chatFingerprint(ledgerId, userId, text, images)')
+    && ai.includes('const fingerprint = autoSaveOn ? chatFingerprint(')
+    && ai.includes('if (fingerprint) rememberConfirm(fingerprint, body);'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

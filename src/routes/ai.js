@@ -73,6 +73,19 @@ function rememberConfirm(fingerprint, body) {
   recentConfirms.set(fingerprint, { at: now, body });
 }
 
+/**
+ * 自动入库的输入指纹：同一账本、同一用户、同一段文字 + 同一批图片算同一次提交。
+ * 取「输入」而不是「识别结果」—— 重发时模型给出的结果可能略有不同，按结果比会漏判。
+ * 图片按「长度 + 前 4KB 的哈希」取样：整张哈希 6×8MB 太贵，取样足够区分「同一张图重发」与「另一张图」。
+ */
+function chatFingerprint(ledgerId, userId, text, images) {
+  const shots = (Array.isArray(images) ? images : []).map((img) => {
+    const s = typeof img === 'string' ? img : String((img && (img.dataUrl || img.url)) || '');
+    return `${s.length}:${crypto.createHash('sha256').update(s.slice(0, 4096)).digest('hex')}`;
+  });
+  return crypto.createHash('sha256').update(JSON.stringify({ ledgerId, userId, text, shots })).digest('hex');
+}
+
 router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLimit, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const userId = req.session.userId;
@@ -176,6 +189,20 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     const text = String(req.body.text || '').slice(0, 4000).trim();
     if (!images.length && !text) {
       return res.status(400).json({ ok: false, code: 'empty', error: '说一句消费（如「午饭 35 元」）或发一张账单截图' });
+    }
+
+    // 自动入库的防重：前端超时（2×服务端超时 + 15 秒）后用户重发同一句，第一次其实已经入库了 ——
+    // 响应丢了服务端不知道，用户看到的是「请求超时」，再发一次就记两遍。指纹与确认分支共用同一个 30 秒窗口。
+    // 放在存图与调模型之前：命中时这次请求什么都不做（不落盘截图、不花钱调模型）。
+    const autoSaveOn = ai.getAiConfig().autoSave;
+    const fingerprint = autoSaveOn ? chatFingerprint(ledgerId, req.session.userId, text, images) : null;
+    const hit = fingerprint ? recentConfirms.get(fingerprint) : null;
+    if (hit && Date.now() - hit.at < CONFIRM_DEDUPE_MS) {
+      return res.json({
+        ...hit.body,
+        duplicate: true,
+        warnings: [...(hit.body.warnings || []), '同样的内容刚才已经自动记入过（30 秒内重复提交），下面是上次的结果，没有重复记账；确实是第二笔的话请稍等半分钟再发'],
+      });
     }
 
     // 逐张留档：一张坏图不该让整个请求失败（原来第 2 张解析失败直接 400，第 1 张却已经落盘并写了 attachments 行）
@@ -309,7 +336,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       detail: `${result.engine} 识别 ${items.length} 笔，` + (autoSave ? `入库 ${created.length}，失败 ${errors.length}` : '待确认'),
     });
 
-    res.json({
+    const body = {
       ok: usable.length === 0 || errors.length < usable.length,
       engine: result.engine,
       model: result.model || null,
@@ -326,7 +353,10 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
       accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
       images: saved,
-    });
+    };
+    // 自动入库的结果按输入指纹记一笔：30 秒内同样的内容再发一次就原样回放，不再写库
+    if (fingerprint) rememberConfirm(fingerprint, body);
+    res.json(body);
   } catch (e) {
     // 请求失败时本次存下的截图不能留着：文件和 attachments 行会一直挂到 30 天后的定期清理
     rollbackImages(ledgerId, saved);
