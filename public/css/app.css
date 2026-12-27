@@ -606,6 +606,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .bulk-bar { position: sticky; bottom: 8px; z-index: 40; }
 @media (max-width: 820px) {
   .bulk-bar { bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 65; }
+  /* 窄屏：整条横向滚动，只占一行。六个控件原来折成六行，线上实测占掉 211px / 844px（25%）的屏幕 */
+  .bulk-bar .row { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .bulk-bar .row > * { flex: 0 0 auto; }
 }
 
 /* 滚动条 */
@@ -956,17 +959,20 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
 /* 只读成员（body.readonly）：不摆出点了必跳 403 整页错误的写操作入口。
    服务端 requireLedgerWrite 仍逐条拦 —— 隐藏只是界面，不改变权限。
-   按 action 前缀匹配，不碰只读也要用的表单：账本切换（/ledgers/switch）、主题、退出登录、通知已读、个人设置。
+   按 action 前缀匹配，但只藏写操作：
+     · GET 表单是筛选（账单明细的筛选栏、账户详情的日期区间），只读成员也要用，不能藏；
+     · 批量条所在的 #bulk-form 包着整个列表（sticky 靠这个容器才贴得住视口底部），藏掉它等于把流水一起藏了；
+   不碰只读也要用的表单：账本切换（/ledgers/switch）、主题、退出登录、通知已读、个人设置。
    行内的编辑 / 删除按钮与导航里的「记一笔」不是 form，已在模板里按 canWrite 处理。 */
-body.readonly form[action^="/accounts"],
-body.readonly form[action^="/categories"],
-body.readonly form[action^="/tags"],
-body.readonly form[action^="/budgets"],
-body.readonly form[action^="/recurring"],
-body.readonly form[action^="/subscriptions"],
-body.readonly form[action^="/debts"],
-body.readonly form[action^="/goals"],
-body.readonly form[action^="/transactions"],
+body.readonly form[action^="/accounts"]:not([method="get"]),
+body.readonly form[action^="/categories"]:not([method="get"]),
+body.readonly form[action^="/tags"]:not([method="get"]),
+body.readonly form[action^="/budgets"]:not([method="get"]),
+body.readonly form[action^="/recurring"]:not([method="get"]),
+body.readonly form[action^="/subscriptions"]:not([method="get"]),
+body.readonly form[action^="/debts"]:not([method="get"]),
+body.readonly form[action^="/goals"]:not([method="get"]),
+body.readonly form[action^="/transactions"]:not([method="get"]):not(.bulk-form-wrap),
 body.readonly form[action^="/import"],
 body.readonly form[action^="/ai"],
 body.readonly form[action^="/members"],
@@ -979,3 +985,8 @@ body.readonly a[href*="/edit"],
 body.readonly a[href="/import"],
 body.readonly a[href^="/export/"],
 body.readonly form[action^="/export"] { display: none !important; }
+
+/* 行内勾选框对只读成员没有意义（没有任何批量操作可做）：一并收掉 */
+body.readonly .bulk-item,
+body.readonly .bulk-all-day,
+body.readonly .trash-item { display: none !important; }

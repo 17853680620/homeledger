@@ -925,6 +925,28 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('流水列表渲染分摊明细', listView.includes('t.split_count') && listView.includes('t.split_summary'), '');
 }
 
+// 第七批：批量条贴得住视口、只读成员不误藏筛选表单、回收站批量按钮按权限
+{
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('只读 CSS 只藏写操作：GET 表单（筛选栏）与包住列表的批量表单都不藏',
+    css.includes(':not([method="get"])') && css.includes(':not(.bulk-form-wrap)'), '');
+  ok('窄屏批量条改成单行横向滚动（原来六个控件折六行，线上实测占 25% 屏幕）',
+    /@media \(max-width: 820px\)[\s\S]{0,400}?\.bulk-bar \.row \{ flex-wrap: nowrap; overflow-x: auto/.test(css), '');
+
+  const txView = fs.readFileSync(path.join(ROOT, 'src/views/transactions.ejs'), 'utf8');
+  const formIdx = txView.indexOf('id="bulk-form"');
+  const listIdx = txView.indexOf("include('partials/txn-list'");
+  const barIdx = txView.indexOf('id="bulk-bar"');
+  ok('批量表单包住列表（sticky 需要包含块），且带 .bulk-form-wrap 供只读 CSS 排除',
+    formIdx > 0 && formIdx < listIdx && listIdx < barIdx && txView.includes('class="bulk-form-wrap"'),
+    `form=${formIdx} list=${listIdx} bar=${barIdx}`);
+
+  const trashView = fs.readFileSync(path.join(ROOT, 'src/views/trash.ejs'), 'utf8');
+  const restoreIdx = trashView.indexOf('id="trash-restore"');
+  ok('回收站的恢复 / 彻底删除 / 清空按钮按可写权限显示',
+    restoreIdx > 0 && trashView.slice(Math.max(0, restoreIdx - 300), restoreIdx).includes('canWrite(ledger && ledger.role)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

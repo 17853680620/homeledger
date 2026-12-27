@@ -123,10 +123,14 @@
   </div>
 </div>
 
-<%# 列表与分页器必须在 #bulk-form **之外**：body.readonly 的 CSS 会把整个 form 藏掉（只读成员要藏的
-    只是写入口），form 包住列表时只读成员就一条流水都看不到了（上一轮就是这么引入的回归）。
-    勾选框用 form="bulk-form" 属性关联（见 partials/txn-list.ejs），不依赖 form 包裹。 %>
-<div class="card">
+<%# 列表与分页器放在 #bulk-form **里面**：批量条靠 position: sticky 贴着视口底部，而 sticky 只能在包含块内移动 ——
+    列表移出 form 之后 form 变成页面末尾的一个小盒子，批量条就只有滚到最底部才看得见（手机上尤其要命）。
+    只读成员要藏的只是写入口：CSS 里把带 .bulk-form-wrap 的表单排除掉，列表照常显示；批量条本身按 canWrite 不渲染。 %>
+<form id="bulk-form" class="bulk-form-wrap" method="post" action="/transactions/bulk">
+  <input type="hidden" name="_csrf" value="<%= csrf %>">
+  <input type="hidden" name="back" value="<%= path + qs({}) %>">
+
+  <div class="card">
     <%# 只读成员不显示全选与批量条：里面的操作全是写操作，点了只会跳 403 整页错误 %>
     <% if (canWrite(ledger && ledger.role)) { %>
     <div class="row mb12">
@@ -150,9 +154,6 @@
     </div>
   <% } %>
 
-<form id="bulk-form" method="post" action="/transactions/bulk">
-  <input type="hidden" name="_csrf" value="<%= csrf %>">
-  <input type="hidden" name="back" value="<%= path + qs({}) %>">
   <% if (canWrite(ledger && ledger.role)) { %>
   <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">

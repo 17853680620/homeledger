@@ -306,6 +306,14 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     && !viewerHome.text.includes('href="/import"') && !viewerHome.text.includes('href="/export"')
     && !viewerCal.text.includes('/transactions/new') && !viewerAcc.text.includes('/transactions/new'),
     `HTTP ${viewerHome.status}/${viewerCal.status}/${viewerAcc.status}`);
+  // 只读成员照样要能筛选：GET 表单是读操作，不该被「藏写入口」的 CSS 一起藏掉
+  const viewerTxn = await bob.get('/transactions');
+  check('只读成员能筛选账单明细（GET 筛选表单不该被当成写入口藏掉）',
+    viewerTxn.status === 200 && viewerTxn.text.includes('method="get" action="/transactions"'), `HTTP ${viewerTxn.status}`);
+  const viewerTrash = await bob.get('/transactions/trash');
+  check('只读成员在回收站看不到批量恢复 / 彻底删除 / 清空按钮',
+    viewerTrash.status === 200 && !viewerTrash.text.includes('id="trash-restore"')
+    && !viewerTrash.text.includes('id="trash-empty-btn"'), `HTTP ${viewerTrash.status}`);
 
   await admin.post(`/members/${memberRow}/remove`, {});
   const afterRemove = await api.get('/api/open/ping', auth(bobToken));

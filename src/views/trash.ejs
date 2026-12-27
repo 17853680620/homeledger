@@ -37,6 +37,8 @@
 
   <div class="card">
     <div class="row mb12" style="gap:10px">
+      <%# 只读成员不显示这些：恢复 / 彻底删除 / 清空都是写操作，点了只会跳 403 整页错误 %>
+      <% if (canWrite(ledger && ledger.role)) { %>
       <label class="check"><input type="checkbox" id="trash-all"> 全选本页</label>
       <button class="btn btn-sm btn-primary" type="submit" form="trash-bulk" id="trash-restore" name="action" value="restore" disabled>恢复所选</button>
       <span class="muted tiny">勾选后点「恢复所选」，或直接点每行右侧的「恢复」</span>
@@ -44,6 +46,7 @@
       <%# 删除类按钮一律排在最后：在表单里按回车会触发第一个提交按钮，排在前面就等于「回车即彻底删除」 %>
       <button class="btn btn-sm btn-danger" type="submit" form="trash-bulk" id="trash-purge" name="action" value="purge" disabled>彻底删除所选</button>
       <button class="btn btn-sm btn-danger" type="submit" form="trash-empty" id="trash-empty-btn">清空回收站</button>
+      <% } %>
     </div>
 
     <% result.rows.forEach(function(t){ %>

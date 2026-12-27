@@ -252,6 +252,17 @@ function readServerLog() {
         return !!bar && !bar.classList.contains('hidden');
       });
       if (!barShown) problems.push(`[${current}] 勾选后批量操作栏没出现`);
+      // sticky 只能在包含块内移动：列表一旦不在 #bulk-form 里，批量栏就只剩页面末尾那个位置，
+      // 勾选完得滚到最底部才看得见（上一轮把列表移出 form 之后就是这样，回归只靠这条断言拦）
+      const barBox = await page.evaluate(() => {
+        const bar = document.getElementById('bulk-bar');
+        if (!bar) return null;
+        const r = bar.getBoundingClientRect();
+        return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: window.innerHeight };
+      });
+      if (!barBox || barBox.bottom > barBox.vh + 1 || barBox.top < 0) {
+        problems.push(`[${current}] 批量操作栏不在视口内（sticky 失效：${JSON.stringify(barBox)}）`);
+      }
       if (!(await page.evaluate(() => !!document.querySelector('#bulk-form button[value="delete"]')))) {
         problems.push(`[${current}] 批量栏里没有删除按钮`);
       } else {
