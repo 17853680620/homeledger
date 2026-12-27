@@ -1114,6 +1114,45 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     imp.includes('/[",\\n\\r]/.test(out)'), '');
 }
 
+// 第十六批：账号 / 成员 / 账本（子 agent 审计 + 逐条复核）
+{
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('改密码后所有会话失效并换新的 sid（只删别的会话的话，被盗的 cookie 在改密后继续有效）',
+    adm.includes("DELETE FROM sessions WHERE user_id = ?', uid)") && adm.includes('req.session.regenerate(')
+    && !adm.includes('AND sid != ?'), '');
+  ok('删除用户时接管人按角色优先级挑并升成 owner（否则账本里没有 owner 成员，member 却能删掉整个账本）',
+    adm.includes("WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END")
+    && adm.includes("UPDATE ledger_members SET role = 'owner' WHERE ledger_id = ? AND user_id = ?"), '');
+  ok('邀请链接可以作废（原来生成之后无法撤销，链接泄露就是账本入场券）',
+    adm.includes("router.post('/members/invites/:id/revoke'") && adm.includes('member.invite_revoke'), '');
+  ok('下载整库走 POST + CSRF（GET 的话别的站点一个 <img> 就能反复触发）',
+    adm.includes("router.post('/backup/db'") && !adm.includes("router.get('/backup/db'"), '');
+  ok('昵称 / 邮箱变更与清除头像都写审计',
+    adm.includes("'user.profile_change'") && adm.includes("'user.avatar_clear'"), '');
+
+  const authLib = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  ok('用户名带 _deleted_ 不能被普通用户占用（否则改个名就能从管理员列表里消失）',
+    authLib.includes('const isReservedUsername') && authLib.includes('isReservedUsername,'), '');
+
+  const authRoute = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+  ok('用户名查重大小写不敏感（否则能注册一个与管理员只差大小写的账号）',
+    authRoute.includes('WHERE username = ? COLLATE NOCASE') && authRoute.includes('auth.isReservedUsername(username)'), '');
+  ok('锁定期间继续爆破也写审计（原来零痕迹）',
+    authRoute.includes('锁定期间继续爆破也要留痕') && authRoute.includes('auth.auditLoginFailure(req, username);'), '');
+
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  ok('匿名闸门按路径分桶（否则连发 30 次登录就能让全站的注册 / 初始化一起被拒）',
+    rl.includes('anon:${req.path || \'\'}:'), '');
+
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('自动创建的账本名截断（注册表单没限 display_name 长度，60KB 的账本名会拖垮每个页面）',
+    dbJs.includes("String(displayName || '').slice(0, 30)"), '');
+
+  const exp = fs.readFileSync(path.join(ROOT, 'src/views/export.ejs'), 'utf8');
+  ok('导出页写明备份文件带会话密钥的风险',
+    exp.includes('备份文件里带着会话签名密钥与登录会话'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

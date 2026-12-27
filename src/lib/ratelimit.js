@@ -69,7 +69,9 @@ const asrStreamLimit = middleware({
  * 单独导出 key 与阈值（而不是中间件）：超限时要渲染对应页面而不是回 JSON，由路由自己决定怎么拒。
  */
 const anonFlood = { max: 30, windowMs: 60 * 1000 };
-const anonFloodKey = (req) => `anon:${req.ip || 'unknown'}`;
+// 按路径分桶：登录 / 注册 / 初始化各算各的。共用一个桶的话，任意匿名者连发 30 次登录
+// 就能让全站的注册与初始化一起被拒（不需要知道任何用户名）
+const anonFloodKey = (req) => `anon:${req.path || ''}:${req.ip || 'unknown'}`;
 
 /**
  * 在途请求数闸门：限流按「每分钟次数」计数，不限**同时在途**的请求数。

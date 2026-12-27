@@ -302,14 +302,28 @@ router.post('/settings/profile', auth.requireLogin, (req, res) => {
       res.flash('error', auth.USERNAME_RULE);
       return res.redirect('/settings');
     }
-    const dup = get('SELECT id FROM users WHERE username = ? AND id != ?', username, req.session.userId);
+    if (auth.isReservedUsername(username)) {
+      res.flash('error', '用户名不能包含 _deleted_（这是删除账号时用的保留标记）');
+      return res.redirect('/settings');
+    }
+    // 大小写不敏感查重（与注册同一口径）
+    const dup = get('SELECT id FROM users WHERE username = ? COLLATE NOCASE AND id != ?', username, req.session.userId);
     if (dup) { res.flash('error', `用户名「${username}」已被占用`); return res.redirect('/settings'); }
     run('UPDATE users SET username = ? WHERE id = ?', username, req.session.userId);
     auth.audit(req, 'user.username_change', { entity: 'user', entityId: req.session.userId, detail: `${res.locals.user.username} → ${username}` });
   }
 
+  // 昵称 / 邮箱是成员页、通知标题与审计列表里显示的身份：改了要留痕（原来只有改用户名写审计）
+  const before = res.locals.user;
+  const nextName = displayName.slice(0, 30);
+  const changed = [];
+  if (nextName !== before.display_name) changed.push(`昵称「${before.display_name}」→「${nextName}」`);
+  if ((email || null) !== (before.email || null)) changed.push('邮箱已变更');
+  if (changed.length) {
+    auth.audit(req, 'user.profile_change', { entity: 'user', entityId: req.session.userId, detail: changed.join('；') });
+  }
   run('UPDATE users SET display_name = ?, email = ?, avatar_color = ? WHERE id = ?',
-    displayName.slice(0, 30), email, color, req.session.userId);
+    nextName, email, color, req.session.userId);
   res.flash('success', '个人资料已更新');
   res.redirect('/settings');
 });
@@ -367,6 +381,7 @@ router.post('/settings/avatar', auth.requireLogin, (req, res) => {
 router.post('/settings/avatar/clear', auth.requireLogin, (req, res) => {
   removeAvatarFile(res.locals.user.avatar_path);
   run('UPDATE users SET avatar_path = NULL, avatar_ver = NULL WHERE id = ?', req.session.userId);
+  auth.audit(req, 'user.avatar_clear', { entity: 'user', entityId: req.session.userId });
   res.json({ ok: true });
 });
 
@@ -378,15 +393,28 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
   if (!auth.verifyPassword(oldPw, user.password_hash)) { res.flash('error', '当前密码不正确'); return res.redirect('/settings'); }
   if (pw.length < 8) { res.flash('error', '新密码至少 8 位'); return res.redirect('/settings'); }
   if (pw !== pw2) { res.flash('error', '两次输入的新密码不一致'); return res.redirect('/settings'); }
-  run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), req.session.userId);
-  // 改完密码后，其他设备上的登录态全部失效（当前会话保留）
-  run('DELETE FROM sessions WHERE user_id = ? AND sid != ?', req.session.userId, req.sessionID);
+  const uid = Number(req.session.userId);
+  const ledgerId = req.session.ledgerId ?? null;
+  run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(pw), uid);
+  // 所有会话都失效（含当前这个）：只删别的会话的话，被盗的 cookie 在改密后继续有效，
+  // 「改密码」这个止损动作就白做了。当前会话换一个新的 sid 再继续用
+  run('DELETE FROM sessions WHERE user_id = ?', uid);
   // 开放 API 令牌不随会话失效，而它等于写账权限：密码泄露后「改密码」是最自然的止损动作，令牌要一并作废
   // （与密码重置脚本、管理员重置保持一致）
-  const revoked = auth.revokeUserTokens(req.session.userId);
-  auth.audit(req, 'user.password_change', { entity: 'user', entityId: req.session.userId, detail: `同时吊销开放 API 令牌 ${revoked} 个` });
-  res.flash('success', revoked ? `密码已修改，该账号的 ${revoked} 个开放 API 令牌已全部作废（需要的话请重新签发）` : '密码已修改');
-  res.redirect('/settings');
+  const revoked = auth.revokeUserTokens(uid);
+  auth.audit(req, 'user.password_change', { entity: 'user', entityId: uid, detail: `同时吊销开放 API 令牌 ${revoked} 个` });
+  const msg = revoked ? `密码已修改，该账号的 ${revoked} 个开放 API 令牌已全部作废（需要的话请重新签发）` : '密码已修改';
+  req.session.regenerate((err) => {
+    if (err) {
+      console.error('[error] 改密码后会话重建失败:', err.message);
+      return res.redirect('/login');
+    }
+    req.session.userId = uid;
+    req.session.ledgerId = ledgerId;
+    req.session.csrf = u.uid(40);
+    res.flash('success', msg);
+    req.session.save(() => res.redirect('/settings'));
+  });
 });
 
 /**
@@ -736,6 +764,22 @@ router.post('/members/invite', auth.requireLogin, auth.requireLedgerManage, (req
   res.redirect('/members');
 });
 
+/**
+ * 作废邀请链接：原来生成之后就没法撤销 —— 链接被转发给外人就是一张该账本的入场券（role 还能是 admin），
+ * 而且单次使用，被外人用掉之后真正的家人再也用不了。这里把有效期改成昨天（checkInvite 只看 expires_at，不需要新列）。
+ */
+router.post('/members/invites/:id/revoke', auth.requireLogin, auth.requireLedgerManage, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const inv = get('SELECT id, used_by FROM ledger_invites WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!inv) { res.flash('error', '邀请不存在'); return res.redirect('/members'); }
+  if (Number(inv.used_by)) { res.flash('error', '这条邀请已经被使用，无法作废'); return res.redirect('/members'); }
+  run('UPDATE ledger_invites SET expires_at = ? WHERE id = ? AND ledger_id = ?', u.addDays(todayStr(), -1), id, ledgerId);
+  auth.audit(req, 'member.invite_revoke', { ledgerId, entity: 'invite', entityId: id });
+  res.flash('success', '邀请链接已作废');
+  res.redirect('/members');
+});
+
 router.post('/members/:id', auth.requireLogin, auth.requireLedgerManage, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -1035,7 +1079,9 @@ function sweepPreRestoreBackups(keep = 3) {
 sweepPreRestoreBackups();
 
 /** 备份：下载 SQLite 数据库文件 */
-router.get('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
+// 下载整库是「读数据 + 落临时文件 + 写审计」的有副作用动作，必须走 POST + CSRF：
+// 挂在 GET 上的话，别的站点一个 <img src="/backup/db"> 就能让管理员的浏览器反复触发
+router.post('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
   const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);
@@ -1204,12 +1250,19 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       // 重试一次又对着半截状态再跑一遍。包进同一个事务（下面硬删分支的 tx 嵌套时是 SAVEPOINT）。
       tx(() => {
         for (const l of owned) {
-          // 接管人必须是能写账本的成员：挑到 viewer 的话，他改不了账本却能删掉整个账本（删除只看 owner_id）
+          // 接管人必须是能写账本的成员：挑到 viewer 的话，他改不了账本却能删掉整个账本（删除只看 owner_id）。
+          // 按角色优先级挑（owner > admin > member），并把角色一并升成 owner：
+          // 只改 ledgers.owner_id 的话，账本里会没有 role='owner' 的成员（成员页永远显示不出拥有者），
+          // 而「删除账本」只看 owner_id —— 一个 member 就能永久删掉整个账本却管不了成员
           const others = get(
-            "SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? AND role IN ('owner','admin','member') LIMIT 1",
+            `SELECT user_id FROM ledger_members WHERE ledger_id = ? AND user_id != ? AND role IN ('owner','admin','member')
+             ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END LIMIT 1`,
             l.id, id,
           );
-          if (others) run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
+          if (others) {
+            run('UPDATE ledgers SET owner_id = ? WHERE id = ?', others.user_id, l.id);
+            run("UPDATE ledger_members SET role = 'owner' WHERE ledger_id = ? AND user_id = ?", l.id, others.user_id);
+          }
           else {
             // 原来这里走 deleteLedgerCascade(l.id)：账本没有其他可写成员时，连同全部流水与磁盘截图一起硬删，
             // 而确认文案写的是「其名下账本会转交给其他成员」。注册时自动创建的个人账本只有本人一个成员，

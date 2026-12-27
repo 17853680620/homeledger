@@ -57,7 +57,13 @@
       <br>注意：<b>这里下载的 .db 只含账目数据，不含账单截图</b>（截图在 <span class="mono">data/uploads/</span> 里）。只还原 .db 的话，记录还在，但 📎 会变成死链。
     </p>
     <% if (isAdmin) { %>
-      <a class="btn" href="/backup/db">下载 .db 数据库</a>
+      <form method="post" action="/backup/db" style="display:inline">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <button class="btn" type="submit">下载 .db 数据库</button>
+      </form>
+      <div class="notice small mt8">
+        安全提示：<b>备份文件里带着会话签名密钥与登录会话</b> —— 拿到这个文件的人可以冒充任何账号（含管理员）。请只存放在你自己控制的地方。
+      </div>
     <% } else { %>
       <div class="notice small">仅管理员可下载数据库文件。</div>
     <% } %>

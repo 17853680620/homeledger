@@ -662,7 +662,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   /* ------------------------------ 备份包含最新数据（回归） ------------------------------ */
   const marker = `备份前刚写入-${Date.now()}`;
   await createTxn({ type: 'expense', amount: '1.00', note: marker });
-  const bk = await admin.get('/backup/db');
+  // 下载整库是有副作用的动作（落临时文件 + 写审计），必须是 POST + CSRF
+  const bk = await admin.post('/backup/db', {});
   const bkFile = path.join(os.tmpdir(), `hl-backup-${Date.now()}.db`);
   fs.writeFileSync(bkFile, bk.buf);
   let bkFound;

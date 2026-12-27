@@ -62,7 +62,8 @@ async function loginHandler(req, res) {
   // 锁定只拦「猜密码」：先验密码，对的一律放行。
   // 否则知道用户名的人连续试错 10 次就能把账号（含管理员）锁死 10 分钟，且本人没有解锁通道
   const locked = auth.tooManyAttempts(req, username);
-  const user = get('SELECT * FROM users WHERE username = ?', username);
+  // 大小写不敏感：与注册 / 改名的查重同一口径（否则注册了 Admin 的人用 admin 登不进去）
+  const user = get('SELECT * FROM users WHERE username = ? COLLATE NOCASE', username);
   // 用户不存在 / 被禁用时也跑一次等参数 scrypt（假的哈希）：否则「不跑哈希」与「跑哈希」的耗时差能枚举用户名
   const stored = user && user.status === 'active' ? user.password_hash : auth.DUMMY_PASSWORD_HASH;
   // 必须先跑完 scrypt 再判用户是否存在：`&&` 从左到右短路，用户不存在 / 被禁用时 verifyPasswordAsync
@@ -70,6 +71,8 @@ async function loginHandler(req, res) {
   const passwordOk = await auth.verifyPasswordAsync(password, stored) && !!user && user.status === 'active';
   if (!passwordOk) {
     if (locked) {
+      // 锁定期间继续爆破也要留痕（不 recordFailure：不能因为被刷就延长锁定）
+      auth.auditLoginFailure(req, username);
       return res.status(429).render('login', {
         title: '登录', next, layout: 'layout-blank', username, allowRegister: registerOpen(),
         error: `尝试次数过多，请在 ${locked} 分钟后重试。`,
@@ -162,13 +165,15 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   }
 
   if (!auth.USERNAME_RE.test(username)) return fail(auth.USERNAME_RULE);
+  if (auth.isReservedUsername(username)) return fail('用户名不能包含 _deleted_（这是删除账号时用的保留标记）。');
   if (password.length < 8) return fail('密码至少 8 位。');
   if (password !== password2) return fail('两次输入的密码不一致。');
-  if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
+  // 大小写不敏感查重：否则能注册一个与管理员只差大小写的账号（成员页 / 审计里看着像同一个人）
+  if (get('SELECT id FROM users WHERE username = ? COLLATE NOCASE', username)) return fail('该用户名已被占用。');
 
   // 哈希异步算（匿名入口不能同步跑 scrypt）；算完再查一次重名——异步窗口里可能被并发注册占了名字
   auth.hashPasswordAsync(password).then((hash) => {
-    if (get('SELECT id FROM users WHERE username = ?', username)) return fail('该用户名已被占用。');
+    if (get('SELECT id FROM users WHERE username = ? COLLATE NOCASE', username)) return fail('该用户名已被占用。');
     // 建用户与建默认账本同生共死：原来两步各自提交，中途失败（SQLITE_BUSY / 磁盘满 / 外键）会留下
     // 「用户存在但没有账本」—— 他登录后落在「还没有账本」引导页，而界面上没有删除这个空用户的入口。
     // createDefaultLedger 自带 tx，嵌套时是 SAVEPOINT。

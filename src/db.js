@@ -1093,7 +1093,9 @@ function createDefaultLedger(userId, displayName) {
     const id = run(
       `INSERT INTO ledgers (name, kind, currency, icon, color, owner_id, note, created_at)
        VALUES (?,?,?,?,?,?,?,?)`,
-      `${displayName}的账本`, 'personal', getSetting('site.currency', 'CNY'), '📒', '#4f7cff', userId, '注册时自动创建', nowStr()
+      // 名字要截断：注册 / 初始化表单没限 display_name 的长度（匿名入口包体上限 64KB），
+      // 60KB 的账本名会渲染进该账本所有成员每次请求的账本下拉，页面体积被一个字段拖垮
+      `${String(displayName || '').slice(0, 30)}的账本`, 'personal', getSetting('site.currency', 'CNY'), '📒', '#4f7cff', userId, '注册时自动创建', nowStr()
     ).lastInsertRowid;
     addLedgerMember(id, userId, 'owner');
     createDefaultAccounts(id, getSetting('site.currency', 'CNY'));

@@ -10,6 +10,11 @@ const { all, get, run, nowStr, getSetting } = require('../db');
 /** 注册、初始化、改名三处共用同一套规则，否则注册能用的名字在设置页改不回来 */
 const USERNAME_RE = /^[A-Za-z0-9_.@-]{3,32}$/;
 const USERNAME_RULE = '用户名需 3–32 位，仅支持字母、数字、下划线、点、@ 和短横线。';
+/**
+ * 删除账号时用户名会被改成 `xxx_deleted_<id>`，管理员列表与「启用」都靠这个子串识别已删账号。
+ * 普通用户不能占用它 —— 否则改个名就能从管理员的用户列表里消失，被停用后还再也启用不了。
+ */
+const isReservedUsername = (name) => /_deleted_/i.test(String(name || ''));
 
 /* -------------------------------- 密码哈希 --------------------------------- */
 
@@ -566,7 +571,7 @@ function revokeUserTokens(userId, { ledgerId = null } = {}) {
 
 module.exports = {
   hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, DUMMY_PASSWORD_HASH,
-  USERNAME_RE, USERNAME_RULE,
+  USERNAME_RE, USERNAME_RULE, isReservedUsername,
   SqliteSessionStore,
   audit, auditLoginFailure, context, requireLogin, requireAdmin,
   membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,
