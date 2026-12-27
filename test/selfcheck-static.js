@@ -1712,6 +1712,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 
   const cfgJs = fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8');
   ok('发送时间不能留空（原来静默回落旧值却提示已保存）', cfgJs.includes('发送时间不能为空'), '');
+  ok('端口与周期字段也不能留空（表单里总有值，留空只可能是误清）',
+    cfgJs.includes('SMTP 端口不能为空') && cfgJs.includes('${label}不能为空')
+    && ['周报发送日', '月报发送日', '季报发送日', '年报发送月', '年报发送日'].every((l) => cfgJs.includes(`'${l}'`)), '');
 
   const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
   ok('批量删除 / 彻底删除 / 恢复后跳回时去掉页码（否则落在空页还提示「还没有记录」）',

@@ -107,8 +107,23 @@ function validate(body) {
 
   const host = str('notify.email.host');
   if (host && !HOST_RE.test(host)) throw new Error('SMTP 服务器只填主机名（如 smtp.qq.com），不要带协议和端口');
+  // 端口与下面的周期字段一样：表单里总有值（数字框 / 下拉），留空只可能是误清或构造的请求。
+  // 原来留空会静默回落旧值、照样提示「通知设置已保存」，用户以为改了。
   const port = str('notify.email.port');
-  if (port && !(Number(port) >= 1 && Number(port) <= 65535)) throw new Error('SMTP 端口不对（1–65535，常见 465 / 587）');
+  if (!port) throw new Error('SMTP 端口不能为空（常见 465 / 587）');
+  if (!(Number(port) >= 1 && Number(port) <= 65535)) throw new Error('SMTP 端口不对（1–65535，常见 465 / 587）');
+  for (const [key, label, min, max] of [
+    ['notify.weekly.weekday', '周报发送日', 1, 7],
+    ['notify.monthly.day', '月报发送日', 1, 28],
+    ['notify.quarterly.day', '季报发送日', 1, 28],
+    ['notify.yearly.month', '年报发送月', 1, 12],
+    ['notify.yearly.day', '年报发送日', 1, 28],
+  ]) {
+    const raw = str(key);
+    if (!raw) throw new Error(`${label}不能为空`);
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${label}不对（${min}–${max}）`);
+  }
   const user = str('notify.email.user');
   if (user && !EMAIL_RE.test(user)) throw new Error('发件邮箱格式不对');
   // 收件人不是密钥：留空就是清空（邮箱渠道会变成「未配置」，不会误发到旧地址）
