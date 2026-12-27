@@ -346,12 +346,15 @@ const IDEMPOTENCY_MAX_PER_TOKEN = 20000;
  * 同一个键配了另一份请求体 → 409：键被复用是调用方的 bug，不能悄悄按新请求执行。
  * produce 必须同步（db.js 的 tx() 只合并同步回调）：目前所有调用方都是同步的。
  */
-function withIdempotency(req, key, body, produce) {
+function withIdempotency(req, key, body, produce, op = 'op') {
   const tokenId = req.openAuth.tokenId;
   // 哈希带上账本：未绑定账本的令牌在成员关系变化后会解析到另一个账本，
-  // 这时同一个键不能回放旧账本的结果（调用方会以为写进了当前账本）
+  // 这时同一个键不能回放旧账本的结果（调用方会以为写进了当前账本）。
+  // 哈希还要带操作名：不同操作撞上同一个键 + 同一份请求体（delete_budget{id:7} 与 delete_goal{id:7}、
+  // settle_debt{id:7} 与 delete_goal{id:7}）时必须报 409，不能悄悄回放上一个操作的结果 ——
+  // 那样第二次写操作根本没执行（核销 / 删除被静默吞掉），调用方只看到 replayed:true
   const hash = crypto.createHash('sha256')
-    .update(JSON.stringify({ ledger: req.openAuth.ledgerId, body: body || {} })).digest('hex');
+    .update(JSON.stringify({ op, ledger: req.openAuth.ledgerId, body: body || {} })).digest('hex');
   const hit = get('SELECT request_hash, response FROM api_idempotency WHERE token_id = ? AND key = ?', tokenId, key);
   if (hit) {
     if (hit.request_hash !== hash) {
@@ -381,6 +384,29 @@ function withIdempotency(req, key, body, produce) {
     }
     return result;
   });
+}
+
+/**
+ * 记账日期：没传用默认；传了但不是真实存在的日期必须报错 ——
+ * 原来「格式不对就落今天 / 保持原日期」，调用方以为改了日期，实际金额记到了别的月份。
+ */
+function openTxnDate(raw, fallback) {
+  const s = String(raw || '').trim();
+  if (!s) return fallback;
+  if (!txn.isValidDate(s)) {
+    throw apiErr('invalid_request', 400, `日期「${s}」不是 YYYY-MM-DD 格式的真实日期（如 2026-12-27）`);
+  }
+  return s;
+}
+
+/** 列表筛选的起止日：传了但非法必须报错 —— 静默变成「不筛」会让调用方以为筛过了，实际拿到全量 */
+function openFilterDate(raw, field) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!txn.isValidDate(s)) {
+    throw apiErr('invalid_request', 400, `${field}「${s}」不是 YYYY-MM-DD 格式的真实日期`);
+  }
+  return s;
 }
 
 /* -------------------------------- 记一笔 --------------------------------- */
@@ -418,7 +444,8 @@ function buildOpenTransaction(ledgerId, body, createdAccounts) {
   const kind = type === 'income' || ['refund', 'interest', 'repay_receive', 'reimburse'].includes(type) ? 'income' : 'expense';
   const category = resolveCategory(ledgerId, body.category, kind);
   // auto_create_account=false：不认识的账户名直接报错（并列出可用账户），不给智能体悄悄建账户的机会
-  const strict = body.auto_create_account === false || body.auto_create_account === 'false';
+  // 显式传了且不是真值就算「关掉自动建户」：原来只认 false / "false"，传 0 / "0" 会被当成没传
+  const strict = body.auto_create_account != null && !u.isTrue(body.auto_create_account);
   const accOpts = { created: createdAccounts, autoCreate: !strict, mustExist: strict };
 
   return {
@@ -431,7 +458,7 @@ function buildOpenTransaction(ledgerId, body, createdAccounts) {
       account_id: resolveAccount(ledgerId, body.account || body.account_name, accOpts),
       to_account_id: isTransfer ? resolveAccount(ledgerId, body.to_account || body.to_account_name, accOpts) : null,
       category_id: category ? Number(category.id) : null,
-      txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : todayStr(),
+      txn_date: openTxnDate(body.date || body.txn_date, todayStr()),
       note: body.note || '',
       merchant: body.merchant || '',
       tags: body.tags || '',
@@ -449,8 +476,13 @@ function buildOpenTransaction(ledgerId, body, createdAccounts) {
 function createOpenTransactionOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const createdAccounts = [];
-  const { data, category } = buildOpenTransaction(ledgerId, body, createdAccounts);
-  const txnId = txn.createTransaction(ledgerId, userId, data);
+  // 建账户与写流水同生共死：内核拒绝这笔（分类类型不匹配 / 转出转入同一账户 / 金额无效）时，
+  // 刚自动建出来的账户也要一起回滚 —— 否则账本里会留下没有任何流水的空账户，智能体重试会持续堆积。
+  // 批量路径（createOpenTransactions）一直是这么包的，单笔路径原来漏了。
+  const { data, category, txnId } = tx(() => {
+    const built = buildOpenTransaction(ledgerId, body, createdAccounts);
+    return { ...built, txnId: txn.createTransaction(ledgerId, userId, built.data) };
+  });
 
   auth.audit(req, 'api.txn.create', {
     ledgerId, entity: 'transaction', entityId: txnId,
@@ -466,7 +498,7 @@ function createOpenTransactionOnce(req, body) {
 /** 记一笔的对外入口：带了幂等键就走幂等执行（超时重试不会记两遍） */
 function createOpenTransaction(req, body) {
   const key = idempotencyKeyOf(req, body);
-  return key ? withIdempotency(req, key, body, () => createOpenTransactionOnce(req, body)) : createOpenTransactionOnce(req, body);
+  return key ? withIdempotency(req, key, body, () => createOpenTransactionOnce(req, body), 'create_transaction') : createOpenTransactionOnce(req, body);
 }
 
 /**
@@ -514,7 +546,7 @@ function createOpenTransactions(req, body) {
   // 不带幂等键时也要包事务：resolveAccount 会自动建账户（各自提交），批量写入若整体回滚
   // （致命 SQLite 错误 / 所有笔都校验失败），账本里就留下一批没有任何流水的账户，
   // 而 createdAccounts 也不会返回给调用方。带键时 withIdempotency 自己就有 tx，账户会跟着回滚。
-  return key ? withIdempotency(req, key, body, produce) : tx(produce);
+  return key ? withIdempotency(req, key, body, produce, 'create_transactions') : tx(produce);
 }
 
 router.post('/transactions', (req, res) => {
@@ -659,8 +691,16 @@ async function runOpenAiBillInner(req, body) {
   const rowIndex = []; // rows[i] 对应 items 的第 rowIndex[i] 笔
   items.forEach((it, index) => {
     const name = it.account_name || defaultAccName;
-    const accountId = Number(it.account_id)
-      || resolveAccount(ledgerId, name, { created: createdAccounts, autoCreate });
+    let accountId;
+    try {
+      accountId = Number(it.account_id) || resolveAccount(ledgerId, name, { created: createdAccounts, autoCreate });
+      assertActiveAccount(ledgerId, accountId);
+    } catch (e) {
+      // 已停用账户按「这一笔没入库」处理，不要整批 409：草稿是用户核对过的，其它笔照常入库，
+      // 没入库的那几笔在 account_unresolved 里点名（与上面「解析不到」的分支同一口径）
+      unresolved.push({ index, merchant: it.merchant || null, note: it.note || null, account: name || null, reason: e.message });
+      return;
+    }
     if (!accountId) {
       unresolved.push({
         index,
@@ -840,6 +880,8 @@ function runOpenImport(req, body) {
   const defName = body.default_account || body.default_account_name;
   const defId = body.default_account_id ? Number(body.default_account_id) : (defName ? resolveAccount(ledgerId, defName, { autoCreate: false }) : null);
   if (defName && !defId) throw apiErr('account_not_found', 404, `默认账户「${defName}」不存在（先用 list_accounts 查）`);
+  // 按 id 传的默认账户也要拦已停用（按名字传会被 resolveAccount 的 409 拦下）
+  assertActiveAccount(ledgerId, defId);
   let r;
   try {
     r = importFlow.commitImport({
@@ -942,8 +984,8 @@ function listOpenTransactions(ledgerId, q = {}) {
   }
   const f = {
     type: rawType && Object.hasOwn(TYPE_ALIASES, rawType) ? TYPE_ALIASES[rawType] : '',
-    from: /^\d{4}-\d{2}-\d{2}$/.test(String(q.from || '')) ? String(q.from) : '',
-    to: /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || '')) ? String(q.to) : '',
+    from: openFilterDate(q.from, 'from'),
+    to: openFilterDate(q.to, 'to'),
     keyword: String(q.q || q.keyword || '').trim(),
     sort: 'date_desc',
     page: Math.max(1, Math.trunc(Number(q.page)) || 1),
@@ -1027,11 +1069,11 @@ function updateOpenTransactionOnce(req, id, body = {}) {
   txn.updateTransaction(id, ledgerId, {
     type, amount_cents: amountCents, currency, rate,
     account_id: accountId, to_account_id: toAccountId, category_id: categoryId,
-    txn_date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || body.txn_date || '')) ? String(body.date || body.txn_date) : old.txn_date,
+    txn_date: openTxnDate(body.date || body.txn_date, old.txn_date),
     note: body.note != null ? body.note : old.note,
     merchant: body.merchant != null ? body.merchant : old.merchant,
     status: old.status,
-    is_reimbursable: body.is_reimbursable != null ? (body.is_reimbursable ? 1 : 0) : old.is_reimbursable,
+    is_reimbursable: body.is_reimbursable != null ? (u.isTrue(body.is_reimbursable) ? 1 : 0) : old.is_reimbursable,
     // 标签必须显式回填：内核按「替换」处理，传空会把原有标签清掉
     tags: body.tags != null ? body.tags : (old.tag_names || ''),
   });
@@ -1182,7 +1224,8 @@ router.post('/accounts/:id(\\d+)/adjust', (req, res) => {
 
 router.post('/accounts/:id(\\d+)/archive', (req, res) => {
   try {
-    const archived = !(req.body || {}).restore;
+    // restore 用 isTrue：字符串 "false" 是真值，原来 `!restore` 会把「恢复」执行成「停用」（方向反了）
+    const archived = !u.isTrue((req.body || {}).restore);
     res.json({ ok: true, account: archiveOpenAccount(req, Number(req.params.id), archived, req.body || {}) });
   } catch (e) {
     sendApiError(res, e);
@@ -1191,9 +1234,12 @@ router.post('/accounts/:id(\\d+)/archive', (req, res) => {
 
 /* --------------------- 预算 / 周期账单 / 订阅（读 + 建） --------------------- */
 
-/** 名字 → id：智能体手上只有名字；解析不到返回 null，由核心报「要选一个分类 / 账户」 */
+/** 名字 → id：解析不到必须报错 —— 静默返回 null 会让规则 / 订阅建成功但没有分类，到期自动记出来的流水全部无分类 */
 function idOfCategory(ledgerId, name) {
-  return name ? (resolveCategory(ledgerId, name, null)?.id ?? null) : null;
+  if (!name) return null;
+  const c = resolveCategory(ledgerId, name, null);
+  if (!c) throw apiErr('category_not_found', 404, `分类「${name}」不存在（先用 list_categories 查）`);
+  return Number(c.id);
 }
 /** 名字 → id：智能体手上只有名字；解析不到必须报错——静默返回 null 会让核销 / 存入悄悄改用台账或目标上记的账户 */
 function idOfAccount(ledgerId, name) {
@@ -1201,6 +1247,26 @@ function idOfAccount(ledgerId, name) {
   const id = resolveAccount(ledgerId, name, { autoCreate: false });
   if (!id) throw apiErr('account_not_found', 404, `账户「${name}」不存在（先用 list_accounts 查）`);
   return id;
+}
+
+/**
+ * 按 id 传账户 / 分类时也要拦已停用：按名字传会被 resolveAccount 的 409 拦下，按 id 传却静默通过 ——
+ * 钱就记进了用户明确停用的账户（list_accounts 只返回在用的，智能体无从发现）。两条口径必须一致。
+ */
+function assertActiveAccount(ledgerId, id) {
+  if (!id) return;
+  const row = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(id), ledgerId);
+  if (row && Number(row.is_archived)) {
+    throw apiErr('account_archived', 409, `账户（id ${id}）已停用：请先在「账户管理」里恢复它，或换一个账户`);
+  }
+}
+
+function assertActiveCategory(ledgerId, id) {
+  if (!id) return;
+  const row = get('SELECT is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(id), ledgerId);
+  if (row && Number(row.is_archived)) {
+    throw apiErr('category_archived', 409, `分类（id ${id}）已停用：请先在「分类管理」里恢复它，或换一个分类`);
+  }
 }
 
 /**
@@ -1258,6 +1324,13 @@ function createOpenBudgetOnce(req, body) {
   // 名字解析放在 try 外面：账户名不存在抛的 account_not_found 不能被 catch 改写成 invalid_request
   const categoryId = body.category ? idOfCategory(ledgerId, body.category) : body.category_id;
   const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
+  assertActiveCategory(ledgerId, categoryId);
+  assertActiveAccount(ledgerId, accountId);
+  // 预算额度只能按本位币：已用金额是按本位币累计的，给外币额度会直接拿两种单位相减，预警线完全失真
+  const cur = String(body.currency || '').trim().toUpperCase();
+  if (cur && cur !== txn.baseCurrency()) {
+    throw apiErr('invalid_request', 400, `预算币种只能是本位币（${txn.baseCurrency()}）：已用金额按本位币累计，外币额度会让预警线失真`);
+  }
   let created;
   try {
     created = planningLib.createBudget(ledgerId, {
@@ -1265,7 +1338,7 @@ function createOpenBudgetOnce(req, body) {
       category_id: categoryId,
       account_id: accountId,
       amount: amt(body.amount),
-      currency: body.currency || txn.baseCurrency(),
+      currency: txn.baseCurrency(),
     });
   } catch (e) {
     throw apiErr('invalid_request', 400, e.message, e);
@@ -1307,14 +1380,18 @@ function createOpenRecurringOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const items = Array.isArray(body.items) ? body.items : [];
   if (!items.length) throw apiErr('invalid_request', 400, 'items 至少要有一项明细');
+  // 按 id 传的账户 / 分类也要拦已停用（按名字传的已经被 idOfAccount / idOfCategory 拦下）
+  const catIdOf = (i) => { const id = i.category ? idOfCategory(ledgerId, i.category) : i.category_id; assertActiveCategory(ledgerId, id); return id ?? ''; };
+  const accIdOf = (i) => { const id = i.account ? idOfAccount(ledgerId, i.account) : i.account_id; assertActiveAccount(ledgerId, id); return id ?? ''; };
+  const toAccIdOf = (i) => { const id = i.to_account ? idOfAccount(ledgerId, i.to_account) : i.to_account_id; assertActiveAccount(ledgerId, id); return id ?? ''; };
   const built = {
     ...body,
     auto_post: body.auto_post === true || body.auto_post === 'true',
     item_type: items.map((i) => i.type || 'expense'),
     item_amount: items.map((i) => String(i.amount ?? '')),
-    item_category_id: items.map((i) => (i.category ? (idOfCategory(ledgerId, i.category) ?? '') : (i.category_id ?? ''))),
-    item_account_id: items.map((i) => (i.account ? (idOfAccount(ledgerId, i.account) ?? '') : (i.account_id ?? ''))),
-    item_to_account_id: items.map((i) => (i.to_account ? (idOfAccount(ledgerId, i.to_account) ?? '') : (i.to_account_id ?? ''))),
+    item_category_id: items.map(catIdOf),
+    item_account_id: items.map(accIdOf),
+    item_to_account_id: items.map(toAccIdOf),
     item_note: items.map((i) => i.note || ''),
   };
   let created;
@@ -1352,10 +1429,14 @@ function listOpenSubscriptions(ledgerId) {
 /** 建订阅：默认不自动扣费——智能体建错一条会每月自动记错账，要自动扣费得显式打开并给账户 */
 function createOpenSubscriptionOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
+  const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
+  const categoryId = body.category ? idOfCategory(ledgerId, body.category) : body.category_id;
+  assertActiveAccount(ledgerId, accountId);
+  assertActiveCategory(ledgerId, categoryId);
   const built = {
     ...body,
-    account_id: body.account ? (idOfAccount(ledgerId, body.account) ?? '') : body.account_id,
-    category_id: body.category ? (idOfCategory(ledgerId, body.category) ?? '') : body.category_id,
+    account_id: accountId ?? '',
+    category_id: categoryId ?? '',
     amount: amt(body.amount),
     auto_renew: body.auto_renew === true || body.auto_renew === 'true',
   };
@@ -1758,7 +1839,11 @@ router.get('/changes', (req, res) => {
 /** 带幂等键就幂等执行（超时重试不会重复写），不带就照常执行 */
 function idempotent(req, body, produce) {
   const key = idempotencyKeyOf(req, body || {});
-  return key ? withIdempotency(req, key, body || {}, produce) : produce();
+  if (!key) return produce();
+  // 操作名从闭包源码里取（调用点一律写成 `() => xxxOnce(...)`，静态自检会盯这个形状）：
+  // 没有它的话，不同操作撞上同一个键 + 同一份请求体会静默回放上一个操作的结果
+  const op = (String(produce).match(/=>\s*([A-Za-z_$][\w$]*Once)\s*\(/) || [])[1] || 'op';
+  return withIdempotency(req, key, body || {}, produce, op);
 }
 
 // 写操作统一走幂等入口：智能体超时重试时带上同一个键，同一次操作只生效一次
@@ -1818,6 +1903,13 @@ router.get('/attachments/:id', (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(found.abs);
+});
+
+// 读端点（GET）没有各自的 try/catch：数据库故障会冒到 server.js 的兜底，给的是没有 code / retryable 的裸 500 ——
+// 智能体在最该重试的场景里判不出来。统一接住并交给 sendApiError → 503 + db_unavailable + retryable:true
+router.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  sendApiError(res, err);
 });
 
 module.exports = router;

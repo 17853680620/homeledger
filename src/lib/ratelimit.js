@@ -30,7 +30,8 @@ function hit(key, max, windowMs) {
 function middleware({ key, max, windowMs, message }) {
   return (req, res, next) => {
     if (hit(key(req), max, windowMs)) return next();
-    return res.status(429).json({ ok: false, error: message });
+    // 带 code + retryable：调用方（智能体）要能按这两个字段判断「值不值得原样重试」
+    return res.status(429).json({ ok: false, code: 'rate_limited', retryable: true, error: message });
   };
 }
 
@@ -77,7 +78,7 @@ function inflight(max, message = '同时处理的大请求太多，请稍后重�
   return (req, res, next) => {
     if (n >= max) {
       // 带 warnings：AI 路由的调用方（前端与它的回归套件）按 warnings 里的「繁忙」判断被挡下的请求
-      res.status(503).json({ ok: false, code: 'busy', error: message, warnings: [message] });
+      res.status(503).json({ ok: false, code: 'busy', retryable: true, error: message, warnings: [message] });
       return;
     }
     n += 1;

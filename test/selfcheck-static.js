@@ -1006,6 +1006,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     planning.includes('const backlogged =') && planning.includes('backlogged ? postRulePeriod('), '');
 }
 
+// 第十一批：开放 API / MCP（子 agent 审计 + 逐条复核）
+{
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('幂等键哈希带操作名（不同操作撞同一个键 + 同一份请求体必须 409，不能静默回放上一个操作的结果）',
+    op.includes('.update(JSON.stringify({ op, ledger: req.openAuth.ledgerId, body: body || {} }))'), '');
+  const idemCalls = (op.match(/idempotent\(/g) || []).length - 1; // 减去函数定义那一处
+  const idemNamed = [...op.matchAll(/idempotent\(req,[\s\S]{0,60}?=>\s*(\w+Once)\(/g)].length;
+  ok('幂等包装的每个调用点都取得到操作名（`() => xxxOnce(...)` 形状）',
+    idemNamed > 0 && idemNamed === idemCalls, `${idemNamed}/${idemCalls}`);
+  ok('非法日期不静默降级（记账日期原来落今天、筛选原来变成不筛）',
+    op.includes('function openTxnDate(') && op.includes('function openFilterDate(')
+    && !op.includes("test(String(body.date || body.txn_date || ''))"), '');
+  ok('单笔创建把建账户与写流水放进同一个事务（内核拒绝时自动建的账户要一起回滚）',
+    op.includes('const { data, category, txnId } = tx(() => {'), '');
+  ok('按 id 传账户 / 分类也拦已停用（与按名字传的 409 同一口径）',
+    op.includes('function assertActiveAccount(') && op.includes('function assertActiveCategory('), '');
+  ok('分类名解析不到就报错（原来静默返回 null，规则 / 订阅建成功但没有分类）',
+    op.includes("throw apiErr('category_not_found'"), '');
+  ok('AI 确认遇到已停用账户按「这一笔没入库」处理，不整批 409',
+    op.includes('assertActiveAccount(ledgerId, accountId);') && op.includes('不要整批 409'), '');
+  ok('预算币种只能是本位币（已用按本位币累计，外币额度会让预警线失真）',
+    op.includes('预算币种只能是本位币'), '');
+  ok('布尔入参统一走 isTrue（restore="false" 原来会把恢复执行成停用）',
+    op.includes('!u.isTrue((req.body || {}).restore)') && op.includes('!u.isTrue(body.auto_create_account)'), '');
+  ok('读端点的异常统一交给 sendApiError（数据库故障要有 503 + db_unavailable + retryable）',
+    op.includes('router.use((err, req, res, next) => {'), '');
+
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  ok('限流与在途闸门的响应带 code + retryable',
+    rl.includes("code: 'rate_limited', retryable: true") && rl.includes('retryable: true, error: message, warnings'), '');
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  ok('兜底的 JSON 错误也带 code + retryable',
+    srv.includes("code: 'internal_error', retryable: true") && srv.includes("code: 'payload_too_large'"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

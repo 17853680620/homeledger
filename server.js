@@ -353,12 +353,13 @@ app.use((err, req, res, _next) => {
   if (res.headersSent) return _next(err);
   // 请求体解析失败 / 超限是客户端错误：回 400 / 413；解析失败不把原始请求体打进日志（未鉴权的请求也能刷日志）
   // 只记路径不记查询串：附件是签名 URL（?s=…&e=…），那串本身就是访问凭证，不能落进日志
+  // JSON 响应都带 code + retryable：调用方（智能体 / 脚本）要能按这两个字段判断值不值得原样重试
   if (err && err.type === 'entity.parse.failed') {
     console.warn('[warn] 请求体无法解析:', req.method, req.path, err.message);
-    return res.status(400).json({ ok: false, error: '请求体不是合法的 JSON' });
+    return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: '请求体不是合法的 JSON' });
   }
   if (err && err.type === 'entity.too.large') {
-    return res.status(413).json({ ok: false, error: '请求体过大' });
+    return res.status(413).json({ ok: false, code: 'payload_too_large', retryable: false, error: '请求体过大' });
   }
   // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息。
   // 带上方法 / 路径 / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因
@@ -367,7 +368,7 @@ app.use((err, req, res, _next) => {
     'ledger=' + (res.locals && res.locals.ledger ? res.locals.ledger.id : '-'), err);
   const message = '服务器内部错误，请稍后重试';
   if ((req.headers.accept || '').includes('application/json') || req.xhr) {
-    return res.status(500).json({ ok: false, error: message });
+    return res.status(500).json({ ok: false, code: 'internal_error', retryable: true, error: message });
   }
   res.status(500).render('error', { title: '出错了', message });
 });
