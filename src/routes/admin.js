@@ -170,6 +170,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       .map((k) => [k, getSetting(k, '')])),
     // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰
     hasTxns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0) > 0,
+    // 备份已上传但还没替换数据库文件：页面顶部要一直提醒，否则用户以为已经还原了
+    restorePending: isAdmin && hasPendingRestore(),
     isAdmin,
     newToken,
     admin: adminData,
@@ -1032,13 +1034,19 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
     // 第四项是游标列名（默认 id）：transaction_tags 没有 id 列，用 transaction_id 翻页
     ['transaction_tags', 'SELECT tt.* FROM transaction_tags tt JOIN transactions t ON t.id = tt.transaction_id WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND tt.transaction_id > ? ORDER BY tt.transaction_id, tt.tag_id LIMIT ?', [ledgerId], 'transaction_id'],
     ['attachments', 'SELECT * FROM attachments WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    // 成员与成员身份原来不在导出里：transactions.user_id 指向没导出的 users，成员名就丢了。
+    // users 只取 id / 用户名 / 昵称 —— 密码哈希、邮箱、会话签名密钥一律不导
+    ['ledger_members', 'SELECT * FROM ledger_members WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    ['users', 'SELECT u.id, u.username, u.display_name FROM users u JOIN ledger_members m ON m.user_id = u.id WHERE m.ledger_id = ? AND u.id > ? ORDER BY u.id LIMIT ?', [ledgerId]],
   ];
   let txnCount = 0;
   try {
     const head = {
       app: 'homeledger', version: 1, exported_at: nowStr(),
-      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊；附件只含元数据，不含图片文件（图片在 data/uploads/）',
+      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊；附件只含元数据，不含图片文件（图片在 data/uploads/）；此文件不能导入本应用，还原请用数据库文件备份',
       ledger: get('SELECT * FROM ledgers WHERE id = ?', ledgerId),
+      // 金额折算的依据：没有本位币，amount_base_cents 拿到别的工具里就对不上
+      site: { currency: getSetting('site.currency', 'CNY'), name: getSetting('site.name', '') },
     };
     const headText = '{\n' + Object.entries(head)
       .map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
@@ -1136,6 +1144,18 @@ function sweepPreRestoreBackups(keep = 3) {
 }
 sweepPreRestoreBackups();
 
+/**
+ * 还原挂起提示：restore-pending.db 还在 = 备份已上传、但还没按 RESTORE-PENDING.txt 替换数据库文件。
+ * 替换完成后这个文件就不存在了（改名覆盖了正式库），所以能当判据；RESTORE-PENDING.txt 不会自动消失，不能用。
+ */
+const pendingRestorePath = () => path.join(DATA_DIR, 'restore-pending.db');
+function hasPendingRestore() {
+  try { return fs.existsSync(pendingRestorePath()); } catch { return false; }
+}
+if (hasPendingRestore()) {
+  console.warn('[warn] 有未完成的还原：data/restore-pending.db 还在，按 data/RESTORE-PENDING.txt 替换数据库并重启后才会生效');
+}
+
 /** 备份：下载 SQLite 数据库文件 */
 // 下载整库是「读数据 + 落临时文件 + 写审计」的有副作用动作，必须走 POST + CSRF：
 // 挂在 GET 上的话，别的站点一个 <img src="/backup/db"> 就能让管理员的浏览器反复触发
@@ -1166,23 +1186,43 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next)
 });
 
 /**
- * 上传的库是否真的能用：先落成临时文件，再跑一次 PRAGMA quick_check。
- * 只读连接优先；WAL 库缺 -shm/-wal 时只读打不开（合法备份会被误拒），临时副本上改用读写连接再验一次，
- * 副本用完即删（连同它可能带出的 -wal / -shm）。
+ * 上传的库能不能用：返回 { ok, reason }，reason 直接给用户看。
+ *  1) 库头第 18/19 字节是文件格式版本，2 = WAL 模式：服务运行时裸拷主库文件会漏掉 -wal 里已提交的流水，
+ *     而这样的库能打开、quick_check 也过、核心表齐全 —— 还原「成功」但最近的记录凭空消失。
+ *     「下载 .db 数据库」得到的备份已切成回滚日志模式（见 /backup/db），容器干净关闭后的库也一样。
+ *  2) 先落成临时文件，再跑 PRAGMA quick_check。只读连接优先；WAL 库缺 -shm/-wal 时只读打不开
+ *     （合法备份会被误拒），临时副本上改用读写连接再验一次，副本用完即删（连同它可能带出的 -wal / -shm）。
+ *  3) 魔数 + quick_check 都过不代表这是本应用的库：别的应用的 SQLite 文件一样能过，所以还要看核心表在不在。
+ *  4) 备份的结构版本不能比当前库新：把新版本的备份还原到旧镜像上，应用会起不来或报表报错。
  */
-function isHealthyDb(buf) {
+function inspectDb(buf) {
+  if (buf[18] === 2 || buf[19] === 2) {
+    return {
+      ok: false,
+      reason: '这份备份像是在服务运行时直接拷贝数据库文件得到的（库仍是 WAL 模式），可能缺了已提交但还没落盘的流水：还原后最近的记录会凭空消失。请改用「下载 .db 数据库」得到的备份，或停掉容器后把整个 data 目录拷出来再用其中的数据库文件。',
+    };
+  }
+  const curVersion = Number(get('PRAGMA user_version')?.user_version || 0);
   const tmp = path.join(DATA_DIR, `restore-check-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
   const runCheck = (opts) => {
     const conn = new DatabaseSync(tmp, opts);
     try {
       const rows = conn.prepare('PRAGMA quick_check').all();
-      if (!(rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok')) return false;
-      // 魔数 + quick_check 都过不代表这是本应用的库：别的应用的 SQLite 文件一样能过。
-      // 还原之后 db.js 的建表 / 补列假设不成立的话应用起不来，而那时只有一份 pre-restore 备份可退
+      if (!(rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok')) {
+        return { ok: false, reason: '数据库文件损坏或无法打开（完整性检查未通过）' };
+      }
       const core = conn.prepare(
         "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('users','ledgers','transactions')"
       ).get();
-      return Number(core.c) === 3;
+      if (Number(core.c) !== 3) return { ok: false, reason: '这不是本应用的备份（缺核心表）' };
+      const ver = Number(conn.prepare('PRAGMA user_version').get()?.user_version || 0);
+      if (ver > curVersion) {
+        return {
+          ok: false,
+          reason: `这份备份的数据库结构版本（${ver}）比当前运行的版本（${curVersion}）新：还原后应用可能起不来。请先把程序升级到与备份相同或更新的版本，再还原。`,
+        };
+      }
+      return { ok: true };
     } finally {
       try { conn.close(); } catch { /* ignore */ }
     }
@@ -1190,7 +1230,7 @@ function isHealthyDb(buf) {
   try {
     fs.writeFileSync(tmp, buf);
     try { return runCheck({ readOnly: true }); } catch { /* 只读打不开：换读写连接再验 */ }
-    try { return runCheck(undefined); } catch { return false; }
+    try { return runCheck(undefined); } catch { return { ok: false, reason: '数据库文件损坏或无法打开（完整性检查未通过）' }; }
   } finally {
     for (const p of [tmp, `${tmp}-wal`, `${tmp}-shm`, `${tmp}-journal`]) {
       try { fs.unlinkSync(p); } catch { /* ignore */ }
@@ -1226,7 +1266,8 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     }
     // 魔数对了不代表库能用：坏库当场拒，不能等重启后才发现（那时整个应用都起不来）。
     // 别的应用的 SQLite 文件也能过魔数与 quick_check，所以还要看核心表在不在
-    if (!isHealthyDb(buf)) return fail('数据库文件损坏或无法打开（完整性检查未通过），或不是本应用的备份（缺核心表）');
+    const health = inspectDb(buf);
+    if (!health.ok) return fail(health.reason);
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
     // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，
@@ -1235,7 +1276,7 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     fs.writeFileSync(pendingTmp, buf);
     fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
-      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，7 天后被当作孤儿文件自动清理；备份之后删掉的截图还原后会变成死链。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });
     const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`;
     if (wantsJson) return res.json({ ok: true, message });

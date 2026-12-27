@@ -1165,7 +1165,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('网页导入提交的默认账户也拦已停用（开放 API 侧已有，网页侧原来漏了）',
     adm.includes('默认账户已停用：请先在「账户管理」里恢复它'), '');
   ok('还原备份除了魔数与 quick_check 还校验核心表（别的应用的 SQLite 文件也能过前两项）',
-    adm.includes("name IN ('users','ledgers','transactions')") && adm.includes('Number(core.c) === 3'), '');
+    adm.includes("name IN ('users','ledgers','transactions')") && adm.includes('Number(core.c) !== 3'), '');
   ok('待还原文件先写临时文件再 rename（直接写最终名的话崩溃会留下截断文件）',
     adm.includes('restore-pending-${Date.now()}.tmp') && adm.includes('fs.renameSync(pendingTmp'), '');
   ok('JSON 导出补上标签关联与附件元数据（原来 tags 导出了但流水挂的标签全丢）',
@@ -2049,6 +2049,30 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     recurringView.includes('name="run_sig" value="<%= r.runSig %>"'), '');
   ok('已入账笔数的口径只有一段 SQL（页面展示与校验共用，不会各算各的）',
     (planningJs.match(/t\.source = 'recurring'/g) || []).length === 1, '');
+}
+
+// 第五十九批：备份还原链路（漏 WAL 的备份、schema 版本、还原挂起提示、导出文案）
+{
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  const exportView = fs.readFileSync(path.join(ROOT, 'src/views/export.ejs'), 'utf8');
+  const importView = fs.readFileSync(path.join(ROOT, 'src/views/import.ejs'), 'utf8');
+  const settingsView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+
+  ok('还原拒绝 WAL 模式的库（运行时裸拷主库会漏掉已提交但没落盘的流水，而它能过 quick_check）',
+    adm.includes('if (buf[18] === 2 || buf[19] === 2)') && adm.includes('const health = inspectDb(buf)'), '');
+  ok('还原拒绝比当前库更新的结构版本（新版本备份还原到旧镜像会起不来）',
+    adm.includes("conn.prepare('PRAGMA user_version')") && adm.includes('if (ver > curVersion)'), '');
+  ok('还原说明写清账单截图不跟着数据库走（原来写着「不受影响」）',
+    adm.includes('data/uploads/）不跟着数据库走') && !exportView.includes('里的账单截图不受影响'), '');
+  ok('还原挂起时启动告警并在设置页顶部提醒',
+    adm.includes('function hasPendingRestore()') && adm.includes('restorePending: isAdmin && hasPendingRestore()')
+    && settingsView.includes('有未完成的还原'), '');
+  ok('JSON 导出补上成员与本位币，且不导密码哈希',
+    adm.includes("['ledger_members'") && adm.includes('SELECT u.id, u.username, u.display_name FROM users u')
+    && adm.includes("site: { currency: getSetting('site.currency', 'CNY')"), '');
+  ok('JSON 导出写明不能导入本应用，导入页写明导出的 CSV 不能用来还原',
+    adm.includes('此文件不能导入本应用') && exportView.includes('这个文件不能导入本应用')
+    && importView.includes('导入不是还原'), '');
 }
 
 console.log(out.join('\n'));

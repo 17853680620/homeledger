@@ -42,7 +42,7 @@
 
   <div class="card">
     <div class="card-head"><h2>导出完整数据（JSON）</h2></div>
-    <p class="small muted mb12">包含当前账本的账户、分类、交易、预算、周期账单、借贷、储蓄目标等全部结构化数据，适合长期归档或二次开发。</p>
+    <p class="small muted mb12">包含当前账本的账户、分类、交易、预算、周期账单、借贷、储蓄目标等全部结构化数据，适合长期归档或二次开发。<b>这个文件不能导入本应用</b>：还原数据请用下方的数据库文件备份。</p>
     <p class="small muted mb12"><b>与 CSV 同一口径：不含回收站</b>（已删除）的流水及其分摊——文件名带「_不含回收站」，文件里的 <span class="mono">scope</span> / <span class="mono">scope_note</span> 字段也是这个口径。需要连回收站一起归档，请改用下方「数据库文件备份」下载整个数据库（<span class="mono">/backup/db</span>，仅管理员可用）。</p>
     <% if (canWrite(ledger && ledger.role)) { %>
       <a class="btn btn-primary" href="/export/json">下载 JSON</a>
@@ -79,7 +79,10 @@
   <div class="notice warn mb12">
     <b>恢复会覆盖当前全部数据。</b>系统会先把当前数据另存为一份安全备份，然后把上传的数据库放到数据目录并生成一份操作说明，
     你需要按说明手动替换文件并重启容器。恢复前请务必先下载一份当前数据。
-    恢复只替换数据库文件，<span class="mono">data/uploads/</span> 里的账单截图不受影响。
+    <br>恢复只替换数据库文件，<b>账单截图（<span class="mono">data/uploads/</span>）不跟着走</b>：备份时间点之后上传的截图会失去关联、7 天后被自动清理，
+    备份之后删掉的截图还原后会变成死链。需要连截图一起还原，就把 <span class="mono">data/uploads</span> 也换成备份时间点的版本。
+    <br>只能上传「下载 .db 数据库」得到的备份，或停掉容器后整个 <span class="mono">data</span> 目录拷出来的数据库文件：
+    服务运行时直接拷主库文件会漏掉已提交但还没落盘的流水，这种文件会被直接拒绝。
   </div>
   <div class="row wrap">
     <input type="file" id="restore-file" accept=".db,application/octet-stream" style="max-width:340px" aria-label="选择要恢复的数据库备份文件">

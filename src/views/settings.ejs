@@ -1,3 +1,10 @@
+<% if (restorePending) { %>
+<div class="notice warn mb12">
+  <b>有未完成的还原。</b>备份文件已经上传，但数据库还没替换：现在跑的还是原来的数据。
+  按数据目录里 <span class="mono">RESTORE-PENDING.txt</span> 的说明替换数据库文件并重启容器后才会生效。
+</div>
+<% } %>
+
 <div class="tabs">
   <a href="#account" class="active">账号安全</a>
   <a href="#ai">AI 记账</a>
