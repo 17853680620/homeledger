@@ -1096,6 +1096,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     rl.includes('ai-live:') && appJs.includes("'/api/ai/asr?live=1'"), '');
 }
 
+// 第十五批：账单导入（CSV 解析、退款配对、逐行事务、无订单号行的指纹）
+{
+  const imp = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  ok('CSV 按整段文本解析（引号可跨行、字段中间的直引号照原样收）',
+    imp.includes('function parseCsv(text)') && !imp.includes('function parseCsvLine(')
+    && imp.includes("else if (ch === '\\n')"), '');
+  ok('表头识别放宽到 3 列（页面写的是「日期 / 金额 / 备注即可」，原来要求 ≥4 列根本导不进去）',
+    imp.includes('cells.length >= 3') && !imp.includes('cells.length >= 4'), '');
+  ok('支付宝退款按「订单号 / 商家 + 金额」配对（只按金额会吞掉别的商家的真实退款）',
+    imp.includes('closedKeys.has(') && imp.includes('refundUnpaired++'), '');
+  ok('导入逐行套事务（失败的行不留孤儿账户）',
+    imp.includes('if (e === ROW_SKIPPED) continue;') && imp.includes('throw ROW_SKIPPED;'), '');
+  ok('没有订单号的行按「文件内第几次出现」编号（否则同日同额同商家的第二笔会被当重复吞掉）',
+    imp.includes('const seenCounts = new Map()') && imp.includes('fp = `${base}#${n}`'), '');
+  ok('导出 CSV 时含单独回车符的单元格也加引号（否则 Excel 会把这一行拆成两行）',
+    imp.includes('/[",\\n\\r]/.test(out)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -70,6 +70,7 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     dropped: Number(parsed.dropped) || 0,
     skipped: Number(parsed.skipped) || 0,
     invalid: Number(parsed.invalid) || 0,
+    refundUnpaired: Number(parsed.refundUnpaired) || 0,
   };
   cachePreview(token, {
     records: parsed.records, neutralRecords: parsed.neutralRecords || [],

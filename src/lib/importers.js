@@ -26,38 +26,42 @@ function decodeBuffer(buf) {
   return { text: utf8 || '', encoding: 'utf-8' };
 }
 
-/** 支持引号包裹与转义的 CSV 行解析 */
-function parseCsvLine(line) {
-  const out = [];
+/**
+ * 整段文本跑的状态机（不是「先按行切再逐行解析」）：
+ * · 引号包裹的字段里允许换行（RFC4180），按行切会把一条记录劈成两行；
+ * · 字段中间出现的直引号（商品说明「12" 披萨」）照原样收 —— 只有字段开头的引号才算包裹，
+ *   否则 quoted 会一直保持到行尾，把后面所有逗号吞进同一个单元格（列错位，金额 / 日期取到别的格）。
+ */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
   let cur = '';
   let quoted = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
     if (quoted) {
       if (ch === '"') {
-        if (line[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
+        if (s[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
       } else cur += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ',') { out.push(cur); cur = ''; }
+    } else if (ch === '"') {
+      if (cur === '') quoted = true; else cur += ch;
+    } else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+    else if (ch === '\r') { /* \r\n 或单独 \r 都不作为内容 */ }
     else cur += ch;
   }
-  out.push(cur);
-  return out.map((s) => s.trim());
-}
-
-function parseCsv(text) {
-  return String(text || '')
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => l.length > 0)
-    .map(parseCsvLine);
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  // 只滤掉空行；「全空的逗号行」留给 body 过滤去处理 —— 那边会把它们算进 dropped，用户能看到文件里少了几行
+  return rows.map((r) => r.map((c) => c.trim())).filter((r) => !(r.length === 1 && r[0] === ''));
 }
 
 const HEADER_KEYS = ['交易时间', '交易分类', '交易类型', '金额', '收/支', '收/付款方式', '支付方式', '日期', '时间', 'amount', 'date'];
 
 function isHeaderRow(cells) {
   const joined = cells.join(',');
-  return HEADER_KEYS.some((k) => joined.includes(k)) && cells.length >= 4;
+  // 页面写的是「通用 CSV（含日期 / 金额 / 备注列即可）」= 3 列：原来要求 ≥4 列，文档承诺的最小格式根本导不进去
+  return HEADER_KEYS.some((k) => joined.includes(k)) && cells.length >= 3;
 }
 
 /** 表头名 → 索引（支持模糊） */
@@ -232,12 +236,25 @@ function parseBill(buffer) {
   const neutralRecords = []; // 提现 / 充值 / 余额宝转出等「不计收支」记录，默认不入库
   let skipped = 0;
   let invalid = 0;
-  // 支付宝：同额的「交易关闭」行集合，用来判断退款行的原支付有没有真的完成
-  const closedAmounts = new Set(
-    source === 'alipay' && iStatus >= 0 && iAmount >= 0
-      ? body.filter((r) => CLOSED_STATUS.test(String(r[iStatus] || ''))).map((r) => String(r[iAmount] ?? '').trim())
-      : []
-  );
+  // 支付宝：判断退款行的原支付有没有真的完成。
+  // 优先按交易订单号配对；退款行没有订单号时才退回「同金额」比较 ——
+  // 只按金额配对会误伤：商家 A 有一笔 88.00 的交易关闭、商家 B 有一笔 88.00 的真实退款，
+  // 后者会被当成「原支付没完成」直接跳过，钱真退回来了却没入库
+  const closedRows = source === 'alipay' && iStatus >= 0
+    ? body.filter((r) => CLOSED_STATUS.test(String(r[iStatus] || '')))
+    : [];
+  const closedOrders = new Set(closedRows
+    .map((r) => (iOrder >= 0 ? String(r[iOrder] || '').trim() : ''))
+    .filter(Boolean));
+  // 「商家 + 金额」配对键：支付宝的退款行有自己的订单号（与原支付不同），所以订单号对不上是常态；
+  // 只按金额配对会误伤 —— 商家 A 有一笔 88.00 交易关闭、商家 B 有一笔 88.00 真实退款，
+  // 后者会被当成「原支付没完成」直接跳过，钱真退回来了却没入库
+  const closedKeys = new Set(iMerchant >= 0 && iAmount >= 0
+    ? closedRows.map((r) => `${String(r[iMerchant] ?? '').trim()}|${String(r[iAmount] ?? '').trim()}`)
+    : []);
+  const closedAmounts = new Set(iAmount >= 0 ? closedRows.map((r) => String(r[iAmount] ?? '').trim()) : []);
+  // 配不到「交易关闭」原支付、按收入记的退款笔数：导入记录里要点名，让用户核对
+  let refundUnpaired = 0;
   for (const r of body) {
     const status = iStatus >= 0 ? r[iStatus] : '';
     const amountText = iAmount >= 0 ? r[iAmount] : '';
@@ -250,7 +267,14 @@ function parseBill(buffer) {
       } else if (source === 'alipay') {
         if (NO_MONEY_STATUS.test(s)) { skipped++; continue; }
         if (REFUND_STATUS.test(s)) {
-          if (closedAmounts.has(String(amountText).trim())) { skipped++; continue; } // 原支付没完成，两行都不入库
+          // 订单号对得上就认订单号；否则按「商家 + 金额」；没有商家列才退回纯金额
+          const orderNo = iOrder >= 0 ? String(r[iOrder] || '').trim() : '';
+          const merchantText = iMerchant >= 0 ? String(r[iMerchant] || '').trim() : '';
+          const amtText = String(amountText).trim();
+          const paired = (orderNo && closedOrders.has(orderNo))
+            || (iMerchant >= 0 ? closedKeys.has(`${merchantText}|${amtText}`) : closedAmounts.has(amtText));
+          if (paired) { skipped++; continue; } // 原支付没完成，两行都不入库
+          refundUnpaired++;
           forceIncome = true; // 钱确实退回来了，按收入记（与「退款不冲减原支出」口径一致）
         }
       } else if (SKIP_STATUS_GENERIC.test(s)) { skipped++; continue; }
@@ -291,7 +315,7 @@ function parseBill(buffer) {
     if (norm.neutral) neutralRecords.push(norm);
     else records.push(norm);
   }
-  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, fileRows: rawBody.length, dropped, skipped, invalid };
+  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, fileRows: rawBody.length, dropped, skipped, invalid, refundUnpaired };
 }
 
 /* --------------------------------- 执行导入 -------------------------------- */
@@ -507,10 +531,15 @@ function importRecords({
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    dupSet.add(fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type));
+    const base = fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type);
+    dupSet.add(base);
+    // 没有订单号的行：导入时指纹带「文件内第几次出现」（见下面 processRow 的说明），老记录按第一次出现算
+    if (!(meta && meta.order_no)) dupSet.add(`${base}#0`);
     // 导入时把原始指纹存进了 ai_json：用户事后改过金额 / 商家 / 日期也能对上，不会把同一行再导一遍
     if (meta && meta.import_fp) dupSet.add(String(meta.import_fp));
   }
+  // 没有订单号的行按「同一份文件里第几次出现」编号：否则「同日同额同商家」的第二笔真实交易会被当重复吞掉
+  const seenCounts = new Map();
 
   // 解析层的行数（文件行数 / 解析阶段丢掉的行）：import_jobs.total 是解析后的条数，
   // 解析层丢的行不在账上；加列要动 db.js，所以只写进导入记录的说明与返回体
@@ -519,21 +548,36 @@ function importRecords({
     dropped: Number(parseStats.dropped) || 0,
     skipped: Number(parseStats.skipped) || 0,
     invalid: Number(parseStats.invalid) || 0,
+    refundUnpaired: Number(parseStats.refundUnpaired) || 0,
   } : null;
   let warnings = [];
   let jobId = 0;
   // 分类 / 账户解析按「写法 → 结果」缓存：同一份账单里写法高度重复，缓存后不必逐行全表查
   const resolvers = makeResolvers(ledgerId);
 
+  // 行内「这一行不入库」的信号：抛出它让外层的 SAVEPOINT 回滚这一行（这一行自动建的账户一起撤掉），
+  // 计数与失败原因在抛出前已经记过了
+  const ROW_SKIPPED = { rowSkipped: true };
+
   tx(() => {
     for (const rec of list) {
       try {
-        const fp = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no, rec.type);
-        if (dupSet.has(fp)) { skipped++; continue; }
+        // 逐行套一层事务（内层是 SAVEPOINT）：这一行自动建的账户与写入的流水同生共死 ——
+        // 失败的行不留孤儿账户（原来一侧建了户、另一侧解析不出来，这一行失败却把账户留在账本里）
+        tx(() => {
+        const base = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no, rec.type);
+        // 没有订单号的行按「同一份文件里第几次出现」编号：序号按文件内容算，同一份文件重复导入时稳定，幂等仍成立
+        let fp = base;
+        if (!rec.order_no) {
+          const n = seenCounts.get(base) || 0;
+          seenCounts.set(base, n + 1);
+          fp = `${base}#${n}`;
+        }
+        if (dupSet.has(fp)) { skipped++; return; }
 
         let categoryId = null;
         let toAccountId = null;
-        let accountId = null;
+        let accountId;
         let accountGuessed = !!rec.account_guessed;
 
         if (rec.neutral) {
@@ -542,7 +586,7 @@ function importRecords({
           // 两端都推不出才不入库——方向记反比不记更糟。
           // 账户在这一步才解析：先给推不出的行建个账户再跳过，账本里就多出没用的账户
           const sides = neutralSides(rec);
-          if (!sides) { accountFailed++; failed++; noteFailed(rec, '推不出两端账户'); continue; }
+          if (!sides) { accountFailed++; failed++; noteFailed(rec, '推不出两端账户'); throw ROW_SKIPPED; }
           const resolveSide = (name, isFrom) => {
             if (!name) return null;
             // 代付卡只可能出现在付款侧：按代付账户建，不碰本人账户
@@ -566,7 +610,7 @@ function importRecords({
           if (!fromId || !toId || Number(fromId) === Number(toId)) {
             accountFailed++; failed++;
             noteFailed(rec, !fromId ? '转出账户不明' : !toId ? '转入账户对不上' : '两端是同一账户');
-            continue;
+            throw ROW_SKIPPED;
           }
           if (fallbackUsed) { fallbackAccounts++; accountGuessed = true; }
           accountId = fromId;
@@ -588,7 +632,7 @@ function importRecords({
             accountId = resolvedId || fallbackAccountId;
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
-          if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); continue; }
+          if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); throw ROW_SKIPPED; }
           // 账单没写收/付款方式、账户是从文字里猜的：照样入库（不能丢行），但要计数并留痕，让用户能核对
           if (rec.account_guessed) guessedAccounts++;
           const kind = rec.type === 'income' ? 'income' : 'expense';
@@ -610,11 +654,13 @@ function importRecords({
         });
         dupSet.add(fp);
         imported++;
+        }); // 逐行 SAVEPOINT 到这里
       } catch (e) {
         // 致命错误不能吞：SQLite 撞上这几种结果码会自动回滚整个事务，之后同一个 tx() 里的语句退化成
         // 自动提交、末尾 COMMIT 直接抛 cannot commit —— 表现是「导入失败」，库里却留下半份流水、
         // 且没有导入记录。整批回滚才是对的。
         if (isFatalSqliteError(e)) throw e;
+        if (e === ROW_SKIPPED) continue; // 计数与失败原因在抛出前已经记过，这一行整体回滚
         failed++;
         // 原来把异常整个吞掉，用户只看到「写入失败」，无从判断是数据库忙还是数据有问题。
         // 只取异常的第一行并截断：SQLite 的报错不含账本内容，但也不能把整段堆栈塞进返回体
@@ -633,6 +679,8 @@ function importRecords({
     if (fallbackAccounts) messages.push(`${fallbackAccounts} 条的账户用默认账户兜底（账单没写付款方式），请核对`);
     if (parse) {
       messages.push(`解析阶段：文件 ${parse.fileRows} 行，按状态跳过 ${parse.skipped} 行，格式丢弃 ${parse.dropped} 行，金额或日期无效 ${parse.invalid} 行`);
+      // 退款按订单号配对之后，配不到「交易关闭」原支付的退款会按收入入库：必须点名，否则用户无从核对
+      if (parse.refundUnpaired) messages.push(`有 ${parse.refundUnpaired} 笔退款没配到「交易关闭」的原支付，已按收入记，请核对`);
     }
     const job = run(
       `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
@@ -661,7 +709,8 @@ function csvEscape(v) {
   const s = v === null || v === undefined ? '' : String(v);
   const risky = /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s);
   const out = risky ? `'${s}` : s;
-  return /[",\n]/.test(out) ? `"${out.replace(/"/g, '""')}"` : out;
+  // 单独一个 \r 也要加引号：否则 Excel / WPS 会把它当换行把这一行拆成两行
+  return /[",\n\r]/.test(out) ? `"${out.replace(/"/g, '""')}"` : out;
 }
 
 const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态'];
