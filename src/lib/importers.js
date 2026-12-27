@@ -120,6 +120,18 @@ function primaryAccount(text) {
   return first;
 }
 
+/**
+ * 本系统导出的 CSV 用的是这些中文标签（「类型」列写的是 type_label）。
+ * 导入时先按标签精确还原方向：下面的关键词判定只认「收入 / 支出」，
+ * 导出的「转账」「借出」「投资买入」「余额调整」全都会被默认记成支出 —— 收支方向与报表口径整体错。
+ */
+const EXPORT_TYPE_LABELS = {
+  支出: 'expense', 手续费: 'expense',
+  收入: 'income', 利息收入: 'income', 退款: 'income', 报销入账: 'income',
+};
+/** 导出里「不计收支」的类型：按中性记录处理（默认不入库），绝不能记成支出 */
+const EXPORT_NEUTRAL_LABELS = new Set(['转账', '借出', '借入', '收回借款', '偿还借款', '投资买入', '投资卖出', '余额调整']);
+
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo, dateOrder }) {
   // 用 safeCents：超出安全整数范围的金额（列错位把长数字串当金额、或者账单里离谱的天文数字）
   // 不能落库——node:sqlite 会把它存成 REAL，SUM 与余额重算从此变浮点，净资产和报表整体失真
@@ -127,8 +139,11 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
   const dir = String(direction || '').trim();
   let type = 'expense';
   let neutral = false;
+  // 本系统导出的 CSV：先按标签精确还原（见 EXPORT_TYPE_LABELS / EXPORT_NEUTRAL_LABELS）
+  if (Object.hasOwn(EXPORT_TYPE_LABELS, dir)) type = EXPORT_TYPE_LABELS[dir];
+  else if (EXPORT_NEUTRAL_LABELS.has(dir)) { type = 'transfer'; neutral = true; }
   // 微信账单用「/」表示不计收支；支付宝写「不计收支」
-  if (dir === '/' || /不计/.test(dir)) {
+  else if (dir === '/' || /不计/.test(dir)) {
     // 转账 / 提现 / 充值 等「不计收支」记录：默认不导入（成对记录只导一半会破坏余额）
     type = 'transfer';
     neutral = true;

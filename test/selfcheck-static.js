@@ -1149,8 +1149,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dbJs.includes("String(displayName || '').slice(0, 30)"), '');
 
   const exp = fs.readFileSync(path.join(ROOT, 'src/views/export.ejs'), 'utf8');
-  ok('导出页写明备份文件带会话密钥的风险',
-    exp.includes('备份文件里带着会话签名密钥与登录会话'), '');
+  ok('导出页如实写明备份文件的风险（密钥与密码哈希还在、登录会话行已剔除、令牌已作废）',
+    exp.includes('会话签名密钥、全部用户的密码哈希') && exp.includes('登录会话行已剔除')
+    && exp.includes('开放 API 令牌已全部作废'), '');
 }
 
 // 第十七批：导入提交与备份还原的收口
@@ -1872,6 +1873,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const subs = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
   ok('单条订阅的收尾写库 / 通知失败不带走本轮后面的订阅（原来整段在 try 之外）',
     subs.includes('扣费后更新扣费日失败') && subs.includes('跳期通知失败') && subs.includes('到期待确认提醒失败'), '');
+}
+
+// 第四十九批：备份里的令牌一律作废、导出的 CSV 再导入不再改写收支方向
+{
+  const adminRoute = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('备份下载时把所有开放 API 令牌标记吊销（还原是整库覆盖，不作废会复活备份之后吊销的令牌）',
+    adminRoute.includes("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))"), '');
+  ok('还原说明里写清「之后吊销的令牌 / 禁用的账号会被覆盖回去」与备份含密钥',
+    adminRoute.includes('还原后必须做的事') && adminRoute.includes('之后吊销的令牌'), '');
+
+  const importers = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  ok('导入按本系统导出的中文标签精确还原方向（否则转账 / 借出 / 投资全被记成支出）',
+    importers.includes('const EXPORT_TYPE_LABELS') && importers.includes('const EXPORT_NEUTRAL_LABELS')
+    && importers.includes("Object.hasOwn(EXPORT_TYPE_LABELS, dir)"), '');
 }
 
 console.log(out.join('\n'));

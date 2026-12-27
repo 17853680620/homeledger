@@ -1150,6 +1150,9 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next)
       // 切成回滚日志模式，删除才落在主文件里（否则进了临时库自己的 -wal，下载的主文件里还在）
       w.exec('PRAGMA journal_mode = DELETE');
       w.exec('DELETE FROM sessions');
+      // 令牌一律作废：还原是整库覆盖，备份时间点之后吊销的令牌会被「复活」——
+      // 令牌泄露后的止损动作（吊销 / 禁用账号 / 重置密码）被静默撤销。下载时就全部标记吊销，还原后需要重新签发。
+      w.exec("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))");
     } finally { w.close(); }
     auth.audit(req, 'backup.download');
     res.download(target, `homeledger-${todayStr()}.db`, (err) => {
@@ -1232,7 +1235,7 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     fs.writeFileSync(pendingTmp, buf);
     fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
-      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n`);
+      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });
     const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`;
     if (wantsJson) return res.json({ ok: true, message });
