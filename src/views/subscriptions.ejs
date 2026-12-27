@@ -309,6 +309,10 @@
             <label for="f-account_id">扣费账户</label>
             <select name="account_id" id="f-account_id">
               <option value="">未指定</option>
+              <%# 引用了已停用 / 已删除的账户时下拉里没有它：补一个「当前值」选项，否则保存后账户被静默换掉 %>
+              <% if (isEdit && val('account_id', 0) && !form.accounts.some(function(a){ return Number(a.id) === Number(val('account_id', 0)); })) { %>
+                <option value="<%= val('account_id', 0) %>" selected><%= s.account_name || '原账户' %>（当前值）</option>
+              <% } %>
               <% form.accounts.forEach(function(a){ %>
                 <option value="<%= a.id %>" <%= Number(val('account_id', 0)) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option>
               <% }); %>
@@ -318,6 +322,9 @@
             <label for="f-category_id">分类</label>
             <select name="category_id" id="f-category_id">
               <option value="">未分类</option>
+              <% if (isEdit && val('category_id', 0) && !form.expenseCats.some(function(c){ return c.parent_id && Number(c.id) === Number(val('category_id', 0)); })) { %>
+                <option value="<%= val('category_id', 0) %>" selected><%= s.category_name || '原分类' %>（当前值）</option>
+              <% } %>
               <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %>
                 <option value="<%= c.id %>" <%= Number(val('category_id', 0)) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option>
               <% } }); %>

@@ -1367,6 +1367,42 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     repView.includes('不含转账 / 借贷 / 投资 / 余额调整'), '');
 }
 
+// 第二十六批：规划模块的边界（目标状态、订阅双重提醒、编辑表单兜底、借贷合计、停用账户校验、手工台账币种）
+{
+  const plan = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  ok('新建目标时已存 ≥ 目标直接标达成（原来写死 active，永远停在进行中、达成提醒也不触发）',
+    plan.includes("saved >= target ? 'done' : 'active'"), '');
+
+  const sub = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  ok('没开自动续费的订阅不发「即将扣费」提醒（runDue 已发「到期待确认」，原来两条互相矛盾）',
+    sub.includes('if (sub.auto_renew && days !== null && days >= 0 && days <= ahead) {'), '');
+
+  const planRoute = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
+  ok('借贷合计单独聚合（原来在截断到 300 条的列表里求和，未结清超过 300 条就少算）',
+    planRoute.includes('COUNT(*) AS open_count') && planRoute.includes('openCount, openListed: open.length'), '');
+  ok('手工台账只收本位币（外币核销没法折算，原来按本位币静默入账）',
+    planRoute.includes('手工台账只支持本位币'), '');
+  ok('目标编辑页带上当前账户名（渲染「当前值」兜底选项）',
+    planRoute.includes('renderGoalsPage(req, res, { ...row, account_name: accName || null });'), '');
+
+  const subRoute = fs.readFileSync(path.join(ROOT, 'src/routes/subscriptions.js'), 'utf8');
+  ok('订阅编辑页带上当前账户 / 分类名（渲染「当前值」兜底选项）',
+    subRoute.includes('account_name: accName || null, category_name: catName || null'), '');
+
+  const subView = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  const goalsView = fs.readFileSync(path.join(ROOT, 'src/views/goals.ejs'), 'utf8');
+  ok('订阅与目标的编辑表单都有「（当前值）」兜底选项（原来保存会把已停用的账户静默换掉）',
+    subView.includes('（当前值）') && goalsView.includes('（当前值）'), '');
+
+  const debtsView = fs.readFileSync(path.join(ROOT, 'src/views/debts.ejs'), 'utf8');
+  ok('借贷列表截断时说明合计口径', debtsView.includes('下面只列出前'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API：建目标、按 id 改账户 / 分类时也要拦已停用的对象（与预算 / 订阅同一口径）',
+    op.includes('if (body.account_id !== undefined) assertActiveAccount(ledgerId, body.account_id);')
+    && op.includes('if (body.category_id !== undefined) assertActiveCategory(ledgerId, body.category_id);'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

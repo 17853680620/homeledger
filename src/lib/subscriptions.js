@@ -513,7 +513,9 @@ function checkReminders(today = todayStr()) {
   for (const sub of items) {
     const days = daysUntil(sub.next_charge_at, today);
     const ahead = Math.max(0, Number(sub.reminder_days) || 0);
-    if (days !== null && days >= 0 && days <= ahead) {
+    // 没开自动续费的订阅不会自动扣费：到期那天 runDue 会发「到期待确认」，
+    // 这里再发一条「即将扣费」就是两条互相矛盾的提醒（一条说将扣费、一条说不会扣）
+    if (sub.auto_renew && days !== null && days >= 0 && days <= ahead) {
       const key = `sub:${sub.id}:${sub.next_charge_at}`;
       if (!alreadyNotified(key)) {
         for (const uid of ledgerWriterIds(sub.ledger_id)) {

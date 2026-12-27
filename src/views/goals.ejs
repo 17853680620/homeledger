@@ -76,6 +76,10 @@
           <label for="f-account_id">存入账户（可选）</label>
           <select name="account_id" id="f-account_id">
             <option value="">不指定</option>
+            <%# 引用了已停用 / 已删除的账户时下拉里没有它：补一个「当前值」选项，否则保存后账户被静默换掉 %>
+            <% if (edit && edit.account_id && !form.accounts.some(function(a){ return Number(a.id) === Number(edit.account_id); })) { %>
+              <option value="<%= edit.account_id %>" selected><%= edit.account_name || '原账户' %>（当前值）</option>
+            <% } %>
             <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= edit && Number(edit.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
         </div>

@@ -385,10 +385,22 @@ router.get('/debts', auth.requireLogin, (req, res) => {
     ledgerId
   );
   const open = debts.filter((d) => d.status === 'open');
-  const receivable = open.filter((d) => d.direction === 'receivable').reduce((s, d) => s + Number(d.balance_cents), 0);
-  const payable = open.filter((d) => d.direction === 'payable').reduce((s, d) => s + Number(d.balance_cents), 0);
+  // 合计单独聚合（不带 LIMIT）：原来在截断后的 300 条里求和，未结清台账超过 300 条时合计会少算
+  const totals = get(
+    `SELECT
+       COALESCE(SUM(CASE WHEN direction = 'receivable' THEN balance_cents ELSE 0 END), 0) AS receivable,
+       COALESCE(SUM(CASE WHEN direction = 'payable' THEN balance_cents ELSE 0 END), 0) AS payable,
+       COUNT(*) AS open_count
+     FROM debts WHERE ledger_id = ? AND status = 'open'`,
+    ledgerId
+  );
+  const receivable = Number(totals?.receivable || 0);
+  const payable = Number(totals?.payable || 0);
+  const openCount = Number(totals?.open_count || 0);
   res.render('debts', {
     title: '借贷台账', activeNav: 'debts', debts, receivable, payable,
+    // 列表截到 300 条时把未结清的总数给页面：合计是全量，列表只是前 300 条，要说清楚
+    openCount, openListed: open.length,
     form: fd.txFormData(ledgerId), today: todayStr(),
   });
 });
@@ -430,6 +442,12 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const debtCurrency = String(req.body.currency || txn.baseCurrency()).trim().toUpperCase();
   if (!/^[A-Z]{3,5}$/.test(debtCurrency)) {
     res.flash('error', '币种只能是 3–5 位字母的代码');
+    return res.redirect('/debts');
+  }
+  // 手工台账只按本位币记：核销时生成的是本位币流水（没有汇率可折算），页面合计也按本位币。
+  // 收了外币却按本位币入账，账面与实际差的不是一星半点 —— 直接拒绝，别静默记错。
+  if (debtCurrency !== txn.baseCurrency()) {
+    res.flash('error', `手工台账只支持本位币（${txn.baseCurrency()}）：外币台账核销时没法折算，请按本位币金额记`);
     return res.redirect('/debts');
   }
   run(
@@ -507,7 +525,9 @@ router.get('/goals/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, 
   const ledgerId = Number(res.locals.ledger.id);
   const row = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!row) { res.flash('error', '储蓄目标不存在'); return res.redirect('/goals'); }
-  renderGoalsPage(req, res, row);
+  // 引用了已停用 / 已删除的账户时下拉里没有它：把名字给页面渲染「（当前值）」兜底选项，否则保存后账户被静默换掉
+  const accName = row.account_id ? (get('SELECT name FROM accounts WHERE id = ?', row.account_id) || {}).name : null;
+  renderGoalsPage(req, res, { ...row, account_name: accName || null });
 });
 
 // 编辑保存：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着

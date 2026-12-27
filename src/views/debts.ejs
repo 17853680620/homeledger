@@ -15,6 +15,10 @@
     <div class="delta">应收 − 应付</div>
   </div>
 </div>
+<%# 列表截到 300 条时要说明：上方合计是全量聚合，列表只是前 300 条 %>
+<% if (typeof openCount === 'number' && openCount > openListed) { %>
+  <div class="notice mb16">未结清台账共 <%= openCount %> 条，下面只列出前 <%= openListed %> 条；上方合计是全部 <%= openCount %> 条的。</div>
+<% } %>
 
 <div class="grid grid-main">
   <div>

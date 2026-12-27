@@ -208,9 +208,13 @@ check('外币订阅提醒不重复推送（去重键生效）',
 const idSoon = addSub({ name: '即将扣费的服务', amount_cents: 3000, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
 const idFar = addSub({ name: '很久以后才扣', amount_cents: 3000, next_charge_at: shift(40), anchor_day: 12, reminder_days: 3 });
 const idTrialSoon = addSub({ name: '试用将结束', amount_cents: 6600, status: 'trial', next_charge_at: shift(2), trial_ends_on: shift(1), anchor_day: 12 });
+// 没开自动续费、但也在提醒窗口内：不能发「即将扣费」（到期那天 runDue 会发「到期待确认」，两条互相矛盾）
+const idSoonManual = addSub({ name: '手动确认的即将到期', amount_cents: 1200, auto_renew: 0, next_charge_at: shift(2), anchor_day: 12, reminder_days: 3 });
 const reminded = subs.checkReminders(today);
 check('提醒：扣费前 N 天内会通知', Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub:${idSoon}:%`).c) > 0, `本次提醒 ${reminded} 条`);
 check('提醒：还早的订阅不打扰', Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub:${idFar}:%`).c) === 0);
+check('提醒：没开自动续费的订阅不发「即将扣费」（到期那天另有「到期待确认」）',
+  Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%sub:${idSoonManual}:%`).c) === 0);
 check('提醒：试用即将结束单独提醒（含退订提示）',
   Number(db.get('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%subtrial:${idTrialSoon}:%`).c) > 0);
 const remindedAgain = subs.checkReminders(today);
@@ -464,6 +468,19 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
       (fxPage.text.match(/另有[^<]{0,40}外币订阅未计入/) || ['没出现提示'])[0]);
   }
   check('取到订阅 id', !!idAdobe, String(idAdobe));
+
+  /* 编辑表单：引用了已停用账户时要有「（当前值）」兜底选项 —— 原来下拉里没有它，保存后账户被静默换掉 */
+  if (idAdobe && httpAccountId) {
+    const accPage = await req('GET', '/accounts');
+    const accCsrf = csrfOf(accPage.text);
+    await req('POST', `/accounts/${httpAccountId}/archive`, { form: { _csrf: accCsrf } });
+    const editArchived = await req('GET', `/subscriptions/${idAdobe}/edit`);
+    check('引用了已停用账户的订阅，编辑页给出「（当前值）」兜底选项',
+      editArchived.status === 200 && editArchived.text.includes('（当前值）'), `HTTP ${editArchived.status}`);
+    await req('POST', `/accounts/${httpAccountId}/archive`, { form: { _csrf: accCsrf } });
+    const editBack = await req('GET', `/subscriptions/${idAdobe}/edit`);
+    check('账户恢复后兜底选项消失', editBack.status === 200 && !editBack.text.includes('（当前值）'), `HTTP ${editBack.status}`);
+  }
 
   /* 新建：月付订阅 + 试用 */
   r = await req('GET', '/subscriptions');

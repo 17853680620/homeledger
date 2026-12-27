@@ -1326,12 +1326,16 @@ function assertActiveCategory(ledgerId, id) {
  */
 function patchIds(ledgerId, body) {
   const out = {};
+  // 不管按名字还是按 id 传，已停用的账户 / 分类都要拦（与创建侧同一口径）：
+  // 按 id 传原来静默通过，订阅改完就往用户明确停用的账户里扣钱。
   if (body.category !== undefined) {
     const c = resolveCategory(ledgerId, body.category, null);
     if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 或 GET /api/open/categories 查）`);
     out.category_id = Number(c.id);
   }
+  if (body.category_id !== undefined) assertActiveCategory(ledgerId, body.category_id);
   if (body.account !== undefined) out.account_id = idOfAccount(ledgerId, body.account);
+  if (body.account_id !== undefined) assertActiveAccount(ledgerId, body.account_id);
   return out;
 }
 
@@ -1665,6 +1669,8 @@ function createOpenGoalOnce(req, body) {
   const { ledgerId } = req.openAuth;
   // 账户名解析放在 try 外面：它自己抛的 account_not_found 不能被 catch 改写成 invalid_request
   const accountId = body.account ? idOfAccount(ledgerId, body.account) : body.account_id;
+  // 按 id 传的账户也要拦已停用（与预算 / 订阅 / 周期账单的创建侧同一口径）
+  assertActiveAccount(ledgerId, accountId);
   let created;
   try {
     created = planningLib.createGoal(ledgerId, {

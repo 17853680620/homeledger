@@ -97,12 +97,16 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
   const row = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!row) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
   const sums = subs.overview(ledgerId);
+  // 引用了已停用 / 已删除的账户或分类时，下拉里没有它：把当前值的名字一起给页面渲染成「（当前值）」兜底选项。
+  // 不给的话浏览器会提交下拉里的第一个选项，保存后扣费账户被静默换掉（分类同理）。
+  const accName = row.account_id ? (get('SELECT name FROM accounts WHERE id = ?', row.account_id) || {}).name : null;
+  const catName = row.category_id ? (get('SELECT name FROM categories WHERE id = ?', row.category_id) || {}).name : null;
   res.render('subscriptions', {
     title: '编辑订阅', activeNav: 'subscriptions',
     sums, presetGroups: PRESET_GROUPS, today: todayStr(),
     backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
     form: fd.txFormData(ledgerId, req.session.userId),
-    edit: subs.decorate(row),
+    edit: { ...subs.decorate(row), account_name: accName || null, category_name: catName || null },
     history: subs.chargesOf(ledgerId, row.id),
   });
 });

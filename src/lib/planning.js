@@ -363,7 +363,10 @@ function createGoal(ledgerId, body = {}) {
   const info = run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     ledgerId, name.slice(0, 30), icon, target, saved,
-    txn.pickAccount(ledgerId, body.account_id), targetDate || null, 'active',
+    txn.pickAccount(ledgerId, body.account_id), targetDate || null,
+    // 建的时候就已存 ≥ 目标：直接标达成。原来写死 'active'，这种目标永远停在「进行中」，
+    // 「🎉 达成」提醒也永远不会触发，只有再编辑一次才会重算
+    saved >= target ? 'done' : 'active',
     body.note ? String(body.note).slice(0, 200) : null, nowStr()
   );
   return { id: Number(info.lastInsertRowid), name };

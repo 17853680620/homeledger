@@ -244,10 +244,15 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const badCur = await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', currency: 'x' });
     check('非法币种被拒绝且不入库', badCur.status === 200 && debtCount() === before && badCur.text.includes('币种只能是'),
       `HTTP ${badCur.status} / 台账 ${before} → ${debtCount()}`);
-    await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', due_date: '2026-12-31', currency: 'usd' });
+    // 外币手工台账：核销只能生成本位币流水（没有汇率可折算），页面合计也按本位币 —— 收了外币却按本位币入账会静默记错
+    const usdDebt = await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', due_date: '2026-12-31', currency: 'usd' });
+    check('外币手工台账被拒绝且不入库（原来按本位币入账，账面与实际对不上）',
+      usdDebt.status === 200 && debtCount() === before && usdDebt.text.includes('只支持本位币'),
+      `HTTP ${usdDebt.status} / 台账 ${before} → ${debtCount()}`);
+    await admin.post('/debts', { counterparty: '校验回归', amount: '10.00', direction: 'receivable', due_date: '2026-12-31' });
     const okRow = one(db, "SELECT due_date, currency FROM debts WHERE counterparty = '校验回归' ORDER BY id DESC LIMIT 1");
-    check('合法到期日与币种照常入库（币种统一成大写）',
-      !!okRow && okRow.due_date === '2026-12-31' && okRow.currency === 'USD',
+    check('合法到期日照常入库（币种缺省为本位币）',
+      !!okRow && okRow.due_date === '2026-12-31' && /^[A-Z]{3,5}$/.test(String(okRow.currency)),
       okRow ? `${okRow.due_date} / ${okRow.currency}` : '没入库');
   }
 
@@ -302,6 +307,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     // 储蓄目标：删除后行没了、流水一条不动（存进去的那笔不能跟着目标一起消失）
     await admin.post('/goals', { name: '开关回归目标', target_amount: '100', saved_amount: '0' });
     const gRow = one(db, "SELECT id AS i FROM goals WHERE name = '开关回归目标' ORDER BY id DESC LIMIT 1");
+    // 建的时候就已经存够：直接标达成（原来写死「进行中」，永远等不到「达成」提醒）
+    await admin.post('/goals', { name: '一步到位目标', target_amount: '100', saved_amount: '150' });
+    const doneRow = one(db, "SELECT status AS s FROM goals WHERE name = '一步到位目标' ORDER BY id DESC LIMIT 1");
+    check('新建目标时已存 ≥ 目标直接标达成', !!doneRow && doneRow.s === 'done', doneRow ? doneRow.s : '没建出来');
     check('（前置）目标建得出来', !!gRow);
     if (gRow) {
       const gId = Number(gRow.i);
