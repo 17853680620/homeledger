@@ -13,6 +13,10 @@ module.exports = {
   key: 'email',
   label: '邮箱',
   isConfigured: (c) => !!(c.host && c.port && c.user && c.pass && c.to.length),
+  // 「配置不完整」要点名缺哪一项：用户只看到这句话不知道要补服务器、端口、发件邮箱、授权码还是收件人
+  missing: (c) => [
+    !c.host && 'SMTP 服务器', !c.port && '端口', !c.user && '发件邮箱', !c.pass && '授权码', !c.to.length && '收件人',
+  ].filter(Boolean),
   /**
    * @param {object} c 配置（notify.email）
    * @param {{title:string, text:string, html?:string}} msg

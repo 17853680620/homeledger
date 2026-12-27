@@ -20,13 +20,20 @@
               <% if (a.txn_id && a.txn_deleted_at) { %>
                 <a href="/transactions/trash" class="tiny">记录已删除 · 去回收站</a>
               <% } else if (a.txn_id) { %>
-                <a href="/transactions/<%= a.txn_id %>/edit" class="tiny">查看记录</a>
+                <%# 编辑页是唯一详情页且要求写权限：只读成员点进去只会撞 403 整页错误 %>
+                <% if (canWrite(ledger && ledger.role)) { %>
+                  <a href="/transactions/<%= a.txn_id %>/edit" class="tiny">查看记录</a>
+                <% } else { %>
+                  <span class="tiny muted">已关联到记录</span>
+                <% } %>
               <% } %>
+              <% if (canWrite(ledger && ledger.role)) { %>
               <form method="post" action="/attachments/<%= a.id %>/delete" data-confirm="删除这张截图？">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <%# 原来 padding:0 的按钮在窄屏上只有二十多像素宽，点不准；给足触摸尺寸并补 aria-label %>
                 <button class="btn btn-sm btn-ghost tiny" style="min-height:36px;min-width:44px;color:var(--expense)" aria-label="删除这张截图">删除</button>
               </form>
+              <% } %>
             </div>
           </figcaption>
         </figure>

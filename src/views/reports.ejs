@@ -12,7 +12,9 @@
       from: range.preset === 'custom' ? range.start : '',
       to: range.preset === 'custom' ? range.end : '',
       kind: kind,
-      top: top || ''
+      // 下钻按一级分类 id 过滤（同名分类要分开）；top 只是显示用的名字
+      top: top || '',
+      top_id: topId || ''
     }, extra || {});
     var parts = [];
     Object.keys(o).forEach(function(k){
@@ -27,7 +29,7 @@
 <div class="card tight mb16">
   <div class="row wrap" style="gap:6px">
     <% [['month','本月'],['quarter','本季度'],['year','本年'],['all','全部']].forEach(function(p){ %>
-      <a class="chip <%= range.preset === p[0] ? 'primary' : '' %>" href="/reports<%= rangeQs({ preset: p[0], month: p[0] === 'month' ? (range.month || '') : '', from: '', to: '', top: '' }) %>"><%= p[1] %></a>
+      <a class="chip <%= range.preset === p[0] ? 'primary' : '' %>" href="/reports<%= rangeQs({ preset: p[0], month: p[0] === 'month' ? (range.month || '') : '', from: '', to: '', top: '', top_id: '' }) %>"><%= p[1] %></a>
     <% }); %>
     <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="month">
@@ -157,7 +159,7 @@
     <div class="card-head">
       <h2>分类排行榜</h2>
       <span class="muted small"><%= top ? '下钻：' + top : '一级分类' %></span>
-      <% if (top) { %><a class="btn btn-sm btn-ghost" href="/reports<%= rangeQs({ top: '' }) %>">返回一级</a><% } %>
+      <% if (top) { %><a class="btn btn-sm btn-ghost" href="/reports<%= rangeQs({ top: '', top_id: '' }) %>">返回一级</a><% } %>
     </div>
     <% if (!subcats.length) { %>
       <div class="empty">没有数据</div>
@@ -169,7 +171,7 @@
       <div class="tiny muted mt8">点下方分类标签可下钻查看该分类下的二级明细</div>
       <div class="row wrap mt8" style="gap:6px">
         <% cats.slice(0, 8).forEach(function(c){ %>
-          <a class="chip" href="/reports<%= rangeQs({ top: c.name }) %>"><%= c.icon %> <%= c.name %></a>
+          <a class="chip" href="/reports<%= rangeQs({ top: c.name, top_id: c.top_id }) %>"><%= c.icon %> <%= c.name %></a>
         <% }); %>
       </div>
     <% } %>

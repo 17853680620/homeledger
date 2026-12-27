@@ -29,6 +29,7 @@ module.exports = {
   key: 'feishu',
   label: '飞书群机器人',
   isConfigured: (c) => !!c.webhook,
+  missing: (c) => (!c.webhook ? ['Webhook 地址'] : []),
   sign,
   /**
    * @param {object} c 配置（notify.feishu）

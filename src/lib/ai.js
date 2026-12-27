@@ -592,7 +592,7 @@ async function requestModel(messages, cfg) {
       // 局域网地址被当作「无需 Key」，但有些网关（one-api / LiteLLM 之类）其实要鉴权，
       // 直接报 401 会让人摸不着头脑，这里补一句可操作的提示
       const hint = !cfg.apiKey && (res.status === 401 || res.status === 403)
-        ? '（该接口需要 API Key，请到「设置 → AI 识别」填写后再试）'
+        ? '（该接口需要 API Key，请到「设置 → AI 记账」填写后再试）'
         : '';
       throw modelError(`模型返回 ${res.status}${hint}`, `模型返回 ${res.status}：${msg}${hint}`, res.status === 429 || res.status >= 500);
     }
@@ -617,10 +617,10 @@ async function requestModel(messages, cfg) {
 async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false } = {}) {
   if (!cfg.baseUrl || !cfg.model) throw new Error('未配置 AI 模型');
   if (!isHeaderSafe(cfg.baseUrl) || !isHeaderSafe(cfg.model)) {
-    throw new Error('接口地址或模型名含有非法字符（可能是复制粘贴带入了中文或全角符号），请在「设置 → AI 识别」中重新填写');
+    throw new Error('接口地址或模型名含有非法字符（可能是复制粘贴带入了中文或全角符号），请在「设置 → AI 记账」中重新填写');
   }
   if (cfg.apiKey && !isHeaderSafe(cfg.apiKey)) {
-    throw new Error('API Key 含有非法字符（可能复制时带入了全角符号或占位圆点），请在「设置 → AI 识别」中重新粘贴');
+    throw new Error('API Key 含有非法字符（可能复制时带入了全角符号或占位圆点），请在「设置 → AI 记账」中重新粘贴');
   }
   if (!bypassBreaker) {
     if (Date.now() < breakerUntil) {

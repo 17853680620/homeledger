@@ -242,7 +242,7 @@ router.post('/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res
   const ledgerId = Number(res.locals.ledger.id);
   const ok = txn.softDelete(Number(req.params.id), ledgerId);
   auth.audit(req, 'txn.delete', { entity: 'transaction', entityId: Number(req.params.id), ledgerId });
-  if (req.body._json === '1') return res.json({ ok });
+  if (req.body._json === '1') return res.json({ ok, error: ok ? undefined : '记录不存在或已经被删除' });
   res.flash(ok ? 'success' : 'error', ok ? '已删除' : '记录不存在');
   res.redirect(auth.safeNext(req.body.back) || '/transactions');
 });
@@ -275,7 +275,9 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     case 'delete': {
       const n = txn.bulkDelete(ids, ledgerId);
       auth.audit(req, 'txn.bulk_delete', { entity: 'transaction', ledgerId, detail: `批量删除 ${n} 笔` });
-      res.flash('success', `已删除 ${n} 笔记录`);
+      // 一笔都没删掉（重复提交 / 已在回收站）不能提示「已删除 0 笔」：与改分类、标记待报销同一口径
+      if (n) res.flash('success', `已删除 ${n} 笔记录`);
+      else res.flash('error', '没有一笔被删除：这些记录可能已经删过，或不属于当前账本');
       break;
     }
     case 'category': {
@@ -355,6 +357,8 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       // 走内核：恢复的同时重算余额与借贷台账，并处理「恢复报销入账时把原支出重新标为已报销」
       const { n, dangling } = txn.restoreTransactions(ids, ledgerId);
       auth.audit(req, 'txn.bulk_restore', { entity: 'transaction', ledgerId, detail: `批量恢复 ${n} 笔` });
+      // 一笔都没恢复（重复提交 / 已被别人恢复）不能提示「已恢复 0 笔」：与改分类、标记待报销同一口径
+      if (!n) { res.flash('error', '没有一笔被恢复：这些记录可能已经恢复过，或不属于当前账本'); break; }
       // 账户 / 分类在回收期间被删掉的：恢复后是空引用，如实告诉用户去补一下（不阻断，否则永远恢复不了）
       res.flash('success', dangling
         ? `已恢复 ${n} 笔记录；其中 ${dangling} 笔的账户或分类已被删除，请到明细里补选`

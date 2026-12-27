@@ -30,7 +30,7 @@
           <div class="field"><label for="f-display_name">昵称</label><input type="text" name="display_name" value="<%= user.display_name %>" required id="f-display_name"></div>
           <%# 不加 pattern：规则在服务端只在「用户名确实改了」时才校验，加了的话老用户只改昵称也会被浏览器拦下 %>
           <div class="field"><label for="f-username">用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required id="f-username">
-            <div class="help">3-32 位，字母 / 数字 / _ - . @ ；修改后需用新用户名重新登录</div></div>
+            <div class="help">3-32 位，字母 / 数字 / _ - . @ ；修改后下次登录用新用户名（当前会话保持登录）</div></div>
           <div class="field"><label for="f-email">邮箱（可选）</label><input type="email" name="email" value="<%= user.email || '' %>" id="f-email"></div>
           <div class="field"><label for="f-avatar_color">头像颜色（无自传头像时显示）</label><input type="color" name="avatar_color" value="<%= user.avatar_color %>" id="f-avatar_color"></div>
         </div>
@@ -205,7 +205,8 @@
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
-              <td><%= t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期' %></td>
+              <%# 到期的令牌照样列出来（到期时间显示在过去）但没标「已过期」：用户会以为它还能用 %>
+              <td><% if (!t.expires_at) { %>永不过期<% } else if (new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %><span class="chip" style="color:var(--expense)">已过期</span> <%= helpers.fmtDateTime(t.expires_at) %><% } else { %><%= helpers.fmtDateTime(t.expires_at) %><% } %></td>
               <td><%= helpers.fmtDateTime(t.created_at) %></td>
               <td class="col-act">
                 <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销这个令牌？用它的工具会立刻失效，且无法恢复。">
@@ -326,7 +327,8 @@
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
-              <td><%= t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期' %></td>
+              <%# 到期的令牌照样列出来（到期时间显示在过去）但没标「已过期」：用户会以为它还能用 %>
+              <td><% if (!t.expires_at) { %>永不过期<% } else if (new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %><span class="chip" style="color:var(--expense)">已过期</span> <%= helpers.fmtDateTime(t.expires_at) %><% } else { %><%= helpers.fmtDateTime(t.expires_at) %><% } %></td>
               <td><%= helpers.fmtDateTime(t.created_at) %></td>
               <td class="col-act">
                 <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销这个令牌？用它的工具会立刻失效，且无法恢复。">
@@ -739,7 +741,8 @@
                 <td><%= t.owner %></td>
                 <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
                 <td class="mono">…<%= t.token_tail %></td>
-                <td><%= t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期' %></td>
+                <%# 到期的令牌照样列出来（到期时间显示在过去）但没标「已过期」：用户会以为它还能用 %>
+              <td><% if (!t.expires_at) { %>永不过期<% } else if (new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %><span class="chip" style="color:var(--expense)">已过期</span> <%= helpers.fmtDateTime(t.expires_at) %><% } else { %><%= helpers.fmtDateTime(t.expires_at) %><% } %></td>
                 <td class="col-act">
                   <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销「<%= t.name %>」（<%= t.owner %>）？用它的工具会立刻失效，且无法恢复。">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">

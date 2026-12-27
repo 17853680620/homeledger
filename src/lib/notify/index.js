@@ -36,7 +36,11 @@ async function dispatch(cfg, msg, opts = {}) {
     return true;
   });
   return Promise.all(targets.map(async (ch) => {
-    if (!ch.isConfigured(cfg[ch.key])) return { channel: ch.key, ok: false, error: '配置不完整' };
+    if (!ch.isConfigured(cfg[ch.key])) {
+      // 渠道能点名缺哪一项就点名（「配置不完整」四个字用户不知道要补什么）
+      const miss = typeof ch.missing === 'function' ? ch.missing(cfg[ch.key]) : [];
+      return { channel: ch.key, ok: false, error: miss.length ? `配置不完整：缺${miss.join('、')}` : '配置不完整' };
+    }
     try {
       const r = await ch.send(cfg[ch.key], msg);
       return { channel: ch.key, ...r };

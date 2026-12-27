@@ -1446,7 +1446,9 @@
             return;
           }
           const acc = sel.options[sel.selectedIndex].textContent;
-          if (!confirm(`确认把选中的 ${n} 笔标记为已报销，并把合计金额记一笔收入到「${acc}」？\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) e.preventDefault();
+          // 不能承诺「选中的 N 笔」：服务端只处理其中「尚未报销过的支出」，收入 / 已报销的会被跳过，
+          // 写死笔数会让人以为全部处理了。实际笔数与合计在提交后的提示里
+          if (!confirm(`确认把选中的 ${n} 笔里「尚未报销的支出」标记为已报销，并把它们的合计金额记一笔收入到「${acc}」？\n（其中的收入、已报销的记录会被跳过）\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) e.preventDefault();
         }
       });
       // 在输入框里按回车会触发表单的「第一个提交按钮」：删除按钮已挪到末尾，
@@ -1522,7 +1524,10 @@
       btn.addEventListener('click', async (e) => {
         e.preventDefault();
         if (!confirm('删除这笔记录？')) return;
+        // 请求期间置灰：双击 / 网络重放会让第二次请求撞上「已经删过」，提示变成看不懂的失败
+        btn.disabled = true;
         const res = await postJson('/transactions/' + btn.dataset.delTxn + '/delete', { _json: '1' });
+        btn.disabled = false;
         if (res.ok) {
           // 只删 DOM 的话，页头的「共 N 笔 / 支出 / 收入 / 结余」、日期小计和批量条的勾选状态全是旧值，
           // 用户会照着错的合计做判断——整页重载最省事也最一致（滚动位置浏览器会还原）

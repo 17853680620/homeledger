@@ -179,7 +179,8 @@
         <div class="card-head"><h2>历史扣费记录</h2><span class="tiny muted">最近 <%= history.length %> 笔</span></div>
         <% history.forEach(function(h){ %>
           <div class="row between small" style="padding:5px 0;border-bottom:1px dashed var(--border)">
-            <span><a href="/transactions/<%= h.id %>/edit"><%= h.txn_date %></a> · <%= h.note %></span>
+            <%# 编辑页要求写权限：只读成员点进去只会撞 403 整页错误 %>
+            <span><% if (canWrite(ledger && ledger.role)) { %><a href="/transactions/<%= h.id %>/edit"><%= h.txn_date %></a><% } else { %><%= h.txn_date %><% } %> · <%= h.note %></span>
             <span class="amount"><%= helpers.fmtAmount(h.amount_base_cents) %></span>
           </div>
         <% }); %>

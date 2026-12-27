@@ -207,7 +207,9 @@ function attachSplits(rows) {
   for (const t of rows) {
     const items = byTxn.get(Number(t.id)) || [];
     t.split_count = items.length;
-    t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}`).join('、');
+    // 分摊金额是原币（列表合计用 amount_base_cents）：外币行不带币种会被当成人民币读
+    const cur = t.currency && String(t.currency).toUpperCase() !== baseCurrency() ? ` ${String(t.currency).toUpperCase()}` : '';
+    t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}${cur}`).join('、');
   }
   return rows;
 }
@@ -1031,7 +1033,8 @@ function summary(ledgerId, start, end) {
 function categoryBreakdown(ledgerId, start, end, kind = 'expense') {
   const types = kind === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
   const rows = all(
-    `SELECT COALESCE(pc.name, c.name, '未分类') AS name,
+    `SELECT COALESCE(pc.id, c.id, -1) AS top_id,
+            COALESCE(pc.name, c.name, '未分类') AS name,
             COALESCE(pc.icon, c.icon, '🏷️') AS icon,
             COALESCE(pc.color, c.color, '#8c8c8c') AS color,
             SUM(t.amount_base_cents) AS total, COUNT(*) AS cnt
@@ -1047,8 +1050,12 @@ function categoryBreakdown(ledgerId, start, end, kind = 'expense') {
   return rows.map((r) => ({ ...r, total: Number(r.total), cnt: Number(r.cnt) }));
 }
 
-/** 按二级分类聚合（用于下钻） */
-function subcategoryBreakdown(ledgerId, start, end, kind = 'expense', topName = null) {
+/**
+ * 按二级分类聚合（用于下钻）。
+ * 过滤用一级分类的 **id**（与 categoryBreakdown 的分组键一致）：按名字过滤的话，
+ * 系统分类与自建分类同名（都叫「餐饮」）时两个扇区会下钻到同一份明细，合计与扇区对不上。
+ */
+function subcategoryBreakdown(ledgerId, start, end, kind = 'expense', topId = null) {
   const types = kind === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
   let sql = `SELECT c.name AS name, c.icon AS icon, c.color AS color, COALESCE(pc.name,'未分类') AS parent,
               SUM(t.amount_base_cents) AS total, COUNT(*) AS cnt
@@ -1058,7 +1065,7 @@ function subcategoryBreakdown(ledgerId, start, end, kind = 'expense', topName = 
        WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
          AND t.type IN (${types.map(() => '?').join(',')})`;
   const params = [ledgerId, start, end, ...types];
-  if (topName) { sql += " AND COALESCE(pc.name, c.name, '未分类') = ?"; params.push(topName); }
+  if (topId !== null && topId !== undefined && topId !== '') { sql += ' AND COALESCE(pc.id, c.id, -1) = ?'; params.push(Number(topId)); }
   sql += ' GROUP BY c.id ORDER BY total DESC';
   return all(sql, ...params).map((r) => ({ ...r, total: Number(r.total), cnt: Number(r.cnt) }));
 }

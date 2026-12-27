@@ -62,7 +62,7 @@ router.get('/reports', auth.requireLogin, (req, res) => {
 
   const sum = txn.summary(ledgerId, range.start, range.end);
   const cats = txn.categoryBreakdown(ledgerId, range.start, range.end, kind);
-  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, req.query.top || null);
+  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, req.query.top_id || null);
   const trend = txn.monthlyTrend(ledgerId, 12);
   const days = txn.dailyBreakdown(ledgerId, range.start, range.end);
   // 区间超过两年时走势按月降采样：按天画几千个点，单页 SVG 会到几十万字节、浏览器渲染卡顿。
@@ -125,6 +125,7 @@ router.get('/reports', auth.requireLogin, (req, res) => {
     range, kind, sum, cats, subcats, trend, days, chartDays, chartByMonth, members, netWorth, overview,
     compare, weekday, expenseCount, maxDay, activeDays,
     top: req.query.top || null,
+    topId: req.query.top_id || '',
     today: todayStr(),
   });
 });

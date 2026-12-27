@@ -279,6 +279,15 @@ router.post('/categories/:id/restore', auth.requireLogin, auth.requireLedgerWrit
   // 归档是「删除时下面已有记录」的兜底，删除时整族一起归档，恢复也整族一起恢复：
   // 只恢复一级分类的话，二级分类还藏着，用户会以为子分类被删了
   const family = [id, ...all('SELECT id FROM categories WHERE parent_id = ?', id).map((r) => Number(r.id))];
+  // 从二级分类发起恢复时，父分类还在归档：分类树只把「父分类未归档」的子分类挂出来，
+  // 只恢复子分类的话它仍然哪儿都选不到，用户会以为恢复失败
+  let parentId = Number(c.parent_id) || 0;
+  for (let guard = 0; parentId && guard < 10; guard++) {
+    const p = get('SELECT id, parent_id, ledger_id FROM categories WHERE id = ?', parentId);
+    if (!p || Number(p.ledger_id) !== ledgerId) break;
+    family.push(Number(p.id));
+    parentId = Number(p.parent_id) || 0;
+  }
   const marks = family.map(() => '?').join(',');
   run(`UPDATE categories SET is_archived = 0 WHERE id IN (${marks})`, ...family);
   auth.audit(req, 'category.restore', { entity: 'category', ledgerId, detail: c.name });
@@ -339,14 +348,20 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
 router.get('/tags', auth.requireLogin, (req, res) => {
   if (!res.locals.ledger) return res.redirect('/'); // 无账本时回首页引导页，否则读 ledger.id 直接 500
   const ledgerId = Number(res.locals.ledger.id);
+  // 金额按收支分开算：原来不分类型把绝对值加在一起，同一个标签既挂在收入又挂在支出上时那个数没有意义
+  const incomePh = txn.INCOME_TYPES.map(() => '?').join(',');
+  const expensePh = txn.EXPENSE_TYPES.map(() => '?').join(',');
   const tags = all(
     `SELECT t.*, (SELECT COUNT(*) FROM transaction_tags tt JOIN transactions x ON x.id = tt.transaction_id
          WHERE tt.tag_id = t.id AND x.deleted_at IS NULL) AS cnt,
        (SELECT COALESCE(SUM(x.amount_base_cents),0) FROM transaction_tags tt JOIN transactions x ON x.id = tt.transaction_id
-         WHERE tt.tag_id = t.id AND x.deleted_at IS NULL) AS total
+         WHERE tt.tag_id = t.id AND x.deleted_at IS NULL AND x.type IN (${incomePh})) AS income,
+       (SELECT COALESCE(SUM(x.amount_base_cents),0) FROM transaction_tags tt JOIN transactions x ON x.id = tt.transaction_id
+         WHERE tt.tag_id = t.id AND x.deleted_at IS NULL AND x.type IN (${expensePh})) AS expense
      FROM tags t WHERE t.ledger_id = ? ORDER BY cnt DESC, t.id`,
-    ledgerId
+    ...txn.INCOME_TYPES, ...txn.EXPENSE_TYPES, ledgerId
   );
+  // 删除确认框（模板里）要如实说范围：DELETE 会连回收站里的关联一起清掉（恢复后标签不会回来）
   res.render('tags', { title: '标签管理', activeNav: 'tags', tags });
 });
 

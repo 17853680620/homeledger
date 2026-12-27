@@ -659,7 +659,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     /catch[\s\S]{0,240}console\.error/.test(auditFn), '');
 
   const accRoutes = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
-  const tagsSql = (accRoutes.match(/SELECT t\.\*[\s\S]{0,400}?FROM tags t/) || [''])[0];
+  const tagsSql = (accRoutes.match(/SELECT t\.\*[\s\S]{0,800}?FROM tags t/) || [''])[0];
   ok('标签页的笔数不含回收站里的流水（否则显示「3 笔 · ¥0.00」点进去是空）',
     tagsSql.includes('AS cnt') && tagsSql.split('AS cnt')[0].includes('x.deleted_at IS NULL'), '');
   ok('分类页统计用本地日期而不是 date(\'now\')（UTC 会让凌晨 0–8 点的窗口偏移一天）',
@@ -1201,8 +1201,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && adm.includes("get('SELECT * FROM api_tokens WHERE id = ? AND revoked_at IS NULL', id)"), '');
 
   const setView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
-  ok('设置页显示到期时间，管理员有全站令牌视图',
-    setView.includes('全站开放 API 令牌') && setView.includes("t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期'"), '');
+  ok('设置页显示到期时间并标出已过期，管理员有全站令牌视图',
+    setView.includes('全站开放 API 令牌') && setView.includes('helpers.fmtDateTime(t.expires_at)') && setView.includes('已过期'), '');
 }
 
 // 第二十批：导入重活串行（网页与开放 API / MCP 共用一把队列）+ 超大文件前置粗筛
@@ -1642,6 +1642,59 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const settingsView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
   ok('AI 超时输入框标注上限 120000（服务端静默夹到 120000 曾与文案说的 180000 不符）',
     settingsView.includes('max="120000"') && !settingsView.includes('可设为 180000'), '');
+}
+
+// 第三十七批：只读成员不再撞 403、删除幂等文案、报表下钻按 id、渠道缺项点名、标签统计分收支
+{
+  const attView = fs.readFileSync(path.join(ROOT, 'src/views/attachments.ejs'), 'utf8');
+  const subView = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  ok('只读成员在附件页 / 订阅页看不到指向编辑页的链接（编辑页要写权限，点了只会撞 403）',
+    attView.includes('canWrite(ledger && ledger.role)') && subView.includes('canWrite(ledger && ledger.role)'), '');
+
+  const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  ok('单笔删除重放给明确文案（原来 ok:false 没有 error，前端只能显示「未知错误」）',
+    txnRoute.includes("error: ok ? undefined : '记录不存在或已经被删除'"), '');
+  ok('批量删除 / 恢复 0 条时给错误提示（原来提示「已删除 0 笔」）',
+    txnRoute.includes('没有一笔被删除') && txnRoute.includes('没有一笔被恢复'), '');
+  ok('批量改分类拒已归档分类', txnRoute.includes('这个分类已归档，不能再使用'), '');
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('批量报销确认框不承诺笔数（服务端只处理其中尚未报销的支出）',
+    appJs.includes('尚未报销的支出') && appJs.includes('会被跳过'), '');
+  ok('单笔删除请求期间按钮置灰', appJs.includes('btn.disabled = true;') && appJs.includes('btn.disabled = false;'), '');
+
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('报表下钻按一级分类 id 过滤（同名分类时合计与扇区对不上）',
+    txnJs.includes('COALESCE(pc.id, c.id, -1) AS top_id') && txnJs.includes('AND COALESCE(pc.id, c.id, -1) = ?'), '');
+  ok('外币流水的分摊摘要带币种', txnJs.includes('${cur}`).join'), '');
+
+  const repView = fs.readFileSync(path.join(ROOT, 'src/views/reports.ejs'), 'utf8');
+  ok('报表分类标签带 top_id，返回一级时清掉',
+    repView.includes('top_id: c.top_id') && repView.includes("rangeQs({ top: '', top_id: '' })"), '');
+
+  const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  ok('从二级分类恢复时连带恢复父分类（否则分类树里仍然看不到它）',
+    accRoute.includes('let parentId = Number(c.parent_id) || 0;') && accRoute.includes('family.push(Number(p.id))'), '');
+  const tagsSql37 = (accRoute.match(/SELECT t\.\*[\s\S]{0,900}?FROM tags t/) || [''])[0];
+  ok('标签页金额按收入 / 支出分开统计（原来把绝对值加在一起）',
+    tagsSql37.includes('AS income') && tagsSql37.includes('AS expense') && !tagsSql37.includes('AS total'), '');
+
+  const tagsView = fs.readFileSync(path.join(ROOT, 'src/views/tags.ejs'), 'utf8');
+  ok('标签页显示收入 / 支出并在删除确认里说清回收站里的关联也会清掉',
+    tagsView.includes('收入 <%= helpers.fmtAmount(t.income) %>') && tagsView.includes('回收站里带它的流水恢复后也不会再带'), '');
+
+  const notifyIdx = fs.readFileSync(path.join(ROOT, 'src/lib/notify/index.js'), 'utf8');
+  const emailCh = fs.readFileSync(path.join(ROOT, 'src/lib/notify/channels/email.js'), 'utf8');
+  ok('渠道没配好时点名缺哪几项（原来只有「配置不完整」四个字）',
+    notifyIdx.includes('配置不完整：缺') && emailCh.includes("!c.port && '端口'"), '');
+
+  const aiLib = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
+  ok('AI 报错里的设置区块名与页面一致（「AI 记账」，原来写「AI 识别」找不到）',
+    !aiLib.includes('设置 → AI 识别') && aiLib.includes('设置 → AI 记账'), '');
+
+  const setView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  ok('用户名帮助文案如实（会话按 user_id 保持，改完不用重新登录）',
+    setView.includes('当前会话保持登录'), '');
 }
 
 console.log(out.join('\n'));
