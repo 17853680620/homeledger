@@ -978,6 +978,11 @@ body.readonly form[action^="/ai"],
 body.readonly form[action^="/members"],
 body.readonly form[action^="/ledgers/"]:not([action="/ledgers/switch"]) { display: none !important; }
 
+/* 整张卡片只有写操作（新建 / 编辑面板）时，只读成员连外壳一起收掉：
+   上面的规则只藏 form，会留下一张「有标题没内容」的空卡片（目标 / 周期账单 / 分类 / 标签 / 预算 / 借贷 / 订阅七页原来都是这样）。
+   列表卡里也有写表单（删除 / 核销 / 补记），那些卡片没有 write-only，照常显示。 */
+body.readonly .write-only { display: none !important; }
+
 /* 链接形式的写入口（表单规则管不到）：
    编辑页（订阅 / 周期账单 / 扣费历史里的 /…/edit）、账单导入页（要求写权限）、导出下载（导出接口也要求写权限）。
    只读成员原来点这些链接只会跳 403 整页错误。 */

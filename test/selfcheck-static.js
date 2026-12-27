@@ -1264,6 +1264,31 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes('res.warnings && res.warnings.length') && appJs.includes('列对应：'), '');
 }
 
+// 第二十二批：只读成员不再看到「有标题没内容」的空卡片
+{
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('只读时整张收掉只含写操作的卡片（原来 CSS 只藏 form，留下空卡片）',
+    css.includes('body.readonly .write-only { display: none !important; }'), '');
+
+  for (const f of ['goals', 'recurring', 'categories', 'tags', 'budgets', 'debts', 'subscriptions']) {
+    const v = fs.readFileSync(path.join(ROOT, `src/views/${f}.ejs`), 'utf8');
+    ok(`${f}.ejs 的新建 / 编辑面板带 write-only`, v.includes('write-only'), '');
+  }
+
+  const members = fs.readFileSync(path.join(ROOT, 'src/views/members.ejs'), 'utf8');
+  ok('成员页不再对非管理员显示假空态「暂无邀请」',
+    members.includes('只有管理员能看到邀请记录') && members.includes('canManage(ledger.role)'), '');
+
+  const ai = fs.readFileSync(path.join(ROOT, 'src/views/ai.ejs'), 'utf8');
+  ok('AI 页只给可写成员渲染挂载点（只读成员原来留一个空 div）',
+    ai.includes('if (ledger && canWrite(ledger.role)) { %><div id="aiPanelMount">'), '');
+
+  const trash = fs.readFileSync(path.join(ROOT, 'src/views/trash.ejs'), 'utf8');
+  ok('回收站的批量行整行按权限渲染（原来只藏控件，留下一条空行）',
+    trash.includes('只读成员整行不显示')
+    && trash.indexOf('canWrite(ledger && ledger.role)') < trash.indexOf('<div class="row mb12"'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

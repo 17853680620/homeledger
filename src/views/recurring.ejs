@@ -97,7 +97,7 @@
   </div>
 
   <div>
-    <div class="card sticky-side">
+    <div class="card sticky-side write-only">
       <div class="card-head"><h2><%= edit ? '编辑周期账单' : '新建周期账单' %></h2></div>
       <form method="post" action="<%= edit ? '/recurring/' + edit.id : '/recurring' %>" id="rec-form">
         <input type="hidden" name="_csrf" value="<%= csrf %>">

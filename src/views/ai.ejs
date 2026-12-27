@@ -7,7 +7,8 @@
 
 <div class="grid grid-main">
   <div>
-    <div id="aiPanelMount"></div>
+    <%# 只读成员没有 #aiFab / #aiPanel，assistant.js 不会挂载：留着这个空 div 只是页面上一块空白 %>
+    <% if (ledger && canWrite(ledger.role)) { %><div id="aiPanelMount"></div><% } %>
 
     <div class="card">
       <div class="card-head"><h2>识别历史</h2><a class="btn btn-sm btn-ghost" href="/attachments">全部 →</a></div>

@@ -314,6 +314,29 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('只读成员在回收站看不到批量恢复 / 彻底删除 / 清空按钮',
     viewerTrash.status === 200 && !viewerTrash.text.includes('id="trash-restore"')
     && !viewerTrash.text.includes('id="trash-empty-btn"'), `HTTP ${viewerTrash.status}`);
+  check('只读成员在回收站看不到那一整行（原来只藏控件，会留下一条空行）',
+    !viewerTrash.text.includes('id="trash-all"'), '');
+
+  // 新建 / 编辑面板整张卡片只有写操作：只读成员原来会看到「有标题没内容」的空卡片（CSS 只藏了 form）。
+  // 现在这些卡片带 write-only 类，body.readonly 下面整张收掉；列表卡里也有写表单但没有这个类，照常显示。
+  for (const p of ['/goals', '/recurring', '/categories', '/tags', '/budgets', '/debts', '/subscriptions']) {
+    const r = await bob.get(p);
+    check(`只读成员：${p} 的新建面板整张收掉（write-only）`,
+      r.status === 200 && r.text.includes('write-only') && !r.text.includes('class="card sticky-side"'),
+      `HTTP ${r.status}`);
+  }
+  const viewerMembers = await bob.get('/members');
+  check('只读成员在成员页看到「只有管理员能看到邀请记录」，而不是假空态「暂无邀请」',
+    viewerMembers.status === 200 && viewerMembers.text.includes('只有管理员能看到邀请记录')
+    && !viewerMembers.text.includes('暂无邀请'), `HTTP ${viewerMembers.status}`);
+  const viewerAi = await bob.get('/ai');
+  check('只读成员在 AI 页不渲染空的挂载点',
+    viewerAi.status === 200 && !viewerAi.text.includes('id="aiPanelMount"')
+    && viewerAi.text.includes('不能用 AI 记账'),
+    `HTTP ${viewerAi.status} mount=${viewerAi.text.includes('id="aiPanelMount"')} notice=${viewerAi.text.includes('不能用 AI 记账')}`);
+  const adminGoals = await admin.get('/goals');
+  check('可写成员的新建面板照常显示（write-only 只在只读时生效）',
+    adminGoals.status === 200 && adminGoals.text.includes('新建储蓄目标'), `HTTP ${adminGoals.status}`);
 
   await admin.post(`/members/${memberRow}/remove`, {});
   const afterRemove = await api.get('/api/open/ping', auth(bobToken));

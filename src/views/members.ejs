@@ -83,7 +83,10 @@
 
     <div class="card">
       <div class="card-head"><h2>邀请记录</h2></div>
-      <% if (!invites.length) { %>
+      <%# 非管理员拿到的 invites 是空数组（邀请码等于门禁钥匙，不给看）：不能写成「暂无邀请」，那是假空态 %>
+      <% if (!(ledger && canManage(ledger.role))) { %>
+        <div class="empty" style="padding:16px">只有管理员能看到邀请记录</div>
+      <% } else if (!invites.length) { %>
         <div class="empty" style="padding:16px">暂无邀请</div>
       <% } %>
       <% invites.forEach(function(i){ %>

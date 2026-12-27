@@ -53,7 +53,7 @@
   </div>
 
   <div>
-    <div class="card sticky-side">
+    <div class="card sticky-side write-only">
       <div class="card-head"><h2><%= edit ? '编辑储蓄目标' : '新建储蓄目标' %></h2></div>
       <form method="post" action="<%= edit ? '/goals/' + edit.id : '/goals' %>">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
