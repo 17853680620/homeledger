@@ -17,6 +17,16 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
 
 const db = new DatabaseSync(DB_FILE);
+// 库文件默认按 umask 建（容器里是 0644）：同机其它用户 / 容器能读到全部账目与密码哈希。
+// 收紧到 0600；不存在或文件系统不支持 chmod 时忽略。
+// -wal / -shm 会被 SQLite 在检查点后删除重建（权限回到 umask 的 0644），所以定期再收紧一次。
+const tightenDbPerms = () => {
+  for (const f of [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`]) {
+    try { fs.chmodSync(f, 0o600); } catch { /* 不存在或不支持 */ }
+  }
+};
+tightenDbPerms();
+setInterval(tightenDbPerms, 5 * 60 * 1000).unref?.();
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');

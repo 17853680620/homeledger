@@ -62,6 +62,11 @@ router.get('/ai', auth.requireLogin, (req, res) => {
  */
 const CONFIRM_DEDUPE_MS = 30 * 1000;
 const recentConfirms = new Map();
+/**
+ * 在途指纹：自动入库的查（recentConfirms）与写（rememberConfirm）之间隔着整个模型调用，
+ * 两个并发相同请求都能通过查询 —— 两份都调模型、都入库。第二个请求在这里就被拒。
+ */
+const inflightFingerprints = new Set();
 
 /** 内容指纹：同一账本、同一用户提交的同一批草稿（连同关联图片）算同一次确认 */
 function confirmFingerprint(ledgerId, userId, imageIds, list) {
@@ -186,6 +191,8 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
   const ledgerId = Number(res.locals.ledger.id);
   // 声明在 try 外：请求中途失败时要靠它把本次已落盘的截图清掉
   const saved = [];
+  // 在途指纹（finally 里移除）
+  let inflightFp = null;
   try {
     const allImages = Array.isArray(req.body.images) ? req.body.images : [];
     const images = allImages.slice(0, 6);
@@ -206,6 +213,17 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         duplicate: true,
         warnings: [...(hit.body.warnings || []), '同样的内容刚才已经自动记入过（30 秒内重复提交），下面是上次的结果，没有重复记账；确实是第二笔的话请稍等半分钟再发'],
       });
+    }
+    // 在途占位：查（上面）与写（rememberConfirm）之间隔着整个模型调用，两个并发相同请求都能通过查询
+    if (fingerprint) {
+      if (inflightFingerprints.has(fingerprint)) {
+        return res.status(409).json({
+          ok: false, code: 'duplicate_in_flight', retryable: true,
+          error: '同样的内容正在处理中，请等这次的结果出来再发（没有重复记账）',
+        });
+      }
+      inflightFingerprints.add(fingerprint);
+      inflightFp = fingerprint;
     }
 
     // 逐张留档：一张坏图不该让整个请求失败（原来第 2 张解析失败直接 400，第 1 张却已经落盘并写了 attachments 行）
@@ -384,6 +402,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       return res.status(503).json({ ok: false, error: '数据库暂时不可用，请稍后重试' });
     }
     res.status(400).json({ ok: false, error: e.message });
+  } finally {
+    // 在途占位必须释放：否则同一句内容之后再也发不进来
+    if (inflightFp) inflightFingerprints.delete(inflightFp);
   }
 });
 

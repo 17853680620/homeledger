@@ -484,9 +484,14 @@ function reactivateArchived(ledgerId, name, reactivated) {
  */
 function estimateDuplicates(ledgerId, records) {
   const set = new Set();
+  // 同样只取本次记录覆盖的日期区间（指纹里带日期，区间外的行不可能命中）
+  const dates = (records || []).map((r) => r.txn_date).filter(Boolean).sort();
+  const minDate = dates.length ? dates[0] : null;
+  const maxDate = dates.length ? dates[dates.length - 1] : null;
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?',
-    ledgerId, 'import'
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?'
+    + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
+    ledgerId, 'import', ...(minDate ? [minDate, maxDate] : [])
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
@@ -658,10 +663,15 @@ function importRecords({
   const fingerprint = (date, cents, merchant, orderNo, type) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}|${type || ''}`;
   const dupSet = new Set();
   // 预载已有记录指纹，避免重复导入。已软删的导入行也要算进来：用户删过某笔导入行后重导同一份文件，
-  // 不带上它们就会把已删的行原样再入库一遍（等于复活用户删掉的东西）
+  // 不带上它们就会把已删的行原样再入库一遍（等于复活用户删掉的东西）。
+  // 只取本次记录覆盖的日期区间：指纹里带日期，区间外的行不可能命中；全量预载在十万行时
+  // 内存峰值上百 MB、耗时数秒，而且全程同步阻塞事件循环（/healthz 跟着卡）
+  const dateRange = list.map((r) => r.txn_date).filter(Boolean).sort();
+  const [minDate, maxDate] = dateRange.length ? [dateRange[0], dateRange[dateRange.length - 1]] : [null, null];
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?',
-    ledgerId, 'import'
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?'
+    + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
+    ledgerId, 'import', ...(minDate ? [minDate, maxDate] : [])
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }

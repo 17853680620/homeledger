@@ -1863,7 +1863,13 @@ const CHANGES_LIMIT = 2000;
  * 这时该用 list_transactions 全量重新同步一次，再从新的 cursor 继续轮询。
  */
 function listOpenChanges(ledgerId, cursor) {
-  const m = String(cursor || '').trim().match(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/);
+  const raw = String(cursor || '').trim();
+  const m = raw.match(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/);
+  // 传了游标但格式不对（带毫秒 / 带 Z / 拼错）：不能静默当成「没有游标」——
+  // 那会返回最近 2000 条，调用方以为「没有新变动」，实际是全量重放，上下文被塞满
+  if (raw && !m) {
+    throw apiErr('invalid_request', 400, '游标格式不对：应为 YYYY-MM-DD HH:MM:SS（把上一次返回的 cursor 原样传回）');
+  }
   let rows;
   if (m) {
     rows = all(

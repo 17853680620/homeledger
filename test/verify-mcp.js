@@ -922,8 +922,13 @@ async function callTool(token, name, args) {
       `HTTP ${inc.status} 命中=${JSON.stringify(hit)}`);
 
     const bad = await restCall('/api/open/changes?cursor=' + encodeURIComponent('不是时间'));
-    check('游标格式不对 → 当作不带游标（不报错）',
-      bad.status === 200 && bad.json?.ok === true && Array.isArray(bad.json?.changes), `HTTP ${bad.status}`);
+    // 传了游标但格式不对必须报错：静默当成「没有游标」会返回最近 2000 条，
+    // 调用方以为「没有新变动」，实际是全量重放（上下文被塞满），而且会一直传同一个坏游标
+    check('游标格式不对 → 400 报错（不静默当成没有游标）',
+      bad.status === 400 && /游标格式不对/.test(String(bad.json?.error || '')), `HTTP ${bad.status} ${JSON.stringify(bad.json).slice(0, 80)}`);
+    const noCursor = await restCall('/api/open/changes');
+    check('（对照）不带游标仍正常返回最近 2000 条',
+      noCursor.status === 200 && noCursor.json?.ok === true && Array.isArray(noCursor.json?.changes), `HTTP ${noCursor.status}`);
   }
 
   /* --------------------------- 令牌所属成员降为只读 --------------------------- */

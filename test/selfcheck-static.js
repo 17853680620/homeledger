@@ -1970,6 +1970,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes("document.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); })"), '');
 }
 
+// 第五十四批：/changes 游标格式不对要报错、AI 自动入库的在途占位、导入指纹只预载日期区间、库文件权限
+{
+  const openapi = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  const ai = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  const importers = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+
+  ok('传了游标但格式不对要报 400（不能静默当成没有游标：那会全量重放最近 2000 条）',
+    openapi.includes("if (raw && !m) {") && openapi.includes('游标格式不对'), '');
+  ok('AI 自动入库有在途占位（查指纹与写指纹之间隔着整个模型调用，并发相同请求会各记一遍）',
+    ai.includes('const inflightFingerprints = new Set();') && ai.includes('inflightFingerprints.add(fingerprint);')
+    && ai.includes('inflightFingerprints.delete(inflightFp);'), '');
+  ok('导入去重的指纹只预载本次记录覆盖的日期区间（原来全量预载本账本所有导入流水）',
+    importers.split('AND txn_date BETWEEN ? AND ?').length - 1 >= 2, '');
+  ok('库文件权限收紧到 600，并定期再收紧（-wal / -shm 会被 SQLite 重建）',
+    dbJs.includes('const tightenDbPerms') && dbJs.includes('fs.chmodSync(f, 0o600)')
+    && dbJs.includes('setInterval(tightenDbPerms'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
