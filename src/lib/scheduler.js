@@ -405,15 +405,18 @@ function checkGoals() {
   );
   let n = 0;
   for (const g of goals) {
-    const dedupeKey = `goal:${g.id}:${g.target_date}`;
-    if (alreadyNotified(dedupeKey)) continue;
     const left = Math.max(0, Number(g.target_cents) - Number(g.saved_cents));
-    // 已经存够了就别提醒「还差 0.00」
+    // 已经存够了就别提醒「还差 0.00」（先判这个，别把键占掉）
     if (left <= 0) continue;
+    // 目标日已过：单独一个键 + 「已过期」文案。原来和「临近」共用一个键 —— 到期前提醒过一次之后就永远静默，
+    // 而且过期后还叫「临近」会误导
+    const overdue = g.target_date < today;
+    const dedupeKey = `goal:${g.id}:${g.target_date}:${overdue ? 'overdue' : 'soon'}`;
+    if (alreadyNotified(dedupeKey)) continue;
     for (const uid of ledgerWriterIds(g.ledger_id)) {
       notify(uid, {
-        kind: 'info', ledgerId: g.ledger_id,
-        title: `储蓄目标临近：${g.name}`,
+        kind: overdue ? 'warn' : 'info', ledgerId: g.ledger_id,
+        title: `${overdue ? '储蓄目标已过期' : '储蓄目标临近'}：${g.name}`,
         body: `还差 ${(left / 100).toFixed(2)}，目标日 ${g.target_date} |${dedupeKey}`,
         link: '/goals',
       });

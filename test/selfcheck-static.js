@@ -1062,6 +1062,16 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && /breakerHalfOpen = false;\s*return out;/.test(ai), '');
 }
 
+// 第十三批：通知文案与去重键（订阅补记失败、储蓄目标过期）
+{
+  const subs = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  ok('订阅补记失败的提醒键用失败那一期（否则前几期入账后键会变，同一条提醒按 30 分钟反复发）',
+    subs.includes("'sub-fail'") && subs.includes(':${sub.id}:${cursor}`'), '');
+  const sch = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('储蓄目标过期后单独提醒一次「已过期」（原来和「临近」共用键，过期后永远静默且文案误导）',
+    sch.includes("goal:${g.id}:${g.target_date}:${overdue ? 'overdue' : 'soon'}") && sch.includes('储蓄目标已过期'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

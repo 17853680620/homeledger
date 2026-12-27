@@ -430,7 +430,9 @@ function runDue(today = todayStr()) {
       if (charged) {
         try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
       }
-      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${sub.next_charge_at}`;
+      // 键用「失败的那一期」（cursor）而不是进循环前的 sub.next_charge_at：补记中途失败时前几期已经入账，
+      // 下一轮读到的 next_charge_at 已经推进，键跟着变 → 同一条「自动扣费失败」会按 30 分钟反复通知
+      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${cursor}`;
       if (!alreadyNotified(key)) {
         const base = txn.baseCurrency();
         const cur = String(sub.currency || base).toUpperCase();
