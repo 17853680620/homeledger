@@ -640,6 +640,16 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   transition: top .15s;
 }
 .skip-link:focus { top: 8px; }
+/* 记账页「跳过分类选择，直接到保存」：分类栅格有近两百个可聚焦项，保存按钮在它之后。
+   平时移出视口，聚焦时占一行（不遮挡内容，比 fixed 的跳主内容更适合表单内） */
+.skip-cat {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.skip-cat:focus {
+  position: static; display: inline-block; width: auto; height: auto; overflow: visible; clip: auto;
+  margin-bottom: 8px; padding: 7px 12px; border-radius: var(--radius-sm);
+  background: var(--primary-soft); color: var(--primary-deep); text-decoration: none; font-size: var(--fs-sm);
+}
 /* main 是 skip link 的落点、AI 面板是编程聚焦的落点：两者都不是可操作控件，不画焦点环 */
 #main:focus, .ai-panel:focus { outline: none; }
 

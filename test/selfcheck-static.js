@@ -1950,6 +1950,26 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && precheck.includes('grep -E "^${SERVICE} "'), '');
 }
 
+// 第五十三批：记账页键盘可达、选中状态对读屏可见、筛选框不被改写、文件拖放不导航离开
+{
+  const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+
+  ok('记账页有「跳过分类选择，直接到保存」的链接（分类栅格近两百个 tab stop，保存按钮在它之后）',
+    formView.includes('class="skip-cat" href="#submit-btn"') && css.includes('.skip-cat:focus {'), '');
+  ok('类型与分类的选中状态对读屏可见（role=radio + aria-checked / aria-pressed）',
+    formView.includes('role="radiogroup"') && formView.includes('aria-checked=') && formView.includes('aria-pressed=')
+    && formView.includes("b.setAttribute('aria-checked', String(b.dataset.type === type))")
+    && appJs.includes("i.setAttribute('aria-pressed', String(i === item))"), '');
+  ok('抽屉打开时底部导航与 AI 浮层也被锁住（原来只在 main 里设 inert，Tab 会逃出抽屉）',
+    appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock))"), '');
+  ok('数字格式化只限记账表单（搜索页的金额区间原来被改成 1500.00 / 1e3 → 1000.00）',
+    appJs.includes("if (!inp.closest('#txn-form')) return;"), '');
+  ok('在页面空白处拖放文件不再让浏览器打开它（导入页的预览与令牌会全丢）',
+    appJs.includes("document.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); })"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -53,16 +53,16 @@
     <div>
       <div class="card">
         <div class="row between mb12">
-          <div class="type-tabs" style="flex:1">
+          <div class="type-tabs" style="flex:1" role="radiogroup" aria-label="交易类型">
             <% typeList.forEach(function(x){ %>
-              <button type="button" data-type="<%= x.key %>" class="<%= cur === x.key ? 'active' : '' %>"><%= x.icon %> <%= x.label %></button>
+              <button type="button" role="radio" aria-checked="<%= cur === x.key ? 'true' : 'false' %>" data-type="<%= x.key %>" class="<%= cur === x.key ? 'active' : '' %>"><%= x.icon %> <%= x.label %></button>
             <% }); %>
           </div>
         </div>
         <div class="row mb16" style="gap:6px;flex-wrap:wrap">
           <span class="tiny muted">更多类型：</span>
           <% moreTypes.forEach(function(x){ %>
-            <button type="button" class="chip <%= cur === x.key ? 'primary' : '' %>" data-type="<%= x.key %>"><%= x.icon %> <%= x.label %></button>
+            <button type="button" role="radio" aria-checked="<%= cur === x.key ? 'true' : 'false' %>" class="chip <%= cur === x.key ? 'primary' : '' %>" data-type="<%= x.key %>"><%= x.icon %> <%= x.label %></button>
           <% }); %>
         </div>
 
@@ -191,8 +191,11 @@
       <div class="card" id="f-cat-wrap">
         <div class="card-head">
           <h2>分类</h2>
-          <span class="muted small" id="cat-hint"><%= t.categoryMismatch ? '原分类与类型不匹配，请重新选择' : (t.category_path && t.category_path !== '未分类' ? t.category_path : '未选择') %></span>
+          <span class="muted small" id="cat-hint" role="status" aria-live="polite"><%= t.categoryMismatch ? '原分类与类型不匹配，请重新选择' : (t.category_path && t.category_path !== '未分类' ? t.category_path : '未选择') %></span>
         </div>
+        <%# 分类栅格有近两百个可聚焦项，保存按钮在它之后：键盘用户要按两百次 Tab 才能提交。
+            聚焦时才出现的一行链接，把焦点直接送到保存按钮（不选分类也能记） %>
+        <a class="skip-cat" href="#submit-btn">跳过分类选择，直接到保存</a>
 
         <% ['expense','income'].forEach(function(kind){ %>
           <div class="cat-section <%= kind === catKind ? '' : 'hidden' %>" data-cat-kind="<%= kind %>">
@@ -208,12 +211,12 @@
                   <div class="small bold muted mb8"><%= root.icon %> <%= root.name %></div>
                   <div class="cat-grid">
                     <% root.children.forEach(function(c){ %>
-                      <a class="cat-item <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>" href="#" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
+                      <a class="cat-item <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(c.id) ? 'true' : 'false' %>" href="#" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
                         <span class="ci"><%= c.icon %></span>
                         <span><%= c.name %></span>
                       </a>
                     <% }); %>
-                    <a class="cat-item <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>" href="#" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
+                    <a class="cat-item <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(root.id) ? 'true' : 'false' %>" href="#" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
                       <span class="ci">📁</span>
                       <span>不细分</span>
                     </a>
@@ -310,8 +313,15 @@
     var prevKind = kindOf(curType);
     var fType = document.getElementById('f-type');
     if (fType) fType.value = type;
-    document.querySelectorAll('.type-tabs [data-type]').forEach(function(b){ b.classList.toggle('active', b.dataset.type === type); });
-    document.querySelectorAll('.chip[data-type]').forEach(function(b){ b.classList.toggle('primary', b.dataset.type === type); });
+    // 选中状态原来只有 class：读屏完全看不出选了哪个类型（选错类型 = 记错账方向）
+    document.querySelectorAll('.type-tabs [data-type]').forEach(function(b){
+      b.classList.toggle('active', b.dataset.type === type);
+      b.setAttribute('aria-checked', String(b.dataset.type === type));
+    });
+    document.querySelectorAll('.chip[data-type]').forEach(function(b){
+      b.classList.toggle('primary', b.dataset.type === type);
+      b.setAttribute('aria-checked', String(b.dataset.type === type));
+    });
     applyType(type);
     // 收支类别变了，或分类卡片被隐藏（转账 / 余额调整）：旧分类不能再留在隐藏域里提交，
     // 否则收入构成里会出现支出分类「餐饮」，或给没有分类的类型挂上一个看不见的分类
@@ -319,7 +329,7 @@
     if (kindOf(type) !== prevKind || (catWrap && catWrap.classList.contains('hidden'))) {
       var fCat = document.getElementById('f-category');
       if (fCat) fCat.value = '';
-      document.querySelectorAll('.cat-item').forEach(function(el){ el.classList.remove('selected'); });
+      document.querySelectorAll('.cat-item').forEach(function(el){ el.classList.remove('selected'); el.setAttribute('aria-pressed', 'false'); });
       var hint = document.getElementById('cat-hint');
       if (hint) hint.textContent = '未选择';
     }

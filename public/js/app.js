@@ -1011,7 +1011,11 @@
       item.addEventListener('click', (e) => {
         e.preventDefault();
         $('#f-category').value = item.dataset.id;
-        $$('.cat-item').forEach((i) => i.classList.toggle('selected', i === item));
+        // 选中状态原来只有 class：读屏看不出选了哪个分类
+        $$('.cat-item').forEach((i) => {
+          i.classList.toggle('selected', i === item);
+          i.setAttribute('aria-pressed', String(i === item));
+        });
         const hint = $('#cat-hint');
         if (hint) hint.textContent = item.dataset.path || item.dataset.name || '';
       });
@@ -1323,6 +1327,11 @@
     ['dragenter', 'dragover'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('dragover'); }));
     ['dragleave', 'drop'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove('dragover'); }));
     zone.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files[0]) handle(e.dataTransfer.files[0]); });
+    // 把文件拖到页面空白处松手，浏览器会直接打开那个文件、整页导航走 ——
+    // 已解析的预览与令牌全丢，用户以为「导入失败」。全局拦掉默认行为，只有拖进上传区才由上面的监听处理。
+    const isFileDrag = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    document.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+    document.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); });
   }
 
   /* ============================ AI 设置测试 ============================ */
@@ -1614,6 +1623,9 @@
     document.addEventListener('blur', (e) => {
       const inp = e.target;
       if (!(inp instanceof HTMLInputElement) || inp.getAttribute('inputmode') !== 'decimal') return;
+      // 只格式化记账表单里的金额与分摊：搜索页的「金额 ≥ / ≤」是筛选条件，
+      // 原来对所有 decimal 输入框生效，填 1500 会被改成 1500.00、填 1e3 会被改成 1000.00
+      if (!inp.closest('#txn-form')) return;
       // 预填值可能带千分位（「1,500.00」）：直接 parseFloat 会得到 1，离开输入框就把筛选条件改坏
       const v = parseFloat(String(inp.value || '').replace(/,/g, ''));
       if (!isNaN(v) && inp.dataset.fixed !== '0') inp.value = v.toFixed(2);
@@ -1787,6 +1799,8 @@
         $$('.topbar > *', main).forEach((el) => { if (el !== btn) setInert(el, lock); });
         setInert($('.content', main), lock);
       }
+      // 底部导航与 AI 浮钮 / 面板在 main 之外：不锁的话抽屉打开时 Tab 会跳到它们上面，焦点逃出抽屉
+      [$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock));
       // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
       document.body.style.overflow = lock ? 'hidden' : '';
       btn.setAttribute('aria-expanded', String(open));
