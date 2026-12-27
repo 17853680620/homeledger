@@ -9,7 +9,11 @@ const u = require('./util');
 const txn = require('./txn');
 const { notFound } = require('./errors');
 
-/** 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去 */
+/**
+ * 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去。
+ * 越界值夹进 1–31 而不是报错是既定行为（回归用例按这个断言）；MCP 工具侧的 zod 严格 1–31，
+ * 两个入口宽容度不同，属于已知差异。
+ */
 function clampDay(value) {
   const n = Math.round(Number(value));
   return Number.isFinite(n) ? Math.min(31, Math.max(1, n)) : null;

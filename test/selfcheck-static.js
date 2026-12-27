@@ -1752,8 +1752,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('分类与标签都有编辑页与保存路由（建错名字以前只能删了重建）',
     accRoute.includes("router.get('/categories/:id/edit'") && accRoute.includes("router.post('/categories/:id/edit'")
     && accRoute.includes("router.get('/tags/:id/edit'") && accRoute.includes("router.post('/tags/:id/edit'"), '');
-  ok('系统内置分类不可改（与删除 / 恢复同一口径）',
-    accRoute.includes("res.flash('error', '系统内置分类不可修改');") && accRoute.includes("res.render('category-edit'"), '');
+  ok('分类的删除 / 修改按「不存在 / 系统内置 / 别的账本」分别给提示（原来三种都报「系统内置分类不可删除」）',
+    accRoute.includes('function categoryGuard') && accRoute.includes("'分类不存在'")
+    && accRoute.includes("'不能操作别的账本的分类'") && accRoute.includes("res.render('category-edit'"), '');
   ok('标签改名沿用「不能含空格 / 逗号、不能重名」的口径',
     accRoute.includes('id <> ?') && accRoute.includes("res.flash('error', '标签已存在'); return res.redirect(`/tags/${id}/edit`)"), '');
 

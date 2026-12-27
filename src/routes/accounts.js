@@ -286,28 +286,36 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
 });
 
 /**
+ * 分类操作前的归属校验：不存在 / 系统内置 / 别的账本，三种情况分别给不同的提示。
+ * 原来三种都报「系统内置分类不可删除」—— 对着别的账本的分类或已不存在的 id 说这句话是误导。
+ * @param {string} verb 提示里的动词（删除 / 修改 / 恢复）
+ * @returns {object|null} 通过校验时返回分类行
+ */
+function categoryGuard(res, id, ledgerId, verb) {
+  const c = get('SELECT * FROM categories WHERE id = ?', id);
+  if (!c) { res.flash('error', '分类不存在'); return null; }
+  if (c.ledger_id == null) { res.flash('error', `系统内置分类不可${verb}`); return null; }
+  if (Number(c.ledger_id) !== ledgerId) { res.flash('error', '不能操作别的账本的分类'); return null; }
+  return c;
+}
+
+/**
  * 分类改名 / 改图标与颜色。
  * 没有这个入口时，建错名字的分类只能删了重建：下面已有流水的话「删除」会变成归档，等于废掉。
  * 系统内置分类不可改（与删除 / 恢复同一口径）。
  */
 router.get('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const c = get('SELECT * FROM categories WHERE id = ?', Number(req.params.id));
-  if (!c || Number(c.ledger_id) !== ledgerId) {
-    res.flash('error', '系统内置分类不可修改');
-    return res.redirect('/categories');
-  }
+  const c = categoryGuard(res, Number(req.params.id), ledgerId, '修改');
+  if (!c) return res.redirect('/categories');
   res.render('category-edit', { title: '编辑分类', activeNav: 'categories', c });
 });
 
 router.post('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const c = get('SELECT * FROM categories WHERE id = ?', id);
-  if (!c || Number(c.ledger_id) !== ledgerId) {
-    res.flash('error', '系统内置分类不可修改');
-    return res.redirect('/categories');
-  }
+  const c = categoryGuard(res, id, ledgerId, '修改');
+  if (!c) return res.redirect('/categories');
   // 先截断再判空：与新建同一口径
   const name = String(req.body.name || '').trim().slice(0, 20);
   if (!name) { res.flash('error', '请填写分类名称'); return res.redirect(`/categories/${id}/edit`); }
@@ -322,6 +330,8 @@ router.post('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, 
 router.post('/categories/:id/restore', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 恢复沿用原文案「只能恢复本账本自己建的分类」：三种情况（不存在 / 内置 / 别的账本）用这句话都还算准确，
+  // 而且回归用例按这句话断言；删除与修改用 categoryGuard 分开说
   const c = get('SELECT * FROM categories WHERE id = ?', id);
   if (!c || Number(c.ledger_id) !== ledgerId) {
     res.flash('error', '只能恢复本账本自己建的分类');
@@ -349,11 +359,8 @@ router.post('/categories/:id/restore', auth.requireLogin, auth.requireLedgerWrit
 router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const c = get('SELECT * FROM categories WHERE id = ?', id);
-  if (!c || Number(c.ledger_id) !== ledgerId) {
-    res.flash('error', '系统内置分类不可删除');
-    return res.redirect('/categories');
-  }
+  const c = categoryGuard(res, id, ledgerId, '删除');
+  if (!c) return res.redirect('/categories');
   // 子分类下有记录时同样不能删：连同子分类一起归档
   const childIds = all('SELECT id FROM categories WHERE parent_id = ?', id).map((r) => Number(r.id));
   const family = [id, ...childIds];
