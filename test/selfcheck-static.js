@@ -1818,6 +1818,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     accRoute.includes('无法删除（历史流水要保留）') && accRoute.includes('可改为「停用」'), '');
 }
 
+// 第四十六批：编辑流水的乐观锁（两个标签页同时编辑同一笔时后写不覆盖先写）
+{
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('编辑保存带内容签名的乐观锁（用签名而不是 updated_at：updated_at 只到秒，同一秒分不出来）',
+    txnJs.includes('function contentSignature') && txnJs.includes("if (d.expect_sig && d.expect_sig !== contentSignature(id, ledgerId))")
+    && txnJs.includes('这笔记录已被别处修改'), '');
+
+  const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  ok('编辑页与失败重渲染都带当前签名；开放 API / MCP 不传就不校验',
+    txnRoute.includes('sig: txn.contentSignature(t.id, ledgerId)') && txnRoute.includes('sig: txn.contentSignature(id, ledgerId)')
+    && formView.includes('name="expect_sig"'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

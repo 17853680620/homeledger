@@ -62,6 +62,8 @@ function readForm(body) {
     splits,
     // 网页表单没有 source 字段；只认 manual，防止手工请求把流水伪装成 import 之类、干扰导入去重
     source: 'manual',
+    // 编辑页带回来的「打开页面时的内容签名」：内核据此做乐观锁，开放 API / MCP 不传就不校验
+    expect_sig: String(body.expect_sig || ''),
   };
 }
 
@@ -229,6 +231,8 @@ router.get('/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     splitRows: txn.splitsOf(t.id),
     splits: txn.splitsOf(t.id),
     images: att.listByTxn(t.id),
+    // 乐观锁：保存时与库里的当前内容比对，不一致说明打开页面后别处改过
+    sig: txn.contentSignature(t.id, ledgerId),
     back: auth.safeNext(req.query.back || req.body.back) || '/transactions',
   });
 });
@@ -254,6 +258,8 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,
       t: { ...t, ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
       splitRows: echo.splitRows, splits: data.splits, images: att.listByTxn(id),
+      // 校验失败（含「已被别处修改」）重渲染时带**当前**的签名：用户看到提示后再保存就是基于最新状态
+      sig: txn.contentSignature(id, ledgerId),
       back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }

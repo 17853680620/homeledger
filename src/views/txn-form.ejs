@@ -43,6 +43,11 @@
   <input type="hidden" name="type" id="f-type" value="<%= cur %>">
   <input type="hidden" name="category_id" id="f-category" value="<%= t.categoryMismatch ? '' : (t.category_id || '') %>">
   <input type="hidden" name="back" value="<%= back %>">
+  <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一笔），
+      后写覆盖先写会悄悄丢掉先写的那次修改 —— 服务端会拒绝并提示刷新 %>
+  <% if (mode === 'edit' && sig) { %>
+  <input type="hidden" name="expect_sig" value="<%= sig %>">
+  <% } %>
 
   <div class="grid grid-main">
     <div>

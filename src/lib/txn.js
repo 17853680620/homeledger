@@ -4,6 +4,7 @@ const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSe
 const { lastMonths, toBase, uid, strictCents, fmtAmount } = require('./util');
 const { notFound, invalid } = require('./errors');
 const attach = require('./attachments');
+const crypto = require('node:crypto');
 
 /** 入库金额上限（分）：防止 Infinity 或超出整数范围的数值写进库 */
 const MAX_AMOUNT_CENTS = 1e15;
@@ -539,9 +540,37 @@ function createTransactions(ledgerId, userId, list) {
   });
 }
 
+/**
+ * 一笔记录（含标签与分摊）的内容签名。编辑页带着它提交，保存时与库里的当前值比对：
+ * 不一致说明打开页面之后别处改过（两个标签页同时编辑同一笔），后写不该悄悄覆盖先写。
+ * 用内容签名而不是 updated_at：updated_at 只到秒，同一秒内的两次保存分不出来。
+ * @returns {string} 16 位十六进制；记录不存在返回空串
+ */
+function contentSignature(id, ledgerId) {
+  const t = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!t) return '';
+  const tags = all(
+    'SELECT tg.name AS name FROM transaction_tags tt JOIN tags tg ON tg.id = tt.tag_id WHERE tt.transaction_id = ? ORDER BY tg.name',
+    id
+  ).map((r) => r.name);
+  const splits = all('SELECT member_name, share_cents FROM splits WHERE transaction_id = ? ORDER BY id', id)
+    .map((r) => `${r.member_name}:${r.share_cents}`);
+  const row = [
+    t.type, t.amount_cents, t.currency, t.rate, t.account_id, t.to_account_id, t.category_id,
+    t.txn_date, t.note, t.merchant, t.status, t.is_reimbursable, t.deleted_at, t.reimbursed_at,
+  ].map((v) => String(v ?? '')).join('\u0001');
+  return crypto.createHash('sha256').update([row, tags.join(','), splits.join(',')].join('\u0002')).digest('hex').slice(0, 16);
+}
+
 function updateTransaction(id, ledgerId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
   if (!old) throw notFound('记录不存在');
+  // 乐观锁：编辑页带着「打开页面时的内容签名」回来，对不上说明别处改过（两个标签页同时编辑同一笔）。
+  // 不校验的话后写覆盖先写，先写的那次修改悄悄丢了，界面上没有任何提示。
+  // 开放 API / MCP 不传这个字段，行为不变。
+  if (d.expect_sig && d.expect_sig !== contentSignature(id, ledgerId)) {
+    throw invalid('这笔记录已被别处修改，本次修改没有保存；请刷新页面后重新编辑');
+  }
   // 同 insertTransaction：传了不认识的类型必须报错（原来回落成旧类型，改类型时 typo 会静默不生效）
   const type = d.type === undefined || d.type === null || d.type === '' ? old.type : d.type;
   if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`);
@@ -1258,7 +1287,7 @@ module.exports = {
   // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
-  baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf,
+  baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf, contentSignature,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,
