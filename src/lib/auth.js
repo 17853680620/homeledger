@@ -83,6 +83,12 @@ async function verifyPasswordAsync(plain, stored) {
  */
 const ANON_SESSION_MS = 2 * 60 * 60 * 1000;
 
+/**
+ * 登录会话的绝对上限：滑动续期让「每 30 天内有活动」的会话永不过期 —— 泄露 / 被拷走的 cookie
+ * 没有自然失效点。创建时间记在会话数据里（不动表结构）；老会话第一次被 touch 时补上，从那时起算。
+ */
+const ABSOLUTE_SESSION_MS = 90 * 24 * 60 * 60 * 1000;
+
 class SqliteSessionStore extends session.Store {
   constructor() {
     super();
@@ -104,11 +110,17 @@ class SqliteSessionStore extends session.Store {
         run('DELETE FROM sessions WHERE sid = ?', sid);
         return cb(null, null);
       }
-      return cb(null, JSON.parse(row.data));
+      const sess = JSON.parse(row.data);
+      if (sess?.userId && sess.createdAt && Date.now() - Number(sess.createdAt) > ABSOLUTE_SESSION_MS) {
+        run('DELETE FROM sessions WHERE sid = ?', sid);
+        return cb(null, null);
+      }
+      return cb(null, sess);
     } catch (e) { return cb(e); }
   }
   set(sid, sess, cb) {
     try {
+      if (sess?.userId && !sess.createdAt) sess.createdAt = Date.now();
       run(
         `INSERT INTO sessions (sid, user_id, expires_at, data) VALUES (?,?,?,?)
          ON CONFLICT(sid) DO UPDATE SET user_id = excluded.user_id, expires_at = excluded.expires_at, data = excluded.data`,
@@ -122,7 +134,13 @@ class SqliteSessionStore extends session.Store {
     // 不续期的话匿名会话创建后 2 小时必定失效（用户重新打开登录页即可，不影响已登录的会话）。
     if (!sess?.userId) return cb(null);
     try {
-      run('UPDATE sessions SET expires_at = ? WHERE sid = ?', this._expiry(sess), sid);
+      if (!sess.createdAt) {
+        // 这个版本之前建的会话没有 createdAt：补一个并连同 data 一起写回去，否则绝对上限对它们永远不生效
+        sess.createdAt = Date.now();
+        run('UPDATE sessions SET expires_at = ?, data = ? WHERE sid = ?', this._expiry(sess), JSON.stringify(sess), sid);
+      } else {
+        run('UPDATE sessions SET expires_at = ? WHERE sid = ?', this._expiry(sess), sid);
+      }
       return cb(null);
     } catch (e) { return cb(e); }
   }
@@ -387,7 +405,8 @@ const csrfConfig = { secret: '', secure: false };
  */
 function configureCsrf({ secret, secure } = {}) {
   if (secret) csrfConfig.secret = String(secret);
-  if (secure !== undefined) csrfConfig.secure = !!secure;
+  // 不做 !! 强转：'auto' 要原样传下去，由 csrfToken 按请求是不是 HTTPS 决定
+  if (secure !== undefined) csrfConfig.secure = secure;
 }
 
 let ephemeralCsrfSecret = null;
@@ -471,7 +490,7 @@ function csrfToken(req, res) {
     res.cookie(ANON_CSRF_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
-      secure: csrfConfig.secure,
+      secure: csrfConfig.secure === 'auto' ? !!req.secure : csrfConfig.secure,
       path: '/',
       maxAge: ANON_CSRF_TTL_MS,
     });

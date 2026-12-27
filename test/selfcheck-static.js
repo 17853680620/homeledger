@@ -1167,6 +1167,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && adm.includes("cursorCol = 'id'"), '');
 }
 
+// 第十八批：会话绝对上限、Cookie Secure 自动、备份剔除会话
+{
+  const authLib = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  ok('登录会话有绝对上限（滑动续期让每 30 天有活动的会话永不过期）',
+    authLib.includes('const ABSOLUTE_SESSION_MS')
+    && authLib.includes('sess.createdAt && Date.now() - Number(sess.createdAt) > ABSOLUTE_SESSION_MS'), '');
+  ok('匿名 CSRF Cookie 的 Secure 按请求是否 HTTPS 决定',
+    authLib.includes("csrfConfig.secure === 'auto' ? !!req.secure"), '');
+
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  ok('COOKIE_SECURE 未设时走 auto，HSTS 只在 HTTPS 上发',
+    srv.includes("? 'auto'") && srv.includes("COOKIE_SECURE === 'auto' && req.secure"), '');
+
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('下载的整库剔掉登录会话（备份里密钥 + sessions 行一起泄露就能冒充任何账号）',
+    adm.includes("w.exec('DELETE FROM sessions')") && adm.includes("w.exec('PRAGMA journal_mode = DELETE')"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

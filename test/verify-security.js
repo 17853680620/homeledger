@@ -648,6 +648,36 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     }
   }
 
+  /* ---------- 会话绝对上限：90 天前创建的会话即使还在滑动续期也失效 ---------- */
+  {
+    const dataDir = process.env.DATA_DIR;
+    if (dataDir) {
+      const { DatabaseSync } = require('node:sqlite');
+      const nodePath = require('node:path');
+      const sid = `abs-cap-${Date.now()}`;
+      // 直接造一条「创建时间在 100 天前、expires_at 还在未来」的会话：滑动续期不该让它继续有效
+      const w = new DatabaseSync(nodePath.join(dataDir, 'homeledger.db'));
+      try {
+        w.prepare('INSERT INTO sessions (sid, user_id, expires_at, data) VALUES (?,?,?,?)').run(
+          sid, adminId, Date.now() + 86400000,
+          JSON.stringify({ cookie: { maxAge: 2592000000 }, userId: adminId, createdAt: Date.now() - 100 * 86400000, csrf: 'x' }),
+        );
+      } finally { w.close(); }
+      // 不用全局 fetch：Windows 上它会在 process.exit 时触发 libuv 断言，把全绿判成红
+      const r = await new Promise((resolve, reject) => {
+        const req = http.request(`${BASE}/`, { method: 'GET', headers: { cookie: `hl.sid=${sid}` } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '' }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      check('90 天前创建的会话即使未过期也失效（滑动续期不该让泄露的 cookie 永生）',
+        r.status === 302 && String(r.location).includes('/login'),
+        `HTTP ${r.status} ${r.location}`);
+    }
+  }
+
   db.close();
   process.exit(summary('权限与安全'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

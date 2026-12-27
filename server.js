@@ -28,7 +28,12 @@ const APP_VERSION = require('./package.json').version;
 
 /** 布尔环境变量按白名单解析，避免把 "false" 当成真 */
 const { envBool } = util;
-const COOKIE_SECURE = envBool('COOKIE_SECURE');
+// 没显式设 COOKIE_SECURE 时走 'auto'：只在 HTTPS 请求上给 Cookie 加 Secure。
+// 公网走反代是 HTTPS（配合 TRUST_PROXY 才认得出 req.secure），局域网 http://<设备IP>:5111 直连不会被 Secure 卡住。
+// 显式设了 true / false 就照设的来。
+const COOKIE_SECURE = process.env.COOKIE_SECURE === undefined || process.env.COOKIE_SECURE === ''
+  ? 'auto'
+  : envBool('COOKIE_SECURE');
 
 /** 静态资源缓存戳：应用版本 + 文件 mtime（36 进制），文件一改就变 */
 function assetStamp(rel) {
@@ -158,7 +163,9 @@ app.use(parseBody(smallJson, jsonParser));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
-  if (COOKIE_SECURE) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  if (COOKIE_SECURE === true || (COOKIE_SECURE === 'auto' && req.secure)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  }
   const nonce = crypto.randomBytes(16).toString('base64');
   res.locals.cspNonce = nonce;
   res.setHeader('Content-Security-Policy', [

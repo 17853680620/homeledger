@@ -1098,6 +1098,14 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next)
   const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);
+    // 下载的库里剔掉登录会话：备份文件里既有会话签名密钥又有 sessions 行的话，拿到它的人可以直接冒充任何账号
+    // （光有密钥不够，还得有 store 里有效的 sid）。还原后需要重新登录 —— 这是有意的
+    const w = new DatabaseSync(target);
+    try {
+      // 切成回滚日志模式，删除才落在主文件里（否则进了临时库自己的 -wal，下载的主文件里还在）
+      w.exec('PRAGMA journal_mode = DELETE');
+      w.exec('DELETE FROM sessions');
+    } finally { w.close(); }
     auth.audit(req, 'backup.download');
     res.download(target, `homeledger-${todayStr()}.db`, (err) => {
       try { fs.unlinkSync(target); } catch { /* ignore */ }

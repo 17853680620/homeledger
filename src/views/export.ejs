@@ -55,6 +55,7 @@
     <p class="small muted mb12">
       下载整个 SQLite 数据库文件。<b>最推荐的做法</b>：直接在 NAS 上对 <span class="mono">data/</span> 目录做快照或定时复制——整个数据目录就包含了会计数据和账单截图。
       <br>注意：<b>这里下载的 .db 只含账目数据，不含账单截图</b>（截图在 <span class="mono">data/uploads/</span> 里）。只还原 .db 的话，记录还在，但 📎 会变成死链。
+      <br>下载的库里<b>不含登录会话</b>（还原后需要重新登录）—— 会话行与签名密钥一起泄露的话，拿到文件的人可以直接冒充任何账号。
     </p>
     <% if (isAdmin) { %>
       <form method="post" action="/backup/db" style="display:inline">
