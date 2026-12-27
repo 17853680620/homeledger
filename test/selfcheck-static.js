@@ -768,6 +768,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     once.length > 0 && missing.length === 0, missing.join(', '));
 }
 
+// 匿名会话必须短命且不续期：老版本给匿名会话（登录页 / 爬虫 / 扫描）也写 30 天 TTL 且 rolling 续期，
+// 线上实测攒了 16094 行 / 3.9MB（占主库 31%）且没有一个过期 —— cleanup 的「过期会话」对它们完全无效
+{
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('匿名会话用短 TTL 且 touch 不续期',
+    authJs.includes('ANON_SESSION_MS') && authJs.includes('if (!sess?.userId) return cb(null);'), '');
+  ok('清理任务会收掉陈旧匿名会话（老版本按 30 天写的那些）',
+    sched.includes('陈旧匿名会话') && sched.includes('user_id IS NULL AND expires_at >'), '');
+}
+
+// 两条救火/安全路径的回归护栏（都是上一轮漏掉、这一轮才补上的）
+{
+  // /uploads 的路径穿越：判「是不是头像」之前必须先归一化 dot-segment。
+  // 否则「avatars/../202512/x.png」以 avatars/ 开头（被当成头像 → 跳过账本成员校验），
+  // 而 path.resolve 之后落在 uploads/202512/x.png（仍在根目录内）→ 任意登录用户可读别的账本的截图。
+  const att = fs.readFileSync(path.join(ROOT, 'src/lib/attachments.js'), 'utf8');
+  const serve = (att.match(/function serveUploads[\s\S]*?\n\}/) || [''])[0];
+  ok('/uploads 先归一化 dot-segment 再判头像（否则 avatars/../ 能绕过账本成员校验）',
+    /path\.posix\.normalize\(rel\)/.test(serve) && /const isAvatar = norm\.startsWith/.test(serve), '');
+
+  // 自动回滚的 schema 判据必须 `|| rc=$?`：这段在 set -euo pipefail 里，裸调用返回非 0 会让脚本
+  // 当场退出，后面的 `rc=$?` / `if [ "$rc" = 3 ]` / elif 放行 全是死代码 —— 判据自身故障（exit 1/2/127）
+  // 时根本不会回滚，而旧容器已被 compose up 停掉 → 服务下线。上一轮只在 rollback.sh 改了，这里漏了。
+  const rd = fs.readFileSync(path.join(ROOT, 'scripts/remote-deploy.sh'), 'utf8');
+  ok('自动回滚的 schema 判据用 || rc=$?（set -e 下裸调用会让「只拦 exit 3」变死代码）',
+    /check-rollback-schema\.sh \|\| rc=\$\?/.test(rd) && !/^\s*sh \/staging\/check-rollback-schema\.sh\s*$/m.test(rd), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -16,6 +16,7 @@
  *     启用时不带 / 带错 → 400 且库里没有新用户、带对 → 成功（启用这一档要带 REGISTER_INVITE_CODE 复跑才覆盖得到）
  */
 const crypto = require('node:crypto');
+const http = require('node:http');
 const {
   BASE, requireAdminPassword, check, summary, makeClient, openDb, one, forceSetting, localDate,
 } = require('./lib/harness');
@@ -171,6 +172,30 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('本账本成员读取返回 200', (await admin.get(`/uploads/${rel}`)).status === 200);
   const trav = await admin.get('/uploads/..%2f..%2fhomeledger.db');
   check('目录穿越被拒', trav.status === 403 || trav.status === 404, `HTTP ${trav.status}`);
+
+  // 路径穿越：判「是不是头像」必须在归一化之后做。「avatars/../<rel>」以 avatars/ 开头
+  //（被当成头像 → 跳过账本成员校验），而 path.resolve 之后落在 uploads/<rel>（仍在根目录内）→
+  // 任何登录用户都能读到别的账本的账单截图。fetch 客户端会归一化 ..，必须用原始 HTTP 请求才发得出去。
+  if (rel) {
+    const rawGet = (rawPath, cookie) => new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port: Number(new URL(BASE).port), path: rawPath, method: 'GET', headers: { cookie } },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, bytes: Buffer.concat(chunks).length }));
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    const viaAvatar = await rawGet(`/uploads/avatars/../${rel}`, bob.cookie);
+    check('路径穿越（avatars/../）不能绕过账本成员校验读别的账本截图',
+      viaAvatar.status === 403, `HTTP ${viaAvatar.status}，响应 ${viaAvatar.bytes} 字节（200 = 被绕过）`);
+    const viaDot = await rawGet(`/uploads/./${rel}`, bob.cookie);
+    check('「/uploads/./<rel>」与「/uploads/<rel>」同一口径（都按成员校验）',
+      viaDot.status === 403, `HTTP ${viaDot.status}`);
+  }
 
   /* ------------------------------ 邀请 ------------------------------ */
   await admin.post('/members/invite', { role: 'member', days: '7' });

@@ -69,6 +69,15 @@ async function verifyPasswordAsync(plain, stored) {
 
 /* ---------------------------- SQLite 会话存储 ----------------------------- */
 
+/**
+ * 匿名会话（登录页 / 注册页 / 初始化页）的存活时间：2 小时。
+ * 它们只需要活到「填完表单提交」那一刻 —— 提交后 req.session.regenerate() 会换成带 userId 的登录会话。
+ * 原来匿名会话也用 30 天且 rolling 续期：线上实测攒了 16094 行 / 3.9MB（占主库 31%），
+ * 全是爬虫、扫描与登录页访问建的，且没有一个过期（expires_at 全在 30 天后）——
+ * cleanup() 只清 expires_at 已过的，对它们完全无效，会话表就这么一直涨。
+ */
+const ANON_SESSION_MS = 2 * 60 * 60 * 1000;
+
 class SqliteSessionStore extends session.Store {
   constructor() {
     super();
@@ -78,6 +87,7 @@ class SqliteSessionStore extends session.Store {
     this.timer.unref?.();
   }
   _expiry(sess) {
+    if (!sess?.userId) return Date.now() + ANON_SESSION_MS;
     const ms = sess?.cookie?.maxAge ?? 30 * 24 * 60 * 60 * 1000;
     return Date.now() + Number(ms);
   }
@@ -103,6 +113,9 @@ class SqliteSessionStore extends session.Store {
     } catch (e) { return cb(e); }
   }
   touch(sid, sess, cb) {
+    // 匿名会话不续期：rolling 会在每次请求重发 cookie 并调 touch，爬虫持续访问就能让它们永不过期。
+    // 不续期的话匿名会话创建后 2 小时必定失效（用户重新打开登录页即可，不影响已登录的会话）。
+    if (!sess?.userId) return cb(null);
     try {
       run('UPDATE sessions SET expires_at = ? WHERE sid = ?', this._expiry(sess), sid);
       return cb(null);

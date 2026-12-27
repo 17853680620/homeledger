@@ -106,16 +106,24 @@ function serveUploads(req, res) {
   let rel;
   try { rel = decodeURIComponent(req.path).replace(/^\/+/, ''); } catch { return res.status(400).end(); }
   if (!rel || rel.includes('\0')) return res.status(404).end();
+  // dot-segment 归一化必须在判「是不是头像」之前做：express 的 req.path 不做归一化，
+  // 「avatars/../202512/x.png」以 avatars/ 开头（被当成头像 → 跳过账本成员校验），
+  // 而 path.resolve 之后又落在 uploads/202512/x.png（仍在根目录内）——
+  // 任何登录用户都能读到别的账本的账单截图（授权绕过）。
+  const norm = path.posix.normalize(rel);
+  if (norm.startsWith('..') || path.posix.isAbsolute(norm)) return res.status(403).end();
   const root = path.resolve(uploadsRoot());
-  const abs = path.resolve(root, rel);
+  const abs = path.resolve(root, norm);
   if (!abs.startsWith(root + path.sep)) return res.status(403).end();
   let st;
   try { st = fs.statSync(abs); } catch { return res.status(404).end(); }
   if (!st.isFile()) return res.status(404).end();
 
-  const isAvatar = rel.startsWith('avatars/');
-  const signed = verifyPath(rel, req.query.s, req.query.e);
-  const row = isAvatar ? null : get('SELECT ledger_id, mime FROM attachments WHERE rel_path = ?', rel);
+  // 归一化后再判头像、再查库、再验签：签名链接与库里的 rel_path 都是正常路径（无 ..），
+  // 归一化对它们是恒等的，所以已有链接不受影响；顺带修好「/uploads/./x.png 404 而 /uploads/x.png 正常」的不一致
+  const isAvatar = norm.startsWith('avatars/');
+  const signed = verifyPath(norm, req.query.s, req.query.e);
+  const row = isAvatar ? null : get('SELECT ledger_id, mime FROM attachments WHERE rel_path = ?', norm);
   if (!signed) {
     const userId = req.session?.userId;
     if (!userId) return res.status(401).end();

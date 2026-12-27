@@ -168,9 +168,13 @@ rollback() {
     # 变量用 `VAR=值 sh 脚本` 显式传：PREV_TAG / SERVICE_DIR / SERVICE 在本脚本里只是 shell 变量、从未 export，
     # 子进程看不到会让判据死在 `: "${PREV_TAG:?}"` 上（上一版就是这么把自动回滚堵死的）。
     if [ -f /staging/check-rollback-schema.sh ]; then
+      # ⚠️ 必须 `|| rc=$?`：这段在 `set -euo pipefail` 里，裸调用返回非 0 会让脚本**当场退出**，
+      # 后面的 `rc=$?` / `if [ "$rc" = 3 ]` / elif 放行 全是死代码 —— 判据自身故障（exit 1/2/127）时
+      # 根本不会回滚，而旧容器已被 compose up 停掉 → 服务下线。rollback.sh 上一轮已经这么改了，
+      # 这里原来漏了（当时只改了注释和判断，没处理 set -e）。
+      rc=0
       SERVICE="$SERVICE" IMAGE="$IMAGE" PREV_TAG="$PREV_TAG" SERVICE_DIR="$SERVICE_DIR" \
-        sh /staging/check-rollback-schema.sh
-      rc=$?
+        sh /staging/check-rollback-schema.sh || rc=$?
       if [ "$rc" = 3 ]; then
         err "schema 校验不通过（库比目标镜像新）：不自动回滚，线上仍是失败的那一版，必须人工处理（见 deploy/README.md 的手动回滚）"
         return

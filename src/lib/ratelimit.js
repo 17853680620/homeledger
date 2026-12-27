@@ -94,10 +94,11 @@ function inflight(max, message = '同时处理的大请求太多，请稍后重�
 const bigInflight = inflight(2);
 
 /**
- * AI 识别 / 语音：与 lib/ai.js 的 MAX_CONCURRENT（8）对齐。
- * 那个上限在 callModel 里 —— 请求体那时已经读进内存了；这个挂在 body 解析器之前，
- * 12 个并发 64MB 的请求体不会同时堆在内存里（mem_limit 1g 下会被内核 OOM kill）。
+ * AI 识别 / 语音：上限 4。
+ * 不能直接用 lib/ai.js 的 MAX_CONCURRENT（8）：那个上限在 callModel 里，请求体那时已经读进内存了；
+ * 而 server.js 实测「8 个 60MB 并发 → 进程内存 1.2GB」（约 150MB/请求），mem_limit 1g 下
+ * 放行 8 个 64MB 请求体就会 OOM —— 闸门必须比它小才挡得住（8 只会把 OOM 换个位置发生）。
  */
-const aiInflight = inflight(8, '模型服务繁忙，请稍后再试');
+const aiInflight = inflight(4, '模型服务繁忙，请稍后再试');
 
 module.exports = { hit, middleware, aiLimit, asrStreamLimit, anonFlood, anonFloodKey, inflight, bigInflight, aiInflight };

@@ -567,6 +567,11 @@ function cleanup() {
     try { fn(); } catch (e) { console.error(`[scheduler] 清理任务「${label}」失败:`, e.message); }
   };
   step('过期会话', () => run('DELETE FROM sessions WHERE expires_at < ?', Date.now()));
+  // 陈旧匿名会话：老版本给匿名会话（登录页 / 爬虫 / 扫描）也写了 30 天 TTL 且 rolling 续期，
+  // 线上实测攒了 16094 行 / 3.9MB（占主库 31%），且没有一个过期 —— 上面那条「过期会话」对它们完全无效。
+  // 新代码匿名只给 2 小时且不续期（见 auth.js 的 ANON_SESSION_MS）；这条把「expires_at 远超 2 小时」
+  // 的匿名行一次性收掉。判据用 user_id IS NULL + expires_at > 现在 + 2 小时：正常匿名会话不可能超过这个值。
+  step('陈旧匿名会话', () => run('DELETE FROM sessions WHERE user_id IS NULL AND expires_at > ?', Date.now() + 2 * 60 * 60 * 1000));
   step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
   // 过期 / 已用过的 AI 草稿
   step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
