@@ -177,11 +177,13 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>每日支出走势</h2>
+  <div class="card-head"><h2><%= chartByMonth ? '每月支出走势' : '每日支出走势' %></h2>
     <% if (maxDay) { %><span class="muted small">支出最高的一天：<%= maxDay.date %>（<%= helpers.fmtAmount(maxDay.expense) %>）</span><% } %>
+    <%# 区间超过两年时按月降采样：按天画几千个点，单页 SVG 会到几十万字节、浏览器渲染卡顿 %>
+    <% if (chartByMonth) { %><span class="muted small">区间超过两年，按月显示</span><% } %>
   </div>
-  <% var dayLabels = days.map(function(d){ return d.date.slice(5); }); %>
-  <% var daySeries = [{ name: '每日支出', color: charts.COLORS.expense, data: days.map(function(d){ return d.expense / 100; }) }]; %>
+  <% var dayLabels = chartDays.map(function(d){ return chartByMonth ? d.date : d.date.slice(5); }); %>
+  <% var daySeries = [{ name: chartByMonth ? '每月支出' : '每日支出', color: charts.COLORS.expense, data: chartDays.map(function(d){ return d.expense / 100; }) }]; %>
   <div class="chart-box chart-wide">
     <%- charts.lineChart({ labels: dayLabels, series: daySeries, height: 200 }) %>
   </div>

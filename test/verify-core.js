@@ -1474,6 +1474,47 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       `recurring ${missR.status} / goals ${missG.status}`);
   }
 
+  /* ------------------------------ 净资产口径：全部流水类型（回归） ------------------------------ */
+  // 曲线（netWorthTrend，已改成 SQL 侧按天聚合）与卡片（accountOverview，走余额列）是两条独立的路：
+  // 转账 / 投资 / 余额调整 / 手续费 / 利息 / 退款 / 借贷各类都建一笔后，末端仍必须一致
+  {
+    const cpN = `净资产类型回归${Date.now()}`;
+    const otherAcc = Number(one(db, 'SELECT id AS i FROM accounts WHERE ledger_id = ? AND id != ? ORDER BY id LIMIT 1', ledgerId, accId).i);
+    const raw = (form) => admin.req('POST', '/transactions', { form: { _csrf: admin.csrf, _json: '1', account_id: accId, txn_date: today, ...form } });
+    await raw({ type: 'transfer', amount: '10.00', to_account_id: otherAcc, note: '净资产-转账' });
+    await raw({ type: 'invest_buy', amount: '20.00', to_account_id: otherAcc, note: '净资产-买入投资' });
+    await raw({ type: 'invest_sell', amount: '5.00', to_account_id: otherAcc, note: '净资产-卖出投资' });
+    await raw({ type: 'adjust', amount: '7.00', note: '净资产-余额调整' });
+    await raw({ type: 'fee', amount: '1.50', note: '净资产-手续费' });
+    await raw({ type: 'interest', amount: '0.80', note: '净资产-利息' });
+    await raw({ type: 'refund', amount: '2.20', note: '净资产-退款' });
+    await createTxn({ type: 'lend', amount: '30.00', merchant: cpN, note: '净资产-借出' });
+    await createTxn({ type: 'repay_receive', amount: '10.00', merchant: cpN, note: '净资产-收回' });
+    await createTxn({ type: 'borrow', amount: '15.00', merchant: `${cpN}B`, note: '净资产-借入' });
+    await createTxn({ type: 'repay_pay', amount: '5.00', merchant: `${cpN}B`, note: '净资产-偿还' });
+    const created = count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND note LIKE ?', ledgerId, '净资产-%');
+    const repNet3 = await admin.get('/reports');
+    const card3 = (repNet3.text.match(/当前净资产\s*<b class="amount">¥([^<]+)<\/b>/) || [])[1];
+    const curve3 = [...repNet3.text.matchAll(/<title>净资产 [^：]*：([^<]+)<\/title>/g)].map((m) => m[1]);
+    check('（前置）十一类流水都建得出来', created === 11, `建了 ${created} 笔`);
+    check('全部流水类型下，净资产曲线末端仍与「当前净资产」一致（SQL 侧按天聚合 vs 余额列）',
+      !!card3 && curve3.length > 0 && curve3[curve3.length - 1] === card3,
+      `曲线 ${curve3[curve3.length - 1]} / 卡片 ${card3}`);
+  }
+
+  /* ------------------------------ 报表走势降采样 ------------------------------ */
+  {
+    // 造一笔三年前的流水：「全部时间」的跨度就超过两年了
+    await createTxn({ type: 'expense', amount: '1.00', txn_date: '2023-01-15', note: '跨度回归' });
+    const repAll = await admin.get('/reports?preset=all');
+    check('区间超过两年时走势按月降采样（原来按天画几千个点，单页 SVG 到几十万字节）',
+      repAll.status === 200 && repAll.text.includes('每月支出走势') && repAll.text.includes('区间超过两年，按月显示'),
+      `HTTP ${repAll.status}`);
+    const repMonth = await admin.get('/reports?preset=month');
+    check('短区间仍是每日走势',
+      repMonth.status === 200 && repMonth.text.includes('每日支出走势') && !repMonth.text.includes('按月显示'), `HTTP ${repMonth.status}`);
+  }
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

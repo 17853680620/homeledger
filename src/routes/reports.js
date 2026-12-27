@@ -65,6 +65,25 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, req.query.top || null);
   const trend = txn.monthlyTrend(ledgerId, 12);
   const days = txn.dailyBreakdown(ledgerId, range.start, range.end);
+  // 区间超过两年时走势按月降采样：按天画几千个点，单页 SVG 会到几十万字节、浏览器渲染卡顿。
+  // 只降走势图的横轴；星期分布、最高单日、记账天数仍按天算（它们要的是真实的日粒度）。
+  const spanDays = Math.round(
+    (new Date(`${range.end}T00:00:00`).getTime() - new Date(`${range.start}T00:00:00`).getTime()) / 86400000,
+  );
+  const chartByMonth = spanDays > 730;
+  let chartDays = days;
+  if (chartByMonth) {
+    const byMonth = new Map();
+    for (const d of days) {
+      const m = d.date.slice(0, 7);
+      const cur = byMonth.get(m) || { date: m, expense: 0, income: 0, count: 0 };
+      cur.expense += d.expense;
+      cur.income += d.income;
+      cur.count += d.count;
+      byMonth.set(m, cur);
+    }
+    chartDays = [...byMonth.values()];
+  }
   const members = txn.memberBreakdown(ledgerId, range.start, range.end);
   const netWorth = txn.netWorthTrend(ledgerId, 12);
   const overview = txn.accountOverview(ledgerId);
@@ -103,7 +122,7 @@ router.get('/reports', auth.requireLogin, (req, res) => {
 
   res.render('reports', {
     title: '报表分析', activeNav: 'reports',
-    range, kind, sum, cats, subcats, trend, days, members, netWorth, overview,
+    range, kind, sum, cats, subcats, trend, days, chartDays, chartByMonth, members, netWorth, overview,
     compare, weekday, expenseCount, maxDay, activeDays,
     top: req.query.top || null,
     today: todayStr(),

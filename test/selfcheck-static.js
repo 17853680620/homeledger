@@ -1519,6 +1519,26 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && charts.includes('maxOf(days.map((d) => d.expense || 0), 1)'), '');
 }
 
+// 第三十三批：净资产走势改 SQL 侧按天聚合 + 报表走势降采样
+{
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('净资产走势在 SQL 侧按天聚合（原来把整本流水读进内存逐行调 txnEffects）',
+    txnLib.includes('WITH in_net AS (') && txnLib.includes('GROUP BY t.txn_date ORDER BY t.txn_date')
+    && !txnLib.includes('for (const e of txnEffects(allTxns[idx]))'), '');
+  ok('逐类型的影响规则与 db.js 的 txnEffects 对应（转账 / 投资 / 调整 / 借贷）',
+    txnLib.includes("WHEN t.type IN ('transfer','invest_buy') THEN t.amount_base_cents")
+    && txnLib.includes("WHEN t.type = 'invest_sell' THEN -t.amount_base_cents")
+    && txnLib.includes("WHEN t.type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust')"), '');
+
+  const rep = fs.readFileSync(path.join(ROOT, 'src/routes/reports.js'), 'utf8');
+  ok('报表区间超过两年时走势按月降采样（星期分布 / 最高单日 / 记账天数仍按天）',
+    rep.includes('const chartByMonth = spanDays > 730;') && rep.includes('chartDays, chartByMonth'), '');
+
+  const repView = fs.readFileSync(path.join(ROOT, 'src/views/reports.ejs'), 'utf8');
+  ok('报表视图按 chartDays 画走势并说明降采样',
+    repView.includes('每月支出走势') && repView.includes('区间超过两年，按月显示') && repView.includes('chartDays.map'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -1141,24 +1141,49 @@ function accountOverview(ledgerId) {
 }
 
 /** 累计净支出（用于净资产走势的近似） */
+/**
+ * 各类流水对「计入净资产的账户」余额的影响，写成 SQL 片段。
+ * 逐条对应 db.js 的 txnEffects —— 改那边必须同步改这里（两边各有一条静态自检守着）：
+ *   · 支出 / 借出 / 偿还 / 手续费 / 转账 / 买入投资：付款账户 −a
+ *   · 收入 / 借入 / 收回 / 报销入账 / 退款 / 利息 / 余额调整 / 卖出投资：收款账户 +a
+ *   · 转账 / 买入投资：转入账户 +a；卖出投资：转入账户 −a
+ *     （卖出没写转入账户时，txnEffects 把 −a 与 +a 都落在付款账户上、净额为 0，这里同样按 0 计）
+ */
+const NET_DELTA_ACCOUNT_SQL = `CASE
+  WHEN t.type = 'invest_sell' THEN (CASE WHEN t.to_account_id IS NULL THEN 0 ELSE t.amount_base_cents END)
+  WHEN t.type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust') THEN t.amount_base_cents
+  ELSE -t.amount_base_cents END`;
+const NET_DELTA_TO_SQL = `CASE
+  WHEN t.type IN ('transfer','invest_buy') THEN t.amount_base_cents
+  WHEN t.type = 'invest_sell' THEN -t.amount_base_cents
+  ELSE 0 END`;
+
 function netWorthTrend(ledgerId, months = 6) {
   const list = lastMonths(months);
-  const allTxns = all(
-    `SELECT txn_date, type, amount_base_cents, account_id, to_account_id FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY txn_date`,
-    ledgerId
-  );
   // 口径必须与 accountOverview().net 一致（未归档 + 勾了「计入净资产」+ 借贷净额），否则同一页上曲线末端和「当前净资产」对不上
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1', ledgerId);
-  const inNet = new Set(accounts.map((a) => Number(a.id)));
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
-  // 借贷流水一次查完，按月切分（原来每个月调一次 debtNetAt = 12 次全表扫）
+  // 按天在 SQL 侧聚合：原来把整本流水读进内存、逐行调 txnEffects 累加，十万级流水时单次报表要几百毫秒 + 几十 MB。
+  // 聚合后行数从「流水笔数」降到「有流水的天数」，内存与耗时都跟着降。
+  const days = all(
+    `WITH in_net AS (
+       SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1
+     )
+     SELECT t.txn_date AS d,
+       SUM(CASE WHEN t.account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_ACCOUNT_SQL} ELSE 0 END)
+       + SUM(CASE WHEN t.to_account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_TO_SQL} ELSE 0 END) AS delta
+     FROM transactions t
+     WHERE t.ledger_id = ? AND t.deleted_at IS NULL
+     GROUP BY t.txn_date ORDER BY t.txn_date`,
+    ledgerId, ledgerId
+  );
+  // 借贷流水一次查完，按月切分（原来每个月调一次 debtNetAt = 12 次全表扫）。
+  // 只有四类流水、行数远小于整本账；debtNetFrom 与 accountOverview / debtNetAt 共用同一份口径，不在这里另写一套 SQL。
   const debtRows = all(
     `SELECT type, merchant, amount_base_cents, related_id, txn_date FROM transactions
      WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('lend','borrow','repay_receive','repay_pay')`,
     ledgerId
   );
-  const { txnEffects } = require('../db');
   const out = [];
   const lastMonth = list[list.length - 1];
   const currentMonth = todayStr().slice(0, 7);
@@ -1167,8 +1192,8 @@ function netWorthTrend(ledgerId, months = 6) {
   for (const m of list) {
     // 最后一个点要等于「当前净资产」：余额里已经算进未来日期的流水，曲线末端不能把它们漏掉
     const end = m === lastMonth && m === currentMonth ? '9999-12-31' : `${m}-31`;
-    while (idx < allTxns.length && allTxns[idx].txn_date <= end) {
-      for (const e of txnEffects(allTxns[idx])) if (inNet.has(e.accountId)) cum += e.delta;
+    while (idx < days.length && days[idx].d <= end) {
+      cum += Number(days[idx].delta) || 0;
       idx++;
     }
     const debt = debtNetFrom(debtRows, end);
