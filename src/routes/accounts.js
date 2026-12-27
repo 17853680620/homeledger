@@ -143,7 +143,11 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
   const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
   const trashed = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
   if (used > 0) {
-    res.flash('error', `该账户下有 ${used} 笔记录，无法删除。可改为「停用」。`);
+    // 已停用的账户没有「可改为停用」这条路：提示要如实（它已经停用了）
+    const archived = Number(get('SELECT is_archived AS a FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId)?.a || 0) === 1;
+    res.flash('error', archived
+      ? `该账户下有 ${used} 笔记录，无法删除（历史流水要保留）。`
+      : `该账户下有 ${used} 笔记录，无法删除。可改为「停用」。`);
     return res.redirect('/accounts');
   }
   // 流水之外还有订阅 / 周期账单 / 预算 / 借贷台账 / 储蓄目标引用这个账户：

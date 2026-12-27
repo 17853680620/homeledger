@@ -143,11 +143,16 @@
     <div class="card-head"><h2>已停用账户</h2><span class="muted small">历史记录仍完整保留</span></div>
     <div class="row wrap" style="gap:8px">
       <% archived.forEach(function(a){ %>
-        <span class="chip"><%= a.icon %> <%= a.name %>
+        <span class="chip"><%= a.icon %> <a href="/accounts/<%= a.id %>" style="color:inherit"><%= a.name %></a>
           <% if (canWrite(ledger && ledger.role)) { %>
           <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost btn-xs">恢复</button>
+          </form>
+          <%# 停用账户原来只能「恢复」：想看明细只能手输地址、想删必须先恢复。删除路由本身有守卫（无流水、无引用才允许） %>
+          <form method="post" action="/accounts/<%= a.id %>/delete" style="display:inline" data-confirm="删除账户「<%= a.name %>」？只有没有任何流水、也没被订阅 / 预算 / 借贷 / 储蓄目标 / 周期账单引用时才能删；否则会被拒绝。">
+            <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <button class="btn btn-sm btn-ghost btn-xs" title="删除账户" aria-label="删除账户"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
           </form>
           <% } %>
         </span>

@@ -1807,6 +1807,17 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     accJs.includes('信用额度格式不对') && accJs.includes('信用额度须大于 0'), '');
 }
 
+// 第四十五批：已停用账户区块补明细链接与删除入口，删除被拒的提示如实
+{
+  const accView = fs.readFileSync(path.join(ROOT, 'src/views/accounts.ejs'), 'utf8');
+  ok('已停用账户区块有明细链接与删除入口（原来只能「恢复」，看明细要手输地址、删要先恢复）',
+    accView.includes('<a href="/accounts/<%= a.id %>"') && accView.includes('/accounts/<%= a.id %>/delete'), '');
+
+  const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  ok('删除已停用账户被拒时不再说「可改为停用」（它已经停用了）',
+    accRoute.includes('无法删除（历史流水要保留）') && accRoute.includes('可改为「停用」'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
