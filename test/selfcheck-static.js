@@ -1466,6 +1466,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     txnLib.includes('if (type !== old.type || merchant !== (old.merchant || null)) {'), '');
 }
 
+// 第三十批：储蓄目标进度与存款流水双向绑定
+{
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('目标存款流水被删 / 改 / 恢复时进度跟着回退 / 补回（原来只有单向：存入时加进度）',
+    txnLib.includes('function adjustGoalProgress(goalId, delta)')
+    && txnLib.includes('adjustGoalProgress(t.goal_id, -goalDeltaOf(t));')
+    && txnLib.includes('adjustGoalProgress(t.goal_id, goalDeltaOf(t));')
+    && txnLib.includes('if (before !== after) adjustGoalProgress(old.goal_id, after - before);'), '');
+  ok('goal_id 不接受客户端传值（只由 depositGoal 服务端写）',
+    !txnLib.includes('row.goal_id') && !txnLib.includes('goal_id: d.goal_id'), '');
+
+  const plan = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  ok('存入时把 goal_id 写到那笔流水上',
+    plan.includes("run('UPDATE transactions SET goal_id = ? WHERE id = ? AND ledger_id = ?', g.id, txnId, ledgerId);"), '');
+
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('transactions 补了 goal_id 列', dbJs.includes("ensureColumn('transactions', 'goal_id', 'INTEGER')"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

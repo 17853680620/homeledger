@@ -335,6 +335,43 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
         firstDep.status < 400 && staleDep.text.includes('已存金额已经变了') && Number(savedNow.s) === 1000,
         `已存 ${savedNow.s} / 提示 ${staleDep.text.includes('已存金额已经变了')}`);
     }
+
+    // 目标「生成流水」的那笔存款被删 / 改 / 恢复：进度要跟着回退 / 补回
+    // （原来只有单向：存入时加进度。删掉那笔流水后目标还显示已存，与账户余额长期背离）
+    {
+      // 目标要带存入账户：勾了「生成流水」却没有账户，内核会直接拒（请选择账户）
+      await admin.post('/goals', { name: '双向绑定目标', target_amount: '1000', saved_amount: '0', account_id: accId });
+      const gRow3 = one(db, "SELECT id AS i FROM goals WHERE name = '双向绑定目标' ORDER BY id DESC LIMIT 1");
+      const gId3 = Number(gRow3.i);
+      const gSaved = () => Number(one(db, 'SELECT saved_cents AS s FROM goals WHERE id = ?', gId3).s);
+      const otherAcc = Number(one(db, 'SELECT id AS i FROM accounts WHERE ledger_id = ? AND id != ? ORDER BY id LIMIT 1', ledgerId, accId).i);
+      let depId = 0;
+      const upd = (form) => admin.req('POST', `/transactions/${depId}`, {
+        form: { _csrf: admin.csrf, _json: '1', account_id: accId, category_id: catId, txn_date: today, ...form },
+      });
+      await admin.post(`/goals/${gId3}/deposit`, { amount: '300', create_txn: '1' });
+      const dep = one(db, 'SELECT id AS i, goal_id AS gid FROM transactions WHERE ledger_id = ? AND goal_id = ? ORDER BY id DESC LIMIT 1', ledgerId, gId3);
+      depId = dep ? Number(dep.i) : 0;
+      check('（前置）存入 300 后进度 300，且那笔流水带上 goal_id',
+        gSaved() === 30000 && !!dep && Number(dep.gid) === gId3, `进度 ${gSaved()} / 流水 ${depId}`);
+
+      await admin.post(`/transactions/${depId}/delete`, { _json: '1' });
+      check('软删存款流水后目标进度回退到 0', gSaved() === 0, `进度 ${gSaved()}`);
+
+      await admin.post('/transactions/bulk', { action: 'restore', ids: [depId], back: '/transactions' });
+      check('恢复后进度补回 300', gSaved() === 30000, `进度 ${gSaved()}`);
+
+      await upd({ type: 'expense', amount: '200.00', note: '双向绑定-改金额' });
+      check('改存款金额 300 → 200：进度按差额变成 200', gSaved() === 20000, `进度 ${gSaved()}`);
+
+      await upd({ type: 'transfer', amount: '200.00', to_account_id: otherAcc, note: '双向绑定-改类型' });
+      check('改成与目标无关的类型（转账）：进度整笔回退到 0', gSaved() === 0, `进度 ${gSaved()}`);
+
+      // 目标删掉之后流水还在：再删它不该报错（进度没什么可回退的）
+      await admin.post(`/goals/${gId3}/delete`, {});
+      const delAfterGoal = await admin.post(`/transactions/${depId}/delete`, { _json: '1' });
+      check('目标已删后再删它的流水不报错', delAfterGoal.status < 400, `HTTP ${delAfterGoal.status}`);
+    }
   }
 
   /* ------------------------------ 外币账户的余额按本位币符号显示 ------------------------------ */

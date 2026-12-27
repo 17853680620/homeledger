@@ -571,10 +571,43 @@ function updateTransaction(id, ledgerId, d) {
       if (!isRepay) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents));
       else if (Number(old.amount_base_cents) !== Number(base)) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents) - Number(base));
     }
+    // 储蓄目标的存款流水被改：按差额回退 / 补回进度（类型不再是支出 / 收入就整笔回退）
+    if (old.goal_id) {
+      const before = goalDeltaOf(old);
+      const after = goalDeltaOf({ type, amount_base_cents: base });
+      if (before !== after) adjustGoalProgress(old.goal_id, after - before);
+    }
     recalcBalances(ledgerId);
     syncDebts(ledgerId);
     return id;
   });
+}
+
+/**
+ * 储蓄目标的进度与它「生成流水」的那笔存款是双向绑定的：流水被删 / 改 / 恢复时进度要跟着回退或补回，
+ * 否则目标显示已存 1000、账户里的钱却已经不在了（原来只有单向：存入时加进度）。
+ * @param {object} t 流水行（需要 type / amount_base_cents）
+ * @returns {number} 这笔流水对目标进度的贡献（分）：存入（支出型）为正，取出（收入型）为负，其它类型为 0
+ */
+function goalDeltaOf(t) {
+  if (!t) return 0;
+  const amount = Number(t.amount_base_cents) || 0;
+  if (t.type === 'expense') return amount;
+  if (t.type === 'income') return -amount;
+  return 0;
+}
+
+/**
+ * 按差额调整目标进度；目标已删就什么都不做（流水留着）。
+ * @param {number|null} goalId
+ * @param {number} delta 进度的增减（分）
+ */
+function adjustGoalProgress(goalId, delta) {
+  if (!goalId || !delta) return;
+  const g = get('SELECT id, saved_cents, target_cents FROM goals WHERE id = ?', Number(goalId));
+  if (!g) return;
+  const saved = Math.max(0, Number(g.saved_cents) + Number(delta));
+  run('UPDATE goals SET saved_cents = ?, status = ? WHERE id = ?', saved, saved >= Number(g.target_cents) ? 'done' : 'active', g.id);
 }
 
 /**
@@ -595,7 +628,7 @@ function adjustManualDebt(ledgerId, t, delta) {
 
 /** 只打软删标记、不重算余额；返回这次是否真的删了一笔（已删过或不存在返回 false） */
 function markDeleted(id, ledgerId) {
-  const t = get('SELECT id, type, deleted_at, related_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const t = get('SELECT id, type, deleted_at, related_id, goal_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!t || t.deleted_at) return false;
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
   // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
@@ -613,6 +646,8 @@ function markDeleted(id, ledgerId) {
   }
   // 核销手工台账的还款流水被删：台账余额加回去
   adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
+  // 储蓄目标的存款流水被删：进度回退（否则目标还显示已存，账户里的钱却已经不在了）
+  adjustGoalProgress(t.goal_id, -goalDeltaOf(t));
   return true;
 }
 
@@ -655,7 +690,7 @@ function restoreTransactions(ids, ledgerId) {
     const restoredReimburses = [];
     for (const raw of ids || []) {
       const id = Number(raw);
-      const t = get('SELECT id, type, related_id, amount_base_cents, account_id, to_account_id, category_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+      const t = get('SELECT id, type, related_id, goal_id, amount_base_cents, account_id, to_account_id, category_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
       if (!t) continue;
       // 恢复也要动 updated_at：否则变更轮询看不到「已删除 → 又回来了」
       run('UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), id, ledgerId);
@@ -664,6 +699,8 @@ function restoreTransactions(ids, ledgerId) {
       if (t.type === 'reimburse') restoredReimburses.push(id);
       // 恢复的是核销手工台账的还款流水：台账余额要再减回去（删的时候加回去过）
       adjustManualDebt(ledgerId, t, -Number(t.amount_base_cents));
+      // 恢复的是储蓄目标的存款流水：进度补回去（删的时候回退过）
+      adjustGoalProgress(t.goal_id, goalDeltaOf(t));
       // 账户 / 分类在它躺在回收站期间被删了（删除守卫现在只统计未删除的流水，所以这是可能的）：
       // 恢复后是空引用 —— 列表显示「未指定账户」、余额不计入，但不崩、用户也能改回去。
       // 不阻断恢复（阻断就永远恢复不了了），如实数出来交给调用方提示

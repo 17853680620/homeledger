@@ -441,7 +441,7 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   return tx(() => {
     if (body.create_txn) {
       // 内核会先校验再写入（缺账户等）：失败原样抛出，调用方负责告诉用户
-      txn.createTransaction(ledgerId, userId, {
+      const txnId = txn.createTransaction(ledgerId, userId, {
         type: delta > 0 ? 'expense' : 'income',
         amount_cents: Math.abs(delta),
         account_id: body.account_id || g.account_id || null,
@@ -449,6 +449,9 @@ function depositGoal(ledgerId, id, body = {}, userId) {
         note: `储蓄目标「${g.name}」${delta > 0 ? '存入' : '取出'}`,
         source: 'manual',
       });
+      // 记下这笔流水属于哪个目标：它被删 / 改 / 恢复时进度要跟着回退 / 补回（见 txn.js 的 adjustGoalProgress）。
+      // goal_id 只在这里由服务端写，不接受客户端传值 —— 否则谁都能把自己的流水挂到别人的目标上。
+      run('UPDATE transactions SET goal_id = ? WHERE id = ? AND ledger_id = ?', g.id, txnId, ledgerId);
     }
     const saved = current + delta;
     const status = saved >= Number(g.target_cents) ? 'done' : 'active';

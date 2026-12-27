@@ -502,6 +502,8 @@ function ensureColumn(table, column, ddl) {
 
 const migrated = [];
 if (ensureColumn('transactions', 'subscription_id', 'INTEGER')) migrated.push('transactions.subscription_id');
+// 储蓄目标「生成流水」的那笔存款：流水被删 / 改 / 恢复时按它回退或补回目标进度（原来只有单向：存入时加进度）
+if (ensureColumn('transactions', 'goal_id', 'INTEGER')) migrated.push('transactions.goal_id');
 // 草稿确认结果：重复确认（网络抖动重试）时原样返回，不再报错让模型重新识别一遍
 if (ensureColumn('ai_drafts', 'result', 'TEXT')) migrated.push('ai_drafts.result');
 if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_path');
