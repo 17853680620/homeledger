@@ -1743,6 +1743,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     css.includes('position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 25;'), '');
 }
 
+// 第四十批：分类与标签的改名 / 改色入口
+{
+  const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  ok('分类与标签都有编辑页与保存路由（建错名字以前只能删了重建）',
+    accRoute.includes("router.get('/categories/:id/edit'") && accRoute.includes("router.post('/categories/:id/edit'")
+    && accRoute.includes("router.get('/tags/:id/edit'") && accRoute.includes("router.post('/tags/:id/edit'"), '');
+  ok('系统内置分类不可改（与删除 / 恢复同一口径）',
+    accRoute.includes("res.flash('error', '系统内置分类不可修改');") && accRoute.includes("res.render('category-edit'"), '');
+  ok('标签改名沿用「不能含空格 / 逗号、不能重名」的口径',
+    accRoute.includes('id <> ?') && accRoute.includes("res.flash('error', '标签已存在'); return res.redirect(`/tags/${id}/edit`)"), '');
+
+  const catView = fs.readFileSync(path.join(ROOT, 'src/views/categories.ejs'), 'utf8');
+  const tagView = fs.readFileSync(path.join(ROOT, 'src/views/tags.ejs'), 'utf8');
+  ok('分类页与标签页都有编辑入口（只对自建项）',
+    catView.includes('/categories/<%= root.id %>/edit') && catView.includes('/categories/<%= c.id %>/edit')
+    && tagView.includes('/tags/<%= t.id %>/edit'), '');
+
+  const utilJs = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
+  ok('新增的审计动作有中文标签', utilJs.includes("'category.update': '修改分类'") && utilJs.includes("'tag.update': '修改标签'"), '');
+
+  // 个人资料的「邮箱」是死字段（只写不读），按「不用的东西直接删」去掉输入框与写入（users.email 列保留）
+  const setView40 = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  const adminRoute40 = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  const authRoute40 = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+  ok('个人资料的邮箱输入框与写入都已去掉（全站没有任何地方读它）',
+    !setView40.includes('name="email" value="<%= user.email') && !adminRoute40.includes('UPDATE users SET display_name = ?, email = ?')
+    && !authRoute40.includes('const email = String(req.body.email'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

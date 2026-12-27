@@ -1,0 +1,25 @@
+<div class="card" style="max-width:520px">
+  <div class="card-head"><h2>编辑分类</h2></div>
+  <form method="post" action="/categories/<%= c.id %>/edit">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <div class="field">
+      <label for="f-name">分类名称</label>
+      <input type="text" name="name" value="<%= c.name %>" maxlength="20" required id="f-name">
+      <div class="help">最多 20 个字；改名不影响已经记在这张分类下的流水</div>
+    </div>
+    <div class="row wrap" style="gap:12px">
+      <div class="field" style="flex:1;min-width:120px">
+        <label for="f-icon">图标</label>
+        <input type="text" name="icon" value="<%= c.icon || '' %>" id="f-icon">
+      </div>
+      <div class="field" style="flex:0 0 120px">
+        <label for="f-color">颜色</label>
+        <input type="color" name="color" value="<%= c.color || '#8c8c8c' %>" id="f-color">
+      </div>
+    </div>
+    <div class="row mt8">
+      <button class="btn btn-primary" type="submit">保存</button>
+      <a class="btn btn-ghost" href="/categories">取消</a>
+    </div>
+  </form>
+</div>

@@ -319,7 +319,6 @@ router.post('/settings/mcp', auth.requireLogin, auth.requireAdmin, (req, res) =>
 
 router.post('/settings/profile', auth.requireLogin, (req, res) => {
   const displayName = String(req.body.display_name || '').trim();
-  const email = String(req.body.email || '').trim() || null;
   const username = String(req.body.username || '').trim();
   const color = /^#[0-9a-fA-F]{6}$/.test(req.body.avatar_color || '') ? req.body.avatar_color : res.locals.user.avatar_color;
   if (!displayName) { res.flash('error', '昵称不能为空'); return res.redirect('/settings'); }
@@ -341,17 +340,15 @@ router.post('/settings/profile', auth.requireLogin, (req, res) => {
     auth.audit(req, 'user.username_change', { entity: 'user', entityId: req.session.userId, detail: `${res.locals.user.username} → ${username}` });
   }
 
-  // 昵称 / 邮箱是成员页、通知标题与审计列表里显示的身份：改了要留痕（原来只有改用户名写审计）
+  // 昵称是成员页、通知标题与审计列表里显示的身份：改了要留痕（原来只有改用户名写审计）
   const before = res.locals.user;
   const nextName = displayName.slice(0, 30);
-  const changed = [];
-  if (nextName !== before.display_name) changed.push(`昵称「${before.display_name}」→「${nextName}」`);
-  if ((email || null) !== (before.email || null)) changed.push('邮箱已变更');
-  if (changed.length) {
-    auth.audit(req, 'user.profile_change', { entity: 'user', entityId: req.session.userId, detail: changed.join('；') });
+  if (nextName !== before.display_name) {
+    auth.audit(req, 'user.profile_change', { entity: 'user', entityId: req.session.userId, detail: `昵称「${before.display_name}」→「${nextName}」` });
   }
-  run('UPDATE users SET display_name = ?, email = ?, avatar_color = ? WHERE id = ?',
-    nextName, email, color, req.session.userId);
+  // 个人资料的「邮箱」以前能填，但全站没有任何地方读它（不显示、不发信、不用于找回口令），
+  // 留着只会让人以为填了有用 —— 输入框与写入都去掉了（users.email 列保留，老数据不动）
+  run('UPDATE users SET display_name = ?, avatar_color = ? WHERE id = ?', nextName, color, req.session.userId);
   res.flash('success', '个人资料已更新');
   res.redirect('/settings');
 });

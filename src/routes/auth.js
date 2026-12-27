@@ -132,7 +132,6 @@ const registerFlooded = (req, res) => res.status(429).render('register', {
   form: {
     username: String(req.body?.username || '').trim(),
     display_name: String(req.body?.display_name || '').trim(),
-    email: String(req.body?.email || '').trim(),
   },
 });
 
@@ -144,16 +143,15 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
   const displayName = String(req.body.display_name || '').trim() || username;
   const password = String(req.body.password || '');
   const password2 = String(req.body.password2 || '');
-  const email = String(req.body.email || '').trim() || null;
   const inviteCode = registerInviteCode();
   const inviteRequired = !!inviteCode;
   // 邀请链接流程：注册完要回到 /join/CODE（只接受站内路径，走 safeNext）。
   // 变量名不能叫 next：这个路由的签名就是 (req, res, next)，撞名会直接 SyntaxError。
   const nextUrl = auth.safeNext(req.body.next) || '/';
-  // 回填的 form 只带用户名 / 昵称 / 邮箱：提交的邀请码既不回显，也不进日志与审计 detail
+  // 回填的 form 只带用户名 / 昵称：提交的邀请码既不回显，也不进日志与审计 detail
   const fail = (error) => res.status(400).render('register', {
     title: '注册', layout: 'layout-blank', error, inviteRequired, next: nextUrl,
-    form: { username, display_name: displayName, email },
+    form: { username, display_name: displayName },
   });
 
   // 邀请码闸门排在所有校验与查库之前：没有邀请码的人连「用户名是否被占用」都不该问得出来。
@@ -179,8 +177,8 @@ router.post('/register', floodGuard(registerFlooded), (req, res, next) => {
     // createDefaultLedger 自带 tx，嵌套时是 SAVEPOINT。
     const { userId, ledgerId } = tx(() => {
       const info = run(
-        'INSERT INTO users (username, email, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,0,?)',
-        username, email, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
+        'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,0,?)',
+        username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
       );
       return { userId: Number(info.lastInsertRowid), ledgerId: createDefaultLedger(info.lastInsertRowid, displayName) };
     });

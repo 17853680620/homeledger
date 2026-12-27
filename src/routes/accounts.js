@@ -285,6 +285,40 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
   res.redirect('/categories');
 });
 
+/**
+ * 分类改名 / 改图标与颜色。
+ * 没有这个入口时，建错名字的分类只能删了重建：下面已有流水的话「删除」会变成归档，等于废掉。
+ * 系统内置分类不可改（与删除 / 恢复同一口径）。
+ */
+router.get('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const c = get('SELECT * FROM categories WHERE id = ?', Number(req.params.id));
+  if (!c || Number(c.ledger_id) !== ledgerId) {
+    res.flash('error', '系统内置分类不可修改');
+    return res.redirect('/categories');
+  }
+  res.render('category-edit', { title: '编辑分类', activeNav: 'categories', c });
+});
+
+router.post('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const c = get('SELECT * FROM categories WHERE id = ?', id);
+  if (!c || Number(c.ledger_id) !== ledgerId) {
+    res.flash('error', '系统内置分类不可修改');
+    return res.redirect('/categories');
+  }
+  // 先截断再判空：与新建同一口径
+  const name = String(req.body.name || '').trim().slice(0, 20);
+  if (!name) { res.flash('error', '请填写分类名称'); return res.redirect(`/categories/${id}/edit`); }
+  const icon = u.safeIcon(req.body.icon, c.icon);
+  const color = u.safeColor(req.body.color, c.color);
+  run('UPDATE categories SET name = ?, icon = ?, color = ? WHERE id = ? AND ledger_id = ?', name, icon, color, id, ledgerId);
+  auth.audit(req, 'category.update', { entity: 'category', entityId: id, ledgerId, detail: `${c.name} → ${name}` });
+  res.flash('success', `分类已更新为「${name}」`);
+  res.redirect('/categories');
+});
+
 router.post('/categories/:id/restore', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -380,6 +414,31 @@ router.get('/tags', auth.requireLogin, (req, res) => {
   );
   // 删除确认框（模板里）要如实说范围：DELETE 会连回收站里的关联一起清掉（恢复后标签不会回来）
   res.render('tags', { title: '标签管理', activeNav: 'tags', tags });
+});
+
+/** 标签改名 / 改色：名字不能含空格与逗号（记账时按它们切分），也不能与本账本已有标签重名 */
+router.get('/tags/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const tag = get('SELECT * FROM tags WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
+  if (!tag) { res.flash('error', '标签不存在'); return res.redirect('/tags'); }
+  res.render('tag-edit', { title: '编辑标签', activeNav: 'tags', tag });
+});
+
+router.post('/tags/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const tag = get('SELECT * FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!tag) { res.flash('error', '标签不存在'); return res.redirect('/tags'); }
+  const name = String(req.body.name || '').trim().slice(0, 20);
+  if (!name) { res.flash('error', '请填写标签名'); return res.redirect(`/tags/${id}/edit`); }
+  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）'); return res.redirect(`/tags/${id}/edit`); }
+  const dup = get('SELECT id FROM tags WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);
+  if (dup) { res.flash('error', '标签已存在'); return res.redirect(`/tags/${id}/edit`); }
+  const color = u.safeColor(req.body.color, tag.color);
+  run('UPDATE tags SET name = ?, color = ? WHERE id = ? AND ledger_id = ?', name, color, id, ledgerId);
+  auth.audit(req, 'tag.update', { entity: 'tag', entityId: id, ledgerId, detail: `${tag.name} → ${name}` });
+  res.flash('success', `标签已更新为「${name}」`);
+  res.redirect('/tags');
 });
 
 router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {

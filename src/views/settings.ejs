@@ -31,7 +31,6 @@
           <%# 不加 pattern：规则在服务端只在「用户名确实改了」时才校验，加了的话老用户只改昵称也会被浏览器拦下 %>
           <div class="field"><label for="f-username">用户名（登录用）</label><input type="text" name="username" value="<%= user.username %>" required id="f-username">
             <div class="help">3-32 位，字母 / 数字 / _ - . @ ；修改后下次登录用新用户名（当前会话保持登录）</div></div>
-          <div class="field"><label for="f-email">邮箱（可选）</label><input type="email" name="email" value="<%= user.email || '' %>" id="f-email"></div>
           <div class="field"><label for="f-avatar_color">头像颜色（无自传头像时显示）</label><input type="color" name="avatar_color" value="<%= user.avatar_color %>" id="f-avatar_color"></div>
         </div>
       </div>

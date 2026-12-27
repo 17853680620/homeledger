@@ -1,0 +1,19 @@
+<div class="card" style="max-width:520px">
+  <div class="card-head"><h2>编辑标签</h2></div>
+  <form method="post" action="/tags/<%= tag.id %>/edit">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <div class="field">
+      <label for="f-name">标签名</label>
+      <input type="text" name="name" value="<%= tag.name %>" maxlength="20" required id="f-name">
+      <div class="help">最多 20 个字，不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）</div>
+    </div>
+    <div class="field" style="flex:0 0 120px">
+      <label for="f-color">颜色</label>
+      <input type="color" name="color" value="<%= tag.color || '#8c8c8c' %>" id="f-color">
+    </div>
+    <div class="row mt8">
+      <button class="btn btn-primary" type="submit">保存</button>
+      <a class="btn btn-ghost" href="/tags">取消</a>
+    </div>
+  </form>
+</div>
