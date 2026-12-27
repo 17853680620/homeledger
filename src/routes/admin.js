@@ -842,15 +842,24 @@ router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, b
 router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
+    // 默认账户不能是已停用的：兜底行会被写进停用账户，而账户总览与净资产都不含停用账户 —— 钱从统计里凭空消失。
+    // （开放 API 侧已经有同样的校验，见 openapi.js 的 assertActiveAccount；网页侧原来漏了）
+    const defId = req.body.default_account_id ? Number(req.body.default_account_id) : null;
+    if (defId) {
+      const acc = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', defId, ledgerId);
+      if (acc && Number(acc.is_archived)) {
+        return res.status(400).json({ ok: false, error: '默认账户已停用：请先在「账户管理」里恢复它，或换一个账户' });
+      }
+    }
     const r = importFlow.commitImport({
       ledgerId, userId: req.session.userId,
       token: req.body.token,
-      // 「不计收支」行默认导入：账单每一行都要入库，只有显式传 false 才跳过
+      // 「不计收支」行默认导入：账单里的每一行都要入库，只有显式传 false 才不导
       includeNeutral: req.body.include_neutral === undefined || req.body.include_neutral === null
         ? true
         : (req.body.include_neutral === true || req.body.include_neutral === 'true'),
       autoCreateAccount: req.body.auto_create_account !== false,
-      defaultAccountId: req.body.default_account_id ? Number(req.body.default_account_id) : null,
+      defaultAccountId: defId,
     });
     auth.audit(req, 'import.commit', { ledgerId, detail: `${r.fileName} 导入 ${r.imported} 笔` });
     res.json({ ok: true, ...r, redirect: '/import' });
@@ -974,12 +983,16 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
     ['subscriptions', 'SELECT * FROM subscriptions WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
     ['goals', 'SELECT * FROM goals WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
     ['debts', 'SELECT * FROM debts WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    // 标签关联与附件元数据原来不在导出里：tags 表导出了但流水挂的标签全丢，截图也只剩死链。
+    // 第四项是游标列名（默认 id）：transaction_tags 没有 id 列，用 transaction_id 翻页
+    ['transaction_tags', 'SELECT tt.* FROM transaction_tags tt JOIN transactions t ON t.id = tt.transaction_id WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND tt.transaction_id > ? ORDER BY tt.transaction_id, tt.tag_id LIMIT ?', [ledgerId], 'transaction_id'],
+    ['attachments', 'SELECT * FROM attachments WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
   ];
   let txnCount = 0;
   try {
     const head = {
       app: 'homeledger', version: 1, exported_at: nowStr(),
-      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊',
+      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊；附件只含元数据，不含图片文件（图片在 data/uploads/）',
       ledger: get('SELECT * FROM ledgers WHERE id = ?', ledgerId),
     };
     const headText = '{\n' + Object.entries(head)
@@ -991,7 +1004,7 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
     res.setHeader('Content-Disposition', `attachment; filename="homeledger-export.json"; filename*=UTF-8''${encodeURIComponent(name)}`);
     res.setHeader('X-Export-Scope', 'active-only');
     if (!(await writeChunk(res, headText))) return;
-    for (const [key, sql, params] of tables) {
+    for (const [key, sql, params, cursorCol = 'id'] of tables) {
       if (!(await writeChunk(res, `,\n  ${JSON.stringify(key)}: [`))) return;
       let lastId = 0;
       let first = true;
@@ -1000,7 +1013,7 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
         if (!rows.length) break;
         const body = rows.map((r) => JSON.stringify(r)).join(',\n    ');
         if (key === 'transactions') txnCount += rows.length;
-        lastId = Number(rows[rows.length - 1].id);
+        lastId = Number(rows[rows.length - 1][cursorCol]);
         const alive = await writeChunk(res, `${first ? '\n    ' : ',\n    '}${body}`);
         first = false;
         if (!alive || rows.length < EXPORT_BATCH) break;
@@ -1107,7 +1120,13 @@ function isHealthyDb(buf) {
     const conn = new DatabaseSync(tmp, opts);
     try {
       const rows = conn.prepare('PRAGMA quick_check').all();
-      return rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok';
+      if (!(rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok')) return false;
+      // 魔数 + quick_check 都过不代表这是本应用的库：别的应用的 SQLite 文件一样能过。
+      // 还原之后 db.js 的建表 / 补列假设不成立的话应用起不来，而那时只有一份 pre-restore 备份可退
+      const core = conn.prepare(
+        "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('users','ledgers','transactions')"
+      ).get();
+      return Number(core.c) === 3;
     } finally {
       try { conn.close(); } catch { /* ignore */ }
     }
@@ -1149,11 +1168,16 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     if (buf.length < 100 || buf.slice(0, 15).toString('utf8') !== 'SQLite format 3') {
       return fail('文件不是有效的 SQLite 数据库');
     }
-    // 魔数对了不代表库能用：坏库当场拒，不能等重启后才发现（那时整个应用都起不来）
-    if (!isHealthyDb(buf)) return fail('数据库文件损坏或无法打开（完整性检查未通过）');
+    // 魔数对了不代表库能用：坏库当场拒，不能等重启后才发现（那时整个应用都起不来）。
+    // 别的应用的 SQLite 文件也能过魔数与 quick_check，所以还要看核心表在不在
+    if (!isHealthyDb(buf)) return fail('数据库文件损坏或无法打开（完整性检查未通过），或不是本应用的备份（缺核心表）');
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
-    fs.writeFileSync(path.join(DATA_DIR, 'restore-pending.db'), buf);
+    // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，
+    // 而说明恰恰让用户把它改名覆盖正式库
+    const pendingTmp = path.join(DATA_DIR, `restore-pending-${Date.now()}.tmp`);
+    fs.writeFileSync(pendingTmp, buf);
+    fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
       `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 启动容器。\n`);
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });

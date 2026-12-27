@@ -235,10 +235,26 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
     broken.status === 400 && broken.text.includes('完整性检查'), broken.text.slice(0, 120));
   const dataDir = process.env.DATA_DIR;
   if (dataDir) {
-    const dbBuf = fs.readFileSync(path.join(dataDir, 'homeledger.db'));
+    // 还原校验现在还要求核心表存在（别的应用的 SQLite 文件也能过魔数 + quick_check），
+    // 所以夹具用「带 users / ledgers / transactions 三张表的小库」，不直接读运行中的主库文件 ——
+    // WAL 模式下主文件可能还没 checkpoint，schema 还在 -wal 里
+    const mkDb = (tables) => {
+      const p = path.join(dataDir, `restore-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+      const w = new DatabaseSync(p);
+      try { w.exec(tables.map((t) => `CREATE TABLE ${t} (id INTEGER PRIMARY KEY)`).join(';')); } finally { w.close(); }
+      const buf = fs.readFileSync(p);
+      try { fs.unlinkSync(p); } catch { /* 删不掉不影响结论 */ }
+      return buf;
+    };
+    const foreign = await req('POST', '/backup/restore', {
+      cookie, headers: restoreHeaders,
+      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + mkDb(['something_else']).toString('base64') },
+    });
+    check('健康的 SQLite 但不是本应用的库被拒（缺核心表）',
+      foreign.status === 400 && foreign.text.includes('缺核心表'), foreign.text.slice(0, 120));
     const ok = await req('POST', '/backup/restore', {
       cookie, headers: restoreHeaders,
-      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + dbBuf.toString('base64') },
+      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + mkDb(['users', 'ledgers', 'transactions']).toString('base64') },
     });
     check('合法备份被接收', ok.status === 200 && ok.text.includes('"ok":true'), ok.text.slice(0, 120));
     check('已落出待恢复文件', fs.existsSync(path.join(dataDir, 'restore-pending.db')) && fs.existsSync(path.join(dataDir, 'RESTORE-PENDING.txt')));

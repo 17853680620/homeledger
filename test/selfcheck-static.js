@@ -1153,6 +1153,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     exp.includes('备份文件里带着会话签名密钥与登录会话'), '');
 }
 
+// 第十七批：导入提交与备份还原的收口
+{
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('网页导入提交的默认账户也拦已停用（开放 API 侧已有，网页侧原来漏了）',
+    adm.includes('默认账户已停用：请先在「账户管理」里恢复它'), '');
+  ok('还原备份除了魔数与 quick_check 还校验核心表（别的应用的 SQLite 文件也能过前两项）',
+    adm.includes("name IN ('users','ledgers','transactions')") && adm.includes('Number(core.c) === 3'), '');
+  ok('待还原文件先写临时文件再 rename（直接写最终名的话崩溃会留下截断文件）',
+    adm.includes('restore-pending-${Date.now()}.tmp') && adm.includes('fs.renameSync(pendingTmp'), '');
+  ok('JSON 导出补上标签关联与附件元数据（原来 tags 导出了但流水挂的标签全丢）',
+    adm.includes("['transaction_tags'") && adm.includes("['attachments'")
+    && adm.includes("cursorCol = 'id'"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
