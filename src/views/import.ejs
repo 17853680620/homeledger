@@ -52,7 +52,23 @@
             <td class="num amount income"><%= j.imported %></td>
             <td class="num muted"><%= j.skipped %></td>
             <td class="num <%= j.failed ? 'amount expense' : 'muted' %>"><%= j.failed %></td>
-            <td class="tiny muted"><%= j.message || '—' %></td>
+            <td class="tiny muted">
+              <%= j.message || '—' %>
+              <%# 失败明细落库后可随时回看：原来只在当次响应里，刷新页面就看不到了 %>
+              <% if (j.failed_detail) { %>
+                <% var failedRows = []; try { failedRows = JSON.parse(j.failed_detail) || []; } catch (e) { failedRows = []; } %>
+                <% if (failedRows.length) { %>
+                  <details class="mt4">
+                    <summary class="tiny" style="cursor:pointer">查看失败明细（<%= failedRows.length %> 条<%= j.failed > failedRows.length ? '，其余见导入时的提示' : '' %>）</summary>
+                    <ul class="tiny muted" style="margin:4px 0 0 16px">
+                      <% failedRows.forEach(function(r){ %>
+                        <li><%= r.txn_date || '—' %> · <%= (Number(r.amount_cents || 0) / 100).toFixed(2) %> · <%= r.merchant || '—' %><%= r.order_no ? ' · 订单 ' + r.order_no : '' %> — <%= r.reason || '未知原因' %></li>
+                      <% }); %>
+                    </ul>
+                  </details>
+                <% } %>
+              <% } %>
+            </td>
           </tr>
         <% }); %>
       </tbody>

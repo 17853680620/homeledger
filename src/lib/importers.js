@@ -834,10 +834,13 @@ function importRecords({
       if (parse.refundUnpaired) messages.push(`有 ${parse.refundUnpaired} 笔退款没配到「交易关闭」的原支付，已按收入记，请核对`);
     }
     const job = run(
-      `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO import_jobs (ledger_id, user_id, source, file_name, total, imported, skipped, failed, status, message, failed_detail, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       ledgerId, userId, source, fileName, list.length, imported, skipped, failed, 'done',
-      messages.length ? messages.join('；') : null, nowStr()
+      messages.length ? messages.join('；') : null,
+      // 失败明细落库：原来只放进当次响应，页面刷新就丢（导入历史里只能看到「失败 N 条」，不知道是哪几行）
+      failedRows.length ? JSON.stringify(failedRows) : null,
+      nowStr()
     );
     jobId = job.lastInsertRowid;
     warnings = messages;

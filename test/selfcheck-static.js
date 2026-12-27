@@ -2016,6 +2016,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     remote.includes('if [ "${DEPLOY_LOCK_ALREADY_HELD:-0}" = "1" ]; then'), '');
 }
 
+// 第五十七批：导入失败明细落库，导入历史页可点开查看
+{
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  const importers = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  const importView = fs.readFileSync(path.join(ROOT, 'src/views/import.ejs'), 'utf8');
+
+  ok('import_jobs 有 failed_detail 列（老库自动补齐）',
+    dbJs.includes("ensureColumn('import_jobs', 'failed_detail', 'TEXT')"), '');
+  ok('导入时把失败明细（前 200 条）写进库',
+    importers.includes('failed_detail, created_at)') && importers.includes('failedRows.length ? JSON.stringify(failedRows) : null'), '');
+  ok('导入历史页可点开查看失败明细',
+    importView.includes('查看失败明细') && importView.includes('JSON.parse(j.failed_detail)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

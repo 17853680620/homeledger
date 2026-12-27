@@ -516,6 +516,9 @@ if (ensureColumn('transactions', 'subscription_id', 'INTEGER')) migrated.push('t
 if (ensureColumn('transactions', 'goal_id', 'INTEGER')) migrated.push('transactions.goal_id');
 // 草稿确认结果：重复确认（网络抖动重试）时原样返回，不再报错让模型重新识别一遍
 if (ensureColumn('ai_drafts', 'result', 'TEXT')) migrated.push('ai_drafts.result');
+// 导入失败明细（前 200 条：日期 / 金额 / 商家 / 订单号 / 原因）：原来只存在于当次 HTTP 响应里，
+// 页面一刷新就看不到了 —— 导入 2 万行、几百行失败时，用户无从核对哪些行没进库、为什么
+if (ensureColumn('import_jobs', 'failed_detail', 'TEXT')) migrated.push('import_jobs.failed_detail');
 if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_path');
 if (ensureColumn('users', 'avatar_ver', 'INTEGER')) migrated.push('users.avatar_ver');
 // 令牌权限：write（默认，可读写）/ read（只读，给只用来查账的智能体）
