@@ -492,7 +492,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const inflowOf = (html) => {
     const at = html.indexOf(`href="/accounts/${alipayId}"`);
     const seg = at < 0 ? '' : html.slice(at, at + 1500);
-    const m = seg.match(/近30天\s*−([\d,.]+)\s*\/\s*\+([\d,.]+)/);
+    // 流出为 0 时不再写「−0.00 / 」，只剩「+流入」；两者都为 0 时整行是「近30天无流水」
+    if (/近30天无流水/.test(seg)) return 0;
+    const m = seg.match(/近30天\s*(?:−([\d,.]+)\s*\/\s*)?\+([\d,.]+)/);
     return m ? Number(m[2].replace(/,/g, '')) : -1;
   };
   const inflowBefore = inflowOf((await admin.get('/accounts')).text);
