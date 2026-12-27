@@ -1223,7 +1223,9 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
         run('DELETE FROM ledger_members WHERE user_id = ?', id);
         run('DELETE FROM sessions WHERE user_id = ?', id);
         auth.revokeUserTokens(id);
-        run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id WHERE id = ?", id);
+        // 用户名有 UNIQUE 约束：改名后的名字撞上已有账号会让整个删除事务失败（管理员只看到 500），
+        // 追加随机后缀保证唯一
+        run("UPDATE users SET status = 'disabled', username = username || '_deleted_' || id || '_' || ? WHERE id = ?", u.uid(6), id);
         // 硬删（页面上的「删除」不传 hard，只有接口 / 脚本会走到）：先把该用户名下的数据引用迁给接管人
         // （当前管理员 —— 页面上没有接管人选择，删除者本人是唯一确定存在、且不会是被删者的账号）再删用户行。
         // 留着悬空的 user_id，按成员聚合的报表（txn.memberBreakdown 的 JOIN users）会把这些流水静默丢掉；

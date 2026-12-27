@@ -5,8 +5,9 @@
     <p class="muted"><%= message %></p>
   </div>
   <div class="row" style="justify-content:center;margin-top:16px">
-    <%# 直接打开错误页时没有上一页可退，就回总览。行为由 app.js 按 data-go-back 绑定（不放内联 onclick，CSP 不放行 script-src-attr） %>
-    <button class="btn" type="button" data-go-back>返回上一页</button>
+    <%# 直接打开错误页时没有上一页可退，就回总览。行为由 app.js 按 data-go-back 绑定（不放内联 onclick，CSP 不放行 script-src-attr）。
+        元素本身是 <a href="/">：JS 没加载时也能点（回总览），有历史时由 app.js 拦下来改成后退 %>
+    <a class="btn" href="/" data-go-back>返回上一页</a>
     <a class="btn btn-primary" href="/">回到总览</a>
   </div>
 </div>

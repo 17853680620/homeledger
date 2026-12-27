@@ -1,7 +1,7 @@
 'use strict';
 /** 记账服务层：交易查询、写入、统计聚合 */
-const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting } = require('../db');
-const { lastMonths, toBase, uid, strictCents } = require('./util');
+const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting, isFatalSqliteError } = require('../db');
+const { lastMonths, toBase, uid, strictCents, fmtAmount } = require('./util');
 const { notFound, invalid } = require('./errors');
 const attach = require('./attachments');
 
@@ -173,6 +173,31 @@ function buildWhere(ledgerId, f = {}) {
   return { sql: where.join(' AND '), params };
 }
 
+/**
+ * 给一批交易补分摊信息（原地修改）：split_count 与 split_summary（「小明 30.00、小红 20.00」）。
+ * 分摊行本来只有编辑页能看见 —— 记完 AA 在列表里无从核对；这里一次查询补上（避免 N+1）。
+ */
+function attachSplits(rows) {
+  const ids = (rows || []).map((t) => t && t.id).filter((v) => v != null);
+  if (!ids.length) return rows;
+  const list = all(
+    `SELECT transaction_id, member_name, share_cents FROM splits WHERE transaction_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`,
+    ...ids,
+  );
+  const byTxn = new Map();
+  for (const s of list) {
+    const k = Number(s.transaction_id);
+    if (!byTxn.has(k)) byTxn.set(k, []);
+    byTxn.get(k).push(s);
+  }
+  for (const t of rows) {
+    const items = byTxn.get(Number(t.id)) || [];
+    t.split_count = items.length;
+    t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}`).join('、');
+  }
+  return rows;
+}
+
 function listTransactions(ledgerId, f = {}) {
   const { sql, params } = buildWhere(ledgerId, f);
   const pageSize = Math.min(Math.max(Number(f.pageSize) || 30, 1), 200);
@@ -193,10 +218,10 @@ function listTransactions(ledgerId, f = {}) {
   // 白名单按「自己的键」判：sortMap 是普通对象，sort=constructor / toString 之类会取到原型上的函数，
   // 拼进 ORDER BY 直接把 SQL 打成语法错（500）
   const order = Object.hasOwn(sortMap, f.sort) ? sortMap[f.sort] : sortMap.date_desc;
-  const rows = all(
+  const rows = attachSplits(all(
     `${TXN_SELECT} WHERE ${sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
     ...params, pageSize, (page - 1) * pageSize
-  ).map(decorate);
+  ).map(decorate));
 
   const sum = get(
     `SELECT
@@ -442,6 +467,9 @@ function createTransactions(ledgerId, userId, list) {
         // 中途抛错时这一笔必须整体回滚 —— 否则行已落库却被记进 errors，调用方按「失败」重试就是重复入账
         ids.push(tx(() => insertTransaction(ledgerId, userId, d)));
       } catch (e) {
+        // 致命 SQLite 错误（磁盘满 / 损坏 / IO）会让 SQLite 自动回滚整个事务，之后同一个 tx() 里的语句
+        // 退化成自动提交 —— 表现是「这批失败」，库里却留下半份流水。必须整批上抛（导入路径同一口径）。
+        if (isFatalSqliteError(e)) throw e;
         errors.push({ index, message: e.message });
       }
     });

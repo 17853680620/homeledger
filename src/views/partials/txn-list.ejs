@@ -51,6 +51,8 @@
               <% if (t.tag_names) { %>
                 <% t.tag_names.split(' ').forEach(function(tag){ %><span class="tag-pill"><%= tag %></span><% }); %>
               <% } %>
+              <%# 分摊行原来只有编辑页能看见：记完 AA 在列表里无从核对 %>
+              <% if (t.split_count) { %><span class="chip">分摊 <%= t.split_summary %></span><% } %>
               <% if (t.is_reimbursable) { %>
                 <span class="chip <%= t.reimbursed_at ? 'income' : 'warn' %>"><%= t.reimbursed_at ? '已报销' : '待报销' %></span>
               <% } %>

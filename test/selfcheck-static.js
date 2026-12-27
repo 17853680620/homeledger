@@ -894,6 +894,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('errors.js 不留没人用的导出（conflict 已删）', !errs.includes('conflict') && errs.includes('invalid'), '');
 }
 
+// 第五批：批量写入致命错误、账户名 trim、删用户改名唯一、错误页返回按钮无 JS 可用
+{
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const batch = (txnLib.match(/function createTransactions[\s\S]*?\n\}/) || [''])[0];
+  ok('批量写入遇致命 SQLite 错误整批上抛（否则事务被自动回滚后语句退化成自动提交，库里留半份）',
+    batch.includes('isFatalSqliteError(e)) throw e'), '');
+
+  const accLib = fs.readFileSync(path.join(ROOT, 'src/lib/accounts.js'), 'utf8');
+  const upd = (accLib.match(/function updateAccount[\s\S]*?\n\}/) || [''])[0];
+  ok('编辑账户与新建同一口径：名称去首尾空白且不能为空',
+    upd.includes('.trim().slice(0, 30)') && upd.includes("throw new Error('请填写账户名称')"), '');
+
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('删用户改名带随机后缀（用户名有 UNIQUE 约束，撞名会让整个删除事务失败）',
+    adm.includes("username || '_deleted_' || id || '_' || ?"), '');
+
+  const errView = fs.readFileSync(path.join(ROOT, 'src/views/error.ejs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('错误页「返回上一页」是链接（JS 没加载也能点），有历史时由 app.js 拦下改成后退',
+    errView.includes('<a class="btn" href="/" data-go-back>') && appJs.includes('e.preventDefault(); window.history.back();'), '');
+}
+
+// 第六批：分摊明细在流水列表里看得见
+{
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('列表查询补分摊信息（分摊行原来只有编辑页能看见）',
+    txnLib.includes('function attachSplits') && txnLib.includes('attachSplits(all('), '');
+  const listView = fs.readFileSync(path.join(ROOT, 'src/views/partials/txn-list.ejs'), 'utf8');
+  ok('流水列表渲染分摊明细', listView.includes('t.split_count') && listView.includes('t.split_summary'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -1713,11 +1713,11 @@
   // CSP 不放行 script-src-attr（内联 onclick / onchange 会被浏览器拦掉）：
   // 这两处行为改由这里按 data 属性绑定，模板里不再写内联处理器
   function initDataActions() {
-    // 错误页的「返回上一页」：直接打开错误页时没有上一页可退，就回总览
+    // 错误页的「返回上一页」：元素是 <a href="/">，有历史就拦下来改成后退，
+    // 没有历史（或 JS 没加载）就照 href 回总览
     $$('[data-go-back]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (window.history.length > 1) window.history.back();
-        else window.location.href = '/';
+      btn.addEventListener('click', (e) => {
+        if (window.history.length > 1) { e.preventDefault(); window.history.back(); }
       });
     });
     // 顶栏的账本切换下拉：选完就提交

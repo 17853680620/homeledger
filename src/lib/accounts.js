@@ -96,7 +96,10 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   const includeInNet = body.include_in_net !== undefined
     ? (u.isTrue(body.include_in_net) ? 1 : 0)
     : (patch ? acc.include_in_net : 0);
-  const name = String(body.name || acc.name).slice(0, 30);
+  // 与新建同一口径：去首尾空白、不能为空。原来的写法既不去空白（「  现金  」原样存进去），
+  // 也会把「清空名称」静默变成「保持原名」——用户以为改了，实际没改
+  const name = String(body.name ?? acc.name).trim().slice(0, 30);
+  if (!name) throw new Error('请填写账户名称');
   const currency = parseCurrency(body.currency, acc.currency);
   tx(() => {
     run(

@@ -198,6 +198,20 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       s2.status === 200 && s2.text.includes(`找到 <b>${expectN}</b> 笔`), `HTTP ${s2.status}，期望 ${expectN} 笔`);
   }
 
+  /* ---------------------- 分摊在列表里看得见 ---------------------- */
+  // 分摊行原来只有编辑页能看见：记完 AA 在列表里无从核对
+  {
+    const sp = await createTxn({
+      type: 'expense', amount: '90.00', note: '分摊可见回归',
+      split_name: ['小明', '小红'], split_amount: ['30.00', '60.00'],
+    });
+    check('带分摊的流水建得出来', !!sp.json && sp.json.ok === true, JSON.stringify(sp.json));
+    const list = await admin.get(`/transactions?q=${encodeURIComponent('分摊可见回归')}`);
+    check('列表里能看到分摊明细（原来只有编辑页能看见）',
+      list.status === 200 && list.text.includes('分摊') && list.text.includes('小明') && list.text.includes('30.00'),
+      `HTTP ${list.status}`);
+  }
+
   /* ------------------------------ 借贷台账：到期日与币种要过校验 ------------------------------ */
   // 非法到期日原样入库的话，checkDebts 的日期比较永远不成立，借贷到期提醒就永久静默了
   {
