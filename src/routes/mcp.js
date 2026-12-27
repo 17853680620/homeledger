@@ -668,6 +668,11 @@ module.exports = ({
             category: cats.find((c) => Number(c.id) === Number(d.category_id))?.path || null,
             account: accounts.find((a) => Number(a.id) === Number(d.account_id))?.name || d.account_name || null,
             to_account: d.to_account_id ? (accounts.find((a) => Number(a.id) === Number(d.to_account_id))?.name || null) : null,
+            // 把握度与「账户是暂填的」要一起给模型：REST 侧带这两个字段，MCP 侧原来剥掉了，
+            // 模型念给用户核对时无从提示「这笔没把握 / 账户要确认」，低把握条目照样被确认入库
+            confidence: d.confidence ?? null,
+            low_confidence: !!d.low_confidence,
+            account_guessed: !!d.account_guessed,
           })),
         });
       }

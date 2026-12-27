@@ -1889,6 +1889,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && importers.includes("Object.hasOwn(EXPORT_TYPE_LABELS, dir)"), '');
 }
 
+// 第五十批：AI 与开放 API 的四条
+{
+  const mcp = fs.readFileSync(path.join(ROOT, 'src/routes/mcp.js'), 'utf8');
+  const ai = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  const openapi = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const assistant = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+
+  ok('MCP 的识别草稿带把握度与「账户是暂填的」标记（原来被剥掉，低把握条目照样确认入库）',
+    mcp.includes('confidence: d.confidence ?? null,') && mcp.includes('low_confidence: !!d.low_confidence,'), '');
+  ok('开放 API 的未知异常归 500 internal_error + 可重试（原来统一 400，智能体当成「参数错了」放弃）',
+    openapi.includes('function classifyApiError') && openapi.includes("code: dbDown ? 'db_unavailable' : (internal ? 'internal_error'")
+    && openapi.includes('module.exports.classifyApiError = classifyApiError;'), '');
+  ok('自动入库被跳过的条目逐笔返回并在界面上点名',
+    ai.includes('skipped: autoSave') && assistant.includes('function skippedHtml'), '');
+  ok('流式分片被服务端拒绝时退回累积上传（原来这段音频被静默丢掉，识别文本缺字）',
+    appJs.includes('if (!res || !res.ok) {') && appJs.includes('startCumulativeLive();'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

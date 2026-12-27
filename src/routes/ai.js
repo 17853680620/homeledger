@@ -357,6 +357,16 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings],
       // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过
       low_confidence: result.low_confidence || [],
+      // 自动入库时被跳过的条目要逐笔点名：光给计数的话，用户不知道是哪几笔没进账，只能自己对着原图找
+      skipped: autoSave
+        ? items.filter((it) => it.low_confidence || it.account_guessed).map((it) => ({
+          merchant: it.merchant || it.note || null,
+          amount_cents: it.amount_cents,
+          currency: it.currency || null,
+          txn_date: it.txn_date || null,
+          reason: it.low_confidence ? 'low_confidence' : 'account_unresolved',
+        }))
+        : [],
       // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
       accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
       images: saved,

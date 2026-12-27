@@ -470,6 +470,19 @@
     return `<select data-guessed="${index}" aria-label="选择付款账户">${opts}</select>`;
   }
 
+  /**
+   * 自动入库时被跳过的条目逐笔点名：服务端原来只给一句计数（「有 N 笔没认出付款账户」），
+   * 用户不知道是哪几笔没进账，只能自己对着原图找。
+   */
+  function skippedHtml(data) {
+    const list = (data && data.skipped) || [];
+    if (!list.length) return '';
+    return '<div class="tiny muted mt4">这 ' + list.length + ' 笔没有自动入账，请手动补录：'
+      + list.map((it) => `${esc(it.merchant || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}`
+        + (it.reason === 'account_unresolved' ? '（没认出付款账户）' : '（把握不足）')).join('、')
+      + '</div>';
+  }
+
   function resultHtml(data) {
     let h = '';
     if (Array.isArray(data.items) && data.items.length) {
@@ -722,7 +735,7 @@
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);
         addBubble('bot error', esc(msg) + (isCfg ? ' <a href="/settings">去配置 →</a>' : ''));
       } else if (!data.items || !data.items.length) {
-        // 空结果也要把 warnings / low_confidence 带出来：模型 401、没开视觉、有几笔把握不足被跳过 ——
+        // 空结果也要把 warnings / low_confidence / skipped 带出来：模型 401、没开视觉、有几笔被跳过 ——
         // 只说「没识别到」的话用户只会反复重发、反复花钱
         let extra = '';
         if (data.warnings && data.warnings.length) extra += `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>`;
@@ -732,9 +745,10 @@
             + shaky.map((it) => `${esc(it.merchant || it.note || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}`).join('、')
             + '</div>';
         }
+        extra += skippedHtml(data);
         addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。' + extra);
       } else {
-        const bubble = addBubble('bot', resultHtml(data));
+        const bubble = addBubble('bot', resultHtml(data) + skippedHtml(data));
         bindAccountSelects(bubble, data);
         if (data.needs_confirm) bindConfirm(bubble, data);
       }

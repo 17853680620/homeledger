@@ -565,7 +565,16 @@
       try {
         const res = await postJson('/api/ai/asr/stream', { op: 'chunk', session: streamSession, pcm: f32ToBase64(samples) });
         if (cancelled || !recording || session !== my) return;
-        const text = res && res.ok ? String(res.text || '').trim() : '';
+        // 服务端拒绝（并发名额占满 503 / 会话过期）：缓冲已经清空，这段音频就丢了 ——
+        // 不处理的话识别文本缺字缺句，而最终文本默认就用本地结果。与网络异常同一处理：
+        // 这条流式会话作废，退回累积上传继续出字（松手时还有最终转写兜底）
+        if (!res || !res.ok) {
+          streamSession = null;
+          if (streamTimer) { clearInterval(streamTimer); streamTimer = 0; }
+          startCumulativeLive();
+          return;
+        }
+        const text = String(res.text || '').trim();
         if (text && cb.onResult) cb.onResult(text);
       } catch (e) {
         // 流式中途断了：这条会话作废，退回累积上传继续出字（松手时还有最终转写兜底）

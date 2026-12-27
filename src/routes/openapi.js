@@ -313,23 +313,39 @@ function badRequest(message) {
 }
 
 /**
- * 结构化错误：code 让调用方按类型分支（invalid_request / not_found / conflict / rate_limited），
+ * 把异常归类成对外的结构化错误（纯函数，导出供测试）。
+ * code 让调用方按类型分支（invalid_request / not_found / conflict / rate_limited），
  * retryable 说明重试有没有意义——只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
+ * @returns {{status:number, code:string, retryable:boolean, message:string, internal:boolean}}
  */
-function sendApiError(res, e) {
+function classifyApiError(e) {
   // 数据库故障是瞬态的（外部进程持锁、磁盘 IO 抖动），不是参数错误：映射成 400 + retryable:false
   // 会让调用方判定「重试没意义」而放弃，而带幂等键重试本来是安全的。
   // 内核的校验错误同样没有 status，所以只能按错误来源区分（node:sqlite 的 code 固定是 ERR_SQLITE_ERROR）。
   // 不少 catch 会把数据库故障重新包成 400 invalid_request（apiErr 的 dbCause 挂着原始异常）：
   // 只看 e.code 的话这里认不出来，智能体照样当成「参数错了、别重试」而放弃
   const dbDown = !!e && (e.code === 'ERR_SQLITE_ERROR' || (e.dbCause && e.dbCause.code === 'ERR_SQLITE_ERROR'));
-  const status = dbDown ? 503 : (e.status || 400);
-  res.status(status).json({
-    ok: false,
-    error: dbDown ? '数据库暂时不可用，请稍后重试' : (e.message || '请求失败'),
-    code: dbDown ? 'db_unavailable' : (e.code || (status === 404 ? 'not_found' : 'invalid_request')),
+  // 未知异常（编程错误 / 第三方库抛错 / 系统错误）不是「参数错了」：映射成 400 + retryable:false
+  // 会让智能体判定「重试没意义」而放弃，瞬态故障被伪装成客户端错误，监控也看不到真实的 5xx。
+  // 领域错误（errors.js 的 NOT_FOUND / INVALID）与带 e.status 的显式错误仍按原口径。
+  const internal = !!e && !dbDown && !e.status
+    && (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError
+      || (typeof e.code === 'string' && /^(ERR_|E[A-Z]+$)/.test(e.code) && e.code !== 'ERR_SQLITE_ERROR'));
+  const status = dbDown ? 503 : ((e && e.status) || (internal ? 500 : 400));
+  return {
+    status,
+    code: dbDown ? 'db_unavailable' : (internal ? 'internal_error' : ((e && e.code) || (status === 404 ? 'not_found' : 'invalid_request'))),
     retryable: status === 429 || status >= 500,
-  });
+    // 内部错误的原文只进日志：可能带路径与内部结构
+    message: dbDown ? '数据库暂时不可用，请稍后重试' : (internal ? '服务器内部错误，请稍后重试' : ((e && e.message) || '请求失败')),
+    internal,
+  };
+}
+
+function sendApiError(res, e) {
+  const c = classifyApiError(e);
+  if (c.internal) console.error('[openapi] 内部错误：', e && e.stack ? e.stack : e);
+  res.status(c.status).json({ ok: false, error: c.message, code: c.code, retryable: c.retryable });
 }
 
 /** 取幂等键：优先 HTTP 头，其次请求体字段（MCP 工具只能走请求体） */
@@ -1982,3 +1998,5 @@ router.use((err, req, res, next) => {
 });
 
 module.exports = router;
+// 纯函数导出给测试用（错误归类的各种分支不该靠起服务才验得到）
+module.exports.classifyApiError = classifyApiError;
