@@ -198,7 +198,8 @@
           <div class="cat-section <%= kind === catKind ? '' : 'hidden' %>" data-cat-kind="<%= kind %>">
             <div class="type-tabs mb12" style="background:transparent;border:0;padding:0;gap:6px">
               <% (kind === 'expense' ? form.expenseTree : form.incomeTree).forEach(function(root, idx){ %>
-                <span class="chip cat-parent" style="cursor:pointer" data-root-id="<%= root.id %>"><%= root.icon %> <%= root.name %></span>
+                <%# 用 button 而不是 span + click：span 键盘不可达，窄屏的触控目标也拿不到 button.chip 那条 32px 规则 %>
+                <button type="button" class="chip cat-parent" data-root-id="<%= root.id %>"><%= root.icon %> <%= root.name %></button>
               <% }); %>
             </div>
             <div class="scroll-x" style="max-height:460px;overflow-y:auto">

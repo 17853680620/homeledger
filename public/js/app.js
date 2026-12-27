@@ -1517,14 +1517,25 @@
       big.alt = img.alt || '';
       big.style.cssText = 'max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)';
       mask.appendChild(big);
+      // 原来只有「点任意处 / 按 Esc」两种关法：读屏与键盘用户听到「图片预览 对话框」后不知道如何退出，触屏用户靠猜
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', '关闭');
+      closeBtn.textContent = '✕';
+      closeBtn.style.cssText = 'position:absolute;top:14px;right:14px;width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:18px;line-height:1;cursor:pointer';
+      mask.appendChild(closeBtn);
+      const hint = document.createElement('div');
+      hint.style.cssText = 'position:absolute;bottom:12px;left:0;right:0;text-align:center;color:rgba(255,255,255,.72);font-size:12px';
+      hint.textContent = '点击任意处或按 Esc 关闭';
+      mask.appendChild(hint);
       // 打开期间锁住背景滚动、按 Esc 关闭；原来只能点一下关，键盘用户与手机返回键都关不掉
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       const opener = document.activeElement; // 关闭后把焦点还给点开它的缩略图
       const onKey = (e) => {
         if (e.key === 'Escape') { close(); return; }
-        // 遮罩里只有一张不可聚焦的图：Tab 会跑到遮罩后面的元素去，把焦点留在遮罩上
-        if (e.key === 'Tab') e.preventDefault();
+        // 遮罩里只有图片和关闭按钮：Tab 会跑到遮罩后面的元素去，焦点留在关闭按钮上
+        if (e.key === 'Tab') { e.preventDefault(); closeBtn.focus(); }
       };
       let unregister = null;
       const close = () => {
@@ -1538,7 +1549,7 @@
       mask.addEventListener('click', close);
       document.addEventListener('keydown', onKey);
       document.body.appendChild(mask);
-      mask.focus();
+      closeBtn.focus();
       };
       img.addEventListener('click', open);
       img.addEventListener('keydown', (e) => {
@@ -1761,7 +1772,8 @@
         if (first) first.focus();
       } else {
         if (unregister) { unregister(); unregister = null; }
-        btn.focus();
+        // 宽屏下 .nav-toggle 是 display:none，对它 focus() 是空操作（焦点落到 body）；只在可见时才还焦点
+        if (btn.offsetParent !== null) btn.focus();
       }
     };
     btn.addEventListener('click', () => set(!document.body.classList.contains('nav-open')));
@@ -1864,16 +1876,20 @@
   // 跟着滚）。几秒后淡出并恢复成普通块，免得长期占着顶部。只改 style，不动 DOM 结构
   // —— <div class="flash 类型"><span>… 是青账契约用正则解析的标记，加属性或 class 都会让它失配。
   function initFlash() {
-    const el = document.querySelector('.content > .flash');
-    if (!el) return;
+    // 用后代选择器而不是直接子元素：搜索页的三条提示嵌在 .card 里（不是 .content 的直接子元素），
+    // 只处理 `.content > .flash` 的话它们会永远保持 sticky、滚动时一直压在结果表上
+    const els = document.querySelectorAll('.content .flash');
+    if (!els.length) return;
     setTimeout(() => {
-      el.style.transition = 'opacity .6s ease';
-      el.style.opacity = '0';
-      setTimeout(() => {
-        el.style.position = 'static';
-        el.style.boxShadow = 'none';
-        el.style.opacity = '1';
-      }, 650);
+      els.forEach((el) => {
+        el.style.transition = 'opacity .6s ease';
+        el.style.opacity = '0';
+        setTimeout(() => {
+          el.style.position = 'static';
+          el.style.boxShadow = 'none';
+          el.style.opacity = '1';
+        }, 650);
+      });
     }, 8000);
   }
 

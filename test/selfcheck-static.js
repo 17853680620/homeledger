@@ -1578,8 +1578,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
   ok('日历金额窄屏出整数版（390px 上带小数的金额会被截成 -121…）',
     calView.includes('cal-short') && calView.includes('cal-full') && css.includes('.cal-cell .cal-short { display: inline; }'), '');
-  ok('窄屏勾选框放大到 20px、空状态文字链加大点击区',
-    css.includes('input[type="checkbox"], input[type="radio"] { width: 20px') && css.includes('.empty a { display: inline-block; padding: 8px 4px; }'), '');
+  ok('窄屏勾选框放大到 24px（WCAG 2.5.8 下限）、空状态文字链加大点击区',
+    css.includes('input[type="checkbox"], input[type="radio"] { width: 24px') && css.includes('.empty a { display: inline-block; padding: 8px 4px; }'), '');
   ok('窄屏替换文案（hide-wide）默认隐藏、窄屏才显示',
     css.includes('.hide-wide { display: none; }') && css.includes('.hide-wide { display: inline; }'), '');
 
@@ -1734,8 +1734,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
   ok('分摊合计实时提示（超额 / 缺额原来只有提交后服务端才报）',
     appJs.includes('function updateSplitHint') && appJs.includes('已分摊 ${sumText}，还差'), '');
-  ok('flash 淡出只改 style，不动 DOM 结构（<div class="flash 类型"> 是契约用正则解析的标记）',
-    appJs.includes('function initFlash') && appJs.includes("document.querySelector('.content > .flash')")
+  ok('flash 淡出只改 style，不动 DOM 结构（<div class="flash 类型"> 是契约用正则解析的标记）；用后代选择器覆盖嵌在卡片里的提示',
+    appJs.includes('function initFlash') && appJs.includes("document.querySelectorAll('.content .flash')")
     && !appJs.includes("classList.add('flash"), '');
 
   const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
@@ -1830,6 +1830,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('编辑页与失败重渲染都带当前签名；开放 API / MCP 不传就不校验',
     txnRoute.includes('sig: txn.contentSignature(t.id, ledgerId)') && txnRoute.includes('sig: txn.contentSignature(id, ledgerId)')
     && formView.includes('name="expect_sig"'), '');
+}
+
+// 第四十七批：前端可访问性 / 窄屏版式 / 打印样式
+{
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const layout = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+
+  ok('窄屏输入框字号 16px（iOS Safari 会放大小于 16px 的输入框且不缩回）',
+    css.includes('input, select, textarea { font-size: 16px; }'), '');
+  ok('原生控件的配色跟站点主题而不是系统（系统深色 + 站点浅色时下拉会黑底黑字）',
+    css.includes('[data-theme="light"] { color-scheme: light; }') && css.includes('[data-theme="dark"] { color-scheme: dark; }'), '');
+  ok('分类父级跳转用 button 而不是 span + click（span 键盘不可达）',
+    formView.includes('<button type="button" class="chip cat-parent"'), '');
+  ok('用户菜单按钮有 aria-label，头像不再带与行为相反的 title',
+    layout.includes('aria-label="用户菜单"') && !layout.includes('title="点击更换头像"'), '');
+  ok('灯箱有关闭按钮与提示，打开后焦点落在关闭按钮上',
+    appJs.includes("closeBtn.setAttribute('aria-label', '关闭')") && appJs.includes('按 Esc 关闭') && appJs.includes('closeBtn.focus();'), '');
+  ok('抽屉关闭时只在按钮可见时还焦点（宽屏按钮是 display:none）',
+    appJs.includes('if (btn.offsetParent !== null) btn.focus();'), '');
+  ok('打印时隐藏浮层 / 浮钮 / 提示条，宽表不再被 .scroll-x 裁掉右侧列',
+    css.includes('.ai-fab, .ai-panel, #toast-box') && css.includes('.scroll-x { overflow: visible !important;'), '');
+
+  const tokenPartial = fs.readFileSync(path.join(ROOT, 'src/views/partials/new-token.ejs'), 'utf8');
+  ok('复制令牌的定时器先 clear（连点两次时上一次的定时器会提前改回文案）',
+    tokenPartial.includes('if (timer) clearTimeout(timer);'), '');
 }
 
 console.log(out.join('\n'));

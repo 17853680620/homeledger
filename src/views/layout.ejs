@@ -135,11 +135,13 @@
       <a class="btn btn-sm" href="/search" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
       <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a><% } %>
       <div class="user-menu" id="userMenu">
-        <button class="user-menu-btn" type="button" id="userMenuBtn" aria-haspopup="true">
+        <%# 窄屏下 .user-menu-name 被隐藏，按钮就没有可访问名称了（读屏只念「按钮」）；头像的 title 原来写
+            「点击更换头像」，但窄屏点头像只是展开菜单（app.js 里直接 return），文案与行为相反 —— 都去掉，名称交给 aria-label %>
+        <button class="user-menu-btn" type="button" id="userMenuBtn" aria-haspopup="true" aria-label="用户菜单">
           <% if (helpers.avatarUrl(user)) { %>
-            <img id="userMenuAvatar" class="avatar avatar-img avatar-click" src="<%= helpers.avatarUrl(user) %>" alt="" title="点击更换头像">
+            <img id="userMenuAvatar" class="avatar avatar-img avatar-click" src="<%= helpers.avatarUrl(user) %>" alt="">
           <% } else { %>
-            <span id="userMenuAvatar" class="avatar avatar-click" style="<%= helpers.avatarStyle(user ? user.avatar_color : '#3563e9') %>" title="点击更换头像"><%= helpers.initials(user ? user.display_name : '?') %></span>
+            <span id="userMenuAvatar" class="avatar avatar-click" style="<%= helpers.avatarStyle(user ? user.avatar_color : '#3563e9') %>"><%= helpers.initials(user ? user.display_name : '?') %></span>
           <% } %>
           <span class="user-menu-name"><%= user ? user.display_name : '' %></span>
           <span class="user-menu-caret"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>

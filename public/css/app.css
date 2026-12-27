@@ -65,6 +65,11 @@
   --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
+/* 原生控件（下拉列表、日期选择器、滚动条）按 color-scheme 渲染：layout 里的 <meta name="color-scheme" content="light dark">
+   只跟着系统走，站点主题选了浅色而系统是深色时，原生下拉会变成黑底黑字盖在浅色页面上。 */
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
 [data-theme="dark"] {
   --bg: #0e131f;
   --card: #161d2c;
@@ -770,9 +775,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
     opacity: 0; pointer-events: none; transition: opacity .2s ease;
   }
   body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
-  /* 底部留 140px：底部导航 62px + AI 悬浮按钮（底 84px、高 48px），
-     不留够的话页面最后一行的按钮（创建账本 / 解析）会被悬浮按钮盖住 */
-  .content { padding: 14px 14px calc(140px + env(safe-area-inset-bottom, 0px)); }
+  /* 底部留 72px：底部导航 62px + 一点余量。窄屏不再叠 AI 浮钮（见本块末尾的 .ai-fab { display:none }），
+     原来按「浮钮底 84px + 高 48px」留的 140px 现在多出约 70px 空白，每页底部都要滚过一段空区 */
+  .content { padding: 14px 14px calc(72px + env(safe-area-inset-bottom, 0px)); }
   .topbar { padding: 12px 14px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
   .topbar h1 { font-size: var(--fs-lg); }
   .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
@@ -804,8 +809,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .hide-wide { display: inline; }
   /* 空状态里的裸文字链只有 16px 高，手指难点（点错要去设置页改回来） */
   .empty a { display: inline-block; padding: 8px 4px; }
-  /* 勾选框 16px 在手机上点不准：批量删除点错代价大 */
-  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; vertical-align: -4px; }
+  /* 勾选框 16px 在手机上点不准：批量删除点错代价大。24px 是 WCAG 2.5.8 的下限（明细页的勾选框是裸 input、没有 label 兜热区） */
+  input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; vertical-align: -6px; }
+  /* iOS Safari 会把字号小于 16px 的输入框所在页面放大且不自动缩回：窄屏统一抬到 16px
+     （.amount-input input 的 30px 选择器更具体，不受影响） */
+  input, select, textarea { font-size: 16px; }
   /* 对比表区间列不换行后要收一点内边距，否则整表会比卡片宽 6px、冒出横向滚动条 */
   .table-compare td, .table-compare th { padding: 8px; }
   /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域 */
@@ -851,9 +859,15 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 
 @media print {
-  .sidebar, .topbar, .mobile-nav, .btn { display: none !important; }
+  /* 浮层 / 浮钮 / 提示条打印时都不该出现（fixed 元素在分页打印里会每页重复） */
+  .sidebar, .topbar, .mobile-nav, .btn, .ai-fab, .ai-panel, #toast-box, .bulk-bar, .user-menu, .flash, .skip-link { display: none !important; }
   .content { padding: 0; }
-  .card { box-shadow: none; break-inside: avoid; }
+  .card { box-shadow: none; }
+  /* 长卡片（导入历史、报表明细）原来 break-inside: avoid 会被整块推到下一页、留大片空白甚至丢内容 */
+  .card.tight { break-inside: avoid; }
+  /* 宽表外面套的 .scroll-x 会把右侧列裁掉（金额、失败数） */
+  .scroll-x { overflow: visible !important; max-height: none !important; }
+  .table { font-size: 10pt; }
 }
 
 /* ------------------------------ 关于页 ------------------------------ */
