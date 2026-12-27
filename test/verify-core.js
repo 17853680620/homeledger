@@ -82,6 +82,28 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post(`/accounts/${accId}/adjust`, { actual_balance: ((b1 + 5000) / 100).toFixed(2) });
   check('余额上调 50 元后账面同步增加', balance() === b1 + 5000, `${b1} → ${balance()}`);
 
+  /* ---------------------- 单边流水不落 to_account_id ---------------------- */
+  // 表单里「转入 / 投资账户」在单边类型下只是被隐藏，值照样会提交；内核必须丢掉它，
+  // 否则流水会挂一个不参与余额的账户（按账户筛选会命中它、导出的「转入账户」列也会填上）
+  {
+    const t = await createTxn({ type: 'expense', amount: '11.11', note: '单边不带转入账户', to_account_id: accId });
+    const row = t.json && t.json.ok ? one(db, 'SELECT to_account_id FROM transactions WHERE id = ?', t.json.id) : null;
+    check('单边流水不落 to_account_id', !!row && row.to_account_id === null, JSON.stringify(row));
+  }
+
+  /* ---------------------- 外币按面值搜得到 ---------------------- */
+  {
+    const baseCur = String(one(db, "SELECT value AS v FROM settings WHERE key = 'site.currency'").v || 'CNY').toUpperCase();
+    const fxCur = baseCur === 'USD' ? 'EUR' : 'USD';
+    const fx = await createTxn({ type: 'expense', amount: '10.37', currency: fxCur, rate: '7.15', note: '外币面值搜索回归' });
+    const row = fx.json && fx.json.ok ? one(db, 'SELECT amount_cents, amount_base_cents FROM transactions WHERE id = ?', fx.json.id) : null;
+    check('外币流水按汇率折算（面值 10.37 → 折算 74.15）',
+      !!row && Number(row.amount_cents) === 1037 && Number(row.amount_base_cents) === 7415, JSON.stringify(row));
+    // 原来只比 amount_base_cents：搜面值 10.37 命中的是折算后的 74.15，这笔外币永远搜不到
+    const s = await admin.get('/search?q=10.37');
+    check('按面值搜得到外币流水', s.status === 200 && s.text.includes('外币面值搜索回归'), `HTTP ${s.status}`);
+  }
+
   /* ------------------------------ 周期账单 ------------------------------ */
   const rec = await admin.post('/recurring', {
     name: '房租自动', item_type: 'expense', item_amount: '3500', item_category_id: catId, item_account_id: accId,

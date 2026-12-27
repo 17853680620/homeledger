@@ -308,6 +308,7 @@ function parseBill(buffer) {
 function makeResolvers(ledgerId) {
   const categoryCache = new Map();
   const accountCache = new Map();
+  const reactivated = [];
   return {
     categoryId: (hint, kind) => {
       if (!hint) return null;
@@ -317,12 +318,35 @@ function makeResolvers(ledgerId) {
     },
     accountId: (hint) => {
       if (!hint) return null;
-      if (!accountCache.has(hint)) accountCache.set(hint, resolveAccountId(ledgerId, hint));
+      if (!accountCache.has(hint)) {
+        let id = resolveAccountId(ledgerId, hint);
+        if (!id) id = reactivateArchived(ledgerId, hint, reactivated);
+        accountCache.set(hint, id);
+      }
       return accountCache.get(hint);
     },
     /** 自动建户之后调用：账户表变了，旧的账户解析结果整体作废 */
     resetAccounts: () => accountCache.clear(),
+    /** 本次导入里被恢复的停用账户名（写进导入记录，用户能核对） */
+    reactivated,
   };
+}
+
+/**
+ * 账单里出现「已停用的同名账户」：不能静默新建一个同名账户（历史被拆到两个同名账户上），
+ * 也不能把流水记进停用账户（账户总览与净资产都不含停用账户，钱会凭空消失）。
+ * 账单证明这个账户还在用 → 恢复它并返回 id；没有同名停用账户返回 null。
+ * 名字按 resolveAccountId 同一口径去空白后精确比对，不做模糊匹配（免得恢复错账户）。
+ */
+function reactivateArchived(ledgerId, name, reactivated) {
+  const norm = (s) => String(s || '').replace(/\s/g, '');
+  const hint = norm(name);
+  const row = all('SELECT id, name FROM accounts WHERE ledger_id = ? AND is_archived = 1', ledgerId)
+    .find((a) => norm(a.name) === hint);
+  if (!row) return null;
+  run('UPDATE accounts SET is_archived = 0 WHERE id = ? AND ledger_id = ?', row.id, ledgerId);
+  reactivated.push(row.name);
+  return Number(row.id);
 }
 
 function ensureAccount(ledgerId, name, createdList, resolvers) {
@@ -448,7 +472,7 @@ function isForeignPayAccount(name) {
  *   账单里的每一行都要入库，用户不接受「默认跳过」，只有显式传 false 才不导
  * @param {object} [o.parseStats] 解析层的行数（fileRows / dropped / skipped / invalid）：写进导入记录与返回体，
  *   否则解析阶段丢掉的行不在任何账上
- * @returns {{imported:number, skipped:number, failed:number, createdAccounts:string[], failedRows:object[], jobId:number}}
+ * @returns {{imported:number, skipped:number, failed:number, createdAccounts:string[], reactivatedAccounts:string[], failedRows:object[], jobId:number}}
  */
 function importRecords({
   ledgerId, userId, records, neutralRecords = [], includeNeutral = true,
@@ -603,6 +627,7 @@ function importRecords({
 
     const messages = [];
     if (createdAccounts.length) messages.push(`自动创建账户：${createdAccounts.join('、')}`);
+    if (resolvers.reactivated.length) messages.push(`已恢复停用账户：${resolvers.reactivated.join('、')}`);
     if (accountFailed) messages.push(`${accountFailed} 条未能匹配支付账户，未导入`);
     if (guessedAccounts) messages.push(`${guessedAccounts} 条的付款账户是从说明文字里猜的，请核对`);
     if (fallbackAccounts) messages.push(`${fallbackAccounts} 条的账户用默认账户兜底（账单没写付款方式），请核对`);
@@ -619,7 +644,8 @@ function importRecords({
     warnings = messages;
   });
   return {
-    imported, skipped, failed, createdAccounts, failedRows, guessedAccounts, fallbackAccounts,
+    imported, skipped, failed, createdAccounts, reactivatedAccounts: resolvers.reactivated,
+    failedRows, guessedAccounts, fallbackAccounts,
     parse, warnings, jobId,
   };
 }

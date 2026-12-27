@@ -161,7 +161,9 @@ function buildWhere(ledgerId, f = {}) {
     // 搜 100 会命中 1.00 / 10.00 / 100.00 / 110.00 一整屏，搜 35.20 反而一条都搜不到（库里是 3520）。
     // 关键词本身是合法金额写法时才参与金额匹配，否则只搜文本。
     const cents = strictCents(f.keyword);
-    if (cents !== null) { parts.push('t.amount_base_cents = ?'); ps.push(cents); }
+    // 外币按面值也要能搜到：只比 amount_base_cents 的话，10 美元（折合 71.5 元）搜「10」永远搜不到，
+    // 只能搜「71.5」。本位币行两者相等，OR 不改变结果。
+    if (cents !== null) { parts.push('(t.amount_base_cents = ? OR t.amount_cents = ?)'); ps.push(cents, cents); }
     where.push(`(${parts.join(' OR ')})`);
     params.push(...ps);
   }
@@ -373,7 +375,10 @@ function insertTransaction(ledgerId, userId, d) {
   // 所以本位币一律按 1 落库，外币才用传入的汇率
   const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);
   const accountId = pickAccount(ledgerId, d.account_id);
-  const toAccountId = pickAccount(ledgerId, d.to_account_id);
+  // 只有转账 / 投资交易才有「转入账户」：单边类型带上它（表单里那个下拉只是被隐藏，值照样提交）
+  // 会让流水挂一个不参与余额的账户 —— 按账户筛选会命中它、导出的「转入账户」列也会填上，
+  // 之后改成转账还会凭空多出一边。成对类型之外一律落 null。
+  const toAccountId = NEED_PAIR.includes(type) ? pickAccount(ledgerId, d.to_account_id) : null;
   assertAccounts(type, accountId, toAccountId);
   const categoryId = pickCategory(ledgerId, d.category_id);
   assertCategoryKind(type, categoryId);
@@ -453,7 +458,9 @@ function updateTransaction(id, ledgerId, d) {
   const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);
   const base = baseAmount(amount, rate);
   const accountId = pickAccount(ledgerId, d.account_id);
-  const toAccountId = pickAccount(ledgerId, d.to_account_id);
+  // 同 insertTransaction：单边类型一律丢掉 to_account_id（把转账改成支出时尤其重要，
+  // 否则旧的转入账户会留在支出行上）
+  const toAccountId = NEED_PAIR.includes(type) ? pickAccount(ledgerId, d.to_account_id) : null;
   assertAccounts(type, accountId, toAccountId);
   const categoryId = pickCategory(ledgerId, d.category_id);
   assertCategoryKind(type, categoryId);

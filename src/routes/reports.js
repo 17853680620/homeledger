@@ -33,7 +33,8 @@ function parseRange(q, ledgerId) {
     const y = curMonth.slice(0, 4);
     return {
       start: `${y}-${u.pad(startM)}-01`,
-      end: `${y}-${u.pad(startM + 2)}-31`,
+      // 季末不能写死 -31：6/9 月没有 31 号，报表页把假日期填进 <input type="date"> 会被浏览器清成空
+      end: u.monthEnd(`${y}-${u.pad(startM + 2)}`),
       label: `${y}年 第${qn + 1} 季度`, preset, key: `${y}Q${qn + 1}`,
     };
   }
@@ -42,8 +43,10 @@ function parseRange(q, ledgerId) {
     const first = get('SELECT MIN(txn_date) AS d FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
     return { start: first?.d || `${curMonth}-01`, end: today, label: '全部时间', preset, key: 'all' };
   }
-  const month = /^\d{4}-\d{2}$/.test(String(q.month || '')) ? q.month : curMonth;
-  return { start: `${month}-01`, end: `${month}-31`, label: u.monthLabel(month), preset: 'month', key: month, month };
+  // 月份必须真实存在：2026-13 会被 \d{2} 放行，然后标签写「2026年13月」、区间查不到任何数据
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(q.month || '')) ? q.month : curMonth;
+  // 月末不能写死 -31（2/4/6/9/11 月没有 31 号），与季度同一口径
+  return { start: `${month}-01`, end: u.monthEnd(month), label: u.monthLabel(month), preset: 'month', key: month, month };
 }
 
 router.get('/reports', auth.requireLogin, (req, res) => {
@@ -66,9 +69,9 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   let compare = null;
   if (range.preset === 'month' && range.month) {
     const prevMonth = u.addMonths(range.month, -1);
-    const prev = txn.summary(ledgerId, `${prevMonth}-01`, `${prevMonth}-31`);
+    const prev = txn.summary(ledgerId, `${prevMonth}-01`, u.monthEnd(prevMonth));
     const lastYearMonth = `${Number(range.month.slice(0, 4)) - 1}-${range.month.slice(5, 7)}`;
-    const lastYear = txn.summary(ledgerId, `${lastYearMonth}-01`, `${lastYearMonth}-31`);
+    const lastYear = txn.summary(ledgerId, `${lastYearMonth}-01`, u.monthEnd(lastYearMonth));
     compare = {
       prevMonth: { label: u.monthLabel(prevMonth), ...prev },
       lastYear: { label: u.monthLabel(lastYearMonth), ...lastYear },

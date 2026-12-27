@@ -65,7 +65,9 @@ async function loginHandler(req, res) {
   const user = get('SELECT * FROM users WHERE username = ?', username);
   // 用户不存在 / 被禁用时也跑一次等参数 scrypt（假的哈希）：否则「不跑哈希」与「跑哈希」的耗时差能枚举用户名
   const stored = user && user.status === 'active' ? user.password_hash : auth.DUMMY_PASSWORD_HASH;
-  const passwordOk = !!user && user.status === 'active' && await auth.verifyPasswordAsync(password, stored);
+  // 必须先跑完 scrypt 再判用户是否存在：`&&` 从左到右短路，用户不存在 / 被禁用时 verifyPasswordAsync
+  // 根本不执行 —— 「不存在」微秒级返回、「存在」几十毫秒，上面那条注释说的防护等于没有
+  const passwordOk = await auth.verifyPasswordAsync(password, stored) && !!user && user.status === 'active';
   if (!passwordOk) {
     if (locked) {
       return res.status(429).render('login', {

@@ -236,9 +236,16 @@
           <div class="field" style="flex:0 0 92px">
             <label for="f-currency">币种</label>
             <select name="currency" id="f-currency">
-              <% ['CNY', 'USD', 'HKD', 'JPY', 'EUR'].forEach(function(c){ %>
-                <option value="<%= c %>" <%= val('currency', baseCurrency) === c ? 'selected' : '' %>><%= c %></option>
+              <% var SUB_CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'GBP', 'KRW', 'SGD', 'AUD', 'CAD', 'TWD']; %>
+              <% var subCur = String(val('currency', baseCurrency) || '').toUpperCase(); %>
+              <% SUB_CURRENCIES.forEach(function(c){ %>
+                <option value="<%= c %>" <%= subCur === c ? 'selected' : '' %>><%= c %></option>
               <% }); %>
+              <%# 开放 API / MCP 能写这 11 个之外的币种（如 CHF）：不补这一项的话浏览器会静默选中第一项 CNY，
+                  用户只改备注保存就把外币订阅变成人民币（金额不变、币种变了，到期提醒与补记的金额全错） %>
+              <% if (subCur && SUB_CURRENCIES.indexOf(subCur) < 0) { %>
+                <option value="<%= subCur %>" selected><%= subCur %>（当前值）</option>
+              <% } %>
             </select>
             <%# 选外币前就说清楚：订阅表没有汇率字段，外币订阅永远不会自动扣费（原来只在到期后的积压清单里才解释） %>
             <div class="tiny muted mt4">外币订阅不自动扣费，到期只提醒</div>

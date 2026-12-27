@@ -287,6 +287,10 @@
         : type === 'invest_sell' ? '收款账户'
         : '账户';
     }
+    // 「转入 / 投资账户」在单边类型下只是被隐藏，值照样会提交：必须 disabled，
+    // 否则单边流水会带一个不参与余额的 to_account_id（服务端也会兜底置 null）
+    var toSel = document.getElementById('f-to_account_id');
+    if (toSel) toSel.disabled = !['transfer','invest_buy','invest_sell'].includes(type);
   }
   // 切换类型：隐藏域必须跟着变——早先只有主类型那一排会写 #f-type，
   // 点「更多类型」只切了界面显隐，提交的还是进入页面时的类型（选余额调整会被记成支出）

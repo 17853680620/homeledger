@@ -783,7 +783,9 @@ router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
 // 所以这里自己挂一个解析器，且必须排在鉴权之后（与 routes/ai.js 的 bigJson 同一约定）
 const importJson = express.json({ limit: '32mb' });
 
-router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, importJson, (req, res) => {
+// 预览要把整个 27MB 请求体读进内存并解析（commit 只拿 token，是轻的），必须占大请求名额：
+// 没有闸门时几个并发上传就能把 1g 的容器撑到 OOM，而 commit 侧完全没有这层保护
+router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, bigInflight, importJson, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const { dataUrl, fileName } = req.body || {};

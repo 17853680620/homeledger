@@ -617,7 +617,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     clean.includes('\\d{1,3}(,\\d{3})+') && !clean.includes("replace(/[\\s,，"), '');
 
   const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
-  const kwBlock = (txnJs.match(/if \(f\.keyword\)[\s\S]{0,900}?params\.push\(\.\.\.ps\);/) || [''])[0];
+  // 窗口给够：这段里现在还有外币面值匹配的两行注释
+  const kwBlock = (txnJs.match(/if \(f\.keyword\)[\s\S]{0,1400}?params\.push\(\.\.\.ps\);/) || [''])[0];
   ok('搜索金额按元精确匹配（不是拿「分」的十进制串做子串）',
     kwBlock.includes('t.amount_base_cents = ?') && !kwBlock.includes('CAST(t.amount_base_cents AS TEXT) LIKE'), '');
 
@@ -795,6 +796,48 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const rd = fs.readFileSync(path.join(ROOT, 'scripts/remote-deploy.sh'), 'utf8');
   ok('自动回滚的 schema 判据用 || rc=$?（set -e 下裸调用会让「只拦 exit 3」变死代码）',
     /check-rollback-schema\.sh \|\| rc=\$\?/.test(rd) && !/^\s*sh \/staging\/check-rollback-schema\.sh\s*$/m.test(rd), '');
+}
+
+// 第三轮 P1：八条「漏了不报错」的护栏
+{
+  // 登录防枚举：`&&` 从左到右短路，用户不存在 / 被禁用时 verifyPasswordAsync 根本不执行，
+  // 「不存在」微秒级返回、「存在」几十毫秒 —— 注释说的防护等于没有
+  const authRoute = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+  const pwLine = (authRoute.match(/const passwordOk = [^\n]+/) || [''])[0];
+  ok('登录先跑 scrypt 再判用户是否存在（否则耗时差能枚举用户名）',
+    /await auth\.verifyPasswordAsync\(password, stored\) && !!user/.test(pwLine), pwLine);
+
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const pairGuards = [...txnLib.matchAll(/const toAccountId = NEED_PAIR\.includes\(type\) \? pickAccount/g)].length;
+  ok('单边流水不落 to_account_id（创建与编辑各一处）', pairGuards === 2, `命中 ${pairGuards} 处`);
+  ok('金额搜索同时比折算金额与面值（外币按面值搜得到）',
+    txnLib.includes('(t.amount_base_cents = ? OR t.amount_cents = ?)'), '');
+
+  // 导入遇到已停用的同名账户：新建同名账户会把历史拆成两份，记进停用账户则钱会从总览与净资产里消失
+  const imp = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  ok('导入遇到已停用同名账户会恢复它而不是新建同名账户',
+    imp.includes('reactivateArchived') && imp.includes('is_archived = 1') && imp.includes('已恢复停用账户'), '');
+
+  // -31 在 2/4/6/9/11 月是假日期：报表页把它填进 <input type="date"> 会被浏览器清成空
+  const rep = fs.readFileSync(path.join(ROOT, 'src/routes/reports.js'), 'utf8');
+  ok('报表区间结束日用 monthEnd（-31 是假日期，date 输入框会渲染成空）',
+    rep.includes('u.monthEnd(') && !/}-31/.test(rep), '');
+
+  // 预览要把 27MB 请求体读进内存并解析，没有闸门几个并发上传就能把 1g 的容器撑到 OOM
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('/api/import/preview 占用大请求名额',
+    adm.includes("'/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, bigInflight"), '');
+
+  // 附件是签名 URL（?s=…&e=…），那串本身就是访问凭证，不能落进日志
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  ok('错误日志只记路径不记查询串（签名附件 URL 的 s 参数就是访问凭证）',
+    !/console\.(error|warn)\([^\n]*req\.originalUrl/.test(srv)
+    && srv.includes("console.error('[error]', req.method, req.path"), '');
+
+  // 订阅币种下拉原来只有 5 个币种且没有「当前值」：编辑外币订阅时浏览器会静默选中 CNY
+  const subView = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  ok('订阅币种下拉补齐常见币种并带「当前值」（否则编辑外币订阅会被静默改成 CNY）',
+    subView.includes('SUB_CURRENCIES') && subView.includes('（当前值）') && subView.includes('SGD'), '');
 }
 
 console.log(out.join('\n'));

@@ -352,16 +352,17 @@ app.use((err, req, res, _next) => {
   // 响应已经开始（如 sendFile 中断）时再写状态码会抛 ERR_HTTP_HEADERS_SENT，交回 Express 默认处理
   if (res.headersSent) return _next(err);
   // 请求体解析失败 / 超限是客户端错误：回 400 / 413；解析失败不把原始请求体打进日志（未鉴权的请求也能刷日志）
+  // 只记路径不记查询串：附件是签名 URL（?s=…&e=…），那串本身就是访问凭证，不能落进日志
   if (err && err.type === 'entity.parse.failed') {
-    console.warn('[warn] 请求体无法解析:', req.method, req.originalUrl, err.message);
+    console.warn('[warn] 请求体无法解析:', req.method, req.path, err.message);
     return res.status(400).json({ ok: false, error: '请求体不是合法的 JSON' });
   }
   if (err && err.type === 'entity.too.large') {
     return res.status(413).json({ ok: false, error: '请求体过大' });
   }
   // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息。
-  // 带上方法 / URL / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因
-  console.error('[error]', req.method, req.originalUrl,
+  // 带上方法 / 路径 / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因
+  console.error('[error]', req.method, req.path,
     'uid=' + (req.session ? req.session.userId : '-'),
     'ledger=' + (res.locals && res.locals.ledger ? res.locals.ledger.id : '-'), err);
   const message = '服务器内部错误，请稍后重试';
