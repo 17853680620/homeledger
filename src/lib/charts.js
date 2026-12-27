@@ -5,6 +5,11 @@
  */
 const { esc, relDate } = require('./util');
 
+// Math.max(...arr) 把整个数组铺成实参：元素上万（报表「全部时间」按天渲染）会抛
+// Maximum call stack size exceeded，整页 500。按值归约没有这个上限，结果完全一致。
+const maxOf = (list, floor = 0) => list.reduce((m, v) => Math.max(m, Number(v) || 0), floor);
+const minOf = (list, ceil = 0) => list.reduce((m, v) => Math.min(m, Number(v) || 0), ceil);
+
 // 颜色一律走 CSS 变量，图表才能跟着深浅主题走：
 // 写死十六进制的话，深色主题下环形图中心的数字（--chart-text-strong）几乎看不见。
 // ⚠️ 变量只能出现在 style 里 —— SVG 的 fill/stroke **属性**不认 var()，所以下面所有颜色都写成 style。
@@ -60,7 +65,7 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Math.abs(Number(v) || 0)));
-  const max = niceMax(Math.max(...allVals, 0));
+  const max = niceMax(maxOf(allVals, 0));
   const n = Math.max(labels.length, 1);
   const groupW = innerW / n;
   const barW = Math.min(compact ? 12 : 18, (groupW * 0.62) / Math.max(series.length, 1));
@@ -125,8 +130,8 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Number(v) || 0));
-  const rawMax = Math.max(...allVals, 0);
-  const rawMin = Math.min(...allVals, 0);
+  const rawMax = maxOf(allVals, 0);
+  const rawMin = minOf(allVals, 0);
   const max = niceMax(rawMax);
   const min = rawMin < 0 ? -niceMax(Math.abs(rawMin)) : 0;
   const span = max - min || 1;
@@ -236,7 +241,7 @@ function donutLegend(items = [], total = null, valueUnit = '') {
 /* ----------------------------- 水平条形排行（TOP N） ---------------------------- */
 
 function rankBars(items = [], { valueUnit = '', max: maxOverride = null } = {}) {
-  const max = maxOverride !== null ? maxOverride : Math.max(...items.map((i) => Math.abs(Number(i.value) || 0)), 1);
+  const max = maxOverride !== null ? maxOverride : maxOf(items.map((i) => Math.abs(Number(i.value) || 0)), 1);
   return items
     .map(
       (it, idx) => `<div class="rank-row">
@@ -275,7 +280,7 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
   const { firstWeekday, daysInMonth, fmtAmount } = require('./util');
   const total = daysInMonth(month);
   const startWd = firstWeekday(month);
-  const maxExpense = Math.max(...days.map((d) => d.expense || 0), 1);
+  const maxExpense = maxOf(days.map((d) => d.expense || 0), 1);
   const map = new Map(days.map((d) => [d.date, d]));
   const cell = 74, gapY = 6;
   const cols = 7, rows = Math.ceil((startWd + total) / 7);

@@ -523,6 +523,10 @@ if (migrated.length) console.log(`[db] 已补齐字段：${migrated.join('、')}
 db.exec('DROP TABLE IF EXISTS exchange_rates;');
 // 订阅扣费生成的流水按订阅维度回查（必须在 ensureColumn 之后建索引）
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_subscription ON transactions(subscription_id);');
+// 回收站里躺着几千笔已软删的流水（线上实测 7122 行里约 5000 行已删）：几乎每条查询都带
+// deleted_at IS NULL，而现有索引里没有这一列 —— 只能按 (ledger_id, txn_date) 扫完整本账再逐行过滤。
+// 补上这一列后，「本账本 + 未删除 + 日期区间」能直接走索引范围扫。
+db.exec('CREATE INDEX IF NOT EXISTS idx_txn_ledger_alive_date ON transactions(ledger_id, deleted_at, txn_date);');
 
 // 以下查询此前都是全表扫描，同样放在补列之后建（幂等，老库升级可重复执行）：
 //   · transactions(ledger_id, updated_at)：开放 API /changes 轮询 WHERE ledger_id=? AND updated_at>=? ORDER BY updated_at

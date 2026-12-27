@@ -1503,6 +1503,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && op.includes('recentOpenTransactions(req.openAuth.ledgerId, req.query.limit, req.openAuth.userId)'), '');
 }
 
+// 第三十二批：查询索引与图表极值
+{
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('流水表补了「账本 + 未删除 + 日期」索引（回收站里几千笔已删流水原来让每条查询都整本扫再逐行过滤）',
+    dbJs.includes('CREATE INDEX IF NOT EXISTS idx_txn_ledger_alive_date ON transactions(ledger_id, deleted_at, txn_date);'), '');
+
+  const charts = fs.readFileSync(path.join(ROOT, 'src/lib/charts.js'), 'utf8');
+  ok('图表求极值不再把数组展开成实参（元素上万会栈溢出、整页 500）',
+    charts.includes('const maxOf = (list, floor = 0) =>')
+    && charts.includes('const max = niceMax(maxOf(allVals, 0));')
+    && charts.includes('const rawMax = maxOf(allVals, 0);')
+    && charts.includes('const rawMin = minOf(allVals, 0);')
+    && charts.includes('maxOf(items.map((i) => Math.abs(Number(i.value) || 0)), 1)')
+    && charts.includes('maxOf(days.map((d) => d.expense || 0), 1)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
