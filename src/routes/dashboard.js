@@ -238,10 +238,12 @@ router.post('/notifications/read-all', auth.requireLogin, (req, res) => {
 
 router.post('/notifications/:id/read', auth.requireLogin, (req, res) => {
   const id = Number(req.params.id);
-  run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', id, req.session.userId);
   const n = get('SELECT link FROM notifications WHERE id = ? AND user_id = ?', id, req.session.userId);
+  // 不存在 / 别人的通知原来静默无操作：点「标为已读」没有任何反馈，用户会以为按钮坏了
+  if (!n) { res.flash('error', '这条通知不存在，或者已经被处理过'); return res.redirect('/notifications'); }
+  run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', id, req.session.userId);
   // link 是库里的值（现在都是硬编码站内路径，但以后出现用户可控的 link 就是开放重定向）：只放行站内相对路径
-  res.redirect(auth.safeNext(n?.link) || '/notifications');
+  res.redirect(auth.safeNext(n.link) || '/notifications');
 });
 
 module.exports = router;

@@ -1772,6 +1772,27 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !authRoute40.includes('const email = String(req.body.email'), '');
 }
 
+// 第四十一批：金额写法非法时点名、通知标已读给反馈、名称输入框补 maxlength
+{
+  const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  ok('金额写法非法时先拦下来点名（内核只会说「金额必须大于 0」）',
+    txnRoute.includes('function assertAmountWritable') && txnRoute.includes('金额写法不对')
+    && txnRoute.includes('行的分摊金额写法不对'), '');
+  ok('只拦写法非法：超大值与 0 / 留空仍交给内核',
+    txnRoute.includes("u.strictCents(amountRaw) === null && amountRaw !== '' && u.parseAmountToCents(amountRaw) === 0"), '');
+
+  const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
+  ok('标已读不存在的通知会给出反馈（原来静默无操作）',
+    dash.includes('这条通知不存在，或者已经被处理过'), '');
+
+  const accView = fs.readFileSync(path.join(ROOT, 'src/views/accounts.ejs'), 'utf8');
+  const catView = fs.readFileSync(path.join(ROOT, 'src/views/categories.ejs'), 'utf8');
+  const tagView = fs.readFileSync(path.join(ROOT, 'src/views/tags.ejs'), 'utf8');
+  ok('账户 / 分类 / 标签的名称与备注输入框标了 maxlength（服务端一直静默截断）',
+    accView.includes('maxlength="30"') && accView.includes('maxlength="200"')
+    && catView.includes('maxlength="20"') && tagView.includes('maxlength="20"'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

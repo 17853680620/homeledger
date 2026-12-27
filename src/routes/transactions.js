@@ -10,9 +10,21 @@ const att = require('../lib/attachments');
 
 const router = express.Router();
 
+/**
+ * 金额写法非法时先拦下来并说清：内核只报「金额必须大于 0」/「分摊金额必须为正数」，
+ * 用户看着自己填的「1.2.3」不知道问题在哪。
+ */
+function assertAmountWritable(data) {
+  if (data.amount_invalid) throw new Error('金额写法不对：请填数字（可带千分位，如 1,234.56）');
+  if (data.split_invalid && data.split_invalid.length) {
+    throw new Error(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填数字（可带千分位）`);
+  }
+}
+
 /** 从表单解析出标准记账号 */
 function readForm(body) {
   const splits = [];
+  const splitInvalid = [];
   const names = [].concat(body.split_name || []);
   const amounts = [].concat(body.split_amount || []);
   names.forEach((n, i) => {
@@ -21,11 +33,18 @@ function readForm(body) {
     if (!name && !raw) return; // 整行留空：用户多留的一行空行，忽略
     // 填了一半（只有名字或只有金额）或金额写法非法：不能静默丢掉这一行，
     // 照原样交给内核的 assertSplits 报错，表单会把用户填的值带回来让他改
+    // 只拦「写法非法」（解析不出数字）：能解析但超出安全整数范围的照原样交给内核报「金额无效」
+    if (u.strictCents(raw) === null && raw !== '' && u.parseAmountToCents(raw) === 0) splitInvalid.push(i + 1);
     splits.push({ member_name: name.slice(0, 30), share_cents: u.parseAmountToCents(raw) });
   });
+  const amountRaw = String(body.amount ?? '').trim();
   return {
     type: body.type || 'expense',
-    amount_cents: u.parseAmountToCents(body.amount),
+    amount_cents: u.parseAmountToCents(amountRaw),
+    // 写法非法时内核只会说「金额必须大于 0」，用户不知道自己写错了什么；
+    // 路由在 try 里先按这两个标记拦下来，报错点名。空着没填不算写法非法，交给内核的必填校验
+    amount_invalid: u.strictCents(amountRaw) === null && amountRaw !== '' && u.parseAmountToCents(amountRaw) === 0,
+    split_invalid: splitInvalid,
     // 币种走 3–5 位字母白名单：乱传会原样写进 currency 列（开放 API 侧已经是这个口径）
     currency: /^[A-Za-z]{3,5}$/.test(String(body.currency || '').trim())
       ? String(body.currency).trim().toUpperCase()
@@ -180,6 +199,7 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const data = readForm(req.body);
   const wantsJson = req.body._json === '1' || (req.headers.accept || '').includes('application/json');
   try {
+    assertAmountWritable(data);
     const id = txn.createTransaction(ledgerId, req.session.userId, data);
     auth.audit(req, 'txn.create', { entity: 'transaction', entityId: id, ledgerId, detail: `${data.type} ${(data.amount_cents / 100).toFixed(2)}` });
     if (wantsJson) return res.json({ ok: true, id, redirect: '/transactions' });
@@ -219,6 +239,7 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const id = Number(req.params.id);
   const data = readForm(req.body);
   try {
+    assertAmountWritable(data);
     txn.updateTransaction(id, ledgerId, data);
     auth.audit(req, 'txn.update', { entity: 'transaction', entityId: id, ledgerId });
     res.flash('success', '已保存修改');
