@@ -67,6 +67,15 @@ function typeKind(type) {
   return null;
 }
 
+/**
+ * 「可以报销」只对支出有意义：批量报销、总览待报销、批量标记三处都只认支出，
+ * 给收入 / 转账打上标记会让这笔永远处理不掉（明细页筛得出来、别处都不算）。
+ * 非支出类型一律落 0（表单按类型隐藏勾选框，隐藏了也照样会提交）。
+ */
+function reimbursableOf(type, flag) {
+  return EXPENSE_TYPES.includes(type) && flag ? 1 : 0;
+}
+
 const TXN_SELECT = `
 SELECT t.*,
   c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
@@ -168,8 +177,13 @@ function buildWhere(ledgerId, f = {}) {
     where.push(`(${parts.join(' OR ')})`);
     params.push(...ps);
   }
-  if (f.reimbursable === 'yes') where.push('t.is_reimbursable = 1 AND t.reimbursed_at IS NULL');
-  if (f.reimbursable === 'done') where.push('t.is_reimbursable = 1 AND t.reimbursed_at IS NOT NULL');
+  // 报销筛选与总览 / 批量报销同口径只认支出：内核已经不让人给别的类型打标记，
+  // 这里再卡一次类型是为了存量数据（改口径之前记进去的收入 / 转账）不再出现在待报销里
+  if (f.reimbursable === 'yes' || f.reimbursable === 'done') {
+    where.push(`t.is_reimbursable = 1 AND t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`
+      + (f.reimbursable === 'yes' ? ' AND t.reimbursed_at IS NULL' : ' AND t.reimbursed_at IS NOT NULL'));
+    params.push(...EXPENSE_TYPES);
+  }
   return { sql: where.join(' AND '), params };
 }
 
@@ -457,7 +471,7 @@ function insertTransaction(ledgerId, userId, d) {
     note: d.note ? String(d.note).slice(0, 300) : null,
     merchant,
     status: d.status === 'pending' ? 'pending' : 'cleared',
-    is_reimbursable: d.is_reimbursable ? 1 : 0,
+    is_reimbursable: reimbursableOf(type, d.is_reimbursable),
     related_id: d.related_id,
     // 不传 group_id：分账组号只由 saveSplits 生成，不接受客户端传值（见 saveSplits 的说明）
     source: d.source || 'manual',
@@ -540,8 +554,20 @@ function updateTransaction(id, ledgerId, d) {
     assertRepayHasPrincipal(ledgerId, type, merchant, old.related_id);
   }
   assertSplits(amount, d.splits);
-  // 从第一次写入起全部同生共死：改流水、换标签、改分摊、回滚手工台账、余额与台账重算。
-  // 原来这些各自提交，中途抛错会留下「流水改了、余额或借贷台账停在旧值」
+  // 报销入账是报销流程生成的收入：改掉它的类型，删除 / 恢复时的报销回退（只认 type='reimburse'）就再也找不到它，
+  // 它报销过的支出会永远停在「已报销」且引用悬空。反向同理：手工把普通记录改成报销入账不会关联任何支出。
+  if ((old.type === 'reimburse') !== (type === 'reimburse')) {
+    throw invalid(old.type === 'reimburse'
+      ? '报销入账是报销流程生成的，不能改成其它类型；要撤销请删除这笔，删除后它报销过的支出会回到待报销'
+      : '不能手工把记录改成「报销入账」：请到账单明细勾选要报销的支出，用「报销入账」生成');
+  }
+  const isReimbursable = reimbursableOf(type, d.is_reimbursable);
+  // 已报销的支出取消「可以报销」会让它从待报销 / 已报销两个筛选里同时消失，报销状态静默隐形
+  if (old.reimbursed_at && !isReimbursable) {
+    throw invalid('这笔已经报销入账，不能取消「可以报销」；要撤销请先删除对应的报销入账记录');
+  }
+  // 从第一次写入起全部同生共死：改流水、换标签、改分摊、回滚手工台账、余额与借贷台账重算。
+  // 原来这些各自提交，中途抛错会留下「流水改了、余额或台账停在旧值」
   return tx(() => {
     run(
       `UPDATE transactions SET type=?, amount_cents=?, currency=?, rate=?, amount_base_cents=?, account_id=?,
@@ -554,7 +580,7 @@ function updateTransaction(id, ledgerId, d) {
       d.note ? String(d.note).slice(0, 300) : null,
       merchant,
       d.status === 'pending' ? 'pending' : 'cleared',
-      d.is_reimbursable ? 1 : 0,
+      isReimbursable,
       nowStr(), id
     );
     applyTags(id, ledgerId, d.tags, true);
@@ -840,11 +866,13 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
 function applyTags(txnId, ledgerId, tagsInput, replace = false) {
   // 流水必须属于当前账本：否则「批量打标签」能把标签挂到别的账本的流水上
   if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId)) return false;
+  // 名字长度与「标签管理」页同口径（20 字）；append（新建 / 批量加标签）一次最多 8 个。
+  // replace（编辑页整表替换）不能按 8 截断：库里有 9 个以上标签时，编辑往返会把第 9 个及以后的静默丢掉。
   const names = String(tagsInput || '')
     .split(/[,，\s]+/)
-    .map((s) => s.trim())
+    .map((s) => s.trim().slice(0, 20))
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, replace ? 50 : 8);
   let changed = false;
   if (replace) changed = run('DELETE FROM transaction_tags WHERE transaction_id = ?', txnId).changes > 0;
   for (const name of names) {

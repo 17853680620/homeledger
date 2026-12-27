@@ -342,12 +342,15 @@ router.get('/tags', auth.requireLogin, (req, res) => {
 
 router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const name = String(req.body.name || '').trim();
+  // 先截断再查重：查重用完整名字、落库用前 20 字，两个前 20 字相同的不同名字会查重通过、INSERT 撞 UNIQUE 整页 500
+  const name = String(req.body.name || '').trim().slice(0, 20);
   if (!name) { res.flash('error', '请填写标签名'); return res.redirect('/tags'); }
+  // 记账时标签按空格 / 逗号切分（applyTags），含空格或逗号的名字永远挂不上任何流水
+  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）'); return res.redirect('/tags'); }
   if (get('SELECT id FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name)) {
     res.flash('error', '标签已存在'); return res.redirect('/tags');
   }
-  run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name.slice(0, 20), u.safeColor(req.body.color, u.colorFor(name)));
+  run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, u.safeColor(req.body.color, u.colorFor(name)));
   res.flash('success', '标签已创建');
   res.redirect('/tags');
 });

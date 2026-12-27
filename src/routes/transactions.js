@@ -46,6 +46,27 @@ function readForm(body) {
   };
 }
 
+/**
+ * 校验失败要重渲染表单：把用户**原样填的**金额 / 标签 / 分摊金额还回去。
+ * readForm 只留解析后的分（写法非法时是 0），直接拿它回填会把「1.2.3」变成「0.00」、标签清空。
+ * @returns {{t: {amount: string, tag_names: string}, splitRows: Array<{member_name: string, share_cents: number, share_raw: string}>}}
+ */
+function echoForm(body, data) {
+  const names = [].concat(body.split_name || []);
+  const amounts = [].concat(body.split_amount || []);
+  const splitRows = [];
+  names.forEach((n, i) => {
+    const name = String(n || '').trim();
+    const raw = String(amounts[i] ?? '').trim();
+    if (!name && !raw) return; // 与 readForm 同一口径：整行留空不算一行，索引才能和 data.splits 对上
+    splitRows.push({ member_name: name, share_cents: data.splits[splitRows.length] ? data.splits[splitRows.length].share_cents : 0, share_raw: raw });
+  });
+  return {
+    t: { amount: body.amount === undefined ? '' : String(body.amount), tag_names: String(body.tags || '') },
+    splitRows,
+  };
+}
+
 /* ---------------------------------- 列表 ---------------------------------- */
 
 router.get('/', auth.requireLogin, (req, res) => {
@@ -167,10 +188,11 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   } catch (e) {
     if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
     const form = fd.txFormData(ledgerId, req.session.userId);
+    const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
       title: '记一笔', activeNav: 'new', mode: 'create', form,
-      t: { ...data, amount: (data.amount_cents / 100).toFixed(2), categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
-      splitRows: data.splits, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
+      t: { ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
+      splitRows: echo.splitRows, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }
 });
@@ -202,12 +224,16 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     res.flash('success', '已保存修改');
     res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
-    const form = fd.txFormData(ledgerId, req.session.userId);
     const t = txn.getTransaction(id, ledgerId);
+    // 记录已被别处删掉：再渲染表单只会得到 action=/transactions/undefined 的假页面
+    if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
+    const form = fd.txFormData(ledgerId, req.session.userId);
+    const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,
-      t: { ...t, ...data, amount: (data.amount_cents / 100).toFixed(2), categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
-      splitRows: data.splits, splits: data.splits, back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
+      t: { ...t, ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
+      splitRows: echo.splitRows, splits: data.splits, images: att.listByTxn(id),
+      back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }
 });

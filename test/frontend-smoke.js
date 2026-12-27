@@ -219,7 +219,8 @@ function readServerLog() {
       // 编辑页需要 id：id 就在这一行的编辑链接里，顺带把 /transactions/:id/edit 这个页面走一遍
       const editHref = await page.evaluate((m) => {
         const row = [...document.querySelectorAll('.txn')].find((el) => (el.textContent || '').includes(m));
-        const a = row ? row.querySelector('a[href$="/edit"]') : null;
+        // 编辑链接带 ?back=（编辑完回到当前筛选与页码），所以不能按 href$="/edit" 精确匹配
+        const a = row ? row.querySelector('a[href*="/edit"]') : null;
         return a ? a.getAttribute('href') : '';
       }, marker);
       if (!editHref) {

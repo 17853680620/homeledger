@@ -1553,6 +1553,44 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dbJs.includes('rollover    INTEGER NOT NULL DEFAULT 0'), '');
 }
 
+// 第三十五批：报销口径守卫、账户「计入净资产」、标签截断、手机版式
+{
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('报销入账不能改成其它类型（否则它报销过的支出永远停在已报销）',
+    txnJs.includes("(old.type === 'reimburse') !== (type === 'reimburse')") && txnJs.includes('报销入账是报销流程生成的'), '');
+  ok('已报销的支出不能取消「可以报销」（否则报销状态静默隐形）',
+    txnJs.includes('old.reimbursed_at && !isReimbursable') && txnJs.includes('已经报销入账'), '');
+  ok('非支出类型不接受「可以报销」且报销筛选只认支出',
+    txnJs.includes('function reimbursableOf') && txnJs.includes('t.is_reimbursable = 1 AND t.type IN'), '');
+  ok('编辑保存整表替换标签时不再按 8 个截断（库里有 9 个以上标签时编辑往返会丢）',
+    txnJs.includes('.slice(0, replace ? 50 : 8)'), '');
+
+  const accView = fs.readFileSync(path.join(ROOT, 'src/views/accounts.ejs'), 'utf8');
+  const accJs = fs.readFileSync(path.join(ROOT, 'src/lib/accounts.js'), 'utf8');
+  ok('新建账户表单带 include_in_net 隐藏域 + 服务端取数组最后一个值（未勾选必须落 0）',
+    accView.includes('<input type="hidden" name="include_in_net" value="0">') && accJs.includes('body.include_in_net.at(-1)'), '');
+
+  const tagRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  ok('标签先截断到 20 字再查重（否则前 20 字相同的两个名字会撞 UNIQUE 整页 500）',
+    tagRoute.includes(".trim().slice(0, 20)") && tagRoute.includes('不能含空格或逗号'), '');
+
+  const calView = fs.readFileSync(path.join(ROOT, 'src/views/calendar.ejs'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('日历金额窄屏出整数版（390px 上带小数的金额会被截成 -121…）',
+    calView.includes('cal-short') && calView.includes('cal-full') && css.includes('.cal-cell .cal-short { display: inline; }'), '');
+  ok('窄屏勾选框放大到 20px、空状态文字链加大点击区',
+    css.includes('input[type="checkbox"], input[type="radio"] { width: 20px') && css.includes('.empty a { display: inline-block; padding: 8px 4px; }'), '');
+  ok('窄屏替换文案（hide-wide）默认隐藏、窄屏才显示',
+    css.includes('.hide-wide { display: none; }') && css.includes('.hide-wide { display: inline; }'), '');
+
+  const listView = fs.readFileSync(path.join(ROOT, 'src/views/partials/txn-list.ejs'), 'utf8');
+  ok('明细里的编辑链接带 back（编辑完回到当前筛选与页码）', listView.includes('/edit?back='), '');
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('记账表单提交时自己打 hlGuarded 标记（否则后退还原后按钮永远停在「保存中…」）',
+    appJs.includes("btn.dataset.hlGuarded = '1'; btn.disabled = true;"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

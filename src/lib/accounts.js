@@ -28,6 +28,14 @@ function parseCurrency(value, fallback) {
 }
 
 /**
+ * 表单里「计入净资产」的值。网页新建表单在勾选框前放了一个同名隐藏域（没勾选的 checkbox 根本不提交，
+ * 字段会整个消失 → 新建时落成默认的 1，用户取消勾选就失效了）；同名字段被解析成数组，取最后一个才是勾选框的值。
+ */
+function includeInNetOf(body) {
+  return Array.isArray(body.include_in_net) ? body.include_in_net.at(-1) : body.include_in_net;
+}
+
+/**
  * 新建账户。
  * @returns {{id: number, name: string}}
  */
@@ -44,6 +52,7 @@ function createAccount(ledgerId, body = {}) {
   if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
   const creditLimit = body.credit_limit ? u.positiveCents(body.credit_limit) : null;
   if (body.credit_limit && !creditLimit) throw new Error('信用额度须大于 0');
+  const includeRaw = includeInNetOf(body);
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
       bill_day, due_day, institution, card_no, note, include_in_net, sort_order, created_at)
@@ -57,7 +66,7 @@ function createAccount(ledgerId, body = {}) {
     body.institution ? String(body.institution).slice(0, 40) : null,
     body.card_no ? String(body.card_no).slice(-4) : null,
     body.note ? String(body.note).slice(0, 200) : null,
-    body.include_in_net === undefined ? 1 : (u.isTrue(body.include_in_net) ? 1 : 0),
+    includeRaw === undefined ? 1 : (u.isTrue(includeRaw) ? 1 : 0),
     Number(body.sort_order) || 50, nowStr()
   );
   return { id: Number(info.lastInsertRowid), name };
@@ -94,8 +103,9 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   const dueDay = body.due_day !== undefined
     ? (body.due_day ? clampDay(body.due_day) : null)
     : (patch ? acc.due_day : null);
-  const includeInNet = body.include_in_net !== undefined
-    ? (u.isTrue(body.include_in_net) ? 1 : 0)
+  const includeRaw = includeInNetOf(body);
+  const includeInNet = includeRaw !== undefined
+    ? (u.isTrue(includeRaw) ? 1 : 0)
     : (patch ? acc.include_in_net : 0);
   // 与新建同一口径：去首尾空白、不能为空。原来的写法既不去空白（「  现金  」原样存进去），
   // 也会把「清空名称」静默变成「保持原名」——用户以为改了，实际没改

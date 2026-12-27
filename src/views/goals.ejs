@@ -1,7 +1,7 @@
 <div class="grid grid-main">
   <div>
     <% if (!goals.length) { %>
-      <div class="card"><div class="empty">还没有储蓄目标<div class="small mt8">在右侧创建第一个目标</div></div></div>
+      <div class="card"><div class="empty">还没有储蓄目标<div class="small mt8"><span class="hide-narrow">在右侧</span><span class="hide-wide">在下方</span>创建第一个目标</div></div></div>
     <% } %>
     <% goals.forEach(function(g){ %>
       <div class="card">
@@ -70,7 +70,7 @@
         <% if (!edit) { %>
         <div class="field"><label for="f-saved_amount">已存金额</label><input type="text" name="saved_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-saved_amount"></div>
         <% } else { %>
-        <div class="field"><label>已存金额</label><div class="muted"><%= helpers.fmtAmount(edit.saved_cents) %>（在左边卡片上用「更新进度」改）</div></div>
+        <div class="field"><label>已存金额</label><div class="muted"><%= helpers.fmtAmount(edit.saved_cents) %>（<span class="hide-narrow">在左边卡片上</span><span class="hide-wide">在上方卡片上</span>用「更新进度」改）</div></div>
         <% } %>
         <div class="field">
           <label for="f-account_id">存入账户（可选）</label>

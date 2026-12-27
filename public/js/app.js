@@ -1038,10 +1038,11 @@
       // 不自动 focus：手机上会弹键盘把面板顶掉一半（用户 2026-12-20 明确要求）
     }
 
-    // 提交防重复
+    // 提交防重复。这里是 target 阶段、跑在全局守卫（document 冒泡阶段）之前：禁掉之后守卫看到 disabled 就 return，
+    // 不会给按钮打 data-hl-guarded 标记，后退时页面从 bfcache 还原就会永远停在「保存中…」。所以自己打标记。
     form.addEventListener('submit', () => {
       const btn = $('#submit-btn');
-      if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+      if (btn) { btn.dataset.hlGuarded = '1'; btn.disabled = true; btn.textContent = '保存中…'; }
     });
   }
 

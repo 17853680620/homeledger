@@ -29,8 +29,9 @@
             <a class="cal-cell active <%= c.date === today ? 'today' : '' %> <%= c.date === selected ? 'selected' : '' %>" href="/calendar?month=<%= month %>&date=<%= c.date %>"
                style="text-decoration:none;color:inherit;<%= c.count ? 'background:' + charts.heatBackground(Math.min(c.expense / (maxExpense || 1), 1)) : '' %>">
               <span class="d"><%= c.day %></span>
-              <% if (c.expense) { %><span class="e">-<%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span><% } %>
-              <% if (c.income) { %><span class="i">+<%= helpers.fmtAmount(c.income, 2) %></span><% } %>
+              <%# 窄屏格子放不下带小数的金额（-121.82 会被截成 -121…），窄屏只出整数部分，完整值在当天明细里 %>
+              <% if (c.expense) { %><span class="e">-<span class="cal-short"><%= helpers.fmtAmount(c.expense, 0) %></span><span class="cal-full"><%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span></span><% } %>
+              <% if (c.income) { %><span class="i">+<span class="cal-short"><%= helpers.fmtAmount(c.income, 0) %></span><span class="cal-full"><%= helpers.fmtAmount(c.income, 2) %></span></span><% } %>
             </a>
           <% } %>
         <% }); %>

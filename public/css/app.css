@@ -585,6 +585,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .cal-cell .e { font-size: var(--fs-xs); color: var(--expense); font-weight: 600; }
 .cal-cell .i { font-size: var(--fs-xs); color: var(--income); font-weight: 600; }
 .cal-cell .e, .cal-cell .i { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 宽屏放带小数的金额；窄屏换成整数版（见 @media (max-width: 820px)） */
+.cal-short { display: none; }
 
 /* 图库 */
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
@@ -742,6 +744,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
 /* 窄屏专用控件：桌面端不显示 */
 .nav-toggle, .nav-backdrop { display: none; }
+/* 宽屏下隐去的替换文案（窄屏媒体查询里再放开） */
+.hide-wide { display: none; }
 
 @media (max-width: 820px) {
   :root { --sidebar-w: 0px; }
@@ -782,14 +786,22 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .card { padding: 13px; }
   .txn-day-head { top: calc(65px + env(safe-area-inset-top, 0px)); }
   .stat .value { font-size: var(--fs-xl); }
-  /* 日历格：左右内边距收到 2px，六位数金额（如 -121.82）才不会被截成「-121…」 */
+  /* 日历格：左右内边距收到 2px；带小数的金额（-121.82）在 390px 上仍会被截成「-121…」，窄屏只出整数 */
   .cal-cell { min-height: 52px; padding: 3px 2px; }
   .cal-cell .e, .cal-cell .i { font-size: var(--fs-2xs); }
+  .cal-cell .cal-short { display: inline; }
+  .cal-cell .cal-full { display: none; }
   /* 卡片标题栏：标题不参与压缩，说明文字放不下就换到下一行（原来「台账明细」会被挤成竖排） */
   .card-head { flex-wrap: wrap; }
   .card-head h2 { flex: 0 0 auto; }
   /* 窄屏下隐去的次要信息（如对比表里重复的月份，日期选择器里已经有了） */
   .hide-narrow { display: none; }
+  /* 宽屏下隐去的替换文案：窄屏是上下布局，「在右侧添加」会说反，窄屏换成「在下方」 */
+  .hide-wide { display: inline; }
+  /* 空状态里的裸文字链只有 16px 高，手指难点（点错要去设置页改回来） */
+  .empty a { display: inline-block; padding: 8px 4px; }
+  /* 勾选框 16px 在手机上点不准：批量删除点错代价大 */
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; vertical-align: -4px; }
   /* 对比表区间列不换行后要收一点内边距，否则整表会比卡片宽 6px、冒出横向滚动条 */
   .table-compare td, .table-compare th { padding: 8px; }
   /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域 */

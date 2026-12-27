@@ -187,6 +187,9 @@
     </div>
     <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
     <div class="row">
+      <%# 没勾选的 checkbox 根本不提交：字段消失后服务端会落成默认的 1，取消「计入净资产」就失效了。
+          同名隐藏域保证「未勾选」也显式传 0（服务端取数组最后一个值） %>
+      <input type="hidden" name="include_in_net" value="0">
       <label class="check"><input type="checkbox" name="include_in_net" value="1" checked> 计入净资产</label>
       <span class="spacer"></span>
       <button class="btn btn-primary" type="submit">创建账户</button>

@@ -106,12 +106,12 @@
 
         <div class="field">
           <label for="f-merchant">商家 / 对方 <span class="muted tiny">（借贷时的对方姓名很关键）</span></label>
-          <input type="text" name="merchant" value="<%= t.merchant || '' %>" id="f-merchant">
+          <input type="text" name="merchant" value="<%= t.merchant || '' %>" maxlength="60" id="f-merchant">
         </div>
 
         <div class="field">
           <label for="f-note">备注</label>
-          <textarea name="note" rows="2" id="f-note"><%= t.note || '' %></textarea>
+          <textarea name="note" rows="2" maxlength="300" id="f-note"><%= t.note || '' %></textarea>
         </div>
 
         <div class="row wrap" style="gap:12px">
@@ -129,7 +129,7 @@
         </div>
 
         <div class="row wrap mb12" style="gap:16px">
-          <label class="check"><input type="checkbox" name="is_reimbursable" value="1" <%= t.is_reimbursable ? 'checked' : '' %>> 这笔可以报销</label>
+          <label class="check" id="reimb-row"><input type="checkbox" name="is_reimbursable" value="1" <%= t.is_reimbursable ? 'checked' : '' %>> 这笔可以报销</label>
         </div>
 
         <details style="margin-top:4px">
@@ -165,8 +165,9 @@
         <div id="split-rows">
           <% (splitRows || []).forEach(function(s){ %>
             <div class="row split-row mb8">
-              <input type="text" name="split_name" value="<%= s.member_name || '' %>" aria-label="分摊人" style="flex:1">
-              <input type="text" name="split_amount" inputmode="decimal" value="<%= s.share_cents ? (s.share_cents/100).toFixed(2) : '' %>" aria-label="分摊金额" style="flex:1">
+              <input type="text" name="split_name" value="<%= s.member_name || '' %>" maxlength="30" aria-label="分摊人" style="flex:1">
+              <%# 校验失败重渲染时 share_raw 是用户原样填的写法（非法写法不能回填成空） %>
+              <input type="text" name="split_amount" inputmode="decimal" value="<%= s.share_raw !== undefined ? s.share_raw : (s.share_cents ? (s.share_cents/100).toFixed(2) : '') %>" aria-label="分摊金额" style="flex:1">
               <%# aria-label 与 app.js 新增分摊行的写法保持一致，否则读屏只念「乘号」 %>
               <button type="button" class="btn btn-sm btn-ghost del-split" aria-label="删掉这一行">✕</button>
             </div>
@@ -291,6 +292,9 @@
     // 否则单边流水会带一个不参与余额的 to_account_id（服务端也会兜底置 null）
     var toSel = document.getElementById('f-to_account_id');
     if (toSel) toSel.disabled = !['transfer','invest_buy','invest_sell'].includes(type);
+    // 「这笔可以报销」只对支出有意义：批量报销与总览都只认支出，给收入 / 转账打标记会永远处理不掉
+    var reimbRow = document.getElementById('reimb-row');
+    if (reimbRow) reimbRow.style.display = ['expense','fee'].includes(type) ? '' : 'none';
   }
   // 切换类型：隐藏域必须跟着变——早先只有主类型那一排会写 #f-type，
   // 点「更多类型」只切了界面显隐，提交的还是进入页面时的类型（选余额调整会被记成支出）
