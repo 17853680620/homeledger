@@ -524,7 +524,8 @@
         const all = concatFloat32(chunks);
         if (isSilent(all)) return;
         const dataUrl = await blobToDataUrl(encodeWav(downsample(all, rate, 16000), 16000));
-        const res = await postJson('/api/ai/asr', { audio: dataUrl, language: 'zh' });
+        // ?live=1：累积上传单独一桶限流，别把识别 / 确认的额度烧光
+        const res = await postJson('/api/ai/asr?live=1', { audio: dataUrl, language: 'zh' });
         if (cancelled || !recording || session !== my) return;
         if (!res || !res.ok) { liveOff = true; return; }
         const text = String(res.text || '').trim();

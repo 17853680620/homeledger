@@ -40,9 +40,15 @@ setInterval(() => {
   for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
 }, 5 * 60 * 1000).unref?.();
 
-/** AI 接口（识别 / 试连 / 拉模型列表）共用：按登录用户计数，模型调用要花钱、截图要落盘 */
+/**
+ * AI 接口（识别 / 试连 / 拉模型列表）共用：按登录用户计数，模型调用要花钱、截图要落盘。
+ * 「边说边出字」的累积上传（?live=1）单独一桶：它每 15 秒最多 7 次，和识别 / 确认共用一个桶的话，
+ * 一分钟说七八句就把额度烧光，随后截图识别和「确认记入」都拿 429。
+ */
 const aiLimit = middleware({
-  key: (req) => `ai:${req.session?.userId || req.ip}`,
+  key: (req) => (req.query && req.query.live === '1'
+    ? `ai-live:${req.session?.userId || req.ip}`
+    : `ai:${req.session?.userId || req.ip}`),
   max: 60,
   windowMs: 60 * 1000,
   message: '操作太频繁了，请稍后再试',

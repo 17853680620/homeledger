@@ -1072,6 +1072,30 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     sch.includes("goal:${g.id}:${g.target_date}:${overdue ? 'overdue' : 'soon'}") && sch.includes('储蓄目标已过期'), '');
 }
 
+// 第十四批：REST 侧的口径补齐（未知枚举不静默兜底、分类列表端点、默认账户 id 校验、选图上限竞态、语音限流桶）
+{
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('REST 侧补了分类列表端点（报错文案让人查 list_categories，那是 MCP 工具名）',
+    op.includes("router.get('/categories'") && op.includes('GET /api/open/categories'), '');
+  ok('周期账单明细的未知 type 报错（原来静默落成 expense）',
+    op.includes('项明细的 type「') && op.includes("['expense', 'income', 'transfer'].includes(it.type)"), '');
+  ok('default_account_id 非整数报错（原来 NaN 被当成「没有默认账户」）',
+    op.includes('不是整数 id（也可以用 default_account 传账户名）'), '');
+
+  // 网页表单只有合法选项、落成 cash 是有意的兜底；接口侧必须报错（否则调用方以为改了类型）
+  ok('开放 API 传了未知账户类型就报错（内核会静默落成 cash / 保持原类型）',
+    op.includes('function assertOpenAccountType(') && op.includes('未知的账户类型「'), '');
+
+  const asst = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  ok('选图上限把「正在读的图片」算进去（否则连选两次会超限，缩略图 12 张只识别 6 张）',
+    asst.includes('pendingImages.length + adding >= 6') && asst.includes('adding += 1;'), '');
+
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('语音累积上传单独一桶限流（否则一分钟说七八句就把识别 / 确认的额度烧光）',
+    rl.includes('ai-live:') && appJs.includes("'/api/ai/asr?live=1'"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

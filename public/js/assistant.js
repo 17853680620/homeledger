@@ -106,12 +106,14 @@
   });
   sendBtn.addEventListener('click', send);
   /** 选图 / 拍照共用：最多 6 张、单张不超过 8MB */
+  let adding = 0; // 正在读的图片数：读图是异步的，上限判断必须把它算进去，
+                  // 否则连选两次（第二次的循环在第一次还在读图时跑）会双双通过检查、最后超限
   async function addFiles(files) {
     let dropped = 0;
     let notImage = 0;
     for (const f of Array.from(files || [])) {
       // 超限不能静默丢：用户以为 7 张都挂上了，缩略图区只有 6 张，核对金额时对不上
-      if (pendingImages.length >= 6) { dropped++; continue; }
+      if (pendingImages.length + adding >= 6) { dropped++; continue; }
       // 非图片也照收的话，会整段 base64 塞进 JSON body（单张上限 8MB），最后只收到一句笼统的「识别失败」
       if (!String(f.type || '').startsWith('image/')) { notImage++; continue; }
       // 手机直接选原图十几 MB：不在这里拦的话会撞服务端 body 上限，只回一句笼统的「识别失败」
@@ -119,7 +121,9 @@
         addBubble('bot error', `图片「${esc(f.name)}」超过 8MB，请压缩或换一张`);
         continue;
       }
-      const dataUrl = await readImage(f);
+      adding += 1;
+      let dataUrl;
+      try { dataUrl = await readImage(f); } finally { adding -= 1; }
       if (!dataUrl) {
         addBubble('bot error', `图片「${esc(f.name)}」读不出来，已跳过`);
         continue;

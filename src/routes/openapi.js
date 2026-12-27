@@ -878,7 +878,12 @@ function runOpenImport(req, body) {
   if (!token) throw apiErr('invalid_request', 400, 'confirm=true 必须带预览返回的 token：没核对过的内容不能入库');
   // 默认账户既可以给 id 也可以给名字（智能体手上只有名字）
   const defName = body.default_account || body.default_account_name;
-  const defId = body.default_account_id ? Number(body.default_account_id) : (defName ? resolveAccount(ledgerId, defName, { autoCreate: false }) : null);
+  // 非数字的 id 原来会变成 NaN → pickAccount 当 null → 静默变成「没有默认账户」，调用方以为设上了
+  const rawDefId = body.default_account_id;
+  if (rawDefId !== undefined && rawDefId !== null && rawDefId !== '' && !Number.isInteger(Number(rawDefId))) {
+    throw apiErr('invalid_request', 400, `default_account_id「${rawDefId}」不是整数 id（也可以用 default_account 传账户名）`);
+  }
+  const defId = rawDefId ? Number(rawDefId) : (defName ? resolveAccount(ledgerId, defName, { autoCreate: false }) : null);
   if (defName && !defId) throw apiErr('account_not_found', 404, `默认账户「${defName}」不存在（先用 list_accounts 查）`);
   // 按 id 传的默认账户也要拦已停用（按名字传会被 resolveAccount 的 409 拦下）
   assertActiveAccount(ledgerId, defId);
@@ -1054,7 +1059,7 @@ function updateOpenTransactionOnce(req, id, body = {}) {
   let categoryId = old.category_id ?? null;
   if (body.category != null) {
     const c = resolveCategory(ledgerId, body.category, kind);
-    if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 查）`);
+    if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 或 GET /api/open/categories 查）`);
     categoryId = Number(c.id);
   }
   const mustExist = (name, label) => {
@@ -1145,8 +1150,21 @@ function accountErr(e) {
   return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
 }
 
+/**
+ * 开放 API 传了账户类型就必须认识：内核会静默落成 cash（新建）/ 保持原类型（修改），调用方以为改了。
+ * 网页表单只有合法选项、落成 cash 是有意的兜底；接口侧不能这样。
+ */
+function assertOpenAccountType(body) {
+  const t = body && body.type;
+  if (t === undefined || t === null || t === '') return;
+  if (!Object.hasOwn(ACCOUNT_TYPE_MAP, t)) {
+    throw apiErr('invalid_request', 400, `未知的账户类型「${String(t)}」，可用值：${Object.keys(ACCOUNT_TYPE_MAP).join(' / ')}`);
+  }
+}
+
 function createOpenAccountOnce(req, body) {
   const { ledgerId } = req.openAuth;
+  assertOpenAccountType(body);
   let created;
   try {
     created = acc.createAccount(ledgerId, body);
@@ -1160,6 +1178,7 @@ function createOpenAccountOnce(req, body) {
 /** 改账户：PATCH 语义，没传的字段保持原值（网页表单是另一套语义，见 lib/accounts.js） */
 function updateOpenAccountOnce(req, id, body) {
   const { ledgerId } = req.openAuth;
+  assertOpenAccountType(body);
   try {
     acc.updateAccount(ledgerId, id, body, { patch: true });
   } catch (e) {
@@ -1196,6 +1215,19 @@ function archiveOpenAccountOnce(req, id, archived) {
   auth.audit(req, 'account.archive', { ledgerId, entity: 'account', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${archived ? '停用' : '恢复'}` });
   return accountRow(ledgerId, id);
 }
+
+/**
+ * 分类列表（REST 侧补一个端点）：报错文案让人「先用 list_categories 查」，那是 MCP 的工具名，
+ * REST 调用方没有对应端点可以查。
+ */
+router.get('/categories', (req, res) => {
+  const cats = fd.flatCategories(req.openAuth.ledgerId);
+  res.json({
+    ok: true,
+    expense: cats.filter((c) => c.kind === 'expense').map((c) => c.path),
+    income: cats.filter((c) => c.kind === 'income').map((c) => c.path),
+  });
+});
 
 router.get('/accounts', (req, res) => {
   res.json({ ok: true, accounts: listOpenAccounts(req.openAuth.ledgerId, u.isTrue(req.query.include_archived)) });
@@ -1241,7 +1273,7 @@ router.post('/accounts/:id(\\d+)/archive', (req, res) => {
 function idOfCategory(ledgerId, name) {
   if (!name) return null;
   const c = resolveCategory(ledgerId, name, null);
-  if (!c) throw apiErr('category_not_found', 404, `分类「${name}」不存在（先用 list_categories 查）`);
+  if (!c) throw apiErr('category_not_found', 404, `分类「${name}」不存在（先用 list_categories 或 GET /api/open/categories 查）`);
   return Number(c.id);
 }
 /** 名字 → id：智能体手上只有名字；解析不到必须报错——静默返回 null 会让核销 / 存入悄悄改用台账或目标上记的账户 */
@@ -1280,7 +1312,7 @@ function patchIds(ledgerId, body) {
   const out = {};
   if (body.category !== undefined) {
     const c = resolveCategory(ledgerId, body.category, null);
-    if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 查）`);
+    if (!c) throw apiErr('invalid_request', 400, `分类「${body.category}」不存在（先用 list_categories 或 GET /api/open/categories 查）`);
     out.category_id = Number(c.id);
   }
   if (body.account !== undefined) out.account_id = idOfAccount(ledgerId, body.account);
@@ -1383,6 +1415,12 @@ function createOpenRecurringOnce(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const items = Array.isArray(body.items) ? body.items : [];
   if (!items.length) throw apiErr('invalid_request', 400, 'items 至少要有一项明细');
+  // 明细类型必须是三种之一：原来未知值静默落成 expense（MCP 侧有 z.enum 拦，REST 侧没有）
+  for (const [i, it] of items.entries()) {
+    if (it.type !== undefined && !['expense', 'income', 'transfer'].includes(it.type)) {
+      throw apiErr('invalid_request', 400, `第 ${i + 1} 项明细的 type「${String(it.type)}」不支持，只能是 expense / income / transfer`);
+    }
+  }
   // 按 id 传的账户 / 分类也要拦已停用（按名字传的已经被 idOfAccount / idOfCategory 拦下）
   const catIdOf = (i) => { const id = i.category ? idOfCategory(ledgerId, i.category) : i.category_id; assertActiveCategory(ledgerId, id); return id ?? ''; };
   const accIdOf = (i) => { const id = i.account ? idOfAccount(ledgerId, i.account) : i.account_id; assertActiveAccount(ledgerId, id); return id ?? ''; };
