@@ -598,7 +598,7 @@ const MAX_AI_ITEMS = ai.MAX_AI_ITEMS;
  * 返回与 REST 响应体同形的对象；失败抛错，消息就是给调用方的说明。
  * 参数错误一律带 400 的 code / status，其余异常按「服务端 / 上游故障」归一（见 runOpenAiBill）
  */
-async function runOpenAiBillInner(req, body) {
+async function runOpenAiBillInner(req, body, signal) {
   const { ledgerId, userId } = req.openAuth;
   const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
   const draftId = String(body.draft_id || '').trim();
@@ -673,7 +673,7 @@ async function runOpenAiBillInner(req, body) {
     draftImages = draft.imageIds;
     engine = 'draft';
   } else {
-    const result = await ai.analyzeBill({ images, text, ledgerId });
+    const result = await ai.analyzeBill({ images, text, ledgerId, signal });
     items = result.items;
     engine = result.engine;
     model = result.model || null;
@@ -828,9 +828,9 @@ function aiBillError(e) {
 }
 
 /** 截图 / 文本识别记账的对外入口（REST 路由与 MCP 工具共用） */
-async function runOpenAiBill(req, body) {
+async function runOpenAiBill(req, body, signal) {
   try {
-    return await runOpenAiBillInner(req, body);
+    return await runOpenAiBillInner(req, body, signal);
   } catch (e) {
     throw aiBillError(e);
   }
@@ -838,7 +838,10 @@ async function runOpenAiBill(req, body) {
 
 router.post('/ai/bill', rateLimit.bigInflight, bigJson, async (req, res) => {
   try {
-    res.json(await runOpenAiBill(req, req.body || {}));
+    // 客户端断开（超时 abort / 用户切走）就取消上游模型调用：没人要的请求不该照样发图并等满 2×超时
+    const clientAbort = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) clientAbort.abort(); });
+    res.json(await runOpenAiBill(req, req.body || {}, clientAbort.signal));
   } catch (e) {
     sendApiError(res, e);
   }

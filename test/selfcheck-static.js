@@ -1989,6 +1989,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && dbJs.includes('setInterval(tightenDbPerms'), '');
 }
 
+// 第五十五批：客户端断开就取消上游模型调用
+{
+  const ai = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
+  const aiRoute = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  const openapi = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+
+  ok('模型请求接受外部取消信号并与超时信号合成',
+    ai.includes('async function requestModel(messages, cfg, { signal } = {})')
+    && ai.includes('AbortSignal.any([ctrl.signal, signal])'), '');
+  ok('客户端断开不重试、不计入熔断', ai.includes('const clientGone = aborted && !!signal && signal.aborted;')
+    && ai.includes('throw modelError(reason, `${reason}：${(e && e.message) || e}`, !clientGone);'), '');
+  ok('网页与开放 API 两个入口都在 res 关闭时取消上游调用',
+    aiRoute.includes('res.on(\'close\', () => { if (!res.writableEnded) clientAbort.abort(); });')
+    && openapi.includes('res.on(\'close\', () => { if (!res.writableEnded) clientAbort.abort(); });'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

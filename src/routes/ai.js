@@ -251,7 +251,10 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     }
 
     // 只把留档成功的图发给模型：解析失败的图塞进去只会让模型返回 400
-    const result = await ai.analyzeBill({ images: kept, text, ledgerId });
+    // 客户端断开（前端超时 abort / 用户切走）就取消上游模型调用：没人要的请求不该照样发 6×8MB 图并等满 2×超时
+    const clientAbort = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) clientAbort.abort(); });
+    const result = await ai.analyzeBill({ images: kept, text, ledgerId, signal: clientAbort.signal });
     // 笔数上限：analyzeBill 内部已经在归一之前截断到 MAX+1 笔（见 lib/ai.js 的 MAX_AI_ITEMS），
     // 这里只是把超限如实拒掉；total 是截断前的真实笔数，报给用户要报真的
     const total = result.total ?? result.items.length;

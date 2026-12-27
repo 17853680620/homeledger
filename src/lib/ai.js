@@ -558,11 +558,16 @@ function noteModelFailure() {
   }
 }
 
-/** 真正打上游的一次请求（不重试）：超时 / 连不上 / 429 / 5xx 的错误带 transient */
-async function requestModel(messages, cfg) {
+/**
+ * 真正打上游的一次请求（不重试）：超时 / 连不上 / 429 / 5xx 的错误带 transient。
+ * @param {AbortSignal} [opts.signal] 外部取消信号（客户端断开）：与超时信号合成，任一触发就取消上游请求。
+ *   没有人要的请求不该照样把 6×8MB 的图片发给模型并等满 2×超时 —— 占并发名额、重试时费用翻倍。
+ */
+async function requestModel(messages, cfg, { signal } = {}) {
   const url = `${cfg.baseUrl}/chat/completions`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 90000);
+  const merged = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
   try {
     let res;
     try {
@@ -578,12 +583,16 @@ async function requestModel(messages, cfg) {
           temperature: 0.1,
           stream: false,
         }),
-        signal: ctrl.signal,
+        signal: merged,
       });
     } catch (e) {
-      // 超时 / 连不上：对外只给可读分类，错误码与目标地址留在 detail
-      const reason = e && e.name === 'AbortError' ? '模型调用超时' : '模型接口无法连接';
-      throw modelError(reason, `${reason}：${(e && e.message) || e}`, true);
+      // 超时 / 连不上：对外只给可读分类，错误码与目标地址留在 detail。
+      // 客户端断开不是上游故障：不重试、不计入熔断
+      const aborted = !!e && e.name === 'AbortError';
+      const clientGone = aborted && !!signal && signal.aborted;
+      const reason = clientGone ? '客户端已断开' : (aborted ? '模型调用超时' : '模型接口无法连接');
+      // 客户端断开不重试（transient=false），也不该把熔断计数推高
+      throw modelError(reason, `${reason}：${(e && e.message) || e}`, !clientGone);
     }
     const raw = await res.text();
     if (!res.ok) {
@@ -614,7 +623,7 @@ async function requestModel(messages, cfg) {
  * @param {object} [cfg] getAiConfig() 的结果
  * @param {{bypassBreaker?:boolean}} [opts] bypassBreaker：管理员「测试连接」用，冷却期与并发上限都不拦它
  */
-async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false } = {}) {
+async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false, signal } = {}) {
   if (!cfg.baseUrl || !cfg.model) throw new Error('未配置 AI 模型');
   if (!isHeaderSafe(cfg.baseUrl) || !isHeaderSafe(cfg.model)) {
     throw new Error('接口地址或模型名含有非法字符（可能是复制粘贴带入了中文或全角符号），请在「设置 → AI 记账」中重新填写');
@@ -640,14 +649,14 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false 
   try {
     let out;
     try {
-      out = await requestModel(messages, cfg);
+      out = await requestModel(messages, cfg, { signal });
     } catch (e) {
       // 确定性错误（400 / 401 / 解析失败）不算「上游已经不行」：一个用户的坏输入不该让全员停 60 秒
       if (!e.transient) throw e;
       // 模型调用不写库，重试不会造成重复写入；最终抛出的仍是同一条错误
       await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
       try {
-        out = await requestModel(messages, cfg);
+        out = await requestModel(messages, cfg, { signal });
       } catch (e2) {
         e2.retried = true;
         if (e2.transient) noteModelFailure();
@@ -925,7 +934,7 @@ function normalizeItem(raw, ledgerId) {
  */
 const MAX_AI_ITEMS = 50;
 
-async function analyzeBill({ images = [], text = '', ledgerId }) {
+async function analyzeBill({ images = [], text = '', ledgerId, signal }) {
   const cfg = getAiConfig();
   const ctx = buildContext(ledgerId);
   const today = todayStr();
@@ -956,7 +965,8 @@ async function analyzeBill({ images = [], text = '', ledgerId }) {
       }
       const out = await callModel(
         [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content }],
-        cfg
+        cfg,
+        { signal }
       );
       const parsed = extractJson(out);
       const items = Array.isArray(parsed) ? parsed : parsed?.items;
