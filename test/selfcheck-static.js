@@ -1289,6 +1289,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && trash.indexOf('canWrite(ledger && ledger.role)') < trash.indexOf('<div class="row mb12"'), '');
 }
 
+// 第二十三批：可观测性（健康检查能发现库不可写、访问日志）
+{
+  const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  ok('健康检查会查库文件的写权限（只读库读操作照样成功，记账才炸）',
+    srv.includes('fs.accessSync(db.DB_FILE, fs.constants.W_OK)'), '');
+  ok('健康检查不抢写锁（导入这类长写持锁时，抢锁会把探针拖成超时）',
+    !srv.includes('BEGIN IMMEDIATE') && srv.includes('探针只查权限位、不去抢写锁'), '');
+  ok('访问日志：一次请求一行，只记路径不记查询串（搜索词是隐私）',
+    srv.includes('`[http] ${req.method} ${req.path} ${outcome} ${Date.now() - t0}ms')
+    && srv.includes('只记路径不记查询串'), '');
+  ok('访问日志覆盖客户端中途断开（finish 不触发）',
+    srv.includes("res.on('close', () => log(res.writableFinished ? String(res.statusCode) : 'aborted'))"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

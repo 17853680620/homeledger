@@ -193,6 +193,9 @@ app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
 app.get('/healthz', (req, res) => {
   try {
     db.get('SELECT 1 AS ok FROM settings LIMIT 1');
+    // 库文件本身不可写（权限被改、挂载成只读）时读操作照样成功，但一记账就炸：
+    // 探针只查权限位、不去抢写锁 —— 导入这类长写持有写锁时，抢锁会把健康检查拖成超时。
+    fs.accessSync(db.DB_FILE, fs.constants.W_OK);
     // 截图目录不可写（磁盘满、挂载掉线）时服务照样起得来，但一记账就炸：探针要提前发现。
     // 目录不存在（首次启动还没建）不算故障。
     const uploads = path.join(db.DATA_DIR, 'uploads');
@@ -231,6 +234,24 @@ app.use(
     },
   })
 );
+
+// 访问日志：一次请求一行，够排查「哪个请求慢 / 哪个失败 / 客户端是不是中途断了」。
+// 放在 session 之后：健康探针、静态资源、截图在前面就返回了，不会进来刷屏。
+// 只记路径不记查询串 —— 搜索词与筛选条件是用户隐私，不进日志。
+app.use((req, res, next) => {
+  const t0 = Date.now();
+  let logged = false;
+  const log = (outcome) => {
+    if (logged) return;
+    logged = true;
+    const uid = req.session?.userId || req.openAuth?.userId;
+    console.log(`[http] ${req.method} ${req.path} ${outcome} ${Date.now() - t0}ms ${uid ? `uid=${uid}` : 'anon'}`);
+  };
+  res.on('finish', () => log(String(res.statusCode)));
+  // 客户端中途断开（上传大账单时关页面、导入提交后断网）不会触发 finish：单独记一笔
+  res.on('close', () => log(res.writableFinished ? String(res.statusCode) : 'aborted'));
+  next();
+});
 
 // 账单截图与头像：需登录且属于该账本，或带有效签名（开放 API 下发的临时链接）
 app.use('/uploads', attachments.serveUploads);
