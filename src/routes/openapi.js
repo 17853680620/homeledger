@@ -86,6 +86,10 @@ function requireToken(req, res, next) {
   );
   // 令牌不随登录会话失效：用户被禁用 / 删除后，令牌必须一并作废
   if (!row || row.user_status !== 'active') return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
+  // 带有效期的令牌到期就拒（expires_at 为空 = 永不过期）
+  if (row.expires_at && String(row.expires_at) < nowStr()) {
+    return res.status(401).json({ ok: false, error: '令牌已过期：请到「设置 → 开放 API」重新签发一个' });
+  }
 
   // 令牌绑定账本时，写入权限按「该账本的成员角色」实时判定：
   // 被移出账本或降为只读后，令牌立刻失去写入能力。

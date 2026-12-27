@@ -1185,6 +1185,26 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adm.includes("w.exec('DELETE FROM sessions')") && adm.includes("w.exec('PRAGMA journal_mode = DELETE')"), '');
 }
 
+// 第十九批：令牌有效期与管理员吊销
+{
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('令牌表补了 expires_at 列（可空 = 永不过期，兼容老令牌）',
+    dbJs.includes("ensureColumn('api_tokens', 'expires_at', 'TEXT')"), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('令牌到期就拒（原来没有过期时间，泄露后只能靠人工吊销）',
+    op.includes('令牌已过期：请到「设置 → 开放 API」重新签发一个'), '');
+
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('签发令牌可以带有效期，管理员能吊销任何人的令牌',
+    adm.includes('expires_in_days') && adm.includes('allTokens')
+    && adm.includes("get('SELECT * FROM api_tokens WHERE id = ? AND revoked_at IS NULL', id)"), '');
+
+  const setView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  ok('设置页显示到期时间，管理员有全站令牌视图',
+    setView.includes('全站开放 API 令牌') && setView.includes("t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期'"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -508,6 +508,8 @@ if (ensureColumn('users', 'avatar_path', 'TEXT')) migrated.push('users.avatar_pa
 if (ensureColumn('users', 'avatar_ver', 'INTEGER')) migrated.push('users.avatar_ver');
 // 令牌权限：write（默认，可读写）/ read（只读，给只用来查账的智能体）
 if (ensureColumn('api_tokens', 'scope', "TEXT NOT NULL DEFAULT 'write'")) migrated.push('api_tokens.scope');
+// 令牌有效期（可空 = 永不过期，与历史行为一致）：原来令牌没有过期时间，泄露之后只能靠人工吊销
+if (ensureColumn('api_tokens', 'expires_at', 'TEXT')) migrated.push('api_tokens.expires_at');
 // 通知去重键：老数据把它以「正文 … |key」的形式塞在 body 末尾，只能用 body LIKE '%key%' 全表扫。
 // 有了独立列就能走等值查询 + 索引；老数据的回填在下面单独做（要跑正则，SQLite 没有）
 if (ensureColumn('notifications', 'dedupe_key', 'TEXT')) migrated.push('notifications.dedupe_key');

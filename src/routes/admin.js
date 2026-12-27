@@ -109,7 +109,7 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   }
   const isAdmin = !!res.locals.user.is_admin;
   const apiTokens = all(
-    `SELECT id, name, token_tail, scope, last_used_at, created_at FROM api_tokens
+    `SELECT id, name, token_tail, scope, last_used_at, created_at, expires_at FROM api_tokens
      WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`,
     res.locals.user.id
   );
@@ -143,6 +143,12 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         oldestAudit: get('SELECT MIN(created_at) AS t FROM audit_logs')?.t || null,
       },
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
+      // 全站令牌（管理员可见 + 可吊销）：原来设置页只列自己的令牌，别人的令牌泄露后管理员没有止损手段
+      allTokens: all(
+        `SELECT t.id, t.name, t.token_tail, t.scope, t.created_at, t.expires_at, t.last_used_at, u.username AS owner
+         FROM api_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.revoked_at IS NULL ORDER BY t.id DESC LIMIT 100`
+      ),
     };
   }
   // 白名单与工具目录的差异：新增工具不会自动进已保存的白名单、下线的名字会被静默忽略，页面要说出来
@@ -241,14 +247,20 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
     return res.redirect(back);
   }
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
+  // 有效期（天）：0 / 空 = 永不过期（与历史行为一致）；给了就写 expires_at，到期后 requireToken 直接拒
+  const days = Math.min(Math.max(Number(req.body.expires_in_days) || 0, 0), 3650);
+  const expiresAt = days > 0 ? nowStr(new Date(Date.now() + days * 86400000)) : null;
   run(
-    `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, scope, created_at)
-     VALUES (?,?,?,?,?,?,?)`,
+    `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, scope, expires_at, created_at)
+     VALUES (?,?,?,?,?,?,?,?)`,
     res.locals.user.id,
     res.locals.ledger ? Number(res.locals.ledger.id) : null,
-    name, auth.hashToken(plain), plain.slice(-4), scope, nowStr()
+    name, auth.hashToken(plain), plain.slice(-4), scope, expiresAt, nowStr()
   );
-  auth.audit(req, 'api.token.create', { entity: 'api_token', detail: `创建${scope === 'read' ? '只读' : '可读写'}令牌「${name}」` });
+  auth.audit(req, 'api.token.create', {
+    entity: 'api_token',
+    detail: `创建${scope === 'read' ? '只读' : '可读写'}令牌「${name}」` + (days ? `，${days} 天后过期` : '，永不过期'),
+  });
   // 明文只经一次性加密 Cookie 交给下一次渲染（库里只存摘要；不写 session，明文不会落进 sessions 表）
   // via 决定提示框渲染在哪张卡片
   setOnce(res, key, { kind: 'token', name, token: plain, via: viaMcp ? 'mcp' : '' });
@@ -257,7 +269,11 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
 
 router.post('/settings/api-tokens/:id/revoke', auth.requireLogin, (req, res) => {
   const id = Number(req.params.id);
-  const row = get('SELECT * FROM api_tokens WHERE id = ? AND user_id = ? AND revoked_at IS NULL', id, res.locals.user.id);
+  // 管理员可以吊销任何人的令牌（令牌泄露后的止损手段原来只有「吊销自己的」）；普通用户仍然只能吊销自己的
+  const isAdmin = !!res.locals.user.is_admin;
+  const row = isAdmin
+    ? get('SELECT * FROM api_tokens WHERE id = ? AND revoked_at IS NULL', id)
+    : get('SELECT * FROM api_tokens WHERE id = ? AND user_id = ? AND revoked_at IS NULL', id, res.locals.user.id);
   if (row) {
     run('UPDATE api_tokens SET revoked_at = ? WHERE id = ?', nowStr(), id);
     auth.audit(req, 'api.token.revoke', { entity: 'api_token', entityId: id, detail: `吊销令牌「${row.name}」` });
