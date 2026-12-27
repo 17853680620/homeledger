@@ -783,5 +783,73 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     }
   }
 
+  /* ---------------------- 列绑定与日期口径：错绑与缺列必须看得见（第二十一批） ---------------------- */
+  {
+    // 银行流水式：没有收/支列，金额拆成「收入金额 / 支出金额」两列，还带一列「账户余额」
+    const bankCsv = csv(
+      '交易日期,摘要,对方户名,收入金额,支出金额,账户余额',
+      '2026-06-01,工资,绑定核对公司,5000.00,,10000.00',
+      '2026-06-02,午餐,绑定核对餐厅,,25.00,9975.00'
+    );
+    const bank = await run(bankCsv, { defaultAccountId: accId('支付宝') });
+    check('两列金额的银行流水：工资记成收入、午餐记成支出（原来收入被静默记成支出）',
+      bank.preview.ok && bank.preview.count === 2
+        && bank.preview.sample.some((r) => r.type === 'income' && r.amount_cents === 500000)
+        && bank.preview.sample.some((r) => r.type === 'expense' && r.amount_cents === 2500),
+      JSON.stringify((bank.preview.sample || []).map((r) => [r.txn_date, r.type, r.amount_cents])));
+    check('预览给出列对应：金额取自两列、收/支由两列决定',
+      !!bank.preview.binding && bank.preview.binding.splitAmounts === true
+        && String(bank.preview.binding.amount).includes('收入金额') && String(bank.preview.binding.amount).includes('支出金额'),
+      JSON.stringify(bank.preview.binding));
+    check('「账户余额」没有被当成付款账户（原来会按余额值建出垃圾账户）',
+      !!bank.preview.binding && bank.preview.binding.account === null
+        && (bank.preview.warnings || []).some((w) => w.includes('账户余额')),
+      JSON.stringify(bank.preview.warnings));
+    check('提交后库里没有名字像余额的账户',
+      bank.commit && bank.commit.ok === true
+        && cnt("SELECT COUNT(*) AS c FROM accounts WHERE ledger_id = ? AND (name LIKE '%10000.00%' OR name LIKE '%9975.00%')", ledgerId) === 0,
+      JSON.stringify(bank.commit && { imported: bank.commit.imported, failed: bank.commit.failed }));
+
+    // 单金额列 + 没有收/支列：方向只能默认支出，必须明确告警
+    const noDir = await preview(csv('日期,金额,备注', '2026-06-03,5000.00,绑定核对工资'));
+    check('没有收/支列时预览告警「全部按支出记」',
+      noDir.ok && (noDir.warnings || []).some((w) => w.includes('没找到「收/支」列')),
+      JSON.stringify(noDir.warnings));
+
+    // 欧式日期：整份文件统一按日/月/年（原来 03/04 记成 3 月 4 日、13/04 被丢弃）
+    const dmy = await preview(csv('日期,金额,备注', '03/04/2026,100.00,绑定核对房租', '13/04/2026,50.00,绑定核对午餐'));
+    check('欧式日期整份按日/月/年解析，两行都入库',
+      dmy.ok && dmy.count === 2 && dmy.invalid === 0
+        && (dmy.sample || []).map((r) => r.txn_date).join(',') === '2026-04-03,2026-04-13',
+      JSON.stringify({ c: dmy.count, inv: dmy.invalid, d: (dmy.sample || []).map((r) => r.txn_date) }));
+    check('欧式日期给出口径告警', (dmy.warnings || []).some((w) => w.includes('日/月/年')), JSON.stringify(dmy.warnings));
+
+    // 两段都在 12 以内：两种写法都说得通 → 按月/日/年并告警
+    const amb = await preview(csv('日期,金额,备注', '03/04/2026,100.00,绑定核对歧义'));
+    check('歧义日期按月/日/年解析并告警',
+      amb.ok && amb.sample[0].txn_date === '2026-03-04' && (amb.warnings || []).some((w) => w.includes('月/日/年')),
+      JSON.stringify({ d: amb.sample && amb.sample[0].txn_date, w: amb.warnings }));
+
+    // 明确的美式日期（有次段 > 12）：不告警
+    const mdy = await preview(csv('日期,金额,备注', '03/25/2026,100.00,绑定核对美式'));
+    check('明确的美式日期不告警', mdy.ok && mdy.sample[0].txn_date === '2026-03-25'
+      && !(mdy.warnings || []).some((w) => w.includes('日期按')), JSON.stringify(mdy.warnings));
+
+    // 同一列同时充当收/支列与交易类型列
+    const dual = await preview(csv('日期,交易类型,金额,备注', '2026-06-05,商户消费,25.00,绑定核对双重'));
+    check('同一列绑到两个字段时告警', dual.ok && (dual.warnings || []).some((w) => w.includes('同时被当成')),
+      JSON.stringify(dual.warnings));
+
+    // 回归：微信账单（有收/支列）不受影响，无告警、列对应正确
+    const wx = await preview(csv(
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-06-06 10:00:00,商户消费,绑定核对咖啡,拿铁,支出,38.00,零钱,支付成功,BIND0001'
+    ));
+    check('微信账单不受影响：无告警且列对应正确',
+      wx.ok && (wx.warnings || []).length === 0
+        && wx.binding.direction === '收/支' && wx.binding.amount === '金额(元)' && wx.binding.account === '支付方式',
+      JSON.stringify({ w: wx.warnings, b: wx.binding }));
+  }
+
   process.exit(summary('账单导入'));
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

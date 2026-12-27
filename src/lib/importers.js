@@ -64,14 +64,18 @@ function isHeaderRow(cells) {
   return HEADER_KEYS.some((k) => joined.includes(k)) && cells.length >= 3;
 }
 
-/** 表头名 → 索引（支持模糊） */
-function headerIndex(header, candidates) {
+/**
+ * 表头名 → 索引（支持模糊）。
+ * exclude：模糊轮里要排除的表头。例：账户候选不能绑到「账户余额」——那一列是余额不是账户名，
+ * 绑上去会按每个余额值自动建一个垃圾账户（实测银行流水式表头就是这么建的）。
+ */
+function headerIndex(header, candidates, exclude) {
   for (const c of candidates) {
     const i = header.findIndex((h) => h === c);
     if (i >= 0) return i;
   }
   for (const c of candidates) {
-    const i = header.findIndex((h) => h && h.includes(c));
+    const i = header.findIndex((h) => h && h.includes(c) && !(exclude && exclude.test(h)));
     if (i >= 0) return i;
   }
   return -1;
@@ -116,7 +120,7 @@ function primaryAccount(text) {
   return first;
 }
 
-function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo }) {
+function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo, dateOrder }) {
   // 用 safeCents：超出安全整数范围的金额（列错位把长数字串当金额、或者账单里离谱的天文数字）
   // 不能落库——node:sqlite 会把它存成 REAL，SUM 与余额重算从此变浮点，净资产和报表整体失真
   const amountCents = safeCents(amountText);
@@ -142,7 +146,7 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     neutral,
     type,
     amount_cents: amountCents,
-    txn_date: normalizeDate(date),
+    txn_date: normalizeDate(date, dateOrder),
     merchant: (merchant || desc || '').slice(0, 60) || null,
     note: [categoryText, desc, status].filter(Boolean).join(' · ').slice(0, 200) || null,
     category_hint: categoryText || null,
@@ -154,21 +158,30 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
   };
 }
 
+/** 年在前（2026-03-04 / 2026年3月4日 / 2026.03.04）与年在后（03/04/2026）两种写法 */
+const YEAR_FIRST_RE = /(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})/;
+const YEAR_LAST_RE = /(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})/;
+
 /**
  * 把账单里的日期文本规范成 YYYY-MM-DD。
  * 解析不出、月不在 1–12、或日不在该月范围内（按 new Date(y, m, 0) 取当月天数，闰年自然正确）时返回 null：
  * 猜成「今天」会让脏日期静默进库，调用方必须按「无法识别」处理。
+ * @param {string} v 日期文本
+ * @param {'mdy'|'dmy'} [yearLastOrder] 年在后的写法（03/04/2026）按哪种口径：默认月/日/年。
+ *   单行看不出是月/日还是日/月，口径必须由整份文件统一决定（见 parseBill 的 dateOrder），不能各行各猜。
  */
-function normalizeDate(v) {
+function normalizeDate(v, yearLastOrder = 'mdy') {
   const s = String(v || '').trim();
   let y, mo, d;
-  let m = s.match(/(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+  let m = s.match(YEAR_FIRST_RE);
   if (m) {
     [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   } else {
-    m = s.match(/(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/);
+    m = s.match(YEAR_LAST_RE);
     if (!m) return null;
-    [y, mo, d] = [Number(m[3]), Number(m[1]), Number(m[2])];
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    [y, mo, d] = yearLastOrder === 'dmy' ? [Number(m[3]), b, a] : [Number(m[3]), a, b];
   }
   if (mo < 1 || mo > 12) return null;
   if (d < 1 || d > new Date(y, mo, 0).getDate()) return null;
@@ -228,9 +241,34 @@ function parseBill(buffer) {
   const iCategory = headerIndex(header, ['交易分类', '分类', 'category']);
   // 微信没有「交易分类」，语义在「交易类型」列（转入零钱通-来自零钱 / 零钱提现 / 信用卡还款）
   const iKind = headerIndex(header, ['交易类型']);
-  const iAccount = headerIndex(header, ['收/付款方式', '支付方式', '付款方式', '账户', 'account']);
+  // 「账户余额」是余额不是账户名：绑上去会按每个余额值自动建一个垃圾账户（实测银行流水式表头就是这么建的）
+  const iAccount = headerIndex(header, ['收/付款方式', '支付方式', '付款方式', '账户', 'account'], /余额/);
   const iStatus = headerIndex(header, ['当前状态', '交易状态', '状态', 'status']);
   const iOrder = headerIndex(header, ['交易订单号', '交易单号', '订单号', 'order']);
+  // 银行流水常把金额拆成「收入金额 / 支出金额」两列且没有收/支列：方向由「哪一列有值」决定。
+  // 只认一列的话，另一半的行金额为空被丢弃，剩下的行又没方向 —— 收入被静默记成支出。
+  const iIncome = headerIndex(header, ['收入金额', '收入(元)', '贷方金额', '存入金额', '收入']);
+  const iExpense = headerIndex(header, ['支出金额', '支出(元)', '借方金额', '支取金额', '支出']);
+  const splitAmounts = iDir < 0 && iIncome >= 0 && iExpense >= 0 && iIncome !== iExpense;
+
+  // 年在后的日期（03/04/2026）单行看不出是月/日还是日/月：先扫全表定一个口径 ——
+  // 有一行首段 > 12 就是日/月/年，有一行次段 > 12 就是月/日/年；两者都有或都没有就按月/日/年，并在 warnings 里点名。
+  // 逐行各自判断会造成「同一份文件一半记错月、一半被丢」的分裂口径。
+  let firstGt12 = false;
+  let secondGt12 = false;
+  let yearLastRows = 0;
+  if (iDate >= 0) {
+    for (const r of body) {
+      const cell = String(r[iDate] ?? '').trim();
+      if (YEAR_FIRST_RE.test(cell)) continue;
+      const m = cell.match(YEAR_LAST_RE);
+      if (!m) continue;
+      yearLastRows += 1;
+      if (Number(m[1]) > 12) firstGt12 = true;
+      if (Number(m[2]) > 12) secondGt12 = true;
+    }
+  }
+  const dateOrder = firstGt12 && !secondGt12 ? 'dmy' : 'mdy';
 
   const records = [];
   const neutralRecords = []; // 提现 / 充值 / 余额宝转出等「不计收支」记录，默认不入库
@@ -257,7 +295,16 @@ function parseBill(buffer) {
   let refundUnpaired = 0;
   for (const r of body) {
     const status = iStatus >= 0 ? r[iStatus] : '';
-    const amountText = iAmount >= 0 ? r[iAmount] : '';
+    let amountText = iAmount >= 0 ? r[iAmount] : '';
+    let direction = iDir >= 0 ? r[iDir] : '';
+    if (splitAmounts) {
+      // 两列金额：哪一列有值就是哪种方向（表头扫描阶段已确认没有收/支列）
+      const inc = String(r[iIncome] ?? '').trim();
+      const exp = String(r[iExpense] ?? '').trim();
+      if (safeCents(inc) > 0) { direction = '收入'; amountText = inc; }
+      else if (safeCents(exp) > 0) { direction = '支出'; amountText = exp; }
+      else { direction = ''; amountText = ''; }
+    }
     let forceIncome = false;
     if (status) {
       const s = String(status);
@@ -281,7 +328,7 @@ function parseBill(buffer) {
     }
     const norm = normalizeRow({
       date: iDate >= 0 ? r[iDate] : '',
-      direction: iDir >= 0 ? r[iDir] : '',
+      direction,
       amountText,
       merchant: iMerchant >= 0 ? r[iMerchant] : '',
       desc: iDesc >= 0 ? r[iDesc] : '',
@@ -290,6 +337,7 @@ function parseBill(buffer) {
       accountText: iAccount >= 0 ? r[iAccount] : '',
       status,
       orderNo: iOrder >= 0 ? r[iOrder] : '',
+      dateOrder,
     });
     if (forceIncome) {
       // 支付宝的退款行收/支写的是「不计收支」，但钱是退回来的：按收入入库才不丢这笔钱
@@ -315,7 +363,48 @@ function parseBill(buffer) {
     if (norm.neutral) neutralRecords.push(norm);
     else records.push(norm);
   }
-  return { source, encoding, header, records, neutralRecords, totalLines: rows.length, fileRows: rawBody.length, dropped, skipped, invalid, refundUnpaired };
+
+  // 绑错列、缺列、日期口径这些问题在导入前用户看不出来（预览只显示解析后的结果），
+  // 这里把能判断的都点出来，由预览页与开放 API 一起回给调用方。
+  const warnings = [];
+  if (records.length + neutralRecords.length > 0) {
+    if (iDir < 0 && !splitAmounts) {
+      warnings.push('没找到「收/支」列：所有行都按支出记。文件里有收入的话，请把表头改成「收/支」或补一列再导');
+    }
+    if (iDir >= 0 && iKind === iDir) {
+      warnings.push(`「${header[iDir]}」同时被当成收/支列和交易类型列：收支方向可能判断错`);
+    }
+    if (!splitAmounts && iIncome >= 0 && iExpense >= 0 && (iAmount === iIncome || iAmount === iExpense)) {
+      warnings.push(`文件有「${header[iIncome]}」和「${header[iExpense]}」两列金额，金额只取了「${header[iAmount]}」：另一列有值的行会被丢弃`);
+    }
+    if (iAccount < 0 && header.some((h) => /余额/.test(String(h)))) {
+      warnings.push('「账户余额」是余额不是账户名，没有当成付款账户：这些行会按说明文字猜账户，或落到你选的默认账户');
+    }
+    if (yearLastRows > 0) {
+      if (dateOrder === 'dmy') {
+        warnings.push('日期按「日/月/年」解析（文件里有 25/03/2026 这类首段大于 12 的日期），整份文件统一按这个口径');
+      } else if (firstGt12 && secondGt12) {
+        warnings.push('文件里的日期两种写法混着出现（既有 25/03/2026 也有 03/25/2026）：统一按「月/日/年」解析，导入后请核对日期');
+      } else if (!secondGt12) {
+        warnings.push('日期按「月/日/年」解析（文件里的日期两段都在 12 以内，两种写法都说得通）。如果文件是「日/月/年」，请把日期改成 YYYY-MM-DD 再导');
+      }
+    }
+  }
+  // 每个字段取自哪一列：预览页要显示出来，绑错列时用户才看得出来
+  const binding = {
+    date: iDate >= 0 ? header[iDate] : null,
+    direction: splitAmounts ? null : (iDir >= 0 ? header[iDir] : null),
+    amount: splitAmounts ? `${header[iIncome]} / ${header[iExpense]}` : (iAmount >= 0 ? header[iAmount] : null),
+    merchant: iMerchant >= 0 ? header[iMerchant] : null,
+    account: iAccount >= 0 ? header[iAccount] : null,
+    order: iOrder >= 0 ? header[iOrder] : null,
+    splitAmounts,
+    dateOrder,
+  };
+  return {
+    source, encoding, header, binding, warnings,
+    records, neutralRecords, totalLines: rows.length, fileRows: rawBody.length, dropped, skipped, invalid, refundUnpaired,
+  };
 }
 
 /* --------------------------------- 执行导入 -------------------------------- */

@@ -1237,6 +1237,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dockerfile.includes('--timeout=15s'), '');
 }
 
+// 第二十一批：导入列绑定与日期口径的可见性
+{
+  const imp = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  ok('账户候选不再绑到「账户余额」（原来会按每个余额值建一个垃圾账户）',
+    imp.includes("headerIndex(header, ['收/付款方式', '支付方式', '付款方式', '账户', 'account'], /余额/)"), '');
+  ok('没有收/支列但有收入/支出两列金额时，按「哪一列有值」定方向（原来收入被静默记成支出）',
+    imp.includes('const splitAmounts = iDir < 0 && iIncome >= 0 && iExpense >= 0 && iIncome !== iExpense;'), '');
+  ok('年在后的日期整份文件统一口径（原来逐行各自判断：同一份文件一半记错月、一半被丢）',
+    imp.includes("const dateOrder = firstGt12 && !secondGt12 ? 'dmy' : 'mdy';")
+    && imp.includes("function normalizeDate(v, yearLastOrder = 'mdy')"), '');
+  ok('解析结果带列对应与告警',
+    imp.includes('const warnings = [];') && imp.includes('const binding = {')
+    && imp.includes('source, encoding, header, binding, warnings,'), '');
+
+  const flow = fs.readFileSync(path.join(ROOT, 'src/lib/import-flow.js'), 'utf8');
+  ok('预览把列对应与告警回给页面',
+    flow.includes('binding: parsed.binding || null,') && flow.includes('warnings: parsed.warnings || [],'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 的预览也带列对应与告警（智能体入库前要能核对）',
+    op.includes('binding: p.binding || null,') && op.includes('warnings: p.warnings || [],'), '');
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('预览页显示告警与列对应（原来只显示解析后的结果，绑错列也无从察觉）',
+    appJs.includes('res.warnings && res.warnings.length') && appJs.includes('列对应：'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

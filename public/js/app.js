@@ -1111,6 +1111,18 @@
         '<div class="stat"><div class="label">转账合计</div><div class="value amount neutral">' + money(res.stat.transfer) + '</div></div>' +
         '<div class="stat"><div class="label">时间范围</div><div class="value tiny" style="font-size:13px">' + esc(res.stat.minDate || '—') + '<br>' + esc(res.stat.maxDate || '—') + '</div></div>' +
       '</div>';
+      // 解析阶段发现的问题（缺收/支列、绑错列、日期口径）：确认导入前必须让用户看见
+      if (res.warnings && res.warnings.length) {
+        html += '<div class="flash warn mb12">' + res.warnings.map((w) => '<div>' + esc(w) + '</div>').join('') + '</div>';
+      }
+      // 每个字段取自哪一列：绑错列时这里一眼能看出来（原来只显示解析后的结果，绑错了也无从察觉）
+      if (res.binding) {
+        const col = (key, name) => (res.binding[key] ? name + ' ← ' + esc(res.binding[key]) : name + ' ← 未找到');
+        const dir = res.binding.splitAmounts ? '收/支 ← 由两列金额决定' : col('direction', '收/支');
+        html += '<div class="notice mb12">列对应：' + [
+          col('date', '日期'), dir, col('amount', '金额'), col('merchant', '商家'), col('account', '账户'),
+        ].join(' · ') + '</div>';
+      }
       if (res.skipped) html += '<div class="notice mb12">已自动跳过 ' + res.skipped + ' 条（状态为已关闭 / 交易关闭 / 已退款 / 全额退款 / 退款成功 / 失败 / 已撤销 / 已取消 / 待付款 / 待收货 / 银行处理中 / 已退回的记录）不参与导入。</div>';
       if (res.invalid) html += '<div class="notice mb12">另有 ' + res.invalid + ' 条金额或日期无法识别，未参与导入。</div>';
       html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-auto-acc" checked> 自动创建缺失的支付账户</label>' +

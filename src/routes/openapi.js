@@ -869,6 +869,9 @@ function runOpenImportSync(req, body) {
       neutral_count: p.neutralCount,
       no_account_count: p.noAccountCount,
       guessed_account_count: p.guessedAccountCount,
+      // 每个字段取自哪一列 + 解析阶段发现的问题（缺收/支列、绑错列、日期口径）：智能体要在入库前跟用户确认
+      binding: p.binding || null,
+      warnings: p.warnings || [],
       sample: p.sample.slice(0, 20).map((r) => ({
         date: r.txn_date,
         type: r.type_label || r.type,
@@ -883,7 +886,8 @@ function runOpenImportSync(req, body) {
         date: r.txn_date, amount: yuan(r.amount_cents),
         merchant: r.merchant || r.note || null, order_no: r.order_no || null,
       })),
-      hint: '把笔数、金额范围和前几笔念给用户核对；确认后带 token 再调一次（confirm=true）即可按这份预览入库，不会重新解析',
+      hint: '把笔数、金额范围和前几笔念给用户核对；确认后带 token 再调一次（confirm=true）即可按这份预览入库，不会重新解析'
+        + (p.warnings && p.warnings.length ? '；warnings 里有解析阶段发现的问题（缺收/支列 / 绑错列 / 日期口径），先跟用户确认再入库' : ''),
     };
   }
   const token = String(body.token || '').trim();

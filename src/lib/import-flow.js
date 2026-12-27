@@ -96,6 +96,9 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     sourceLabel: { alipay: '支付宝账单', wechat: '微信支付账单', generic: '通用 CSV' }[parsed.source] || parsed.source,
     encoding: parsed.encoding,
     header: parsed.header,
+    // 每个字段取自哪一列 + 解析阶段发现的问题（缺收/支列、绑错列、日期口径）：预览页要显示出来
+    binding: parsed.binding || null,
+    warnings: parsed.warnings || [],
     count: parsed.records.length,
     skipped: parsed.skipped || 0,
     invalid: parsed.invalid || 0,
