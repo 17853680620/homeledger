@@ -971,3 +971,11 @@ body.readonly form[action^="/import"],
 body.readonly form[action^="/ai"],
 body.readonly form[action^="/members"],
 body.readonly form[action^="/ledgers/"]:not([action="/ledgers/switch"]) { display: none !important; }
+
+/* 链接形式的写入口（表单规则管不到）：
+   编辑页（订阅 / 周期账单 / 扣费历史里的 /…/edit）、账单导入页（要求写权限）、导出下载（导出接口也要求写权限）。
+   只读成员原来点这些链接只会跳 403 整页错误。 */
+body.readonly a[href*="/edit"],
+body.readonly a[href="/import"],
+body.readonly a[href^="/export/"],
+body.readonly form[action^="/export"] { display: none !important; }

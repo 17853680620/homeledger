@@ -14,7 +14,6 @@
 const CODES = Object.freeze({
   NOT_FOUND: 'NOT_FOUND',
   INVALID: 'INVALID',
-  CONFLICT: 'CONFLICT',
 });
 
 /** @param {string} code @param {string} message 给用户看的文案，可以随便改 */
@@ -26,9 +25,8 @@ function withCode(code, message) {
 
 const notFound = (message) => withCode(CODES.NOT_FOUND, message);
 const invalid = (message) => withCode(CODES.INVALID, message);
-const conflict = (message) => withCode(CODES.CONFLICT, message);
 
 /** 是不是「不存在」类错误（优先看 code，没有 code 时调用方自己决定要不要再比文案） */
 const isNotFound = (e) => !!e && e.code === CODES.NOT_FOUND;
 
-module.exports = { CODES, withCode, notFound, invalid, conflict, isNotFound };
+module.exports = { CODES, withCode, notFound, invalid, isNotFound };

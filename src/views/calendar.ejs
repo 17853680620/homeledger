@@ -56,7 +56,7 @@
       <div class="row between wrap mb12">
         <span class="small">支出 <b class="amount expense"><%= helpers.fmtAmount(daySum.expense) %></b></span>
         <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(daySum.income) %></b></span>
-        <a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a>
+        <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a><% } %>
       </div>
       <% if (!selectedRows.length) { %>
         <div class="empty" style="padding:22px 8px">这天还没有记录</div>

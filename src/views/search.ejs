@@ -60,8 +60,8 @@
     <div class="inline-form mt12">
     <div class="field"><label for="f-from">起始日期</label><input type="date" name="from" value="<%= f.from %>" id="f-from"></div>
     <div class="field"><label for="f-to">结束日期</label><input type="date" name="to" value="<%= f.to %>" id="f-to"></div>
-    <div class="field"><label for="f-min">金额 ≥</label><input type="text" name="min" inputmode="decimal" value="<%= f.minCents ? helpers.fmtAmount(f.minCents) : '' %>" style="width:110px" id="f-min"></div>
-    <div class="field"><label for="f-max">金额 ≤</label><input type="text" name="max" inputmode="decimal" value="<%= f.maxCents ? helpers.fmtAmount(f.maxCents) : '' %>" style="width:110px" id="f-max"></div>
+    <div class="field"><label for="f-min">金额 ≥</label><input type="text" name="min" inputmode="decimal" value="<%= minRaw %>" style="width:110px" id="f-min"></div>
+    <div class="field"><label for="f-max">金额 ≤</label><input type="text" name="max" inputmode="decimal" value="<%= maxRaw %>" style="width:110px" id="f-max"></div>
     <div class="field"><label for="f-sort">排序</label><select name="sort" id="f-sort">
       <option value="date_desc" <%= f.sort === 'date_desc' ? 'selected' : '' %>>最新在前</option>
       <option value="date_asc" <%= f.sort === 'date_asc' ? 'selected' : '' %>>最早在前</option>
@@ -72,6 +72,10 @@
     <div class="field"><a class="btn btn-ghost" href="/search">重置</a></div>
     </div>
   </form>
+  <%# 金额区间写法非法：原来被静默丢掉，用户以为筛选生效了、看到的却是全量 %>
+  <% if (invalidRange && invalidRange.length) { %>
+    <div class="flash warn mt12"><span>金额区间里的<%= invalidRange.join('、') %>不是合法金额，这一项已忽略。</span></div>
+  <% } %>
 </div>
 
 <% if (hasQuery) { %>

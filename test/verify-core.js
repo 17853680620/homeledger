@@ -148,6 +148,56 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       curRow ? `${curRow.currency} / rate ${curRow.rate}（本位币 ${baseCur}）` : '没有入账');
   }
 
+  /* ---------------------- 周期账单明细备注不丢 ---------------------- */
+  // 表单原来没有 item_note：编辑一次就把每项备注冲成规则名（开放 API 建的备注直接丢）
+  {
+    await admin.post('/recurring', {
+      name: '备注回归', item_type: 'expense', item_amount: '8.88', item_category_id: catId, item_account_id: accId,
+      item_note: '每期水电', frequency: 'monthly', next_run_at: today, auto_post: '0',
+    });
+    const rRow = one(db, "SELECT id FROM recurring_rules WHERE name = '备注回归' ORDER BY id DESC LIMIT 1");
+    check('（前置）备注回归规则建得出来', !!rRow, '');
+    if (rRow) {
+      const rid = Number(rRow.id);
+      const note = () => {
+        const p = JSON.parse(one(db, 'SELECT payload AS p FROM recurring_rules WHERE id = ?', rid).p);
+        return (Array.isArray(p) ? p : (p.items || []))[0]?.note;
+      };
+      check('新建时明细备注写进 payload', note() === '每期水电', String(note()));
+      const editPage = await admin.get(`/recurring/${rid}/edit`);
+      check('编辑页带出明细备注', editPage.status === 200 && editPage.text.includes('name="item_note"') && editPage.text.includes('每期水电'),
+        `HTTP ${editPage.status}`);
+      await admin.post(`/recurring/${rid}`, {
+        name: '备注回归', item_type: 'expense', item_amount: '8.88', item_category_id: catId, item_account_id: accId,
+        item_note: '每期水电', frequency: 'monthly', next_run_at: today, auto_post: '0',
+      });
+      check('编辑后明细备注还在', note() === '每期水电', String(note()));
+    }
+  }
+
+  /* ---------------------- 金额写法、类型白名单、搜索金额区间 ---------------------- */
+  {
+    // 「12 5」原来被拼成 125 元（中间的空白被当排版符号吞掉），现在必须被拒
+    const spaced = await createTxn({ type: 'expense', amount: '12 5', note: '金额空白回归' });
+    check('金额中间的空白不合法（「12 5」不能记成 125 元）',
+      spaced.status === 400 && !!spaced.json && spaced.json.ok === false, `HTTP ${spaced.status} ${JSON.stringify(spaced.json)}`);
+    const grouped = await createTxn({ type: 'expense', amount: '1 234.56', note: '空格千分位回归' });
+    const gRow = grouped.json && grouped.json.ok ? one(db, 'SELECT amount_cents FROM transactions WHERE id = ?', grouped.json.id) : null;
+    check('空格千分位仍然合法（1 234.56 = 1234.56 元）', !!gRow && Number(gRow.amount_cents) === 123456, JSON.stringify(grouped.json));
+    // 不认识的类型不能静默记成支出
+    const badType = await createTxn({ type: 'expensee', amount: '1.00', note: '未知类型回归' });
+    check('不认识的类型报错而不是静默记成支出',
+      badType.status === 400 && String((badType.json && badType.json.error) || '').includes('未知的交易类型'),
+      `HTTP ${badType.status} ${JSON.stringify(badType.json)}`);
+    // 搜索：非法金额区间要明说被忽略；「≤ 0」要真的按 0 筛
+    const s1 = await admin.get('/search?min=abc');
+    check('非法的金额下限会明说被忽略（原来静默丢掉）', s1.status === 200 && s1.text.includes('不是合法金额'), `HTTP ${s1.status}`);
+    const expectN = count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND amount_base_cents <= 0', ledgerId);
+    const s2 = await admin.get('/search?max=0');
+    check('「金额 ≤ 0」真的按 0 筛（原来被当成没填，返回全部）',
+      s2.status === 200 && s2.text.includes(`找到 <b>${expectN}</b> 笔`), `HTTP ${s2.status}，期望 ${expectN} 笔`);
+  }
+
   /* ------------------------------ 借贷台账：到期日与币种要过校验 ------------------------------ */
   // 非法到期日原样入库的话，checkDebts 的日期比较永远不成立，借贷到期提醒就永久静默了
   {

@@ -268,9 +268,12 @@ router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
         'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
         username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
       );
-      return { userId: Number(info.lastInsertRowid), ledgerId: createDefaultLedger(info.lastInsertRowid, displayName) };
+      const ledgerId = createDefaultLedger(info.lastInsertRowid, displayName);
+      // 站点名也放进同一个事务：原来它在事务外，写失败会留下「管理员建好了但站点名没设」，
+      // 而用户看到的是 500 错误页 —— 再访问 /setup 已被「已有用户」挡回登录页，只能靠猜
+      if (siteName) setSetting('site.name', siteName.slice(0, 20));
+      return { userId: Number(info.lastInsertRowid), ledgerId };
     });
-    if (siteName) setSetting('site.name', siteName.slice(0, 20));
     auth.audit(req, 'setup.done', { entity: 'user', entityId: userId });
     req.session.regenerate((err) => {
       if (err) return res.redirect('/login');

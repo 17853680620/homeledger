@@ -115,7 +115,8 @@
         </div>
       </div>
       <div class="row">
-        <a class="btn btn-primary btn-block" href="/transactions/new">＋ 记一笔</a>
+        <%# 只读成员不显示「记一笔」：记账页要求写权限，点了只会跳 403 整页错误 %>
+        <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-primary btn-block" href="/transactions/new">＋ 记一笔</a><% } %>
         <a class="btn" href="/ai"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg> AI 记账</a>
       </div>
     </div>

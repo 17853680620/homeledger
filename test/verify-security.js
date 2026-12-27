@@ -296,6 +296,16 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('只读成员网页写入被拒', (await bob.req('POST', '/transactions', { form: { _csrf: bob.csrf, _json: '1', type: 'expense', amount: '1.00', account_id: accId } })).status === 403);
   const vt = await bob.post('/settings/api-tokens', { name: 'viewer-token' });
   check('只读成员不能签发令牌', count("SELECT COUNT(*) AS c FROM api_tokens WHERE name = 'viewer-token'") === 0 && vt.text.includes('没有写入权限'));
+  // 只读成员不该看到点了必跳 403 的入口（行内的 /…/edit 链接由 body.readonly 的 CSS 收掉，见静态自检）
+  const viewerHome = await bob.get('/');
+  const viewerCal = await bob.get('/calendar');
+  const viewerAcc = await bob.get(`/accounts/${accId}`);
+  check('只读成员看不到「记一笔 / 补记 / 账单导入 / 导出备份」入口',
+    viewerHome.status === 200 && viewerCal.status === 200 && viewerAcc.status === 200
+    && !viewerHome.text.includes('href="/transactions/new"')
+    && !viewerHome.text.includes('href="/import"') && !viewerHome.text.includes('href="/export"')
+    && !viewerCal.text.includes('/transactions/new') && !viewerAcc.text.includes('/transactions/new'),
+    `HTTP ${viewerHome.status}/${viewerCal.status}/${viewerAcc.status}`);
 
   await admin.post(`/members/${memberRow}/remove`, {});
   const afterRemove = await api.get('/api/open/ping', auth(bobToken));

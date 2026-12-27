@@ -35,7 +35,7 @@
 
 <div class="card tight mb16">
   <div class="row wrap">
-    <a class="btn btn-primary" href="/transactions/new?account_id=<%= acc.id %>">＋ 记一笔</a>
+    <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-primary" href="/transactions/new?account_id=<%= acc.id %>">＋ 记一笔</a><% } %>
     <a class="btn" href="/accounts">返回账户列表</a>
     <span class="spacer"></span>
     <form method="get" action="/accounts/<%= acc.id %>" class="inline-form">

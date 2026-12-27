@@ -140,6 +140,16 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 金额区间用严格解析：非法写法原来被 parseAmountToCents 变成 0，筛选被静默丢掉 ——
+  // 用户以为「金额 ≥ abc」生效了，看到的其实是全量。非法就明说这一项被忽略。
+  const minRaw = String(req.query.min || '').trim();
+  const maxRaw = String(req.query.max || '').trim();
+  const minCents = minRaw ? u.strictCents(minRaw) : null;
+  const maxCents = maxRaw ? u.strictCents(maxRaw) : null;
+  const invalidRange = [
+    minRaw && minCents === null ? `下限「${minRaw}」` : null,
+    maxRaw && maxCents === null ? `上限「${maxRaw}」` : null,
+  ].filter(Boolean);
   const f = {
     keyword: String(req.query.q || '').trim(),
     type: req.query.type || '',
@@ -150,8 +160,8 @@ router.get('/search', auth.requireLogin, (req, res) => {
     source: req.query.source || '',
     from: req.query.from || '',
     to: req.query.to || '',
-    minCents: req.query.min ? u.parseAmountToCents(req.query.min) : null,
-    maxCents: req.query.max ? u.parseAmountToCents(req.query.max) : null,
+    minCents,
+    maxCents,
     sort: req.query.sort || 'date_desc',
     page: Number(req.query.page) || 1,
     pageSize: 30,
@@ -167,7 +177,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
-    title: '搜索与筛选', activeNav: 'search', f, result, hasQuery,
+    title: '搜索与筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange,
     form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),
   });

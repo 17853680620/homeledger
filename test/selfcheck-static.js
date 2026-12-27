@@ -840,6 +840,60 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     subView.includes('SUB_CURRENCIES') && subView.includes('（当前值）') && subView.includes('SGD'), '');
 }
 
+// 第四批：金额空白、类型白名单、周期账单备注、只读成员链接入口、初始化事务、搜索金额区间
+{
+  // 中间的空白 / 符号不能当排版符号吞掉：「12 5」原来被拼成 125 元
+  const util = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
+  const clean = (util.match(/function cleanAmount[\s\S]*?\n\}/) || [''])[0];
+  ok('金额只在两头剥符号（中间空白须是千分位，否则「12 5」静默变 125 元）',
+    clean.includes('^(-?)') && clean.includes('.trim()') && !clean.includes("replace(/[\\s¥￥$€£元圆块]/g, '')"), '');
+
+  // 不认识的类型原来在 insertTransaction / updateTransaction 里被静默回落成支出，
+  // insertTxnRow 的类型闸门根本看不到它
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const typeThrows = [...txnLib.matchAll(/throw invalid\(`未知的交易类型/g)].length;
+  ok('写入与编辑都拒绝不认识的类型（原来静默回落成支出）', typeThrows === 2, `命中 ${typeThrows} 处`);
+  ok('金额区间按 isFinite 判（max=0 原来被当成没填，返回全部）',
+    txnLib.includes('Number.isFinite(f.minCents)') && txnLib.includes('Number.isFinite(f.maxCents)'), '');
+
+  const recView = fs.readFileSync(path.join(ROOT, 'src/views/recurring.ejs'), 'utf8');
+  ok('周期账单表单带明细备注（原来没有，编辑会把每项备注冲成规则名）',
+    recView.includes('name="item_note"') && recView.includes('it.note'), '');
+
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('只读成员看不到编辑 / 导入 / 导出下载入口（链接形式，点了只会跳 403）',
+    css.includes('body.readonly a[href*="/edit"]') && css.includes('body.readonly a[href="/import"]')
+    && css.includes('body.readonly form[action^="/export"]'), '');
+  // 导航里的导入 / 导出按可写权限渲染（服务端不出链接，不靠 CSS）
+  const layout = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const importIdx = layout.indexOf('href="/import"');
+  const beforeImport = importIdx > 0 ? layout.slice(Math.max(0, importIdx - 400), importIdx) : '';
+  ok('导航里的「账单导入 / 导出备份」按可写权限显示',
+    importIdx > 0 && beforeImport.includes('canWrite(ledger.role)') && layout.includes('href="/export"'), '');
+  // 首页 / 账户详情 / 日历上的「记一笔 / 补记」同样要按权限显示（原来只读成员点了就是 403）
+  const ungated = ['src/views/dashboard.ejs', 'src/views/account-detail.ejs', 'src/views/calendar.ejs'].filter((p) => {
+    const s = fs.readFileSync(path.join(ROOT, p), 'utf8');
+    const i = s.indexOf('/transactions/new');
+    return !(i > 0 && s.slice(Math.max(0, i - 300), i).includes('canWrite(ledger.role)'));
+  });
+  ok('首页 / 账户详情 / 日历的「记一笔 / 补记」按可写权限显示', ungated.length === 0, ungated.join(', '));
+
+  // /register 与 /setup 各有一个同形状的事务块：只要有一个把站点名也包进去即可（/setup 那个）
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+  const userTxs = [...authJs.matchAll(/const \{ userId, ledgerId \} = tx\(\(\) => \{[\s\S]*?\n {4}\}\);/g)].map((m) => m[0]);
+  ok('初始化的三步（建用户 / 建账本 / 设站点名）在同一个事务里',
+    userTxs.some((b) => b.includes("setSetting('site.name'") && b.includes('createDefaultLedger')), `共 ${userTxs.length} 个事务块`);
+
+  const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
+  ok('搜索金额区间用严格解析并明说非法项被忽略（原来静默丢掉）',
+    dash.includes('u.strictCents(minRaw)') && dash.includes('invalidRange') && !dash.includes('u.parseAmountToCents(req.query.min)'), '');
+  const searchView = fs.readFileSync(path.join(ROOT, 'src/views/search.ejs'), 'utf8');
+  ok('搜索页会显示金额区间被忽略的提示', searchView.includes('invalidRange') && searchView.includes('不是合法金额'), '');
+
+  const errs = fs.readFileSync(path.join(ROOT, 'src/lib/errors.js'), 'utf8');
+  ok('errors.js 不留没人用的导出（conflict 已删）', !errs.includes('conflict') && errs.includes('invalid'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

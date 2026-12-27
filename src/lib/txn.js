@@ -2,7 +2,7 @@
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting } = require('../db');
 const { lastMonths, toBase, uid, strictCents } = require('./util');
-const { notFound } = require('./errors');
+const { notFound, invalid } = require('./errors');
 const attach = require('./attachments');
 
 /** 入库金额上限（分）：防止 Infinity 或超出整数范围的数值写进库 */
@@ -146,8 +146,9 @@ function buildWhere(ledgerId, f = {}) {
   }
   if (f.from) { where.push('t.txn_date >= ?'); params.push(f.from); }
   if (f.to) { where.push('t.txn_date <= ?'); params.push(f.to); }
-  if (f.minCents) { where.push('t.amount_base_cents >= ?'); params.push(f.minCents); }
-  if (f.maxCents) { where.push('t.amount_base_cents <= ?'); params.push(f.maxCents); }
+  // 用 isFinite 而不是真值判断：max=0（「金额 ≤ 0」）以前会被当成没填，结果把全部流水都返回了
+  if (Number.isFinite(f.minCents)) { where.push('t.amount_base_cents >= ?'); params.push(f.minCents); }
+  if (Number.isFinite(f.maxCents)) { where.push('t.amount_base_cents <= ?'); params.push(f.maxCents); }
   if (f.keyword) {
     // 关键词里的 % 与 _ 要转义（连同反斜杠本身），否则搜「50%」会匹配所有含 50 的备注、
     // 「a_b」会匹配「axb」，搜「%」还会让三条 SQL 一起退化成全表扫 —— 结果错，不是注入（值是绑定的）
@@ -367,7 +368,10 @@ function insertTxnRow(ledgerId, userId, row) {
  * @returns {number} 新流水 id
  */
 function insertTransaction(ledgerId, userId, d) {
-  const type = Object.hasOwn(TXN_TYPE_MAP, d.type) ? d.type : 'expense';
+  // 类型缺失才默认支出（网页表单与开放 API 都会显式传）；传了但不认识的类型必须报错：
+  // 原来一律回落成支出，typo 的类型会静默记成支出，而 insertTxnRow 的类型闸门根本看不到它
+  const type = d.type === undefined || d.type === null || d.type === '' ? 'expense' : d.type;
+  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`);
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || baseCurrency(), d.rate);
@@ -450,7 +454,9 @@ function createTransactions(ledgerId, userId, list) {
 function updateTransaction(id, ledgerId, d) {
   const old = get('SELECT * FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', id, ledgerId);
   if (!old) throw notFound('记录不存在');
-  const type = Object.hasOwn(TXN_TYPE_MAP, d.type) ? d.type : old.type;
+  // 同 insertTransaction：传了不认识的类型必须报错（原来回落成旧类型，改类型时 typo 会静默不生效）
+  const type = d.type === undefined || d.type === null || d.type === '' ? old.type : d.type;
+  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`);
   const amount = parseAmount(type, d.amount_cents);
   if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
   const currency = assertCurrencyRate(d.currency || old.currency, d.rate);

@@ -142,6 +142,8 @@
                 <option value="">转入账户…</option>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= it && Number(it.to_account_id) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% }); %>
               </select>
+              <%# 明细备注：表单原来没有这一项，编辑周期账单会把每项备注冲成规则名（开放 API 建的备注直接丢） %>
+              <input type="text" name="item_note" maxlength="200" aria-label="这一项的备注" style="flex:1;min-width:120px" value="<%= it && it.note ? it.note : '' %>">
             </div>
             <% }); %>
           </div>
