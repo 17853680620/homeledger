@@ -21,8 +21,10 @@ const att = require('../lib/attachments');
 const { aiLimit, asrStreamLimit, aiInflight, asrStreamInflight } = require('../lib/ratelimit');
 
 const router = express.Router();
-// 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
-const bigJson = express.json({ limit: '64mb' });
+// 截图请求体上限 72MB：6 张 × 8MB 的 base64 恰好 64MiB，加上 dataURL 前缀与 JSON 包装必然超出 ——
+// 原来定 64mb，选 6 张接近 8MB 的原图整批 413，用户只看到「识别失败」。只在登录与限流之后才解析
+// （原因见 server.js 的 SKIP_GLOBAL_BODY）；并发由 aiInflight 压到 2，内存峰值约 300MB。
+const bigJson = express.json({ limit: '72mb' });
 // 语音整段上传：音频上限 10MB（asr.MAX_AUDIO_BYTES），base64 后约 13.4MB —— 16MB 够用。
 // 原来挂的是 64MB 的 bigJson：四个并发就能把 4×64MB 读进内存，解析完才被 parseAudio 拒掉。
 const asrJson = express.json({ limit: '16mb' });
@@ -185,7 +187,8 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
   // 声明在 try 外：请求中途失败时要靠它把本次已落盘的截图清掉
   const saved = [];
   try {
-    const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 6) : [];
+    const allImages = Array.isArray(req.body.images) ? req.body.images : [];
+    const images = allImages.slice(0, 6);
     const text = String(req.body.text || '').slice(0, 4000).trim();
     if (!images.length && !text) {
       return res.status(400).json({ ok: false, code: 'empty', error: '说一句消费（如「午饭 35 元」）或发一张账单截图' });
@@ -208,6 +211,10 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     // 逐张留档：一张坏图不该让整个请求失败（原来第 2 张解析失败直接 400，第 1 张却已经落盘并写了 attachments 行）
     const kept = [];
     const saveWarnings = [];
+    // 超出的图片原来被静默丢掉：用户以为 9 张都识别了
+    if (allImages.length > images.length) {
+      saveWarnings.push(`一次最多识别 ${images.length} 张，多出来的 ${allImages.length - images.length} 张没有处理。`);
+    }
     let saveError = '';
     for (const img of images) {
       // 兼容两种入参：纯 dataURL 字符串与 { dataUrl } 对象（与 analyzeBill / 开放 API 同一口径）
@@ -440,7 +447,7 @@ router.get('/attachments', auth.requireLogin, (req, res) => {
   const pageSize = 36;
   const total = Number(get('SELECT COUNT(*) AS c FROM attachments WHERE ledger_id = ?', ledgerId)?.c || 0);
   const rows = all(
-    `SELECT a.*, t.amount_cents, t.txn_date, t.merchant FROM attachments a
+    `SELECT a.*, t.amount_cents, t.txn_date, t.merchant, t.deleted_at AS txn_deleted_at FROM attachments a
      LEFT JOIN transactions t ON t.id = a.txn_id
      WHERE a.ledger_id = ? ORDER BY a.id DESC LIMIT ? OFFSET ?`,
     ledgerId, pageSize, (page - 1) * pageSize

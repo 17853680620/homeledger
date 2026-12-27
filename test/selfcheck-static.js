@@ -1403,6 +1403,48 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && op.includes('if (body.category_id !== undefined) assertActiveCategory(ledgerId, body.category_id);'), '');
 }
 
+// 第二十七批：附件与前端（请求体上限、并发内存、类型识别、文件名、关联覆盖、鉴权顺序、截断提示、a11y）
+{
+  const att = fs.readFileSync(path.join(ROOT, 'src/lib/attachments.js'), 'utf8');
+  ok('未知 ISO-BMFF 品牌不再当 heif 放行（MP4 会落盘成 .heif、占配额、页面裂图）',
+    att.includes('// 其他 ISO-BMFF 容器（isom / mp41 / qt …）是视频') && !att.includes("return 'image/heif'"), '');
+  ok('附件文件名截断到 200 字符（客户端传的 name 原来能塞几十 MB）',
+    att.includes('const displayName = String(name || fileName).slice(0, 200);'), '');
+  ok('已挂在别的流水上的截图不允许改挂（原来无条件覆盖 txn_id）',
+    att.includes('AND (txn_id IS NULL OR txn_id = ?)'), '');
+  ok('读取附件先鉴权再 stat（原来匿名者能用 404 / 401 的差别探测文件存不存在）',
+    att.indexOf('const userId = req.session?.userId;') < att.indexOf('st = fs.statSync(abs)'), '');
+
+  const ai = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  ok('截图请求体上限 72MB（6 张 × 8MB 的 base64 恰好 64MiB，原来整批 413）',
+    ai.includes("const bigJson = express.json({ limit: '72mb' });"), '');
+  ok('超出 6 张的图片要点名（原来静默丢掉）',
+    ai.includes('多出来的 ${allImages.length - images.length} 张没有处理'), '');
+  ok('附件页带出流水的删除状态（已进回收站的记录不再给死链）',
+    ai.includes('t.deleted_at AS txn_deleted_at'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 截图请求体上限 72MB，超 6 张明确拒绝（原来静默裁掉）',
+    op.includes("const bigJson = express.json({ limit: '72mb' });")
+    && op.includes('一次最多 ${MAX_IMAGES} 张图片'), '');
+
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  ok('AI 并发在途上限降到 2（72MB 请求体 × 4 会逼近 1g 的 mem_limit）',
+    rl.includes("const aiInflight = inflight(2, '模型服务繁忙，请稍后再试');"), '');
+
+  const attView = fs.readFileSync(path.join(ROOT, 'src/views/attachments.ejs'), 'utf8');
+  ok('附件页：已删除的记录改指回收站；删除按钮给足触摸尺寸并补 aria-label',
+    attView.includes('记录已删除 · 去回收站') && attView.includes('aria-label="删除这张截图"'), '');
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('灯箱缩略图键盘可达（原来只能点）',
+    appJs.includes("img.setAttribute('role', 'button');")
+    && appJs.includes("if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }"), '');
+
+  const asst = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  ok('AI 缩略图的移除按钮补 aria-label', asst.includes("b.setAttribute('aria-label', '移除这张截图');"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

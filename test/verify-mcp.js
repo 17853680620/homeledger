@@ -21,7 +21,7 @@
  *   · 成员在网页上被降为只读后，令牌被一并吊销，record_transaction 返回 401
  *   · GET / DELETE 按无状态约定不是 200
  *   · 批量请求与 subscriptions/listen 一律 400 拒绝（前者能绕限流，后者会占住长连接）
- *   · 大请求体只在鉴权之后解析：无令牌 31MB → 401，带令牌超过 64MB → 413；整个 /api/open 都如此，普通端点上限 1MB
+ *   · 大请求体只在鉴权之后解析：无令牌 31MB → 401，带令牌超过 72MB → 413；整个 /api/open 都如此，普通端点上限 1MB
  *   · recognize_bill 单次最多 50 笔；currency 必须是合法币种代码；改 MCP 设置写审计
  *   · 上限：周期账单最多 100 项明细（MCP schema 与 REST 内核各拦一道）；导入文件最多 20000 行
  *   · 变更轮询盲区：批量打标签 / 回收站恢复 / 报销 之后 updated_at 必须变，list_changes 才看得到
@@ -703,14 +703,14 @@ async function callTool(token, name, args) {
     await r.text();
   } catch (e) { noAuthBig = `fetch 失败：${e.message}`; }
   check('不带令牌的大请求体在解析前就被拒（401）', noAuthBig === 401, String(noAuthBig));
-  // 带令牌超过 64MB：413 + JSON-RPC 错误
+  // 带令牌超过 72MB：413 + JSON-RPC 错误（上限从 64MB 提到 72MB：6 张 8MB 截图的 base64 加包装会超过 64MB）
   const tooBig = await fetch(new URL('/api/open/mcp', BASE), {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
-    body: Buffer.alloc(65 * 1024 * 1024, 0x20),
+    body: Buffer.alloc(73 * 1024 * 1024, 0x20),
   });
   const tooBigBody = await tooBig.json().catch(() => null);
-  check('带令牌的请求体超过 64MB → 413 + JSON-RPC 错误', tooBig.status === 413 && tooBigBody?.error?.code === -32600,
+  check('带令牌的请求体超过 72MB → 413 + JSON-RPC 错误', tooBig.status === 413 && tooBigBody?.error?.code === -32600,
     `HTTP ${tooBig.status} ${JSON.stringify(tooBigBody)}`);
 
   /* --------------------------- 单次识别条数上限与币种白名单 --------------------------- */

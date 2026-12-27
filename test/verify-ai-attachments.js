@@ -255,6 +255,17 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
     bad.status === 400 && /图片内容无法识别/.test(bad.json.error || '') && uploadFiles().length === filesBeforeFake,
     `HTTP ${bad.status} ${JSON.stringify(bad.json).slice(0, 120)}`);
 
+  /* ⑩b 视频不是图片：未知 ISO-BMFF 品牌原来一律按 heif 放行，MP4 会落盘成 .heif、占配额、页面裂图 */
+  {
+    const mp4Head = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftyp'), Buffer.from('isom'), Buffer.from([0, 0, 2, 0])]);
+    const mp4 = 'data:image/heic;base64,' + mp4Head.toString('base64');
+    const filesBeforeMp4 = uploadFiles().length;
+    const badMp4 = await post('/api/ai/chat', { images: [{ dataUrl: mp4, name: 'clip.mp4' }], text: '' });
+    check('MP4（ftypisom）被拒且不落盘',
+      badMp4.status === 400 && /图片内容无法识别/.test(badMp4.json.error || '') && uploadFiles().length === filesBeforeMp4,
+      `HTTP ${badMp4.status} ${JSON.stringify(badMp4.json).slice(0, 120)}`);
+  }
+
   /* ⑪ 一张好图 + 一张坏图：坏图只进警告，不再整单 400（原来第 1 张已落盘却返回 400，文件与 attachments 行要等定期清理） */
   const filesBeforeMixed = uploadFiles().length;
   const mixed = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'ok.png' }, { dataUrl: fake, name: 'evil.png' }], text: '' });

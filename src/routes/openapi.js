@@ -179,9 +179,10 @@ router.use((req, res, next) => {
 });
 
 // 开放 API 的请求体一律在令牌鉴权与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）：
-// 账单截图 / 账单文件 / MCP 这四个端点最大约 64MB，各自按 64MB 解析；
+// 账单截图 / 账单文件 / MCP 这四个端点各自按 72MB 解析：6 张 × 8MB 的 base64 恰好 64MiB，
+// 加上 dataURL 前缀与 JSON 包装必然超出 —— 原来定 64mb，6 张接近 8MB 的原图整批 413；
 // 其余端点按 1MB 解析——批量记账最多 200 笔，远小于这个数
-const bigJson = express.json({ limit: '64mb' });
+const bigJson = express.json({ limit: '72mb' });
 const openJson = express.json({ limit: '1mb' });
 const BIG_OPEN_PATHS = /^\/(?:mcp|ai\/bill|import|attachments)\/?$/i;
 router.use((req, res, next) => (BIG_OPEN_PATHS.test(req.path) ? next() : openJson(req, res, next)));
@@ -205,7 +206,7 @@ router.use('/mcp', (err, req, res, next) => {
   const tooLarge = err.type === 'entity.too.large';
   res.status(tooLarge ? 413 : 400).json({
     jsonrpc: '2.0', id: null,
-    error: { code: tooLarge ? -32600 : -32700, message: tooLarge ? '请求体超过 64MB 上限' : '请求体不是合法的 JSON-RPC 对象' },
+    error: { code: tooLarge ? -32600 : -32700, message: tooLarge ? '请求体超过 72MB 上限' : '请求体不是合法的 JSON-RPC 对象' },
   });
 });
 
@@ -585,7 +586,12 @@ async function runOpenAiBillInner(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
   const draftId = String(body.draft_id || '').trim();
-  const rawImages = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : [];
+  // 超限原来被静默裁掉：调用方以为 9 张都识别了。MCP 侧 zod 已经 .max(6) 拦下，REST 侧这里明确拒绝。
+  const allImages = Array.isArray(body.images) ? body.images : [];
+  if (allImages.length > MAX_IMAGES) {
+    throw badRequest(`一次最多 ${MAX_IMAGES} 张图片（本次 ${allImages.length} 张），请拆成多次`);
+  }
+  const rawImages = allImages;
   const text = String(body.text || '').slice(0, 4000);
   // 按草稿确认时内容已经定下来了，不需要再传 text / images
   if (!rawImages.length && !text && !(confirm && draftId)) {

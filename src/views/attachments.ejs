@@ -16,10 +16,16 @@
             <div><%= a.merchant || '—' %></div>
             <div class="tiny"><%= helpers.fmtDate(a.created_at) %> · <%= Math.round((a.size || 0) / 1024) %> KB</div>
             <div class="row mt8" style="gap:8px">
-              <% if (a.txn_id) { %><a href="/transactions/<%= a.txn_id %>/edit" class="tiny">查看记录</a><% } %>
+              <%# 记录进了回收站时编辑页打不开（404）：改指回收站，别让用户以为数据丢了 %>
+              <% if (a.txn_id && a.txn_deleted_at) { %>
+                <a href="/transactions/trash" class="tiny">记录已删除 · 去回收站</a>
+              <% } else if (a.txn_id) { %>
+                <a href="/transactions/<%= a.txn_id %>/edit" class="tiny">查看记录</a>
+              <% } %>
               <form method="post" action="/attachments/<%= a.id %>/delete" data-confirm="删除这张截图？">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-ghost tiny" style="padding:0;color:var(--expense)">删除</button>
+                <%# 原来 padding:0 的按钮在窄屏上只有二十多像素宽，点不准；给足触摸尺寸并补 aria-label %>
+                <button class="btn btn-sm btn-ghost tiny" style="min-height:36px;min-width:44px;color:var(--expense)" aria-label="删除这张截图">删除</button>
               </form>
             </div>
           </figcaption>

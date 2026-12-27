@@ -409,6 +409,7 @@
       b.type = 'button';
       b.textContent = '✕';
       b.title = '移除';
+      b.setAttribute('aria-label', '移除这张截图');
       b.addEventListener('click', () => { pendingImages.splice(i, 1); renderThumbs(); });
       d.appendChild(b);
       thumbsEl.appendChild(d);

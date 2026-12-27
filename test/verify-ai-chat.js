@@ -187,6 +187,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const many = Array.from({ length: 9 }, () => ({ dataUrl: TINY_PNG }));
   const chat4 = await req('POST', '/api/ai/chat', { json: { text: '测试', images: many }, cookie });
   check('图片最多收 6 张（9 张入参被裁剪）', (chat4.json.images || []).length === 6, `images=${(chat4.json.images || []).length}`);
+  check('超出 6 张时点名多出来的 3 张（原来静默丢掉）',
+    (chat4.json.warnings || []).some((w) => /多出来的 3 张没有处理/.test(w)), (chat4.json.warnings || []).join(' | '));
 
   /* --- 打开「识别后自动入库」后，助手才直接入账 --- */
   const setAutoSave = async (on) => {

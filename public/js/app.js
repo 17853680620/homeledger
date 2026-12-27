@@ -1466,7 +1466,14 @@
   function initLightbox() {
     const imgs = $$('[data-zoom]');
     if (!imgs.length) return;
-    imgs.forEach((img) => img.addEventListener('click', () => {
+    imgs.forEach((img) => {
+      // 键盘可达：缩略图原来只能点，Tab 聚焦不到、也没法回车打开
+      if (!img.hasAttribute('tabindex')) {
+        img.tabIndex = 0;
+        img.setAttribute('role', 'button');
+        img.setAttribute('aria-label', (img.getAttribute('alt') || '账单截图') + '：查看大图');
+      }
+      const open = () => {
       const mask = document.createElement('div');
       mask.setAttribute('role', 'dialog');
       mask.setAttribute('aria-modal', 'true');
@@ -1500,7 +1507,12 @@
       document.addEventListener('keydown', onKey);
       document.body.appendChild(mask);
       mask.focus();
-    }));
+      };
+      img.addEventListener('click', open);
+      img.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      });
+    });
   }
 
   /* ============================ 列表页快捷操作 ============================ */

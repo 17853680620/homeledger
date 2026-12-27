@@ -115,9 +115,6 @@ function serveUploads(req, res) {
   const root = path.resolve(uploadsRoot());
   const abs = path.resolve(root, norm);
   if (!abs.startsWith(root + path.sep)) return res.status(403).end();
-  let st;
-  try { st = fs.statSync(abs); } catch { return res.status(404).end(); }
-  if (!st.isFile()) return res.status(404).end();
 
   // 归一化后再判头像、再查库、再验签：签名链接与库里的 rel_path 都是正常路径（无 ..），
   // 归一化对它们是恒等的，所以已有链接不受影响；顺带修好「/uploads/./x.png 404 而 /uploads/x.png 正常」的不一致
@@ -133,6 +130,10 @@ function serveUploads(req, res) {
       if (!member) return res.status(403).end();
     }
   }
+  // 鉴权通过后才 stat：原来先 stat 再鉴权，匿名者能用 404 / 401 的差别探测某个文件存不存在
+  let st;
+  try { st = fs.statSync(abs); } catch { return res.status(404).end(); }
+  if (!st.isFile()) return res.status(404).end();
 
   // 只按白名单里的类型输出，并禁止浏览器嗅探类型：避免把伪装成图片的脚本当页面执行
   const mime = isAvatar ? AVATAR_MIME[path.extname(abs).toLowerCase()] : (row && MIME_EXT[row.mime] ? row.mime : null);
@@ -159,8 +160,10 @@ function sniffImageMime(buf) {
   if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = head.subarray(8, 12).toString('ascii');
     if (/^(avif|avis)$/.test(brand)) return 'image/avif';
-    if (/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(brand)) return 'image/heic';
-    return 'image/heif'; // 其他 ISO-BMFF 容器（厂商变体）：按 heif 放行，避免误拒真实照片
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|mif2|msf1)$/.test(brand)) return 'image/heic';
+    // 其他 ISO-BMFF 容器（isom / mp41 / qt …）是视频：原来一律按 heif 放行，
+    // MP4 会落盘成 .heif、占配额、页面裂图。宁可拒掉（用户看到「图片格式无法识别」）也不收错类型。
+    return null;
   }
   return null;
 }
@@ -203,12 +206,15 @@ function saveDataUrlImage({ dataUrl, ledgerId, userId, name, kind = 'screenshot'
   fs.writeFileSync(abs, buf);
 
   const rel = path.relative(uploadsRoot(), abs).split(path.sep).join('/');
+  // 文件名来自调用方（客户端传的 name）：截断到 200 字符，否则一个几十 MB 的 name 能把这一行撑爆，
+  // 列表接口与导出也跟着变大
+  const displayName = String(name || fileName).slice(0, 200);
   let info;
   try {
     info = run(
       `INSERT INTO attachments (ledger_id, txn_id, user_id, kind, file_name, rel_path, mime, size, ai_status, created_at)
        VALUES (?,NULL,?,?,?,?,?,?,?,?)`,
-      Number(ledgerId), Number(userId), kind, name || fileName, rel, mime, buf.length, aiStatus, nowStr()
+      Number(ledgerId), Number(userId), kind, displayName, rel, mime, buf.length, aiStatus, nowStr()
     );
   } catch (e) {
     // 写库失败（锁超时、磁盘满）时把刚落盘的文件摘掉：没有 attachments 行的文件，清理任务按表扫不到、
@@ -216,7 +222,7 @@ function saveDataUrlImage({ dataUrl, ledgerId, userId, name, kind = 'screenshot'
     try { fs.unlinkSync(abs); } catch { /* 删不掉也不能盖掉原始错误 */ }
     throw e;
   }
-  return { id: Number(info.lastInsertRowid), rel, url: webUrl(rel), size: buf.length, mime, file_name: name || fileName };
+  return { id: Number(info.lastInsertRowid), rel, url: webUrl(rel), size: buf.length, mime, file_name: displayName };
 }
 
 /**
@@ -232,10 +238,12 @@ function linkImagesToTxns({ ledgerId, imageIds = [], txnIds = [], aiStatus = 'li
   ids.forEach((aid, i) => {
     const target = txns.length === ids.length ? txns[i] : txns[0];
     // 只认真的更新到了的行：命中 0 行（图片属于别的账本、已被删、id 不存在）时不能算「已关联」，
-    // 否则响应里说图片挂上了某笔流水，实际 txn_id 还是 NULL，30 天后被「未关联截图」清理掉
+    // 否则响应里说图片挂上了某笔流水，实际 txn_id 还是 NULL，30 天后被「未关联截图」清理掉。
+    // 已经挂在别的流水上的图片不允许改挂（原来无条件覆盖：客户端能把 A 的截图挪到 B 上）；
+    // 重放同一次关联（目标相同）照常成功，保持幂等。
     const updated = run(
-      'UPDATE attachments SET txn_id = ?, ai_status = ? WHERE id = ? AND ledger_id = ?',
-      target, aiStatus, aid, Number(ledgerId)
+      'UPDATE attachments SET txn_id = ?, ai_status = ? WHERE id = ? AND ledger_id = ? AND (txn_id IS NULL OR txn_id = ?)',
+      target, aiStatus, aid, Number(ledgerId), target
     );
     if (updated.changes > 0) pairs.push({ image_id: aid, txn_id: target });
   });

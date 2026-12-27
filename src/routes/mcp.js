@@ -775,7 +775,7 @@ module.exports = ({
   }
 
   // 无状态：每个请求新建一套 handler 与 server，GET / DELETE 由 SDK 的无状态约定回 405。
-  // express.json 已解析过请求体（上限 64MB，见 openapi.js 的 bigJson），直接把 req.body 交给 SDK，不再读流
+  // express.json 已解析过请求体（上限 72MB，见 openapi.js 的 bigJson），直接把 req.body 交给 SDK，不再读流
   router.all('/', async (req, res) => {
     // 总开关关闭：端点像不存在一样（仍挂在令牌鉴权之后，没令牌先 401）。先拦下再创建 server，不注册任何工具
     if (!isMcpEnabled()) {
