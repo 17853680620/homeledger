@@ -1539,6 +1539,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     repView.includes('每月支出走势') && repView.includes('区间超过两年，按月显示') && repView.includes('chartDays.map'), '');
 }
 
+// 第三十四批：摘掉预算 rollover 死字段（只写不读，还暴露在 MCP 工具里）
+{
+  const plan = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  ok('预算不再写入从未被读取的 rollover 字段',
+    !plan.includes('u.isTrue(body.rollover)') && !plan.includes('rollover=?') && !plan.includes('body.rollover'), '');
+
+  const mcp = fs.readFileSync(path.join(ROOT, 'src/routes/mcp.js'), 'utf8');
+  ok('MCP 的预算工具不再暴露 rollover（智能体不会以为设了就生效）', !mcp.includes('rollover'), '');
+
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('预算表的 rollover 列保留（删列要迁移，老数据不动）',
+    dbJs.includes('rollover    INTEGER NOT NULL DEFAULT 0'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

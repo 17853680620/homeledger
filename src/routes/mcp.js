@@ -335,7 +335,6 @@ const TOOL_DEFS = {
       end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       alert_pct: z.number().int().min(1).max(100).optional(),
       trigger_type: z.enum(['expense', 'income']).optional().describe('支出型 / 收入型预算'),
-      rollover: z.boolean().optional().describe('是否滚存'),
       is_active: z.boolean().optional().describe('false = 停用（不再预警）'),
     }),
   },

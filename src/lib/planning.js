@@ -54,17 +54,18 @@ function createBudget(ledgerId, body = {}) {
   // 不填按本位币（原来写死 CNY，本位币不是 CNY 的站点会记出对不上的额度）
   const currency = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
   if (!/^[A-Z]{3,5}$/.test(currency)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  // rollover（滚存）建表时就有，但全库从来没读过它：写入与 MCP 工具里的字段都已摘掉，
+  // 免得智能体以为「设了就会滚存」。列本身保留（删列要迁移，老数据也不动）。
   const info = run(
     `INSERT INTO budgets (ledger_id, name, scope, category_id, account_id, period, amount_cents, currency,
-      trigger_type, rollover, alert_pct, start_date, end_date, is_active, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+      trigger_type, alert_pct, start_date, end_date, is_active, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
     ledgerId, name.slice(0, 30), scope,
     categoryId,
     accountId,
     period,
     amount, currency,
     body.trigger_type === 'income' ? 'income' : 'expense',
-    u.isTrue(body.rollover) ? 1 : 0,
     clampAlertPct(body.alert_pct),
     startDate, endDate, nowStr()
   );
@@ -107,12 +108,10 @@ function updateBudget(ledgerId, id, body = {}) {
   const name = String(body.name || b.name).slice(0, 30);
   run(
     `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
-      rollover=?, alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=? AND ledger_id=?`,
+      alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=? AND ledger_id=?`,
     name, scope, categoryId, accountId, period, amount,
-    // 编辑表单不提交 trigger_type / rollover：缺失时保留原值，
-    // 否则一次普通编辑就把收入型预算改成支出型、滚存静默清空
+    // 编辑表单不提交 trigger_type：缺失时保留原值，否则一次普通编辑就把收入型预算改成支出型
     body.trigger_type === 'income' ? 'income' : (body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
-    body.rollover === undefined ? Number(b.rollover) : (body.rollover ? 1 : 0),
     clampAlertPct(body.alert_pct, Number(b.alert_pct)),
     startDate, endDate,
     body.is_active === undefined ? Number(b.is_active) : (body.is_active ? 1 : 0),
