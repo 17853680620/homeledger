@@ -69,6 +69,17 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     DOCKER_CONFIG=\"\$(mktemp -d)\"
     export DOCKER_CONFIG
     printf '%s' \"\$HARBOR_PASS\" | docker login \"\$REGISTRY\" -u \"\$HARBOR_USER\" --password-stdin
+    # 先拿部署锁再动状态：读 .prev、还原 compose 原来都在锁外（remote-deploy.sh 里的 flock 在这之后才拿），
+    # 与并发部署交错时会读到过期的「上一版」，或把 .bak 覆盖成新部署刚写好的 compose —— 下次自动回滚的基准就错一版。
+    # 锁的 fd 由本 shell 持有并传给子进程，remote-deploy.sh 看到 DEPLOY_LOCK_ALREADY_HELD 就不再重复 flock
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>\"\$DEPLOY_LOCK\"
+      flock -w 120 9 || { echo '[rollback][ERROR] 等部署锁超时（已有别的部署在进行），本次放弃回滚' >&2; exit 1; }
+      echo '[rollback] 已拿到部署锁 ✓'
+      export DEPLOY_LOCK_ALREADY_HELD=1
+    else
+      echo '[rollback][warn] flock 不可用：回滚与并发部署的互斥无法保证（继续）' >&2
+    fi
     # 路径走 -e SERVICE_DIR（与 deploy.sh 同一套约定：值不插进 sh -c 的字符串里）
     STATE=\"\$SERVICE_DIR/.deploy-state\"
     PREV_FILE=\"\${STATE}.prev\"

@@ -2005,6 +2005,17 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && openapi.includes('res.on(\'close\', () => { if (!res.writableEnded) clientAbort.abort(); });'), '');
 }
 
+// 第五十六批：流水线回滚先拿部署锁再动状态
+{
+  const rollback = fs.readFileSync(path.join(ROOT, 'scripts/rollback.sh'), 'utf8');
+  const remote = fs.readFileSync(path.join(ROOT, 'scripts/remote-deploy.sh'), 'utf8');
+  ok('回滚先拿部署锁再读 .prev / 还原 compose（原来全在锁外，与并发部署交错会让回滚基准错一版）',
+    rollback.includes('exec 9>') && rollback.includes('DEPLOY_LOCK') && rollback.includes('flock -w 120 9')
+    && rollback.includes('export DEPLOY_LOCK_ALREADY_HELD=1'), '');
+  ok('remote-deploy 认 DEPLOY_LOCK_ALREADY_HELD，不再重复 flock（同一文件的不同 fd 会互相等 → 死锁）',
+    remote.includes('if [ "${DEPLOY_LOCK_ALREADY_HELD:-0}" = "1" ]; then'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

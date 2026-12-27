@@ -56,7 +56,11 @@ if [ "$DEPLOY_LOCK_REQUIRE_SHARED" = "1" ]; then
 fi
 
 # ---------- 部署互斥锁 ----------
-if command -v flock >/dev/null 2>&1; then
+# 回滚路径（rollback.sh）已经先拿了锁才读 .prev / 还原 compose：它把锁的 fd 传下来，
+# 这里不能再 flock 一次（同一文件的不同 fd 会互相等 → 死锁）
+if [ "${DEPLOY_LOCK_ALREADY_HELD:-0}" = "1" ]; then
+  log "部署锁已由调用方持有（回滚路径）✓"
+elif command -v flock >/dev/null 2>&1; then
   exec 9>"$DEPLOY_LOCK"
   if ! flock -w "$DEPLOY_LOCK_WAIT" 9; then
     err "等部署锁超时（${DEPLOY_LOCK_WAIT}s）—— 已有别的部署在进行，本次放弃（不并发重建）"
