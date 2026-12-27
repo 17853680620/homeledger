@@ -650,7 +650,7 @@ async function runOpenAiBillInner(req, body) {
         account_unresolved: r.account_unresolved || [],
         confirmed: true, already_confirmed: true,
         created: r.created || 0, ids: r.ids || [], errors: r.errors || [],
-        images: (r.images || []).map((img) => ({ id: img.id, path: img.rel_path ? att.signedUrl(img.rel_path) : null, size: img.size ?? null, txn_id: null })),
+        images: (r.images || []).map((img) => ({ id: img.id, path: img.rel_path ? att.signedUrl(img.rel_path, { ledgerId, userId }) : null, size: img.size ?? null, txn_id: null })),
       };
     }
     items = draft.items;
@@ -681,7 +681,7 @@ async function runOpenAiBillInner(req, body) {
       ok: true, engine, model,
       warnings, drafts: items, confirmed: false,
       draft_id: savedDraftId,
-      images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel), size: s.size, txn_id: null })),
+      images: savedImages.map((s) => ({ id: s.id, path: att.signedUrl(s.rel, { ledgerId, userId }), size: s.size, txn_id: null })),
       hint: savedDraftId
         ? '把 drafts 逐笔念给用户核对；用户确认后带 draft_id 再调用一次（confirm=true）即可按这份草稿入库，不会重新识别'
         : '没有可入库的记录',
@@ -791,7 +791,7 @@ async function runOpenAiBillInner(req, body) {
     ...(unresolved.length ? { available_accounts: fd.accounts(ledgerId).map((a) => a.name) } : {}),
     images: imageRows.map((img) => ({
       id: img.id,
-      path: img.rel_path ? att.signedUrl(img.rel_path) : null,
+      path: img.rel_path ? att.signedUrl(img.rel_path, { ledgerId, userId }) : null,
       size: img.size ?? null,
       txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,
     })),
@@ -954,7 +954,7 @@ router.post('/import', rateLimit.bigInflight, bigJson, async (req, res) => {
 /* ---------------------------- 记录 / 截图回查 ----------------------------- */
 
 /** 最近记账（含关联的账单截图），便于外部工具在聊天里回执「记好了 + 原图」 */
-function recentOpenTransactions(ledgerId, limit) {
+function recentOpenTransactions(ledgerId, limit, userId) {
   const n = Math.min(50, Math.max(1, Math.trunc(Number(limit)) || 10));
   const rows = all(
     `SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source, t.created_at,
@@ -969,12 +969,12 @@ function recentOpenTransactions(ledgerId, limit) {
   const imgMap = att.listByTxnIds(rows.map((r) => r.id));
   return rows.map((r) => ({
     ...r,
-    images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path), size: i.size })),
+    images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path, { ledgerId, userId }), size: i.size })),
   }));
 }
 
 router.get('/transactions/recent', (req, res) => {
-  const transactions = recentOpenTransactions(req.openAuth.ledgerId, req.query.limit);
+  const transactions = recentOpenTransactions(req.openAuth.ledgerId, req.query.limit, req.openAuth.userId);
   res.json({ ok: true, count: transactions.length, transactions });
 });
 
@@ -1823,7 +1823,7 @@ function attachOpenImageOnce(req, body) {
     ledgerId, entity: 'transaction', entityId: txnId,
     detail: `开放API·${req.openAuth.tokenName} 挂图 ${saved.id}`,
   });
-  return { id: saved.id, txn_id: txnId, size: saved.size, mime: saved.mime, path: att.signedUrl(saved.rel) };
+  return { id: saved.id, txn_id: txnId, size: saved.size, mime: saved.mime, path: att.signedUrl(saved.rel, { ledgerId, userId }) };
 }
 
 const CHANGE_COLUMNS = `

@@ -68,28 +68,62 @@ function signSecret() {
   return s;
 }
 
-const signOf = (rel, exp) => crypto.createHmac('sha256', signSecret()).update(`${rel}|${exp}`).digest('base64url');
+/**
+ * 签名的输入：路径 + 过期时间 + 签发时的账本与用户。
+ * 后两项让链接不再只是「谁拿到都能看」的能力凭证：访问时还要复核这个人仍是该账本的成员（见 serveUploads），
+ * 被移出账本或账号被停用后，他手上的链接立即失效。
+ */
+const signOf = (rel, exp, ledgerId = 0, userId = 0) =>
+  crypto.createHmac('sha256', signSecret()).update(`${rel}|${exp}|${ledgerId}|${userId}`).digest('base64url');
 
-/** 生成某个附件路径的签名与过期时间（Unix 秒） */
-function signPath(rel, ttlSec = SIGNED_URL_TTL_SEC) {
+/** 旧口径（只有路径与过期时间）：改造前签发的链接按它验签，最长再活一个 TTL 就自然过期 */
+const signOfLegacy = (rel, exp) => crypto.createHmac('sha256', signSecret()).update(`${rel}|${exp}`).digest('base64url');
+
+/**
+ * 生成某个附件路径的签名与过期时间（Unix 秒）。
+ * @param {string} rel 附件相对路径
+ * @param {{ledgerId?:number, userId?:number}} [scope] 签发时的账本与用户；缺省只签路径与时间（旧链接）
+ * @param {number} [ttlSec] 有效期（秒）
+ * @returns {{sig:string, exp:number, ledgerId:number, userId:number}}
+ */
+function signPath(rel, scope = {}, ttlSec = SIGNED_URL_TTL_SEC) {
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  return { sig: signOf(rel, exp), exp };
+  const ledgerId = Number(scope.ledgerId) || 0;
+  const userId = Number(scope.userId) || 0;
+  return { sig: signOf(rel, exp, ledgerId, userId), exp, ledgerId, userId };
 }
 
-/** 校验签名：签名与过期时间都要对得上 */
-function verifyPath(rel, sig, exp) {
+/** 校验签名：签名、过期时间与绑定的账本 / 用户都要对得上 */
+function verifyPath(rel, sig, exp, scope = {}) {
   if (!sig || !exp) return false;
   const e = Number(exp);
   if (!Number.isInteger(e) || e < Math.floor(Date.now() / 1000)) return false;
   const a = Buffer.from(String(sig));
-  const b = Buffer.from(signOf(rel, e));
+  const b = Buffer.from(signOf(rel, e, Number(scope.ledgerId) || 0, Number(scope.userId) || 0));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** 带签名的访问地址：给开放 API 的调用方用（聊天机器人回执原图等），过期后需改走令牌接口 */
-function signedUrl(rel, ttlSec = SIGNED_URL_TTL_SEC) {
-  const { sig, exp } = signPath(rel, ttlSec);
-  return `${webUrl(rel)}?s=${encodeURIComponent(sig)}&e=${exp}`;
+/** 旧链接（只有 s / e，没有 l / u）按老口径验签：只读兼容，签发端已经不再产出这种链接 */
+function verifyPathLegacy(rel, sig, exp) {
+  if (!sig || !exp) return false;
+  const e = Number(exp);
+  if (!Number.isInteger(e) || e < Math.floor(Date.now() / 1000)) return false;
+  const a = Buffer.from(String(sig));
+  const b = Buffer.from(signOfLegacy(rel, e));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * 带签名的访问地址：给开放 API 的调用方用（聊天机器人回执原图等），过期后需改走令牌接口。
+ * scope 带上签发时的账本与用户（l / u 两个参数），访问时会复核这个人仍是该账本成员。
+ * @param {string} rel 附件相对路径
+ * @param {{ledgerId?:number, userId?:number}} [scope] 签发时的账本与用户
+ * @param {number} [ttlSec] 有效期（秒）
+ */
+function signedUrl(rel, scope = {}, ttlSec = SIGNED_URL_TTL_SEC) {
+  const { sig, exp, ledgerId, userId } = signPath(rel, scope, ttlSec);
+  const tail = ledgerId && userId ? `&l=${ledgerId}&u=${userId}` : '';
+  return `${webUrl(rel)}?s=${encodeURIComponent(sig)}&e=${exp}${tail}`;
 }
 
 /* --------------------------- /uploads 读取守卫 --------------------------- */
@@ -119,9 +153,26 @@ function serveUploads(req, res) {
   // 归一化后再判头像、再查库、再验签：签名链接与库里的 rel_path 都是正常路径（无 ..），
   // 归一化对它们是恒等的，所以已有链接不受影响；顺带修好「/uploads/./x.png 404 而 /uploads/x.png 正常」的不一致
   const isAvatar = norm.startsWith('avatars/');
-  const signed = verifyPath(norm, req.query.s, req.query.e);
   const row = isAvatar ? null : get('SELECT ledger_id, mime FROM attachments WHERE rel_path = ?', norm);
-  if (!signed) {
+  // 新链接带 l / u（签发时的账本与用户），签名覆盖它们；旧链接只有 s / e，按老口径验签
+  const scoped = req.query.l !== undefined && req.query.u !== undefined;
+  const scope = { ledgerId: req.query.l, userId: req.query.u };
+  const signed = scoped
+    ? verifyPath(norm, req.query.s, req.query.e, scope)
+    : verifyPathLegacy(norm, req.query.s, req.query.e);
+  if (signed) {
+    if (isAvatar || !row) return res.status(404).end();
+    if (scoped) {
+      // 签名链接也要复核签发人：被移出账本或账号停用之后，他手上的链接立即失效
+      if (Number(row.ledger_id) !== Number(scope.ledgerId)) return res.status(403).end();
+      const stillMember = get(
+        `SELECT 1 AS ok FROM ledger_members m JOIN users u ON u.id = m.user_id
+         WHERE m.ledger_id = ? AND m.user_id = ? AND u.status = 'active'`,
+        row.ledger_id, Number(scope.userId),
+      );
+      if (!stillMember) return res.status(403).end();
+    }
+  } else {
     const userId = req.session?.userId;
     if (!userId) return res.status(401).end();
     if (!isAvatar) {

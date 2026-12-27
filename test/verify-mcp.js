@@ -620,6 +620,22 @@ async function callTool(token, name, args) {
   const badImage = await callTool(token, 'attach_image', { txn_id: targetTxn.data?.id, image: 'data:text/plain;base64,aGk=' });
   check('attach_image：非图片被拒', badImage.isError && /图片/.test(badImage.text), badImage.text.slice(0, 160));
 
+  // 签名链接绑定签发时的账本与用户：原图能看；把 l / u 改掉就取不到（原来谁拿到链接都能看）
+  {
+    const signed = String(attached.data?.path || '');
+    const statusOf = async (url) => (await fetch(new URL(url, BASE))).status;
+    const okStatus = await statusOf(signed);
+    check('签名链接带上签发时的账本与用户（l / u）', /[?&]l=\d+/.test(signed) && /[?&]u=\d+/.test(signed), signed.slice(0, 140));
+    check('签名链接本身能取到原图（不带会话）', okStatus === 200, `HTTP ${okStatus}`);
+    const uTampered = await statusOf(signed.replace(/([?&]u=)\d+/, '$1999999'));
+    const lTampered = await statusOf(signed.replace(/([?&]l=)\d+/, '$1999999'));
+    check('把签名链接里的用户 / 账本改掉就取不到（签名覆盖它们）',
+      [401, 403].includes(uTampered) && [401, 403].includes(lTampered), `改 u → ${uTampered}，改 l → ${lTampered}`);
+    const noScope = signed.replace(/&l=\d+/, '').replace(/&u=\d+/, '');
+    const legacyStatus = await statusOf(noScope);
+    check('去掉 l / u 的链接（新签名口径下）同样取不到', [401, 403].includes(legacyStatus), `HTTP ${legacyStatus}`);
+  }
+
   const firstChanges = await callTool(token, 'list_changes', {});
   const cursor = firstChanges.data?.cursor;
   check('list_changes：首次调用给出改动与游标',

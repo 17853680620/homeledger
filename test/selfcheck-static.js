@@ -1485,6 +1485,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('transactions 补了 goal_id 列', dbJs.includes("ensureColumn('transactions', 'goal_id', 'INTEGER')"), '');
 }
 
+// 第三十一批：签名链接绑定签发人与账本
+{
+  const att = fs.readFileSync(path.join(ROOT, 'src/lib/attachments.js'), 'utf8');
+  ok('签名覆盖签发时的账本与用户（原来只是「路径 + 时间」的 bearer 凭证，谁拿到都能看）',
+    att.includes('const signOf = (rel, exp, ledgerId = 0, userId = 0) =>')
+    && att.includes('&l=${ledgerId}&u=${userId}`'), '');
+  ok('访问时复核签发人仍是该账本的活跃成员（被移出账本 / 账号停用后链接立即失效）',
+    att.includes('FROM ledger_members m JOIN users u ON u.id = m.user_id')
+    && att.includes("AND u.status = 'active'"), '');
+  ok('旧链接（只有 s / e）按老口径验签，只读兼容',
+    att.includes('function verifyPathLegacy(rel, sig, exp)'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 签发时带上账本与用户',
+    op.includes('att.signedUrl(img.rel_path, { ledgerId, userId })')
+    && op.includes('recentOpenTransactions(req.openAuth.ledgerId, req.query.limit, req.openAuth.userId)'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -693,7 +693,7 @@ module.exports = ({
 
     server.registerTool('import_bill', TOOL_CONFIGS.import_bill, async (args) => runTool(() => runOpenImport(req, args)));
 
-    server.registerTool('list_recent_transactions', TOOL_CONFIGS.list_recent_transactions, async ({ limit }) => toolResult(recentOpenTransactions(ledgerId, limit).map((t) => ({
+    server.registerTool('list_recent_transactions', TOOL_CONFIGS.list_recent_transactions, async ({ limit }) => toolResult(recentOpenTransactions(ledgerId, limit, req.openAuth.userId).map((t) => ({
       id: t.id,
       type: t.type,
       date: t.txn_date,
