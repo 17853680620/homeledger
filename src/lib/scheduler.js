@@ -375,9 +375,10 @@ function checkDebts() {
   );
   let n = 0;
   for (const d of soon) {
-    const dedupeKey = `debt:${d.id}:${d.due_date}`;
-    if (alreadyNotified(dedupeKey)) continue;
     const overdue = d.due_date < today;
+    // 键里必须带逾期状态：到期前发过「即将到期」之后，到期日一过就再也发不出「已逾期」了（同一个键已经存在）
+    const dedupeKey = `debt:${d.id}:${d.due_date}:${overdue ? 'overdue' : 'soon'}`;
+    if (alreadyNotified(dedupeKey)) continue;
     const who = d.direction === 'receivable' ? `应收 ${d.counterparty}` : `应付 ${d.counterparty}`;
     for (const uid of ledgerWriterIds(d.ledger_id)) {
       notify(uid, {
@@ -407,6 +408,8 @@ function checkGoals() {
     const dedupeKey = `goal:${g.id}:${g.target_date}`;
     if (alreadyNotified(dedupeKey)) continue;
     const left = Math.max(0, Number(g.target_cents) - Number(g.saved_cents));
+    // 已经存够了就别提醒「还差 0.00」
+    if (left <= 0) continue;
     for (const uid of ledgerWriterIds(g.ledger_id)) {
       notify(uid, {
         kind: 'info', ledgerId: g.ledger_id,
@@ -553,8 +556,11 @@ function checkBillDays(today = todayStr()) {
  */
 function runSubscriptions(today = todayStr()) {
   const subs = require('./subscriptions');
+  // 先提醒再扣费：扣费会把 next_charge_at 推到下期，reminder_days=0（「当天提醒」）的自动续费订阅
+  // 就会因为 days 已经变成 30 而永远收不到提醒。提醒失败不能挡住扣费，所以各自兜底。
+  let reminded = 0;
+  try { reminded = subs.checkReminders(today); } catch (e) { console.error('[scheduler] 订阅提醒失败：', e.message); }
   const r = subs.runDue(today);
-  const reminded = subs.checkReminders(today);
   return { charged: r.charged, renewed: r.renewed, notified: r.notified + reminded };
 }
 

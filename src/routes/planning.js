@@ -337,14 +337,30 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
       : '明细金额为 0，没有入账');
     return res.redirect('/recurring');
   }
+  // 规则已经积压（执行日早于今天）：不能「记一笔今天 + 执行日顺延到今天之后」——
+  // 那会把中间积压的几期静默丢掉（用户只看到「已立即记账 1 笔」，实际少记了 4 期）。
+  // 积压时按最早一期补记（与「补记一期」同一口径），一次一期、不丢账。
+  const todayNow = todayStr();
+  const dueNow = String(r.next_run_at || '').slice(0, 10);
+  const backlogged = !!dueNow && dueNow < todayNow;
   // 同上：立即记账与余额重算同生共死
   const done = tx(() => {
-    const d = sch.postRuleNow(r, items, req.session.userId);
+    const d = backlogged ? postRulePeriod(r, items, req.session.userId) : sch.postRuleNow(r, items, req.session.userId);
     recalcBalances(ledgerId);
     return d;
   });
-  auth.audit(req, 'recurring.run', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} 立即记账 ${done.count} 笔` });
-  res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
+  auth.audit(req, 'recurring.run', {
+    entity: 'recurring', entityId: r.id, ledgerId,
+    detail: backlogged ? `${r.name} 积压补记 ${dueNow} 一期 ${done.count} 笔` : `${r.name} 立即记账 ${done.count} 笔`,
+  });
+  if (backlogged) {
+    const left = dueDates({ ...r, next_run_at: done.next }, todayNow).length;
+    res.flash('success', done.count
+      ? `这条规则有积压：已按最早一期（计划日期 ${dueNow}）补记 ${done.count} 笔` + (left ? `，还剩 ${left} 期未处理` : '，积压已清空')
+      : '明细金额为 0，没有入账');
+  } else {
+    res.flash('success', done.count ? `已立即记账 ${done.count} 笔，下次执行 ${done.next}` : '明细金额为 0，没有入账');
+  }
   res.redirect('/recurring');
 });
 

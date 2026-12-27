@@ -54,12 +54,16 @@ function runState(freq, key, ledgerId) {
 }
 
 function recordRun(freq, key, ledgerId, status, results, late = false) {
-  const prev = get('SELECT attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
+  const prev = get('SELECT status, attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
   // late 是「这一期是补发的」的标记：手动重发也留着，别把它冲掉
   const wasLate = prev ? parseDetail(prev.detail).late : false;
+  // 已经送达过（sent / inapp）之后又被手动重发、而这次全失败或部分失败：不能把「已送达」抹成 failed / partial ——
+  // 下一轮调度会当成这一期没发过，对所有渠道再发一次（邮箱收到同一期第二封）
+  const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp');
+  const finalStatus = delivered && status !== 'sent' && status !== 'inapp' ? prev.status : status;
   run(
     'INSERT OR REPLACE INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,?,?,?)',
-    freq, key, ledgerId, status, (prev ? Number(prev.attempts) || 0 : 0) + 1, JSON.stringify({ results, late: late || wasLate }), nowStr()
+    freq, key, ledgerId, finalStatus, (prev ? Number(prev.attempts) || 0 : 0) + 1, JSON.stringify({ results, late: late || wasLate }), nowStr()
   );
 }
 
@@ -101,8 +105,12 @@ async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNo
   }
   // 站内通知：账本里能写的成员都看得到；渠道没配好时这是唯一的落地
   const body = msg.text.length > 900 ? `${msg.text.slice(0, 900)}…` : msg.text;
+  // 按「周期 + 期号 + 人」去重：partial 重试时这里原来每轮都插一条，一期最多 3 条同标题同正文，
+  // 用户分不清哪条是最终版
   for (const uid of auth.ledgerWriterIds(ledgerId)) {
-    auth.notify(uid, { kind: status === 'failed' ? 'warn' : 'info', title: msg.title, body, link: '/reports', ledgerId });
+    const dedupeKey = `digest:${freq}:${data.key}:${uid}`;
+    if (auth.alreadyNotified(dedupeKey)) continue;
+    auth.notify(uid, { kind: status === 'failed' ? 'warn' : 'info', title: msg.title, body, link: '/reports', ledgerId, dedupeKey });
   }
   return { freq, key: data.key, label: data.label, status, results, title: msg.title, text: msg.text };
 }
@@ -116,6 +124,9 @@ async function sendNow(opts) {
   if (running) throw new Error('已有小结正在发送，请稍后再试');
   running = true;
   try {
+    // 手动发送是用户明确点的：照常全渠道发（不学调度那样只补失败渠道 ——
+    // 那样用户点了「发送」，已成功的渠道反而收不到）。重复投递的风险由 recordRun 的
+    // 「已送达不被降级」兜住：手动重发失败不会让下一轮调度对所有渠道再发一次。
     return await sendDigest(opts);
   } finally {
     running = false;

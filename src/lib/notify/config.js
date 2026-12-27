@@ -87,8 +87,12 @@ function viewConfig(cfg = getNotifyConfig()) {
  * 设置页与日志都没有任何提示。
  */
 function resolveLedgerId(cfg = getNotifyConfig()) {
-  if (cfg.ledgerId) return get('SELECT id FROM ledgers WHERE id = ?', cfg.ledgerId) ? cfg.ledgerId : 0;
-  const first = get('SELECT id FROM ledgers ORDER BY id LIMIT 1');
+  // 已归档的账本不再汇总：调度其它步骤（周期账单 / 预算 / 借贷 / 订阅）都跳过归档账本，口径要一致
+  if (cfg.ledgerId) {
+    const row = get('SELECT id FROM ledgers WHERE id = ? AND is_archived = 0', cfg.ledgerId);
+    return row ? cfg.ledgerId : 0;
+  }
+  const first = get('SELECT id FROM ledgers WHERE is_archived = 0 ORDER BY id LIMIT 1');
   return first ? Number(first.id) : 0;
 }
 

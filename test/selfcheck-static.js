@@ -977,6 +977,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('语音流式分片有独立在途闸门', rl.includes('const asrStreamInflight = inflight(2'), '');
 }
 
+// 第十批：调度与通知（子 agent 审计 + 逐条复核）
+{
+  const sch = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('借贷提醒的去重键带逾期状态（否则到期前发过「即将到期」后，「已逾期」永远发不出去）',
+    sch.includes("debt:${d.id}:${d.due_date}:${overdue ? 'overdue' : 'soon'}"), '');
+  ok('储蓄目标已存够就不再提醒「还差 0.00」',
+    /const left = [\s\S]{0,120}?if \(left <= 0\) continue;/.test(sch), '');
+  ok('订阅先提醒再扣费（reminder_days=0 的自动续费订阅否则永远收不到提醒）',
+    /checkReminders\(today\)[\s\S]{0,160}?runDue\(today\)/.test(sch), '');
+
+  const runner = fs.readFileSync(path.join(ROOT, 'src/lib/notify/runner.js'), 'utf8');
+  // 手动「立即发送」必须全渠道发：改成只补失败渠道的话，用户点了发送、已成功的渠道反而收不到
+  const sendNowFn = (runner.match(/async function sendNow[\s\S]*?\n\}/) || [''])[0];
+  ok('手动发送仍是全渠道（不学调度只补失败渠道）',
+    sendNowFn.includes('sendDigest(opts)') && !sendNowFn.includes('only'), '');
+  ok('已送达的小结不会因为手动重发失败被抹成 failed（否则下一轮对所有渠道再发一次）',
+    runner.includes('const finalStatus = delivered') && runner.includes('prev.status'), '');
+  ok('小结的站内通知按「周期 + 期号 + 人」去重（否则重试时一期插 3 条同内容）',
+    runner.includes('dedupeKey = `digest:${freq}:${data.key}:${uid}`') && runner.includes('auth.alreadyNotified(dedupeKey)'), '');
+
+  const cfg = fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8');
+  ok('已归档的账本不再汇总（与调度其它步骤口径一致）',
+    cfg.includes('WHERE id = ? AND is_archived = 0') && cfg.includes('WHERE is_archived = 0 ORDER BY id'), '');
+
+  const planning = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
+  ok('「立即记一笔」遇到积压规则按最早一期补记（原来会把积压的几期静默丢掉）',
+    planning.includes('const backlogged =') && planning.includes('backlogged ? postRulePeriod('), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
