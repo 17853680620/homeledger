@@ -498,6 +498,10 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .flash {
   display: flex; align-items: center; gap: 9px; padding: 11px 14px; border-radius: var(--radius-sm);
   margin-bottom: 16px; font-size: var(--fs-md); border: 1px solid transparent; animation: slideIn .28s ease;
+  /* 贴在顶栏下面跟着滚：设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，
+     留在页头的提示条就在视口外了 —— 用户以为没保存。app.js 会在几秒后把它淡出并恢复成普通块 */
+  position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 25;
+  box-shadow: var(--shadow-sm);
 }
 .flash.success { background: var(--income-soft); color: #12693a; border-color: color-mix(in srgb, var(--income) 25%, transparent); }
 .flash.error { background: var(--expense-soft); color: #a8071a; border-color: color-mix(in srgb, var(--expense) 25%, transparent); }

@@ -995,6 +995,34 @@
     // 分账行
     const splitWrap = $('#split-rows');
     const addSplit = $('#add-split');
+    // 实时显示「已分摊 X / 金额 Y」：超额 / 缺额以前只有提交后服务端才报，用户不知道差多少
+    const splitHint = $('#split-hint');
+    const num = (v) => { const n = Number(String(v || '').replace(/[,，\s¥￥元]/g, '')); return Number.isFinite(n) ? n : NaN; };
+    function updateSplitHint() {
+      if (!splitHint || !splitWrap) return;
+      let sum = 0;
+      let rows = 0;
+      $$('.split-row', splitWrap).forEach((r) => {
+        const inp = $('input[name="split_amount"]', r);
+        const v = num(inp && inp.value);
+        if (v > 0) { sum += v; rows++; }
+      });
+      if (!rows) { splitHint.textContent = ''; return; }
+      const total = num(($('#f-amount') || {}).value);
+      const sumText = sum.toFixed(2);
+      if (!(total > 0)) { splitHint.textContent = `已分摊 ${sumText}（还没填总金额）`; return; }
+      const left = Math.round((total - sum) * 100) / 100;
+      splitHint.textContent = left === 0
+        ? `已分摊 ${sumText}，与金额一致`
+        : left > 0 ? `已分摊 ${sumText}，还差 ${left.toFixed(2)}` : `已分摊 ${sumText}，超出 ${(-left).toFixed(2)}`;
+      splitHint.style.color = left < 0 ? 'var(--expense)' : '';
+    }
+    if (splitWrap) {
+      splitWrap.addEventListener('input', updateSplitHint);
+      splitWrap.addEventListener('click', (e) => { if (e.target.closest('.del-split')) setTimeout(updateSplitHint, 0); });
+      const amtEl = $('#f-amount');
+      if (amtEl) amtEl.addEventListener('input', updateSplitHint);
+    }
     function bindSplitRow(row) {
       const del = $('.del-split', row);
       if (del) del.addEventListener('click', () => row.remove());
@@ -1028,6 +1056,7 @@
           const inp = $('input[name="split_amount"]', r);
           if (inp) { const v = per + (rest > 0 ? 1 : 0); if (rest > 0) rest--; inp.value = (v / 100).toFixed(2); }
         });
+        updateSplitHint();
       });
     }
 
@@ -1830,6 +1859,24 @@
     sync();
   }
 
+  /* ============================ 服务端提示条（flash） ============================ */
+  // 设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，页头的提示条就在视口外（CSS 里是 sticky，
+  // 跟着滚）。几秒后淡出并恢复成普通块，免得长期占着顶部。只改 style，不动 DOM 结构
+  // —— <div class="flash 类型"><span>… 是青账契约用正则解析的标记，加属性或 class 都会让它失配。
+  function initFlash() {
+    const el = document.querySelector('.content > .flash');
+    if (!el) return;
+    setTimeout(() => {
+      el.style.transition = 'opacity .6s ease';
+      el.style.opacity = '0';
+      setTimeout(() => {
+        el.style.position = 'static';
+        el.style.boxShadow = 'none';
+        el.style.opacity = '1';
+      }, 650);
+    }, 8000);
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     toastBox(); // live region 先注册好，之后的 toast 才播报得出来
     initKeyboardOffset();
@@ -1850,5 +1897,6 @@
     initNumberInputs();
     initCopy();
     initDataActions();
+    initFlash();
   });
 })();

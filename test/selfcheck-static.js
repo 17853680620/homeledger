@@ -1726,6 +1726,23 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('系统管理的令牌吊销表单带 via=admin', setView.includes('name="via" value="admin"'), '');
 }
 
+// 第三十九批：分摊合计实时提示、flash 贴顶跟随（设置页保存后提示落在视口外）
+{
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  ok('分摊合计实时提示（超额 / 缺额原来只有提交后服务端才报）',
+    appJs.includes('function updateSplitHint') && appJs.includes('已分摊 ${sumText}，还差'), '');
+  ok('flash 淡出只改 style，不动 DOM 结构（<div class="flash 类型"> 是契约用正则解析的标记）',
+    appJs.includes('function initFlash') && appJs.includes("document.querySelector('.content > .flash')")
+    && !appJs.includes("classList.add('flash"), '');
+
+  const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  ok('记账表单有分摊提示位', formView.includes('id="split-hint"'), '');
+
+  const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('flash 是 sticky（设置页跳 #ai / #notify 锚点后提示仍在视口内）',
+    css.includes('position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 25;'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
