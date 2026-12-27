@@ -1796,6 +1796,16 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && catView.includes('maxlength="20"') && tagView.includes('maxlength="20"'), '');
 }
 
+// 第四十三批：信用额度 0（数字 / 字符串）统一当清空，格式错与「须大于 0」分开报
+{
+  const accJs = fs.readFileSync(path.join(ROOT, 'src/lib/accounts.js'), 'utf8');
+  ok('信用额度 0（数字或字符串）与留空一样当清空（原来同一个值两条路径两个结果）',
+    accJs.includes('function parseCreditLimit') && accJs.includes('if (!s || Number(s) === 0) return null;')
+    && accJs.includes('const creditLimit = parseCreditLimit(body.credit_limit);'), '');
+  ok('非 0 时区分「格式不对」与「须大于 0」',
+    accJs.includes('信用额度格式不对') && accJs.includes('信用额度须大于 0'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

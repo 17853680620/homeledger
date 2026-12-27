@@ -36,6 +36,22 @@ function includeInNetOf(body) {
 }
 
 /**
+ * 信用额度。0（数字或字符串）与留空一样当「没填 / 清掉」——
+ * 原来数字 0 是 falsy 直接落 null、字符串 "0" 却是 truthy 会被判成「须大于 0」，同一个值两条路径两个结果。
+ * 非 0 时区分「格式不对」与「须大于 0」，不再混成一句。
+ * @returns {number|null} 额度（分）；没填 / 0 返回 null
+ */
+function parseCreditLimit(raw) {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s || Number(s) === 0) return null;
+  const cents = u.strictCents(raw);
+  if (cents === null) throw new Error('信用额度格式不对：请填正数金额（可带千分位）');
+  if (cents <= 0) throw new Error('信用额度须大于 0');
+  return cents;
+}
+
+/**
  * 新建账户。
  * @returns {{id: number, name: string}}
  */
@@ -59,8 +75,7 @@ function createAccount(ledgerId, body = {}) {
   const rawInitial = String(body.initial_balance ?? '').trim();
   const initial = rawInitial ? u.strictCents(rawInitial) : 0;
   if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
-  const creditLimit = body.credit_limit ? u.positiveCents(body.credit_limit) : null;
-  if (body.credit_limit && !creditLimit) throw new Error('信用额度须大于 0');
+  const creditLimit = parseCreditLimit(body.credit_limit);
   const includeRaw = includeInNetOf(body);
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, credit_limit,
@@ -98,9 +113,8 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
   if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
   const creditLimit = body.credit_limit !== undefined
-    ? (body.credit_limit ? u.positiveCents(body.credit_limit) : null)
+    ? parseCreditLimit(body.credit_limit)
     : (patch ? acc.credit_limit : null);
-  if (body.credit_limit && !creditLimit) throw new Error('信用额度须大于 0');
   // 编辑表单不含机构、卡号两个字段：没提交就保留原值，否则每次保存都会被清空
   const keepOrSet = (field, max) => (body[field] !== undefined ? (body[field] ? String(body[field]).slice(0, max) : null) : acc[field]);
   const cardNo = body.card_no !== undefined
