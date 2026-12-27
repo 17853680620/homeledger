@@ -421,16 +421,21 @@ function runDue(today = todayStr()) {
     if (!sub.auto_renew) {
       // 未开启自动续费：只提醒，等用户自己决定
       const key = `sub-hold:${sub.id}:${sub.next_charge_at}`;
-      if (!alreadyNotified(key)) {
-        for (const uid of ledgerWriterIds(sub.ledger_id)) {
-          notify(uid, {
-            kind: 'warn', ledgerId: sub.ledger_id,
-            title: `订阅到期待确认：${sub.name}`,
-            body: `计划扣费 ${sub.next_charge_at}，金额 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
-            link: '/subscriptions',
-          });
-          stat.notified++;
+      try {
+        if (!alreadyNotified(key)) {
+          for (const uid of ledgerWriterIds(sub.ledger_id)) {
+            notify(uid, {
+              kind: 'warn', ledgerId: sub.ledger_id,
+              title: `订阅到期待确认：${sub.name}`,
+              body: `计划扣费 ${sub.next_charge_at}，金额 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
+              link: '/subscriptions',
+            });
+            stat.notified++;
+          }
         }
+      } catch (e) {
+        // 单条订阅的提醒失败不能带走本轮后面的订阅（原来这里抛出去整个 runDue 就中断了）
+        console.error(`[scheduler] 订阅「${sub.name}」到期待确认提醒失败：`, e && e.message);
       }
       continue;
     }
@@ -498,23 +503,36 @@ function runDue(today = todayStr()) {
       stat.renewed++;
     }
     if (charged) {
-      run('UPDATE subscriptions SET next_charge_at = ?, status = ? WHERE id = ?', cursor, status, sub.id);
+      // 收尾写库失败不能带走本轮后面的订阅（原来整段在 try 之外，抛出去整个 runDue 就中断了）：
+      // 这条已经扣过费（silent，余额还没重算），必须补一次重算并点名，然后跳过它继续下一条
+      try {
+        run('UPDATE subscriptions SET next_charge_at = ?, status = ? WHERE id = ?', cursor, status, sub.id);
+      } catch (e) {
+        console.error(`[scheduler] 订阅「${sub.name}」扣费后更新扣费日失败：`, e && e.message);
+        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e2) { noteRecalcFailed(sub, sub.next_charge_at, e2); }
+        continue;
+      }
       try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
     }
     if (skippedFrom) {
       // 去重键按「被跳过的期间范围」算而不是按今天：积压跨天再补扣时，同一批期间不会重复提醒，
       // 也不会因为今天的键已存在就把后面批次的提醒静默吞掉（周期账单侧踩过这个坑）
       const key = `sub-catchup:${sub.id}:${skippedFrom}~${cursor}`;
-      if (!alreadyNotified(key)) {
-        for (const uid of ledgerWriterIds(sub.ledger_id)) {
-          notify(uid, {
-            kind: 'warn', ledgerId: sub.ledger_id,
-            title: `订阅补扣有跳期：${sub.name}`,
-            body: `已补记 ${chargedN} 期；${skippedFrom} 起的其余到期期数未补记，下次扣费已推到 ${cursor}，请核对是否需要手动补记 |${key}`,
-            link: '/subscriptions',
-          });
-          stat.notified++;
+      try {
+        if (!alreadyNotified(key)) {
+          for (const uid of ledgerWriterIds(sub.ledger_id)) {
+            notify(uid, {
+              kind: 'warn', ledgerId: sub.ledger_id,
+              title: `订阅补扣有跳期：${sub.name}`,
+              body: `已补记 ${chargedN} 期；${skippedFrom} 起的其余到期期数未补记，下次扣费已推到 ${cursor}，请核对是否需要手动补记 |${key}`,
+              link: '/subscriptions',
+            });
+            stat.notified++;
+          }
         }
+      } catch (e) {
+        // 通知失败同样不能带走后面的订阅
+        console.error(`[scheduler] 订阅「${sub.name}」跳期通知失败：`, e && e.message);
       }
     }
   }

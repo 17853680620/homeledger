@@ -1859,6 +1859,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     tokenPartial.includes('if (timer) clearTimeout(timer);'), '');
 }
 
+// 第四十八批：调度侧的三条 —— 补扣跨轮时间窗、单条订阅失败不带走整轮、定时失败要有人知道
+{
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('周期账单只补最近 90 天的积压（单轮 12 期的上限挡不住跨轮：每 30 分钟一轮会补完几百期）',
+    sched.includes('const MAX_CATCHUP_DAYS = 90;') && sched.includes('skippedOld++')
+    && sched.includes('recurring:skipold:'), '');
+  ok('定时任务失败会给站点管理员发按天去重的通知（原来只在容器日志里）',
+    sched.includes('function notifySchedulerFailure') && sched.includes('notifySchedulerFailure(r.errors)')
+    && sched.includes('后台定时任务有步骤失败'), '');
+
+  const subs = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  ok('单条订阅的收尾写库 / 通知失败不带走本轮后面的订阅（原来整段在 try 之外）',
+    subs.includes('扣费后更新扣费日失败') && subs.includes('跳期通知失败') && subs.includes('到期待确认提醒失败'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

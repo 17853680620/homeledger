@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
-const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
+const { notify, ledgerWriterIds, notifyAdminIds, alreadyNotified } = require('./auth');
 const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
@@ -22,6 +22,12 @@ const ORPHAN_ATTACHMENT_DAYS = 30;
 const KEPT_ATTACHMENT_DAYS = 90;
 /** 周期账单积压时一次最多补几期：停机两年回来不能一次性补出几十笔把余额改乱 */
 const CATCH_UP_MAX = 12;
+/**
+ * 跨轮补扣的时间窗：只补最近这么多天内的期数，更早的只推进执行日、不入账。
+ * 单轮的 CATCH_UP_MAX 挡不住跨轮 —— 每 30 分钟一轮、每轮前进 12 期，停机两年的 daily 规则
+ * 会在约 60 轮里把 730 期全补出来，与「不能一次性补出几十笔把余额改乱」的意图正相反。
+ */
+const MAX_CATCHUP_DAYS = 90;
 
 /* ------------------------------ 周期账单自动记账 ----------------------------- */
 
@@ -236,16 +242,24 @@ function runDueRecurring(today = todayStr(), errors = null) {
       posted = tx(() => {
         let periods = 0;
         let n = 0;
+        let skippedOld = 0;
         let current = rule;
-        while (current.next_run_at <= today && periods < CATCH_UP_MAX) {
-          n += postRule(current, items, postAs);
-          periods++;
+        // cutoff 之前的期数只推进执行日、不入账（见 MAX_CATCHUP_DAYS）
+        const cutoff = addDays(today, -MAX_CATCHUP_DAYS);
+        for (let guard = 0; current.next_run_at <= today && periods < CATCH_UP_MAX && guard < 5000; guard++) {
+          if (current.next_run_at < cutoff) {
+            skippedOld++;
+            advanceRule(current);
+          } else {
+            n += postRule(current, items, postAs);
+            periods++;
+          }
           const next = get('SELECT * FROM recurring_rules WHERE id = ?', rule.id);
           if (!next || !next.is_active) break;
           current = next;
         }
         if (periods) recalcBalances(rule.ledger_id);
-        return { n, periods };
+        return { n, periods, skippedOld };
       });
     } catch (e) {
       // 单条规则失败不能带走同轮其它规则：原来这里抛出去整个 runDueRecurring 就中断了，
@@ -271,6 +285,20 @@ function runDueRecurring(today = todayStr(), errors = null) {
     }
     created += posted.n;
     const periods = posted.periods;
+    if (posted.skippedOld > 0) {
+      // 跳过的旧期数要说出来：钱没记、执行日却推走了，用户只看到余额少了一截
+      const key = `recurring:skipold:${rule.id}:${today}`;
+      if (!alreadyNotified(key)) {
+        for (const uid of ledgerWriterIds(rule.ledger_id)) {
+          notify(uid, {
+            kind: 'warn', ledgerId: rule.ledger_id,
+            title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
+            body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内；需要补请到周期账单里手动处理 |${key}`,
+            link: '/recurring',
+          });
+        }
+      }
+    }
     if (periods > 1) {
       // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
       // 键里带本批首末期间而不是 today：积压超过 CATCH_UP_MAX 时下一轮还会再补一批，
@@ -678,6 +706,30 @@ function runDaily() {
 }
 
 /**
+ * 定时任务失败要有人知道：原来 r.errors 只在管理员手动点「立即执行」时看得到，
+ * 定时路径把返回值直接丢掉 —— 失败只留在容器日志里（20m×5 轮转后无迹可寻），家里没人知道。
+ * 按天去重：同一批失败每 30 分钟重试一次，一天只提醒一条。
+ */
+function notifySchedulerFailure(errors) {
+  try {
+    const list = (errors || []).slice(0, 5).map((e) => `${e.step}：${String(e.message || '').slice(0, 80)}`);
+    if (!list.length) return;
+    const key = `scheduler:failed:${todayStr()}`;
+    if (alreadyNotified(key)) return;
+    for (const uid of notifyAdminIds(0)) {
+      notify(uid, {
+        kind: 'warn', ledgerId: null,
+        title: '后台定时任务有步骤失败',
+        body: `${list.join('；')}${errors.length > 5 ? ` 等 ${errors.length} 项` : ''}。详情见容器日志，或到设置页点「立即执行」查看 |${key}`,
+        link: '/settings#admin',
+      });
+    }
+  } catch (e) {
+    console.error('[scheduler] 失败通知发送失败：', e && e.message);
+  }
+}
+
+/**
  * 手动触发用：把整轮任务推到下一个宏任务再跑，让响应先返回，不在请求里把事件循环堵住。
  * node:sqlite 是同步 API，整轮任务（补扣、余额重算、清理）全在主线程；
  * 定时触发本来就不在请求里，只有 /admin/run-scheduler 是在请求内调用的。
@@ -709,7 +761,12 @@ function initScheduler(opts = {}) {
   }, 3000).unref?.();
 
   const timer = setInterval(() => {
-    runDailyAsync().catch((e) => console.error('[scheduler] 定时任务失败:', e.message));
+    runDailyAsync()
+      .then((r) => { if (r && r.errors && r.errors.length) notifySchedulerFailure(r.errors); })
+      .catch((e) => {
+        console.error('[scheduler] 定时任务失败:', e.message);
+        notifySchedulerFailure([{ step: '整体', message: e.message }]);
+      });
   }, 30 * 60 * 1000);
   timer.unref?.();
   return timer;
