@@ -317,6 +317,27 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
       uploadFiles().length === filesBefore, `文件 ${filesBefore} → ${uploadFiles().length}`);
   }
 
+  /* ⑬ 磁盘孤儿文件回收：没有 attachments 行且超过 7 天的文件会被清理任务删掉；真实附件与刚写的文件不动 */
+  {
+    const before = uploadFiles().length;
+    const orphanDir = path.join(DATA_DIR, 'uploads', '202601');
+    fs.mkdirSync(orphanDir, { recursive: true });
+    const old = new Date(Date.now() - 30 * 864e5);
+    const orphan = path.join(orphanDir, 'orphan-sweep.png');
+    fs.writeFileSync(orphan, 'x');
+    fs.utimesSync(orphan, old, old);
+    const fresh = path.join(orphanDir, 'fresh-sweep.png');
+    fs.writeFileSync(fresh, 'x');
+    await req('POST', '/admin/run-scheduler', { form: { _csrf: csrf } });
+    // 清理在下一个宏任务里跑、响应先返回：等它跑完
+    for (let i = 0; i < 50 && fs.existsSync(orphan); i++) await new Promise((r2) => setTimeout(r2, 100));
+    check('孤儿文件（无 attachments 行且超过 7 天）被清理任务删掉', !fs.existsSync(orphan));
+    check('刚写入的无行文件保留', fs.existsSync(fresh));
+    check('真实附件不受影响（只多了刚写的那个新文件）',
+      uploadFiles().length === before + 1, `${before} → ${uploadFiles().length}`);
+    try { fs.unlinkSync(fresh); } catch { /* ignore */ }
+  }
+
   console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
   stub.close();
   process.exit(fail ? 1 : 0);

@@ -1445,6 +1445,15 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('AI 缩略图的移除按钮补 aria-label', asst.includes("b.setAttribute('aria-label', '移除这张截图');"), '');
 }
 
+// 第二十八批：磁盘孤儿文件回收
+{
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('清理任务回收没有 attachments 行且超过 7 天的文件（原来这些文件不计入配额、没有任何任务回收）',
+    sched.includes("step('孤儿文件'") && sched.includes('const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;'), '');
+  ok('孤儿回收跳过头像目录（它们记在 users.avatar_path）与刚写入的文件',
+    sched.includes("if (rel === 'avatars') continue;") && sched.includes('if (st.mtimeMs >= cutoff) continue;'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

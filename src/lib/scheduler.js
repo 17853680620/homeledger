@@ -8,6 +8,8 @@
  *  - 失效邀请码与会话清理
  * 每天执行一次 + 每 30 分钟兜底轮询
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified } = require('./auth');
 const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
@@ -592,6 +594,35 @@ function cleanup() {
     for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
       try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
     }
+  });
+  // 磁盘上的孤儿文件（没有 attachments 行的截图）：写文件与写库之间进程被杀、unlink 失败、
+  // 还原备份后库与磁盘不同步都会留下。它们不计入 2GB 配额，也没有任何任务回收 ——
+  // 磁盘悄悄写满后 SQLite 写不进去，整个应用就不可用了。
+  // 只删 7 天前修改过的（正在上传、刚写完还没提交的行不能碰）；头像目录不扫（它们记在 users.avatar_path）。
+  step('孤儿文件', () => {
+    const root = attach.uploadsRoot();
+    if (!fs.existsSync(root)) return;
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    let removed = 0;
+    const walk = (dir, prefix) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          if (rel === 'avatars') continue;
+          walk(path.join(dir, ent.name), rel);
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        const abs = path.join(dir, ent.name);
+        let st;
+        try { st = fs.statSync(abs); } catch { continue; }
+        if (st.mtimeMs >= cutoff) continue;
+        if (get('SELECT 1 AS ok FROM attachments WHERE rel_path = ?', rel)) continue;
+        try { fs.unlinkSync(abs); removed++; } catch { /* 删不掉就先留着，下一轮再试 */ }
+      }
+    };
+    walk(root, '');
+    if (removed) console.log(`[scheduler] 清理孤儿文件 ${removed} 个（没有 attachments 行且超过 7 天）`);
   });
 }
 
