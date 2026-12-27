@@ -338,11 +338,28 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('可写成员的新建面板照常显示（write-only 只在只读时生效）',
     adminGoals.status === 200 && adminGoals.text.includes('新建储蓄目标'), `HTTP ${adminGoals.status}`);
 
+  /* ------------------------------ 通知「全部已读」只动本人 ------------------------------ */
+  // read-all 原来零用例：WHERE user_id 写漏就是跨用户标记已读。
+  // 必须放在移出账本之前：移出时系统会删掉他在那个账本的历史通知（隐私），之后他就再没有未读了
+  {
+    const unread = (uid) => count('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', uid);
+    const bobBefore = unread(bobId);
+    check('（前置）bob 有未读通知', bobBefore > 0, `未读 ${bobBefore}`);
+    await admin.post('/notifications/read-all', {});
+    check('全部已读：管理员自己的未读归零', unread(adminId) === 0, `未读 ${unread(adminId)}`);
+    check('全部已读：别人的未读一条没少', unread(bobId) === bobBefore, `${bobBefore} → ${unread(bobId)}`);
+  }
+
   await admin.post(`/members/${memberRow}/remove`, {});
   const afterRemove = await api.get('/api/open/ping', auth(bobToken));
   check('移出账本后令牌失效（401）', afterRemove.status === 401, `HTTP ${afterRemove.status}`);
+  // 移出后不该再看到这个账本的历史通知（正文带金额 / 账户名 / 预算名）
+  check('移出账本后他在这个账本的通知被清掉',
+    count('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND ledger_id = ?', bobId, ledgerId) === 0,
+    `剩 ${count('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND ledger_id = ?', bobId, ledgerId)} 条`);
 
   await bob.post('/ledgers/switch', { ledger_id: bobLedger, back: '/' });
+
   const ownToken = tokenOf((await bob.post('/settings/api-tokens', { name: 'bob-own' })).text);
   check('自己账本的令牌可用', (await api.get('/api/open/ping', auth(ownToken))).status === 200);
   await admin.post(`/admin/users/${bobId}`, { action: 'disable' });
@@ -565,7 +582,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     expJson.status === 200 && !!dumped && Array.isArray(dumped.transactions) && expAudit >= 1,
     `HTTP ${expJson.status} / body 是 JSON=${!!dumped} / transactions 是数组=${Array.isArray(dumped && dumped.transactions)} / 审计 ${expAudit} 条`);
   // 本位币那一段现在直接写库构造状态（已有流水时设置页会拒绝改币种），这里单独存一次站点设置来验审计
-  await admin.post('/settings/site', { 'site.currency': 'CNY', 'site.allow_register': '1' });
+  // 站点名称是必填（清空会被拒），表单总会带上 —— 这里带原值，别让保存因为缺字段提前 return
+  const curSiteName = (one(db, "SELECT value AS v FROM settings WHERE key = 'site.name'") || {}).v || '家账簿';
+  await admin.post('/settings/site', { 'site.name': curSiteName, 'site.currency': 'CNY', 'site.allow_register': '1' });
   check('改站点设置写审计', auditCount('settings.site') >= 1, `审计 ${auditCount('settings.site')} 条`);
 
   // 非管理员看不到服务器绝对路径（自助注册开着时任何登录用户都能打开关于页）
@@ -630,20 +649,6 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     // 停用类的还要确认状态没被翻转（行在不代表没被改）
     check('预算没被别的账本成员停用', count('SELECT COUNT(*) AS c FROM budgets WHERE id = ? AND is_active = 1', bId) === 1);
     check('周期账单没被别的账本成员停用', count('SELECT COUNT(*) AS c FROM recurring_rules WHERE id = ? AND is_active = 1', rId) === 1);
-  }
-
-  /* ------------------------------ 通知「全部已读」只动本人 ------------------------------ */
-  // read-all 原来零用例：WHERE user_id 写漏就是跨用户标记已读
-  {
-    // 给 bob 造一条未读：bob 建一条「仅提醒」周期账单，admin 跑调度器时会给账本的可写成员发通知
-    await bob.post('/recurring', { name: 'bob 的提醒', item_type: 'expense', item_amount: '1', frequency: 'monthly', next_run_at: localDate() });
-    await admin.post('/admin/run-scheduler', {});
-    const unread = (uid) => count('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', uid);
-    const bobBefore = unread(bobId);
-    check('（前置）bob 有未读通知', bobBefore > 0, `未读 ${bobBefore}`);
-    await admin.post('/notifications/read-all', {});
-    check('全部已读：管理员自己的未读归零', unread(adminId) === 0, `未读 ${unread(adminId)}`);
-    check('全部已读：别人的未读一条没少', unread(bobId) === bobBefore, `${bobBefore} → ${unread(bobId)}`);
   }
 
   // 页面上的「删除」不传 hard = 软删：账号被禁用并改名，但那一行不该再出现在用户管理里，

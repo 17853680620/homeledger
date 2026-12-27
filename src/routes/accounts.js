@@ -300,8 +300,18 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
   const marks = family.map(() => '?').join(',');
   // 被预算引用时不能删：分类硬删后，预算查不到这个分类的流水，已用金额恒为 0、永远不预警
   const budgetRefs = Number(get(`SELECT COUNT(*) AS c FROM budgets WHERE ledger_id = ? AND category_id IN (${marks})`, ledgerId, ...family)?.c || 0);
-  if (budgetRefs > 0) {
-    res.flash('error', '该分类仍被预算引用，无法删除。请先修改或删除相关预算。');
+  // 被周期账单的明细引用时同样不能删：到期照样入账，流水会挂在一个已不存在的分类上（报表归到「未分类」，规则页也显示未分类）
+  let ruleRefs = 0;
+  for (const r of all('SELECT payload FROM recurring_rules WHERE ledger_id = ?', ledgerId)) {
+    let payload;
+    try { payload = JSON.parse(r.payload); } catch { payload = null; }
+    const items = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.items) ? payload.items : []);
+    for (const it of items) if (it && family.includes(Number(it.category_id))) ruleRefs++;
+  }
+  if (budgetRefs > 0 || ruleRefs > 0) {
+    res.flash('error', budgetRefs > 0
+      ? '该分类仍被预算引用，无法删除。请先修改或删除相关预算。'
+      : `该分类仍被周期账单引用（共 ${ruleRefs} 处），无法删除。请先到周期账单里改掉分类。`);
     return res.redirect('/categories');
   }
   const used = Number(get(`SELECT COUNT(*) AS c FROM transactions WHERE category_id IN (${marks}) AND deleted_at IS NULL`, ...family)?.c || 0);

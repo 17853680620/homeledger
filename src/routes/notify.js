@@ -43,7 +43,9 @@ router.post('/settings/notify', admin, async (req, res) => {
     auth.audit(req, 'settings.notify', { detail: '通知推送设置' });
     res.flash('success', '通知设置已保存');
   } catch (e) {
-    res.flash('error', e.message);
+    // 校验错误（用户能照着改的）原样显示；数据库 / 系统错误的原文带表名与约束名，只进日志
+    console.error('[notify] 保存通知设置失败：', e && e.message);
+    res.flash('error', u.userMessage(e, '通知设置保存失败，请稍后重试'));
   }
   res.redirect('/settings#notify');
 });

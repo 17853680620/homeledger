@@ -275,14 +275,24 @@ function getTransaction(id, ledgerId) {
 
 /* -------------------------------- 写入逻辑 -------------------------------- */
 
-function pickAccount(ledgerId, id) {
+/**
+ * 解析账户。已停用（归档）的账户不能再记账：归档账户不进账户总览与净资产，记进去的钱会从净资产里凭空消失，
+ * 而且界面上没有任何提示。编辑存量流水时允许保留它原本就在用的归档账户（allowArchived）。
+ */
+function pickAccount(ledgerId, id, { allowArchived = false } = {}) {
   if (!id) return null;
-  const a = get('SELECT id FROM accounts WHERE id = ? AND ledger_id = ?', Number(id), ledgerId);
+  const a = get('SELECT id, name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(id), ledgerId);
+  if (a && a.is_archived && !allowArchived) {
+    throw invalid(`账户「${a.name}」已停用，不能再记账；请先到账户管理恢复它，或换一个账户`);
+  }
   return a ? Number(a.id) : null;
 }
-function pickCategory(ledgerId, id) {
+function pickCategory(ledgerId, id, { allowArchived = false } = {}) {
   if (!id) return null;
-  const c = get('SELECT id FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(id), ledgerId);
+  const c = get('SELECT id, name, is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(id), ledgerId);
+  if (c && c.is_archived && !allowArchived) {
+    throw invalid(`分类「${c.name}」已归档，不能再用；请先到分类管理恢复它，或换一个分类`);
+  }
   return c ? Number(c.id) : null;
 }
 
@@ -539,12 +549,16 @@ function updateTransaction(id, ledgerId, d) {
   // 同 insertTransaction：本位币不折算，残留汇率一律按 1
   const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);
   const base = baseAmount(amount, rate);
-  const accountId = pickAccount(ledgerId, d.account_id);
+  // 编辑允许保留这笔原本就在用的已停用账户 / 已归档分类：存量流水不该因此改不动；换成别的停用项一律拒绝
+  const sameAsOld = (v, oldV) => v != null && oldV != null && Number(v) === Number(oldV);
+  const accountId = pickAccount(ledgerId, d.account_id, { allowArchived: sameAsOld(d.account_id, old.account_id) });
   // 同 insertTransaction：单边类型一律丢掉 to_account_id（把转账改成支出时尤其重要，
   // 否则旧的转入账户会留在支出行上）
-  const toAccountId = NEED_PAIR.includes(type) ? pickAccount(ledgerId, d.to_account_id) : null;
+  const toAccountId = NEED_PAIR.includes(type)
+    ? pickAccount(ledgerId, d.to_account_id, { allowArchived: sameAsOld(d.to_account_id, old.to_account_id) })
+    : null;
   assertAccounts(type, accountId, toAccountId);
-  const categoryId = pickCategory(ledgerId, d.category_id);
+  const categoryId = pickCategory(ledgerId, d.category_id, { allowArchived: sameAsOld(d.category_id, old.category_id) });
   assertCategoryKind(type, categoryId);
   const txnDate = resolveTxnDate(d.txn_date, old.txn_date);
   const merchant = normalizeMerchant(type, d.merchant);

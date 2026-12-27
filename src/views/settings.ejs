@@ -119,8 +119,8 @@
       </div>
       <div class="field" style="max-width:220px">
         <label for="f-ai.timeout_ms">超时时间（毫秒）</label>
-        <input type="number" name="ai.timeout_ms" value="<%= cfg.timeoutMs %>" id="f-ai.timeout_ms">
-        <div class="help">本地小模型推理较慢，可设为 180000</div>
+        <input type="number" name="ai.timeout_ms" value="<%= cfg.timeoutMs %>" min="5000" max="120000" step="1000" id="f-ai.timeout_ms">
+        <div class="help">5000–120000 毫秒（本地小模型推理较慢可以调大，上限 120 秒）</div>
       </div>
       <div class="field" style="max-width:300px">
         <label for="f-ai.asr_model">语音转文字模型</label>
@@ -426,10 +426,19 @@
       <div class="field" style="flex:1;min-width:200px">
         <label for="notify-ledger">汇总哪个账本</label>
         <select name="notify.ledger_id" id="notify-ledger">
+          <%# 选定的账本被删除 / 归档后，下拉里找不到它、浏览器会静默选第一项，保存就把别的账本的数据
+              发到原先配的渠道 —— 所以消失的账本要显式占位，不许静默改绑 %>
+          <% if (notify.ledgerGone) { %>
+            <option value="" selected disabled>原先选的账本已删除或已归档，请重新选择</option>
+          <% } %>
+          <option value="0" <%= !notify.ledgerGone && !Number(notify.cfg.ledgerId) ? 'selected' : '' %>>自动（第一个未归档账本）</option>
           <% notify.ledgers.forEach(function (l) { %>
             <option value="<%= l.id %>" <%= Number(l.id) === Number(notify.cfg.ledgerId) ? 'selected' : '' %>><%= l.name %></option>
           <% }); %>
         </select>
+        <% if (notify.ledgerGone) { %>
+          <div class="tiny" style="color:var(--expense)">原先选的账本已删除或已归档，账单小结已停止自动发送。请重新选择一个账本。</div>
+        <% } %>
       </div>
       <div class="field" style="flex:0 0 150px">
         <label for="notify-time">发送时间</label>

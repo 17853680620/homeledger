@@ -808,7 +808,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     /await auth\.verifyPasswordAsync\(password, stored\) && !!user/.test(pwLine), pwLine);
 
   const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
-  const pairGuards = [...txnLib.matchAll(/const toAccountId = NEED_PAIR\.includes\(type\) \? pickAccount/g)].length;
+  const pairGuards = [...txnLib.matchAll(/const toAccountId = NEED_PAIR\.includes\(type\)\s*\?\s*\n?\s*pickAccount/g)].length;
   ok('单边流水不落 to_account_id（创建与编辑各一处）', pairGuards === 2, `命中 ${pairGuards} 处`);
   ok('金额搜索同时比折算金额与面值（外币按面值搜得到）',
     txnLib.includes('(t.amount_base_cents = ? OR t.amount_cents = ?)'), '');
@@ -1589,6 +1589,59 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
   ok('记账表单提交时自己打 hlGuarded 标记（否则后退还原后按钮永远停在「保存中…」）',
     appJs.includes("btn.dataset.hlGuarded = '1'; btn.disabled = true;"), '');
+}
+
+// 第三十六批：停用账户 / 归档分类不再被记账与自动扣费、通知不再静默改绑或残留、错误文案不泄露库结构
+{
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('已停用账户 / 已归档分类不能记账（编辑存量流水时允许保留原值）',
+    txnJs.includes('function pickAccount(ledgerId, id, { allowArchived = false } = {})')
+    && txnJs.includes('function pickCategory(ledgerId, id, { allowArchived = false } = {})')
+    && txnJs.includes('allowArchived: sameAsOld(d.account_id, old.account_id)'), '');
+
+  const subs = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  ok('订阅扣费前确认账户还在且没被停用（否则钱从净资产里凭空消失）',
+    subs.includes("err.code = 'ACCOUNT_ARCHIVED'") && subs.includes('FROM accounts WHERE id = ? AND ledger_id = ?'), '');
+  ok('订阅扣费的分类按支出口径归类（不存在 / 已归档 / 非支出分类落 null）',
+    subs.includes("(!c.kind || c.kind === 'expense')"), '');
+
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  ok('周期账单入账前确认账户没被停用，分类按收支口径归类',
+    sched.includes('扣款账户') && sched.includes('已停用') && sched.includes('const kind = txn.typeKind(type)'), '');
+
+  const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  ok('分类被周期账单引用时不能硬删（否则到期入账挂在一个不存在的分类上）',
+    accRoute.includes('仍被周期账单引用') && accRoute.includes('family.includes(Number(it.category_id))'), '');
+
+  const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  ok('批量改分类不能改成已归档分类', txnRoute.includes('这个分类已归档，不能再使用'), '');
+
+  const adminRoute = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('通知汇总账本：只列未归档账本 + 原账本消失时点名 + 保存时不允许空值静默变自动',
+    adminRoute.includes('FROM ledgers WHERE is_archived = 0 ORDER BY id') && adminRoute.includes('ledgerGone')
+    && adminRoute.includes('请先选择要汇总的账本') === false
+    && fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8').includes('请先选择要汇总的账本'), '');
+  ok('移出账本时删掉他在该账本的历史通知（正文带金额与账户名）',
+    adminRoute.includes('DELETE FROM notifications WHERE user_id = ? AND ledger_id = ?'), '');
+  ok('一次性明文 Cookie 的 Secure 与会话 Cookie 同一口径（没设 COOKIE_SECURE 时按请求决定）',
+    adminRoute.includes('(process.env.COOKIE_SECURE === undefined || process.env.COOKIE_SECURE === \'\')')
+    && adminRoute.includes('!!(req && req.secure)'), '');
+  ok('站点名称必填（清空不再静默不写却提示已保存）', adminRoute.includes('站点名称不能为空'), '');
+  ok('给用户看的错误文案不暴露数据库原文', adminRoute.includes('u.userMessage(e,'), '');
+
+  const utilJs = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
+  ok('userMessage：数据库错误只给通用提示', utilJs.includes('function userMessage') && utilJs.includes('/SQLITE_/.test(msg)'), '');
+
+  const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
+  ok('通知中心按时间倒序 + 未读数按全表算（与侧栏角标一致）',
+    dash.includes('ORDER BY n.id DESC LIMIT 200') && dash.includes('AND is_read = 0'), '');
+
+  const notifView = fs.readFileSync(path.join(ROOT, 'src/views/notifications.ejs'), 'utf8');
+  ok('通知中心页面用全表总数与未读数', notifView.includes('共 <%= total %> 条通知，未读 <%= unread %> 条'), '');
+
+  const settingsView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  ok('AI 超时输入框标注上限 120000（服务端静默夹到 120000 曾与文案说的 180000 不符）',
+    settingsView.includes('max="120000"') && !settingsView.includes('可设为 180000'), '');
 }
 
 console.log(out.join('\n'));

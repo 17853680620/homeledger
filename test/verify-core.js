@@ -680,6 +680,12 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '7.00', account_id: archAccId, category_id: catId, txn_date: today, note: '停用账户交易' },
   });
   await admin.post(`/accounts/${archAccId}/archive`, {});
+  // 已停用账户不能再记账：停用账户不进账户总览与净资产，记进去的钱会凭空消失
+  const archNew = await admin.req('POST', '/transactions', {
+    form: { _csrf: admin.csrf, _json: '1', type: 'expense', amount: '1.00', account_id: archAccId, category_id: catId, txn_date: today, note: '停用账户新记账' },
+  });
+  check('已停用账户不能再记账（钱不会从净资产里凭空消失）',
+    archNew.status === 400 && /已停用/.test((archNew.json && archNew.json.error) || archNew.text), `HTTP ${archNew.status}`);
   const editPage = await admin.get(`/transactions/${archTxn.json.id}/edit`);
   check('编辑页仍列出已停用账户并保持选中',
     new RegExp(`value="${archAccId}"[^>]*selected`).test(editPage.text) && editPage.text.includes('（已归档）'), `HTTP ${editPage.status}`);
@@ -1093,11 +1099,14 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('批量写入：3 笔里 2 笔入库、1 条 error（index 指向非法那笔）',
     batch.ids.length === 2 && batch.errors.length === 1 && batch.errors[0].index === 1
     && /金额必须大于 0/.test(batch.errors[0].message || ''), JSON.stringify(batch.errors));
-  const balSingleBefore = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b);
+  // 逐笔对比用一个在用账户：已停用账户不能再记账（内核守卫，账实相符），拿归档账户对比会直接抛错
+  await admin.post('/accounts', { name: '逐笔对比账户', type: 'cash', currency: 'CNY', initial_balance: '0' });
+  const cmpAccId = Number(one(db, "SELECT id FROM accounts WHERE name = '逐笔对比账户' ORDER BY id DESC LIMIT 1").id);
+  const balSingleBefore = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', cmpAccId).b);
   for (const item of [batchList[0], batchList[2]]) {
-    txnLib.createTransaction(ledgerId, adminUserId, { ...item, account_id: archAccId });
+    txnLib.createTransaction(ledgerId, adminUserId, { ...item, account_id: cmpAccId });
   }
-  const balSingleAfter = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', archAccId).b);
+  const balSingleAfter = Number(one(db, 'SELECT balance_cents AS b FROM accounts WHERE id = ?', cmpAccId).b);
   check('批量写入的余额变化与逐笔创建一致',
     balance() - balBatchBefore === balSingleAfter - balSingleBefore && balance() === balBatchBefore - 1000 + 2000,
     `批量 ${balance() - balBatchBefore} / 逐笔 ${balSingleAfter - balSingleBefore}`);
@@ -1112,6 +1121,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   /* ------------------------------ 本位币不是 CNY（K1） ------------------------------ */
   const siteSettings = () => ({
+    // 站点名称是必填（清空会被拒），表单总会带上 —— 带原值，别让保存因为缺字段提前 return
+    'site.name': one(db, "SELECT value AS v FROM settings WHERE key = 'site.name'").v || '家账簿',
     'site.allow_register': one(db, "SELECT value AS v FROM settings WHERE key = 'site.allow_register'").v,
     'security.login_max_fail': one(db, "SELECT value AS v FROM settings WHERE key = 'security.login_max_fail'").v,
   });

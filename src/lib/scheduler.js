@@ -72,9 +72,24 @@ function insertRuleItems(rule, items, userId, date) {
     const type = Object.hasOwn(TXN_TYPE_MAP, p.type) ? p.type : 'expense';
     const amount = Math.abs(Math.round(Number(p.amount_cents) || 0));
     if (!amount || !Number.isFinite(amount)) continue;
+    // 账户被停用 / 已删除：照记的话钱会从净资产里凭空消失（停用账户不进账户总览与净资产），宁可整条规则失败并通知
+    for (const [id, what] of [[p.account_id, '扣款账户'], [p.to_account_id, '转入账户']]) {
+      if (!id) continue;
+      const a = get('SELECT name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(id), Number(rule.ledger_id));
+      if (!a) throw new Error(`${what}（#${id}）已不存在，请到周期账单里改一下这条规则的明细`);
+      if (a.is_archived) throw new Error(`${what}「${a.name}」已停用，请到账户管理恢复它，或到周期账单里换一个账户`);
+    }
+    // 分类只影响报表归类、不影响钱：不存在 / 已归档 / 与收支类型不匹配一律落 null（钱照记），
+    // 否则会记出编辑页改不动的流水（内核的 assertCategoryKind 会拒）
+    const kind = txn.typeKind(type);
+    let categoryId = null;
+    if (p.category_id) {
+      const c = get('SELECT id, kind, is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(p.category_id), Number(rule.ledger_id));
+      if (c && !c.is_archived && (!kind || !c.kind || c.kind === kind)) categoryId = Number(c.id);
+    }
     txn.insertTxnRow(rule.ledger_id, userId, {
       type, amount_cents: amount, currency: txn.baseCurrency(), rate: 1,
-      account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: p.category_id || null,
+      account_id: p.account_id || null, to_account_id: p.to_account_id || null, category_id: categoryId,
       txn_date: date, note: p.note || rule.name, merchant: p.merchant || null,
       status: 'cleared', source: 'recurring', ai_json: ruleMarker(rule.id),
     });

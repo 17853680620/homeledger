@@ -325,9 +325,18 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
   if (!amount) return null;
   // 没选扣费账户：扣费是绕过内核直接写表的，account_id 为空会生成「无账户流水」——
   // 钱进了收支、预算和报表，任何账户余额都不动，而且不报错。宁可拒绝并提醒用户补账户
-  if (!sub.account_id) {
+  const acc = sub.account_id
+    ? get('SELECT id, name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(sub.account_id), Number(sub.ledger_id))
+    : null;
+  if (!acc) {
     const err = new Error(`订阅「${sub.name}」没有选扣费账户，无法自动扣费`);
     err.code = 'NO_ACCOUNT';
+    throw err;
+  }
+  // 账户被停用后仍然照扣：流水照写、账户余额照减，但停用账户不进账户总览与净资产，这笔钱会凭空消失
+  if (acc.is_archived) {
+    const err = new Error(`订阅「${sub.name}」的扣费账户「${acc.name}」已停用，已暂停自动扣费；请到账户管理恢复该账户，或给订阅换一个扣费账户`);
+    err.code = 'ACCOUNT_ARCHIVED';
     throw err;
   }
   // 订阅表没有汇率字段：外币金额按 1:1 记成本位币会把 9.99 USD 记成 999 分，所以宁可拒绝入账
@@ -347,6 +356,13 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
     err.code = 'NO_ACTOR';
     throw err;
   }
+  // 分类只影响报表归类、不影响钱：不存在 / 已归档 / 不是支出分类一律落 null（钱照扣），
+  // 否则会记出编辑页改不动的流水（内核的 assertCategoryKind 会拒）
+  let categoryId = null;
+  if (sub.category_id) {
+    const c = get('SELECT id, kind, is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(sub.category_id), Number(sub.ledger_id));
+    if (c && !c.is_archived && (!c.kind || c.kind === 'expense')) categoryId = Number(c.id);
+  }
   // 流水与下次扣费日必须同生共死：中间崩掉的话下次调度会按旧日期再扣一次
   const txnId = tx(() => {
     const rowId = txn.insertTxnRow(
@@ -354,7 +370,7 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
       actor,
       {
         type: 'expense', amount_cents: amount, currency: cur, rate: 1,
-        account_id: sub.account_id || null, category_id: sub.category_id || null,
+        account_id: sub.account_id || null, category_id: categoryId,
         txn_date: date, note: `订阅扣费 · ${label}`, merchant: sub.name,
         status: 'cleared', source: 'subscription', subscription_id: Number(sub.id),
       }
@@ -437,7 +453,8 @@ function runDue(today = todayStr()) {
       // 只有外币才说「是外币」；其他失败（多为数据库写入出错）如实记日志，不能拿外币措辞糊弄过去
       const isFx = !!e && e.code === 'FX_UNSUPPORTED';
       const noAcc = !!e && e.code === 'NO_ACCOUNT';
-      if (!isFx && !noAcc) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
+      const archived = !!e && e.code === 'ACCOUNT_ARCHIVED';
+      if (!isFx && !noAcc && !archived) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
       // 补记中途失败：前面几期已经入账（charge 里是各自提交的事务），余额必须在这里重算，
       // 否则会一直停在旧值，账实不符
       if (charged) {
@@ -445,7 +462,7 @@ function runDue(today = todayStr()) {
       }
       // 键用「失败的那一期」（cursor）而不是进循环前的 sub.next_charge_at：补记中途失败时前几期已经入账，
       // 下一轮读到的 next_charge_at 已经推进，键跟着变 → 同一条「自动扣费失败」会按 30 分钟反复通知
-      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : 'sub-fail'}:${sub.id}:${cursor}`;
+      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : 'sub-fail'}:${sub.id}:${cursor}`;
       if (!alreadyNotified(key)) {
         const base = txn.baseCurrency();
         const cur = String(sub.currency || base).toUpperCase();
@@ -457,7 +474,9 @@ function runDue(today = todayStr()) {
               ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
               : noAcc
                 ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
-                : `自动扣费失败，请手动处理 |${key}`,
+                : archived
+                  ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
+                  : `自动扣费失败，请手动处理 |${key}`,
             link: '/subscriptions',
           });
           stat.notified++;

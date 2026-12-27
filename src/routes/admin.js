@@ -40,11 +40,14 @@ const MCP_TOKEN_PREFIX = 'MCP ·';
  */
 const ONCE_COOKIE = 'hl.once';
 const ONCE_TTL_MS = 60 * 1000;
-const onceCookieOpts = () => ({
+const onceCookieOpts = (req) => ({
   httpOnly: true,
   sameSite: 'lax',
-  // 与会话 Cookie 同一套开关（COOKIE_SECURE），否则 HTTPS 部署下浏览器会直接丢掉这个 Cookie
-    secure: u.envBool('COOKIE_SECURE'),
+  // 与会话 Cookie 同一套口径：显式设了 COOKIE_SECURE 照设的来，没设时按请求自动决定（HTTPS 才加 Secure）。
+  // 原来一律按 envBool 解析（没设 = false），HTTPS 部署下这个明文 Cookie 会随同域 http:// 请求明文发出。
+  secure: (process.env.COOKIE_SECURE === undefined || process.env.COOKIE_SECURE === '')
+    ? !!(req && req.secure)
+    : u.envBool('COOKIE_SECURE'),
   path: '/settings',
 });
 
@@ -71,8 +74,8 @@ function openOnce(key, raw) {
 }
 
 /** 写下一次性明文（只进浏览器里的加密 Cookie，不进 sessions 表） */
-function setOnce(res, key, payload) {
-  res.cookie(ONCE_COOKIE, sealOnce(key, payload), { ...onceCookieOpts(), maxAge: ONCE_TTL_MS });
+function setOnce(req, res, key, payload) {
+  res.cookie(ONCE_COOKIE, sealOnce(key, payload), { ...onceCookieOpts(req), maxAge: ONCE_TTL_MS });
 }
 
 // cookie 读取统一走 auth.readCookie：一次性口令 cookie 是编码过的，要传 { decode: true }
@@ -80,7 +83,7 @@ function setOnce(res, key, payload) {
 function takeOnce(req, res) {
   const raw = auth.readCookie(req, ONCE_COOKIE, { decode: true });
   if (!raw) return null;
-  res.clearCookie(ONCE_COOKIE, onceCookieOpts());
+  res.clearCookie(ONCE_COOKIE, onceCookieOpts(req));
   const key = onceKey();
   if (!key) return null;
   try {
@@ -211,12 +214,17 @@ function notifyViewData() {
   const cfg = notifyCfg.getNotifyConfig();
   const view = notifyCfg.viewConfig(cfg);
   const channelReady = notifyChannels.CHANNELS.some((ch) => notifyChannels.isReady(cfg, ch.key));
+  // 只列未归档账本：归档账本 resolveLedgerId 一律当「没有可汇总的账本」，选进去只会静默停发
+  const ledgers = all('SELECT id, name FROM ledgers WHERE is_archived = 0 ORDER BY id');
+  const picked = cfg.ledgerId ? ledgers.find((l) => Number(l.id) === Number(cfg.ledgerId)) : null;
   return {
     cfg: view,
     has: view.has,
     // 「已启用」= 至少一个渠道配好了，且至少开了一个周期
     ready: channelReady && notifyCfg.FREQS.some((f) => cfg.freq[f].enabled),
-    ledgers: all('SELECT id, name FROM ledgers ORDER BY id'),
+    ledgers,
+    // 选定的账本已被删除或归档：resolveLedgerId 返回 0，调度会静默不发；设置页必须点名
+    ledgerGone: !!cfg.ledgerId && !picked,
     channels: notifyChannels.listChannels(),
     freqs: notifyCfg.FREQS.map((f) => ({ key: f, label: notifyCfg.FREQ_LABEL[f] })),
     freqLabel: notifyCfg.FREQ_LABEL,
@@ -263,7 +271,7 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
   });
   // 明文只经一次性加密 Cookie 交给下一次渲染（库里只存摘要；不写 session，明文不会落进 sessions 表）
   // via 决定提示框渲染在哪张卡片
-  setOnce(res, key, { kind: 'token', name, token: plain, via: viaMcp ? 'mcp' : '' });
+  setOnce(req, res, key, { kind: 'token', name, token: plain, via: viaMcp ? 'mcp' : '' });
   res.redirect(back);
 });
 
@@ -512,7 +520,10 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
 }));
 
 router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
-  if (req.body['site.name']) setSetting('site.name', String(req.body['site.name']).slice(0, 20));
+  // 清空站点名称原来会静默不写、照样提示「已保存」：要么写空串、要么明说不行 —— 顶栏与标题都靠它
+  const siteName = String(req.body['site.name'] || '').trim().slice(0, 20);
+  if (!siteName) { res.flash('error', '站点名称不能为空'); return res.redirect('/settings#site'); }
+  setSetting('site.name', siteName);
   // 本位币改动要带出来的提醒：拼进最后的成功提示里 —— 不能为它提前 return，
   // 否则同一个表单里的自助注册开关、登录限流与审计会被静默跳过
   let note = '';
@@ -590,7 +601,7 @@ router.post('/api/ai/models', auth.requireLogin, require('../lib/auth').requireA
     });
     res.json({ ok: true, ...out });
   } catch (e) {
-    res.json({ ok: false, error: e.message });
+    res.json({ ok: false, error: u.userMessage(e, '拉取模型列表失败，请检查接口地址与 Key') });
   }
 });
 
@@ -823,6 +834,9 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
   if (!m) return res.redirect('/members');
   if (m.role === 'owner') { res.flash('error', '不能移除账本拥有者'); return res.redirect('/members'); }
   run('DELETE FROM ledger_members WHERE id = ?', id);
+  // 移出后他不该再看到这个账本的历史通知：正文带金额 / 账户名 / 预算名，属于隐私残留
+  // （通知中心按 user_id 查，不校验当前是否还是该账本成员）
+  run('DELETE FROM notifications WHERE user_id = ? AND ledger_id = ?', m.user_id, ledgerId);
   auth.revokeUserTokens(m.user_id, { ledgerId });
   auth.audit(req, 'member.remove', { ledgerId, detail: String(m.user_id) });
   res.flash('success', '成员已移出账本');
@@ -1291,7 +1305,7 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       run('DELETE FROM sessions WHERE user_id = ?', id);
       auth.revokeUserTokens(id);
       // 新口令只经一次性加密 Cookie 交给下一次渲染（不写 session：明文不能落进 sessions 表）
-      setOnce(res, key, { kind: 'pw', name: user.display_name, pw });
+      setOnce(req, res, key, { kind: 'pw', name: user.display_name, pw });
       // 另存一条不含口令的提示：改写 session 才会触发保存——重置自己时本会话已被上面的 DELETE 删掉，
       // 不保存的话下一次请求就是未登录，新口令的明文永远没人看得到
       res.flash('success', `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
@@ -1377,7 +1391,8 @@ router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, 
   // 用 runDailyAsync：整轮任务（补扣、余额重算、清理）都在主线程，同步跑会把事件循环堵在这个请求里，
   // 期间所有请求（含 /healthz）都被挂住；异步版把任务推到下一个宏任务，响应先返回
   const fail = (e) => {
-    res.flash('error', `执行失败：${String((e && e.message) || e).slice(0, 120)}`);
+    console.error('[admin] 手动执行后台任务失败：', e && e.message);
+    res.flash('error', `执行失败：${u.userMessage(e, '后台任务执行失败，请稍后重试').slice(0, 120)}`);
     res.redirect('/settings#admin');
   };
   require('../lib/scheduler').runDailyAsync().then((r) => {

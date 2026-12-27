@@ -280,8 +280,10 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     }
     case 'category': {
       const cid = req.body.category_id ? Number(req.body.category_id) : null;
-      const c = cid ? get('SELECT id, kind FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', cid, ledgerId) : null;
+      const c = cid ? get('SELECT id, kind, is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', cid, ledgerId) : null;
       if (!c) { res.flash('error', '请选择要改成的分类'); break; }
+      // 已归档的分类不能再用（与单笔记账的内核同一口径）：批量改过去之后，这些流水在编辑页会改不动
+      if (c.is_archived) { res.flash('error', '这个分类已归档，不能再使用；请先到分类管理恢复它'); break; }
       // 收支类别必须对得上：把支出挂到收入分类下，收入构成里就会冒出「餐饮」这类支出分类
       // 类型不受限的（转账 / 借贷 / 投资 / 余额调整）typeKind 为 null，不计入不匹配
       // 预检查必须与下面 UPDATE 同一口径（deleted_at IS NULL）：把回收站里的行数进去，

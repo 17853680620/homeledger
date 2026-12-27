@@ -135,8 +135,13 @@ function saveNotifyConfig(body = {}) {
   // 密钥：留空 = 保持原值；勾选清除才清空
   const secret = (key, clearKey, old) => (body[clearKey] ? '' : (str(key) || old));
 
-  const ledgerId = Number(str('notify.ledger_id')) || 0;
-  if (ledgerId && !get('SELECT id FROM ledgers WHERE id = ?', ledgerId)) throw new Error('汇总账本不存在');
+  // 「原账本已删除或已归档」是下拉里的 disabled 占位项、提交为空：不能静默落成 0（自动 = 第一个未归档账本），
+  // 那会把别的账本的收支 / 净资产发到原先为那个账本配的渠道
+  const rawLedger = str('notify.ledger_id');
+  if (!rawLedger) throw new Error('请先选择要汇总的账本');
+  const ledgerId = Number(rawLedger) || 0;
+  // 归档账本 resolveLedgerId 一律当「没有可汇总的账本」，存进去只会静默停发
+  if (ledgerId && !get('SELECT id FROM ledgers WHERE id = ? AND is_archived = 0', ledgerId)) throw new Error('汇总账本不存在或已归档');
 
   const writes = [
     ['notify.ledger_id', String(ledgerId)],

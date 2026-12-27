@@ -73,6 +73,16 @@ function isTrue(v) {
   return v === true || v === 'true' || v === 1 || v === '1';
 }
 
+/**
+ * 给用户看的错误文案。数据库 / 系统错误的原文会带表名、列名、约束名（node:sqlite 不包装），
+ * 不该出现在页面上；这类只给通用提示，原文由调用方记进日志。业务校验错误（用户能照着改的）原样返回。
+ */
+function userMessage(e, fallback = '操作失败，请稍后重试') {
+  const msg = String((e && e.message) || e || '');
+  if (/SQLITE_/.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || ''))) return `${fallback}（详情已记入日志）`;
+  return msg || fallback;
+}
+
 /** "12.5" / "¥12.50" / "1,234" / "12.50元" → 分；写法非法时返回 0，交给上层报错 */
 function parseAmountToCents(input) {
   const cleaned = cleanAmount(input);
@@ -568,7 +578,7 @@ function envBool(name) {
 }
 
 module.exports = {
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, asyncRoute, safeSize, envBool,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, asyncRoute, safeSize, envBool,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,
