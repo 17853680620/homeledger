@@ -229,8 +229,10 @@ const TOOL_DEFS = {
   list_accounts: {
     // 工具提示：模型调用前就能看出这个工具是只读还是可能改数据
     annotations: { readOnlyHint: true },
-    description: '列出当前账本的全部在用账户：名称、类型、图标、余额与期初余额（单位：元）、币种、是否计入净资产。记账前用它确认账户名。只读。',
-    inputSchema: z.object({}),
+    description: '列出当前账本的账户：名称、类型、图标、余额与期初余额（单位：元）、币种、是否计入净资产。记账前用它确认账户名。只读。默认只返回在用账户；include_archived=true 才会带上已停用的（恢复停用账户要先拿到它的 id，否则 archive_account 的 restore 在开放 API 里根本不可达）。',
+    inputSchema: z.object({
+      include_archived: z.boolean().optional().describe('带上已停用的账户（恢复停用账户时用）'),
+    }),
   },
   create_account: {
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -244,8 +246,9 @@ const TOOL_DEFS = {
       type: z.string().optional().describe('账户类型 key，缺省 cash'),
       icon: z.string().optional(),
       currency: z.string().optional().describe('币种代码，缺省 CNY'),
-      initial_balance: z.string().optional().describe('期初余额（元），可为负'),
-      credit_limit: z.string().optional().describe('信用额度（元），信用卡用'),
+      // 金额字段与其它工具同一口径（字符串或数字都行）：只收字符串的话，模型传数字会被 zod 拒掉
+      initial_balance: yuanField('期初余额（元），可为负').optional(),
+      credit_limit: yuanField('信用额度（元），信用卡用').optional(),
       bill_day: z.number().int().min(1).max(31).optional(),
       due_day: z.number().int().min(1).max(31).optional(),
       institution: z.string().optional(),
@@ -268,8 +271,8 @@ const TOOL_DEFS = {
       type: z.string().optional(),
       icon: z.string().optional(),
       currency: z.string().optional(),
-      initial_balance: z.string().optional().describe('期初余额（元），可为负'),
-      credit_limit: z.string().optional().describe('信用额度（元）；传空串表示清掉'),
+      initial_balance: yuanField('期初余额（元），可为负').optional(),
+      credit_limit: yuanField('信用额度（元）；传空串表示清掉').optional(),
       bill_day: z.number().int().min(1).max(31).optional(),
       due_day: z.number().int().min(1).max(31).optional(),
       institution: z.string().optional(),
@@ -708,7 +711,7 @@ module.exports = ({
 
     server.registerTool('delete_transaction', TOOL_CONFIGS.delete_transaction, async (args) => runTool(() => deleteOpenTransaction(req, args.id, args)));
 
-    server.registerTool('list_accounts', TOOL_CONFIGS.list_accounts, async () => runTool(() => listOpenAccounts(ledgerId)));
+    server.registerTool('list_accounts', TOOL_CONFIGS.list_accounts, async (args) => runTool(() => listOpenAccounts(ledgerId, !!(args && args.include_archived))));
 
     server.registerTool('create_account', TOOL_CONFIGS.create_account, async (args) => runTool(() => createOpenAccount(req, args)));
 

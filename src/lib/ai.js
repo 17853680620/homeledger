@@ -548,10 +548,14 @@ const BREAKER_COOLDOWN_MS = 60 * 1000;
 let inflight = 0;
 let failStreak = 0;
 let breakerUntil = 0;
+let breakerHalfOpen = false; // 冷却结束后只放一个探测请求，成功才彻底恢复
 
 function noteModelFailure() {
   failStreak += 1;
-  if (failStreak >= BREAKER_THRESHOLD) breakerUntil = Date.now() + BREAKER_COOLDOWN_MS;
+  if (failStreak >= BREAKER_THRESHOLD || breakerHalfOpen) {
+    breakerUntil = Date.now() + BREAKER_COOLDOWN_MS;
+    breakerHalfOpen = true;
+  }
 }
 
 /** 真正打上游的一次请求（不重试）：超时 / 连不上 / 429 / 5xx 的错误带 transient */
@@ -625,6 +629,12 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false 
     if (inflight >= MAX_CONCURRENT) {
       throw modelError('模型服务繁忙，请稍后再试', `同时在途的模型请求已达上限 ${MAX_CONCURRENT}`);
     }
+    // 半开：冷却已过但上次是失败收场 —— 只放一个探测请求，其余继续按熔断处理。
+    // 不这样的话恢复瞬间 4 个名额全放出去、每个还各重试一次（8 次上游调用），
+    // 用户要等满 2×timeout 才知道还是坏的，熔断要等第 5 次双失败才重新合上
+    if (breakerHalfOpen && inflight >= 1) {
+      throw modelError('模型服务连续失败，请稍后再试', '熔断恢复探测中：等上一次探测的结果');
+    }
   }
   inflight += 1;
   try {
@@ -645,6 +655,7 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false 
       }
     }
     failStreak = 0;
+    breakerHalfOpen = false;
     return out;
   } finally {
     inflight -= 1;

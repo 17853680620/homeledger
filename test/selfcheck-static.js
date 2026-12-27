@@ -1041,6 +1041,27 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     srv.includes("code: 'internal_error', retryable: true") && srv.includes("code: 'payload_too_large'"), '');
 }
 
+// 第十二批：MCP 金额字段口径、已停用账户可查、熔断半开
+{
+  const mcp = fs.readFileSync(path.join(ROOT, 'src/routes/mcp.js'), 'utf8');
+  ok('MCP 的 initial_balance / credit_limit 与其它金额字段同一口径（字符串或数字）',
+    !mcp.includes('initial_balance: z.string()') && !mcp.includes('credit_limit: z.string()')
+    && mcp.includes('initial_balance: yuanField(') && mcp.includes('credit_limit: yuanField('), '');
+  ok('list_accounts 支持 include_archived（否则恢复停用账户在开放 API 里不可达）',
+    mcp.includes('include_archived: z.boolean().optional()')
+    && mcp.includes('listOpenAccounts(ledgerId, !!(args && args.include_archived))'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 的账户列表支持 include_archived',
+    op.includes('function listOpenAccounts(ledgerId, includeArchived = false)')
+    && op.includes('u.isTrue(req.query.include_archived)'), '');
+
+  const ai = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
+  ok('模型熔断恢复是半开的（冷却结束只放一个探测请求，不是一下子放满 4 个名额）',
+    ai.includes('let breakerHalfOpen = false') && ai.includes('if (breakerHalfOpen && inflight >= 1)')
+    && /breakerHalfOpen = false;\s*return out;/.test(ai), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

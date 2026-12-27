@@ -1125,8 +1125,11 @@ function openAccountShape(a) {
 }
 
 /** 在用账户列表（REST 与 MCP 共用） */
-function listOpenAccounts(ledgerId) {
-  return fd.accounts(ledgerId).map(openAccountShape);
+function listOpenAccounts(ledgerId, includeArchived = false) {
+  // 已停用的账户默认不列（智能体不该往里记账）；include_archived 给「恢复停用账户」留一条路 ——
+  // 否则 archive_account {restore:true} 在开放 API 里根本不可达（拿不到已停用账户的 id）
+  const rows = includeArchived ? [...fd.accounts(ledgerId), ...fd.archivedAccounts(ledgerId)] : fd.accounts(ledgerId);
+  return rows.map(openAccountShape);
 }
 
 function accountRow(ledgerId, id) {
@@ -1195,7 +1198,7 @@ function archiveOpenAccountOnce(req, id, archived) {
 }
 
 router.get('/accounts', (req, res) => {
-  res.json({ ok: true, accounts: listOpenAccounts(req.openAuth.ledgerId) });
+  res.json({ ok: true, accounts: listOpenAccounts(req.openAuth.ledgerId, u.isTrue(req.query.include_archived)) });
 });
 
 router.post('/accounts', (req, res) => {
