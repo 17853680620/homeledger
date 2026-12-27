@@ -418,6 +418,17 @@ function runDue(today = todayStr()) {
   );
   const stat = { charged: 0, renewed: 0, notified: 0 };
   for (const sub of due) {
+    // 试用转正独立于扣费：原来绑在「本轮至少扣成功一期」上，外币 / 没选扣费账户 / 账户已停用的订阅
+    // 每轮都被 charge 拒绝，永远停在 trial —— 列表与汇总一直按「试用中」统计，「每月固定支出」长期少算。
+    // 放在循环最前面：扣费失败的分支会 continue，绑在后面就永远走不到。
+    if (sub.status === 'trial' && sub.trial_ends_on && String(sub.trial_ends_on).slice(0, 10) < today) {
+      try {
+        run("UPDATE subscriptions SET status = 'active' WHERE id = ? AND status = 'trial'", sub.id);
+        stat.renewed++;
+      } catch (e) {
+        console.error(`[scheduler] 订阅「${sub.name}」试用转正写库失败：`, e && e.message);
+      }
+    }
     if (!sub.auto_renew) {
       // 未开启自动续费：只提醒，等用户自己决定
       const key = `sub-hold:${sub.id}:${sub.next_charge_at}`;
@@ -494,14 +505,18 @@ function runDue(today = todayStr()) {
     let skippedFrom = null;
     if (cursor <= today) {
       skippedFrom = cursor;
-      while (cursor <= today && guard++ < 500) cursor = advance(cursor, sub);
+      // 独立计数器：原来与扣费循环共用 guard，扣费用掉几次之后跳期提前触顶，
+      // 会把一个仍在过去的日期写回库里（通知却说「下次扣费已推到 X」）
+      for (let hop = 0; cursor <= today && hop < 2000; hop++) cursor = advance(cursor, sub);
+      if (cursor <= today) {
+        // 积压超过 2000 期（周付约 38 年）：不能把过去日期写回去，否则下一轮又从头扫同一段
+        console.error(`[scheduler] 订阅「${sub.name}」积压超过 2000 期，跳期没有推完（停在 ${cursor}）`);
+        cursor = u.addDays(today, 1);
+      }
     }
-    // 试用到期当天转正
+    // 试用转正已在循环开头独立处理（不能被扣费失败挡住）；这里只负责把 status 带进下一次写库
     let status = sub.status;
-    if (sub.trial_ends_on && cursor > sub.trial_ends_on) {
-      status = 'active';
-      stat.renewed++;
-    }
+    if (sub.trial_ends_on && cursor > sub.trial_ends_on) status = 'active';
     if (charged) {
       // 收尾写库失败不能带走本轮后面的订阅（原来整段在 try 之外，抛出去整个 runDue 就中断了）：
       // 这条已经扣过费（silent，余额还没重算），必须补一次重算并点名，然后跳过它继续下一条

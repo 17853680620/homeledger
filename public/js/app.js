@@ -72,12 +72,28 @@
     const box = toastBox();
     const el = document.createElement('div');
     el.className = 'flash ' + (type || 'info');
-    el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw';
+    // 容器是 pointer-events:none（不挡页面），单条要能悬停暂停与点击关闭，所以这里覆盖回 auto
+    el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw;pointer-events:auto;cursor:pointer';
     el.innerHTML = '<span>' + esc(message) + '</span>';
-    // 最多留 4 条：循环里连调 toast() 会叠一屏（每条 3.2 秒才消失）
+    el.title = '点击关闭';
+    // 最多留 4 条：循环里连调 toast() 会叠一屏
     while (box.children.length >= 4) box.firstElementChild.remove();
     box.appendChild(el);
-    setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 320); }, 3200);
+    // 错误提示往往是唯一反馈（「导入失败：…」「删除失败：…」），3.2 秒来不及读：
+    // 错误类给 8 秒，并且悬停暂停、点击关闭
+    const life = type === 'error' ? 8000 : 3200;
+    let timer = null;
+    const dismiss = () => {
+      el.style.transition = 'opacity .3s';
+      el.style.opacity = '0';
+      setTimeout(() => el.remove(), 320);
+    };
+    const arm = () => { timer = setTimeout(dismiss, life); };
+    const disarm = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    el.addEventListener('mouseenter', disarm);
+    el.addEventListener('mouseleave', arm);
+    el.addEventListener('click', () => { disarm(); dismiss(); });
+    arm();
   }
 
   /* ---------------------------- 图片读取 ---------------------------- */

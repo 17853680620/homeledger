@@ -1931,6 +1931,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     authJs.includes('WHERE dedupe_key IS NULL AND body LIKE'), '');
 }
 
+// 第五十二批：试用转正独立于扣费、订阅跳期独立计数、错误 toast 停留更久、预检用注入的服务名
+{
+  const subs = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const precheck = fs.readFileSync(path.join(ROOT, 'scripts/precheck-orphans.sh'), 'utf8');
+
+  ok('试用转正在扣费之前独立判定（原来绑在「本轮扣成功一期」上，外币 / 无账户订阅永远停在试用）',
+    subs.includes("UPDATE subscriptions SET status = 'active' WHERE id = ? AND status = 'trial'")
+    && subs.includes('sub.status === \'trial\' && sub.trial_ends_on'), '');
+  ok('订阅跳期用独立计数器，触顶不把过去日期写回库',
+    subs.includes('for (let hop = 0; cursor <= today && hop < 2000; hop++)')
+    && subs.includes('积压超过 2000 期'), '');
+  ok('错误 toast 停留 8 秒且可悬停暂停、点击关闭（3.2 秒来不及读）',
+    appJs.includes("const life = type === 'error' ? 8000 : 3200;") && appJs.includes("el.addEventListener('mouseenter', disarm)"), '');
+  ok('部署预检用注入的服务名而不是硬编码 homeledger',
+    precheck.includes('SERVICE="${SERVICE:-homeledger}"') && precheck.includes('-e SERVICE="$SERVICE"')
+    && precheck.includes('grep -E "^${SERVICE} "'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

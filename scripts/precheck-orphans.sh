@@ -162,27 +162,30 @@ if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" 
   echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
 fi
 
+SERVICE="${SERVICE:-homeledger}"
+
 RC=0
 # 检查脚本走 stdin（`< "$JS_FILE"`）；帮手容器不挂部署目录 —— 读的是运行中容器里的库。
 # 退出码：0 = 无悬空；1 = 有悬空；2 = 预检做不下去；3 = 容器不存在 / 没在跑（跳过）。
 docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
+  -e SERVICE="$SERVICE" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "${HELPER_IMAGE}" sh -c '
     set -eu
     PS="$(docker ps -a --format "{{.Names}} {{.State}}")" \
       || { echo "[precheck][ERROR] docker ps 失败（连不上宿主 daemon？）"; exit 2; }
-    LINE="$(printf "%s\n" "$PS" | grep -E "^homeledger " || true)"
+    LINE="$(printf "%s\n" "$PS" | grep -E "^${SERVICE} " || true)"
     if [ -z "$LINE" ]; then
-      echo "[precheck] 线上容器 homeledger 不存在（首次部署）→ 跳过预检"
+      echo "[precheck] 线上容器 ${SERVICE} 不存在（首次部署）→ 跳过预检"
       exit 3
     fi
-    STATE="${LINE#homeledger }"
+    STATE="${LINE#${SERVICE} }"
     if [ "$STATE" != "running" ]; then
-      echo "[precheck] 线上容器 homeledger 存在但没在运行（状态 ${STATE}）→ 跳过预检（部署阶段会处理）"
+      echo "[precheck] 线上容器 ${SERVICE} 存在但没在运行（状态 ${STATE}）→ 跳过预检（部署阶段会处理）"
       exit 3
     fi
-    echo "[precheck] 容器 homeledger 在运行：docker exec 只读检查库外键悬空行…"
-    exec docker exec -i homeledger node -
+    echo "[precheck] 容器 ${SERVICE} 在运行：docker exec 只读检查库外键悬空行…"
+    exec docker exec -i "${SERVICE}" node -
   ' < "$JS_FILE" || RC=$?
 
 case "$RC" in

@@ -343,12 +343,21 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   const todayNow = todayStr();
   const dueNow = String(r.next_run_at || '').slice(0, 10);
   const backlogged = !!dueNow && dueNow < todayNow;
-  // 同上：立即记账与余额重算同生共死
-  const done = tx(() => {
-    const d = backlogged ? postRulePeriod(r, items, req.session.userId) : sch.postRuleNow(r, items, req.session.userId);
-    recalcBalances(ledgerId);
-    return d;
-  });
+  // 立即记账与余额重算同生共死；入账失败要给出提示而不是 500。
+  // 防重放（浏览器 / 反代重试会记两笔「今天」的）需要表单一次性 token 才能可靠拦住，
+  // 执行日比对挡不住：未到期的规则顺延后执行日不变。已登记为待办。
+  // 同上：立即记账与余额重算同生共死。重复提交被乐观守卫拦下时要给出提示而不是 500
+  let done;
+  try {
+    done = tx(() => {
+      const d = backlogged ? postRulePeriod(r, items, req.session.userId) : sch.postRuleNow(r, items, req.session.userId);
+      recalcBalances(ledgerId);
+      return d;
+    });
+  } catch (e) {
+    res.flash('error', e && e.message ? e.message : '立即记账失败，请刷新页面后重试');
+    return res.redirect('/recurring');
+  }
   auth.audit(req, 'recurring.run', {
     entity: 'recurring', entityId: r.id, ledgerId,
     detail: backlogged ? `${r.name} 积压补记 ${dueNow} 一期 ${done.count} 笔` : `${r.name} 立即记账 ${done.count} 笔`,
