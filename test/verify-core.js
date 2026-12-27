@@ -917,6 +917,60 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const txnDbl2 = one(db, 'SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, cpDbl);
   check('带上当前余额的核销照常成功', freshDbl.status < 400 && Number(txnDbl2.c) === 2, `流水 ${txnDbl2.c}`);
 
+  /* ---------- 收 / 还款必须对得上同方向的本金（原来对不上就被 syncDebts 静默丢掉：钱动了、台账不减） ---------- */
+  {
+    const cpDir = `方向回归${Date.now()}`;
+    await createTxn({ type: 'lend', amount: '100.00', merchant: cpDir, note: '方向回归-借出' });
+    const auto0 = autoDebtOf(cpDir);
+    check('（前置）借出后自动台账 100.00', !!auto0 && Number(auto0.balance_cents) === 10000, JSON.stringify(auto0));
+
+    // ① 方向记反：对「别人欠我」的人记「偿还借款」
+    const reversed = await createTxn({ type: 'repay_pay', amount: '50.00', merchant: cpDir, note: '方向记反' });
+    check('方向记反的还款被拒并说清该记什么（原来钱往反方向流、台账不动、界面零提示）',
+      reversed.status === 400 && String((reversed.json && reversed.json.error) || '').includes('方向记反了'),
+      `HTTP ${reversed.status} ${JSON.stringify(reversed.json)}`);
+    check('被拒的还款没有落库、台账没变',
+      count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant = ? AND type = ?', ledgerId, cpDir, 'repay_pay') === 0
+      && Number(autoDebtOf(cpDir).balance_cents) === 10000);
+
+    // ② 根本没有本金的人记「收回借款」
+    const orphan = await createTxn({ type: 'repay_receive', amount: '50.00', merchant: `${cpDir}-无本金`, note: '孤儿还款' });
+    check('没有本金的还款被拒并指向手工台账',
+      orphan.status === 400 && String((orphan.json && orphan.json.error) || '').includes('手工建一条台账'),
+      `HTTP ${orphan.status} ${JSON.stringify(orphan.json)}`);
+
+    // ③ 方向正确照常成功，台账减少
+    const good = await createTxn({ type: 'repay_receive', amount: '40.00', merchant: cpDir, note: '方向正确' });
+    const auto1 = autoDebtOf(cpDir);
+    check('方向正确的还款入库且台账减少（100 → 60）',
+      !!good.json && good.json.ok === true && Number(auto1.balance_cents) === 6000,
+      `HTTP ${good.status} 台账 ${auto1 && auto1.balance_cents}`);
+
+    // ④ 手工台账核销走 related_id，不看流水本金，照常成功
+    const cpManual = `${cpDir}-手工`;
+    await admin.post('/debts', { counterparty: cpManual, amount: '30.00', direction: 'receivable', account_id: accId, date: today, note: '手工台账-方向回归' });
+    const manualRow = one(db, "SELECT id AS i FROM debts WHERE ledger_id = ? AND counterparty = ? AND note != '系统自动汇总' ORDER BY id DESC LIMIT 1", ledgerId, cpManual);
+    const settleManual = await admin.post(`/debts/${manualRow.i}/settle`, { amount: '30.00', account_id: accId });
+    const manualAfter = one(db, 'SELECT balance_cents AS b, status AS s FROM debts WHERE id = ?', manualRow.i);
+    check('手工台账核销照常成功（related_id 的还款不看流水本金）',
+      settleManual.status < 400 && Number(manualAfter.b) === 0 && manualAfter.s === 'closed',
+      `HTTP ${settleManual.status} 余额 ${manualAfter.b} / ${manualAfter.s}`);
+
+    // ⑤ 批量写入：一笔孤儿还款只跳过该笔，其余照常
+    const batch = await admin.postJson('/api/ai/confirm', {
+      source: 'ai_chat',
+      items: [
+        { type: 'expense', amount_cents: 100, account_id: accId, txn_date: today, merchant: '批量方向回归-正常', note: '批量方向回归' },
+        { type: 'repay_pay', amount_cents: 100, account_id: accId, txn_date: today, merchant: `${cpDir}-批量无本金`, note: '批量孤儿' },
+      ],
+    });
+    const b = batch.json || {};
+    check('批量里的一笔孤儿还款只跳过该笔（其余照常入库）',
+      b.created === 1 && (b.errors || []).length === 1 && String(b.errors[0] || '').includes('没有找到')
+      && JSON.stringify(b.failed_indexes) === '[1]',
+      JSON.stringify({ created: b.created, errors: b.errors, failed: b.failed_indexes }).slice(0, 240));
+  }
+
   // 金额填了但解析不出来（输入框的 pattern 放行「1.2.3」这类写法）：必须报错。
   // 原来 parseAmountToCents 返回 0 会被当成「留空 = 全额核销」，整笔债被一次结清
   const cpD = `对手方D${Date.now()}`;

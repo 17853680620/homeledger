@@ -322,6 +322,39 @@ function normalizeMerchant(type, merchant) {
   return m ? m.slice(0, 60) : null;
 }
 
+/**
+ * 收 / 还款必须对得上同一对手方、同一方向的借出 / 借入 —— 台账是从流水推出来的（见 syncDebts）。
+ * 没有对应本金时这笔还款会被 syncDebts 直接丢掉：钱已经动了（账户余额变了），借贷台账却一分不减；
+ * 方向记反时更糟 —— 钱往相反方向流，台账也不动，账实两头都对不上，而且界面零提示。
+ * related_id 非空的是「核销手工台账」产生的流水：本金在那条台账行上，不看流水。
+ * @param {number} ledgerId
+ * @param {string} type repay_receive / repay_pay（其它类型直接放行）
+ * @param {string} merchant 归一化后的对手方
+ * @param {number|null} relatedId 手工台账 id（有就放行）
+ */
+function assertRepayHasPrincipal(ledgerId, type, merchant, relatedId) {
+  if (type !== 'repay_receive' && type !== 'repay_pay') return;
+  if (relatedId) return;
+  const principalType = type === 'repay_receive' ? 'lend' : 'borrow';
+  const cp = String(merchant || '').trim();
+  const has = (t) => !!get(
+    `SELECT 1 AS ok FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND type = ? AND TRIM(COALESCE(merchant, '')) = ?
+     LIMIT 1`,
+    ledgerId, t, cp
+  );
+  if (has(principalType)) return;
+  const need = principalType === 'lend' ? '借出记录（他欠你的钱）' : '借入记录（你欠他的钱）';
+  const other = principalType === 'lend' ? '偿还借款（你欠他）' : '收回借款（他欠你）';
+  const reversed = has(principalType === 'lend' ? 'borrow' : 'lend');
+  throw invalid(
+    reversed
+      ? `没有找到「${cp}」的${need}，但有反方向的记录：方向记反了，请改记「${other}」`
+      : `没有找到「${cp}」的${need}：记进去后借贷台账不会有任何变化（钱动了、账不减）。`
+        + '如果是以前借的、账上没有记录，请到「借贷台账」手工建一条台账再核销；否则请改记一笔普通的收入 / 支出',
+  );
+}
+
 /** AA 分摊校验：每笔必须是正整数、必须有成员名，合计不能超过这笔的金额（负数与超额都必须拦下） */
 function assertSplits(amountCents, splits) {
   if (!Array.isArray(splits) || !splits.length) return;
@@ -413,6 +446,7 @@ function insertTransaction(ledgerId, userId, d) {
   assertCategoryKind(type, categoryId);
   const txnDate = resolveTxnDate(d.txn_date, todayStr());
   const merchant = normalizeMerchant(type, d.merchant);
+  assertRepayHasPrincipal(ledgerId, type, merchant, d.related_id);
   // 分摊必须在任何写入之前校验：插入后再抛错会留下半成品流水
   assertSplits(amount, d.splits);
 
@@ -500,6 +534,11 @@ function updateTransaction(id, ledgerId, d) {
   assertCategoryKind(type, categoryId);
   const txnDate = resolveTxnDate(d.txn_date, old.txn_date);
   const merchant = normalizeMerchant(type, d.merchant);
+  // 改类型 / 改对手方会把一笔变成「孤儿还款」，同样要拦；只改备注、金额等不改变「是不是孤儿」的事实 ——
+  // 存量孤儿（本金被删掉之后留下的）不该因此改不动
+  if (type !== old.type || merchant !== (old.merchant || null)) {
+    assertRepayHasPrincipal(ledgerId, type, merchant, old.related_id);
+  }
   assertSplits(amount, d.splits);
   // 从第一次写入起全部同生共死：改流水、换标签、改分摊、回滚手工台账、余额与台账重算。
   // 原来这些各自提交，中途抛错会留下「流水改了、余额或借贷台账停在旧值」

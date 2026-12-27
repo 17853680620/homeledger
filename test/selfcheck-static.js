@@ -1454,6 +1454,18 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     sched.includes("if (rel === 'avatars') continue;") && sched.includes('if (st.mtimeMs >= cutoff) continue;'), '');
 }
 
+// 第二十九批：收 / 还款必须对得上同方向的本金
+{
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('收 / 还款没有同方向本金时拒绝（原来被台账同步静默丢掉：钱动了、台账不减，方向记反时钱还会倒流）',
+    txnLib.includes('function assertRepayHasPrincipal(ledgerId, type, merchant, relatedId)')
+    && txnLib.includes('assertRepayHasPrincipal(ledgerId, type, merchant, d.related_id);'), '');
+  ok('核销手工台账的还款（related_id 非空）不受这道闸门影响',
+    txnLib.includes('if (relatedId) return;'), '');
+  ok('改类型 / 改对手方同样过闸门，只改备注金额不拦（存量孤儿不能因此改不动）',
+    txnLib.includes('if (type !== old.type || merchant !== (old.merchant || null)) {'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
