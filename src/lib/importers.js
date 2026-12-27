@@ -477,10 +477,40 @@ function reactivateArchived(ledgerId, name, reactivated) {
   return Number(row.id);
 }
 
+/**
+ * 预览用：这份记录里有多少条已经在库里（重复导入同一份文件时用）。
+ * 提交阶段的去重更严（没有订单号的行还按「文件内第几次出现」编号），这里只做粗估 ——
+ * 预览原来完全不去重，重复导入时显示「N 笔 / 合计 X」，提交却全部跳过，用户核对完才发现。
+ */
+function estimateDuplicates(ledgerId, records) {
+  const set = new Set();
+  for (const t of all(
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?',
+    ledgerId, 'import'
+  )) {
+    let meta = null;
+    try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
+    set.add(`${t.txn_date}|${t.amount_base_cents}|${t.merchant || ''}|${(meta && meta.order_no) || ''}|${t.type || ''}`);
+  }
+  let dup = 0;
+  for (const r of records || []) {
+    if (set.has(`${r.txn_date}|${r.amount_cents}|${r.merchant || ''}|${r.order_no || ''}|${r.type || ''}`)) dup++;
+  }
+  return dup;
+}
+
+/**
+ * 单次导入最多自动新建多少个账户。脏数据（列错位、把「交易对手」当成付款方式）会让每行都建一个新账户，
+ * 2 万行的闸门内最多能建 2 万个 —— 账户总览、净资产与每页的账户下拉全被垃圾账户灌满，只能逐个手工删。
+ * 超限后不再新建，这些行按「没认出账户」走默认账户兜底（结果里会计数，用户能核对）。
+ */
+const MAX_AUTO_ACCOUNTS = 20;
+
 function ensureAccount(ledgerId, name, createdList, resolvers) {
   if (!name) return null;
   const id = resolvers.accountId(name);
   if (id) return id;
+  if (createdList.length >= MAX_AUTO_ACCOUNTS) { resolvers.accountCapped = true; return null; }
   const type = inferAccountType(name);
   const icon = ACCOUNT_TYPE_MAP[type]?.icon || '📦';
   const r = run(
@@ -736,7 +766,14 @@ function importRecords({
             accountId = resolvedId || fallbackAccountId;
           }
           // 账户为空的流水会进收支、预算与报表，却不改变任何账户余额（网页记账同样强制要求账户）
-          if (!accountId) { accountFailed++; failed++; noteFailed(rec, '账单没写付款账户'); throw ROW_SKIPPED; }
+          if (!accountId) {
+            accountFailed++; failed++;
+            // 超限与「账单本来就没写付款方式」要说清：否则用户以为是账单的问题
+            noteFailed(rec, resolvers.accountCapped && rec.account_hint
+              ? `单次导入最多自动新建 ${MAX_AUTO_ACCOUNTS} 个账户，「${rec.account_hint}」没有建，这笔没入库`
+              : '账单没写付款账户');
+            throw ROW_SKIPPED;
+          }
           // 账单没写收/付款方式、账户是从文字里猜的：照样入库（不能丢行），但要计数并留痕，让用户能核对
           if (rec.account_guessed) guessedAccounts++;
           const kind = rec.type === 'income' ? 'income' : 'expense';
@@ -828,4 +865,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };
+module.exports = { parseBill, importRecords, estimateDuplicates, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };

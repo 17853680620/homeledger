@@ -356,9 +356,14 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 // 库也来不及关（WAL 不 checkpoint）。compose 没配 stop_grace_period，docker 默认 10 秒后 SIGKILL。
 {
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  const m = serverSrc.match(/setTimeout\(\(\) => process\.exit\(0\), (\d+)\)/);
+  const m = serverSrc.match(/setTimeout\(\(\) => \{[\s\S]{0,240}?process\.exit\(0\);\s*\}, (\d+)\)/)
+    || serverSrc.match(/setTimeout\(\(\) => process\.exit\(0\), (\d+)\)/);
   const ms = m ? Number(m[1]) : 0;
   ok('SIGTERM 兜底退出时间不少于 5 秒', ms >= 5000, `${ms}ms`);
+  ok('SIGTERM 兜底退出前先关库（直接 exit 的话 SQLite 不做 checkpoint，-wal 留在盘上）',
+    /setTimeout\(\(\) => \{\s*try \{ db\.db\.close\(\); \}/.test(serverSrc), '');
+  ok('监听失败给可操作的提示再退出（端口占用 / 没权限原来只有一段堆栈）',
+    serverSrc.includes("server.on('error'") && serverSrc.includes('端口 ${PORT} 已被占用'), '');
 }
 
 // 三条只有代码级保证的修复（构造失败场景的代价高于收益），用静态断言钉住「清理 / 留痕逻辑不许被删掉」。
@@ -1906,6 +1911,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     ai.includes('skipped: autoSave') && assistant.includes('function skippedHtml'), '');
   ok('流式分片被服务端拒绝时退回累积上传（原来这段音频被静默丢掉，识别文本缺字）',
     appJs.includes('if (!res || !res.ok) {') && appJs.includes('startCumulativeLive();'), '');
+}
+
+// 第五十一批：导入预览去重估计、自动建户上限、旧通知清理、启动与退出的可操作性
+{
+  const importers = fs.readFileSync(path.join(ROOT, 'src/lib/importers.js'), 'utf8');
+  const flow = fs.readFileSync(path.join(ROOT, 'src/lib/import-flow.js'), 'utf8');
+  const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+
+  ok('导入预览给出「已在库里」的条数（原来预览不去重，重复导入时数字与提交结果完全对不上）',
+    importers.includes('function estimateDuplicates') && flow.includes('estimatedDup: importer.estimateDuplicates(ledgerId, parsed.records)'), '');
+  ok('单次导入最多自动新建 20 个账户，超限的行以明确原因失败',
+    importers.includes('const MAX_AUTO_ACCOUNTS = 20;') && importers.includes('resolvers.accountCapped = true')
+    && importers.includes('最多自动新建 ${MAX_AUTO_ACCOUNTS} 个账户'), '');
+  ok('已读且超过 90 天的通知会被清理（通知表原来只增不减）',
+    sched.includes("step('旧通知'") && sched.includes('DELETE FROM notifications WHERE is_read = 1'), '');
+  ok('通知去重的兜底只扫「键还没回填进列」的老行（原来每 30 分钟几十次全表 LIKE）',
+    authJs.includes('WHERE dedupe_key IS NULL AND body LIKE'), '');
 }
 
 console.log(out.join('\n'));

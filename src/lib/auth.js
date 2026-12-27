@@ -563,7 +563,9 @@ function notify(userId, { kind = 'info', title, body = null, link = null, ledger
 function alreadyNotified(dedupeKey) {
   if (!dedupeKey) return false;
   if (get('SELECT id FROM notifications WHERE dedupe_key = ? LIMIT 1', dedupeKey)) return true;
-  return !!get("SELECT id FROM notifications WHERE body LIKE '%' || ? || '%' LIMIT 1", dedupeKey);
+  // 兜底只扫「键还没回填进列」的老行：回填之后新通知的键都在 dedupe_key 列里（上面那查已经覆盖），
+  // 再无条件全表 LIKE 一次就是把整张表扫一遍 —— 每 30 分钟对每条规则 / 预算 / 借贷 / 目标 / 账户 / 订阅各查一次
+  return !!get("SELECT id FROM notifications WHERE dedupe_key IS NULL AND body LIKE '%' || ? || '%' LIMIT 1", dedupeKey);
 }
 
 /** 账本内所有可写成员（用于通知与成员统计） */

@@ -1225,6 +1225,11 @@
 
       html += '<div class="card">';
       html += '<div class="card-head"><h2>将导入的明细</h2></div>';
+      // 重复导入同一份文件时，原来的预览显示「N 笔」而提交全部跳过（去重只在提交阶段做）
+      if (res.estimatedDup) {
+        html += '<div class="flash warn">其中 <b>' + res.estimatedDup + '</b> 笔已经在账本里了（日期、金额、商家、订单号都对得上），' +
+          '导入时会自动跳过，实际新增约 ' + Math.max(0, res.count - res.estimatedDup) + ' 笔。</div>';
+      }
       if (res.guessedAccountCount) {
         html += '<div class="flash warn">其中 <b>' + res.guessedAccountCount + '</b> 笔账单没写收/付款方式，' +
           '账户是从说明文字里猜的（标了「猜的」）：导入后请到明细里核对，猜错的改一下账户即可。</div>';

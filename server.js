@@ -418,6 +418,18 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`     数据目录：${db.DATA_DIR}`);
   console.log('');
 });
+// 监听失败（端口被占 / 没权限）原来走 Node 默认的 uncaught exception：进程带一段堆栈退出，
+// 容器 restart: unless-stopped 进崩溃循环，日志里看不出是端口还是权限。给可操作的提示再退出。
+server.on('error', (e) => {
+  if (e && e.code === 'EADDRINUSE') {
+    console.error(`[fatal] 端口 ${PORT} 已被占用：请先停掉占着它的进程，或改 PORT 环境变量后重启`);
+  } else if (e && e.code === 'EACCES') {
+    console.error(`[fatal] 没有权限监听 ${HOST}:${PORT}（1024 以下的端口需要特权用户）`);
+  } else {
+    console.error('[fatal] 服务启动失败：', e && e.message ? e.message : e);
+  }
+  process.exit(1);
+});
 
 // 账单小结挂在同一个调度上（每 30 分钟检查一次是否到点）；它要发网络请求，是异步的，失败只记日志
 scheduler.initScheduler({ extra: [() => notifyRunner.runDueDigests()] });
@@ -430,8 +442,12 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
       process.exit(0);
     });
     // 兜底退出：compose 没配 stop_grace_period 时 docker 默认 10 秒后 SIGKILL，这里留 9 秒给在途请求
-    // （备份恢复、导入提交、AI 识别都可能跑几十秒）与关库；原来 3 秒就把它们腰斩了
-    setTimeout(() => process.exit(0), 9000).unref?.();
+    // （备份恢复、导入提交、AI 识别都可能跑几十秒）与关库；原来 3 秒就把它们腰斩了。
+    // 兜底里也要关库：直接 exit 的话 SQLite 不做 checkpoint，-wal / -shm 留在盘上（数据不丢，但 WAL 不会截断）
+    setTimeout(() => {
+      try { db.db.close(); } catch { /* 已经被上面的回调关过 */ }
+      process.exit(0);
+    }, 9000).unref?.();
   });
 }
 

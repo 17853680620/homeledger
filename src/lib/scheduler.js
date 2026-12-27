@@ -627,6 +627,9 @@ function cleanup() {
   // 的匿名行一次性收掉。判据用 user_id IS NULL + expires_at > 现在 + 2 小时：正常匿名会话不可能超过这个值。
   step('陈旧匿名会话', () => run('DELETE FROM sessions WHERE user_id IS NULL AND expires_at > ?', Date.now() + 2 * 60 * 60 * 1000));
   step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
+  // 通知表只增不减（预算预警、订阅提醒、账单小结每月都在写）：已读且超过 90 天的删掉，
+  // 免得表无限膨胀 —— 去重查询与侧栏未读角标都要扫它。未读的一条都不动（用户还没看）。
+  step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));
   // 过期 / 已用过的 AI 草稿
   step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
   // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。

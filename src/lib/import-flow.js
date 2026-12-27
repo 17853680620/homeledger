@@ -100,6 +100,8 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     binding: parsed.binding || null,
     warnings: parsed.warnings || [],
     count: parsed.records.length,
+    // 已在库里的条数（粗估）：重复导入同一份文件时，预览原来显示「N 笔」而提交却全部跳过
+    estimatedDup: importer.estimateDuplicates(ledgerId, parsed.records),
     skipped: parsed.skipped || 0,
     invalid: parsed.invalid || 0,
     // 表头之后的文件行数与解析阶段丢掉的行（列数不足 / 只剩分隔符）：不展示的话用户不知道文件里还有行没进库
