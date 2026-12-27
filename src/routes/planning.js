@@ -197,6 +197,27 @@ const RECURRING_PRESETS = [
   { name: '零花钱', icon: '👛', frequency: 'monthly', type: 'expense', category: '其他支出/其他' },
 ];
 
+/**
+ * 规则「已入账 N 笔」的口径：按规则 id 精确统计，页面展示与防重放校验共用同一段 SQL。
+ * scheduler.js 入账时在 ai_json 里写了 {"recurring_rule_id": id}。
+ * 早先按 note LIKE '%规则名%' 统计，规则名互相包含（「房租」与「房租2」）会串号，软删的流水也会被计入。
+ * 老流水没有标记，只能按 note 精确等于规则名兜底（明细自带备注的老流水无法归属，会少算）。
+ */
+const POSTED_SQL = `(SELECT COUNT(*) FROM transactions t WHERE t.ledger_id = r.ledger_id AND t.source = 'recurring'
+   AND t.deleted_at IS NULL
+   AND ((CASE WHEN json_valid(t.ai_json) THEN json_extract(t.ai_json, '$.recurring_rule_id') END) = r.id
+        OR (t.ai_json IS NULL AND t.note = r.name)))`;
+
+/**
+ * 「立即记一笔」的一次性签名：覆盖规则 id、执行日、上次执行时间与已入账笔数。
+ * 执行过一次后这几项至少变一个 → 同一份签名第二次提交（双击 / 反代重试 / 别的标签页的旧页面）对不上，被拦下。
+ * 不带签名的请求（脚本、老页面）照常放行，不影响兼容性。
+ */
+function runSignature(rule) {
+  return auth.signState('recurring.run',
+    `${rule.id}|${String(rule.next_run_at || '').slice(0, 10)}|${rule.last_run_at || ''}|${Number(rule.posted || 0)}`);
+}
+
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
 function renderRecurringPage(req, res, edit = null) {
   const ledger = res.locals.ledger;
@@ -206,13 +227,7 @@ function renderRecurringPage(req, res, edit = null) {
   const cats = fd.flatCategories(ledgerId);
   const accs = fd.accounts(ledgerId);
   const rules = all(
-    // 已入账次数按规则 id 精确统计：scheduler.js 入账时在 ai_json 里写了 {"recurring_rule_id": id}。
-    // 早先按 note LIKE '%规则名%' 统计，规则名互相包含（「房租」与「房租2」）会串号，软删的流水也会被计入。
-    // 老流水没有标记，只能按 note 精确等于规则名兜底（明细自带备注的老流水无法归属，会少算）。
-    `SELECT r.*, (SELECT COUNT(*) FROM transactions t WHERE t.ledger_id = r.ledger_id AND t.source = 'recurring'
-       AND t.deleted_at IS NULL
-       AND ((CASE WHEN json_valid(t.ai_json) THEN json_extract(t.ai_json, '$.recurring_rule_id') END) = r.id
-            OR (t.ai_json IS NULL AND t.note = r.name))) AS posted
+    `SELECT r.*, ${POSTED_SQL} AS posted
      FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
   ).map((r) => {
@@ -222,6 +237,7 @@ function renderRecurringPage(req, res, edit = null) {
     const total = items.reduce((s, i) => s + Number(i.amount_cents || 0), 0);
     return {
       ...r, items, total,
+      runSig: runSignature(r),
       freqLabel: { daily: '每天', weekly: '每周', monthly: '每月', yearly: '每年' }[r.frequency] || '每月',
       itemLabels: items.map((i) => ({
         ...i,
@@ -343,10 +359,21 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   const todayNow = todayStr();
   const dueNow = String(r.next_run_at || '').slice(0, 10);
   const backlogged = !!dueNow && dueNow < todayNow;
+  // 防重放：表单带着渲染时算好的一次性签名（覆盖执行日 / 上次执行时间 / 已入账笔数）。
+  // 执行过一次后签名必然对不上 → 双击、反代重试、别的标签页的旧页面都会被拦下。
+  // （早先试过比对执行日，挡不住：未到期的规则顺延后执行日不变。）
+  // 没带签名的请求（脚本 / 老页面）照常放行。
+  const runSig = String(req.body.run_sig || '').trim();
+  if (runSig) {
+    const posted = Number(get(`SELECT ${POSTED_SQL} AS posted FROM recurring_rules r WHERE r.id = ? AND r.ledger_id = ?`,
+      r.id, ledgerId)?.posted || 0);
+    if (!auth.sameToken(runSig, runSignature({ ...r, posted }))) {
+      res.flash('error', '这条周期账单刚刚已经执行过（可能是重复提交），请刷新页面后再操作');
+      return res.redirect('/recurring');
+    }
+  }
   // 立即记账与余额重算同生共死；入账失败要给出提示而不是 500。
-  // 防重放（浏览器 / 反代重试会记两笔「今天」的）需要表单一次性 token 才能可靠拦住，
-  // 执行日比对挡不住：未到期的规则顺延后执行日不变。已登记为待办。
-  // 同上：立即记账与余额重算同生共死。重复提交被乐观守卫拦下时要给出提示而不是 500
+  // 重复提交被乐观守卫拦下时同样给出提示而不是 500
   let done;
   try {
     done = tx(() => {

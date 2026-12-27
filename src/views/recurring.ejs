@@ -79,6 +79,8 @@
         <div class="row tiny mt12" style="gap:10px">
           <form method="post" action="/recurring/<%= r.id %>/run" style="display:inline" data-confirm="立即按「<%= r.name %>」记一笔？">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <%# 一次性签名：执行过一次后服务端状态变了，重复提交（双击 / 反代重试）会被拦下 %>
+            <input type="hidden" name="run_sig" value="<%= r.runSig %>">
             <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即记一笔</button>
           </form>
           <%# 编辑入口：以前只能「删除后重新创建」，会丢掉「已入账 N 笔」的归属（按规则 id 统计）和执行日连续性 %>

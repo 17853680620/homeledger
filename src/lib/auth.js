@@ -429,6 +429,18 @@ function anonCsrfSign(tsHex, nonceHex) {
   return crypto.createHmac('sha256', csrfSecret()).update(`${tsHex}.${nonceHex}`).digest('hex').slice(0, 24);
 }
 
+/**
+ * 给「带状态的表单提交」签名：同一份状态只能提交一次（服务端状态变了签名就对不上）。
+ * 密钥与 CSRF 同源（csrfSecret），不额外引入配置。
+ * @param {string} scope 用途标识，不同用途的签名互不通用
+ * @param {string} payload 被签名的状态（调用方自己拼）
+ */
+function signState(scope, payload) {
+  return crypto.createHmac('sha256', csrfSecret())
+    .update(`${scope}\u0002${String(payload ?? '')}`)
+    .digest('hex').slice(0, 24);
+}
+
 function issueAnonCsrf() {
   const tsHex = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');
   const nonceHex = crypto.randomBytes(4).toString('hex');
@@ -610,7 +622,7 @@ module.exports = {
   SqliteSessionStore,
   audit, auditLoginFailure, context, requireLogin, requireAdmin,
   membership, requireLedgerWrite, requireLedgerManage, requireTargetLedgerManage,
-  csrfToken, csrfProtect, configureCsrf, safeNext, sameToken,
+  csrfToken, csrfProtect, configureCsrf, safeNext, sameToken, signState,
   revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
   notify, ledgerWriterIds, notifyAdminIds, alreadyNotified,

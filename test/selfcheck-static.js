@@ -2030,6 +2030,27 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     importView.includes('查看失败明细') && importView.includes('JSON.parse(j.failed_detail)'), '');
 }
 
+// 第五十八批：周期账单「立即记一笔」防重放（一次性签名）
+{
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  const planningJs = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
+  const recurringView = fs.readFileSync(path.join(ROOT, 'src/views/recurring.ejs'), 'utf8');
+
+  ok('auth 提供状态签名（密钥与 CSRF 同源，不另起配置）',
+    authJs.includes('function signState(scope, payload)') && authJs.includes('crypto.createHmac(\'sha256\', csrfSecret())')
+    && /csrfToken, csrfProtect, configureCsrf, safeNext, sameToken, signState,/.test(authJs), '');
+  ok('签名覆盖执行日 / 上次执行时间 / 已入账笔数（执行过一次必然对不上）',
+    /rule\.id\}\|\$\{String\(rule\.next_run_at[\s\S]{0,40}rule\.last_run_at[\s\S]{0,40}rule\.posted/.test(planningJs), '');
+  ok('立即记账路由校验 run_sig（带了就必须匹配，不带照常放行）',
+    planningJs.includes("const runSig = String(req.body.run_sig || '').trim()")
+    && planningJs.includes('if (!auth.sameToken(runSig, runSignature({ ...r, posted })))')
+    && planningJs.includes('请刷新页面后再操作'), '');
+  ok('「立即记一笔」表单带一次性签名隐藏域',
+    recurringView.includes('name="run_sig" value="<%= r.runSig %>"'), '');
+  ok('已入账笔数的口径只有一段 SQL（页面展示与校验共用，不会各算各的）',
+    (planningJs.match(/t\.source = 'recurring'/g) || []).length === 1, '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
