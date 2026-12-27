@@ -827,8 +827,16 @@ router.post('/ai/bill', rateLimit.bigInflight, bigJson, async (req, res) => {
 /**
  * 账单文件导入（REST 与 MCP 共用）：confirm=false 只解析出预览，confirm=true 带 token 入库。
  * 给智能体的预览是精简版（汇总 + 前几笔 + 没写付款账户的行）——整份 200 行预览会把模型上下文塞满。
+ * 与网页导入共用同一把重活队列（import-flow.js 的 runExclusive）：解析与写库都是同步的，
+ * 智能体和家人同时导入时叠在一起会把整个进程占住十几秒。
  */
-function runOpenImport(req, body) {
+async function runOpenImport(req, body) {
+  const out = await importFlow.runExclusive(() => runOpenImportSync(req, body));
+  if (!out.ok) throw out.error;
+  return out.value;
+}
+
+function runOpenImportSync(req, body) {
   const { ledgerId, userId } = req.openAuth;
   const confirm = body.confirm === true || body.confirm === 'true' || body.confirm === 1;
   if (!confirm) {
@@ -925,12 +933,12 @@ function runOpenImport(req, body) {
   };
 }
 
-router.post('/import', rateLimit.bigInflight, bigJson, (req, res) => {
+router.post('/import', rateLimit.bigInflight, bigJson, async (req, res) => {
+  const out = await importFlow.runExclusive(() => runOpenImportSync(req, req.body || {}));
   try {
-    res.json({ ok: true, ...runOpenImport(req, req.body || {}) });
-  } catch (e) {
-    sendApiError(res, e);
-  }
+    if (!out.ok) return sendApiError(res, out.error);
+    return res.json({ ok: true, ...out.value });
+  } catch { /* 回包时客户端已断开：异步处理器里抛出去会变成未捕获的 Promise 拒绝 */ }
 });
 
 /* ---------------------------- 记录 / 截图回查 ----------------------------- */

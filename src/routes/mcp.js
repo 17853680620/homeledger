@@ -46,7 +46,9 @@ function failResult(e) {
     retryable: status === 429 || status >= 500,
   });
 }
-const runTool = (fn) => { try { return toolResult(fn()); } catch (e) { return failResult(e); } };
+// await fn()：账单导入工具要排重活队列（import-flow.js 的 runExclusive），返回的是 Promise；
+// 其余工具是同步的，await 一个普通值没有副作用。注册时的处理器本来就是 async。
+const runTool = async (fn) => { try { return toolResult(await fn()); } catch (e) { return failResult(e); } };
 
 // 只读工具名单在 TOOL_DEFS 之后从 readOnlyHint 派生（单一来源）
 

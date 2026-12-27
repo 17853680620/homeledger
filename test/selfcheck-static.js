@@ -1205,6 +1205,38 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     setView.includes('全站开放 API 令牌') && setView.includes("t.expires_at ? helpers.fmtDateTime(t.expires_at) : '永不过期'"), '');
 }
 
+// 第二十批：导入重活串行（网页与开放 API / MCP 共用一把队列）+ 超大文件前置粗筛
+{
+  const flow = fs.readFileSync(path.join(ROOT, 'src/lib/import-flow.js'), 'utf8');
+  ok('重活队列在 import-flow.js 里，导出给网页与开放 API 共用；两次之间让出两轮事件循环',
+    flow.includes('function runExclusive(work)')
+    && flow.includes('setImmediate(() => setImmediate(')
+    && flow.includes('module.exports = { previewImport, commitImport, runExclusive }'), '');
+  ok('行数闸门前置到整份解析之前（13MB 文件原来要先解析 2.4 秒才被拒）',
+    flow.includes('if (approxRows > MAX_IMPORT_ROWS * 3 + 2000)')
+    && flow.indexOf('approxRows > MAX_IMPORT_ROWS') < flow.indexOf('importer.parseBill(buf)'), '');
+
+  const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('网页预览与提交都走这把队列',
+    adm.includes('importFlow.runExclusive(work)') && (adm.match(/runHeavy\(res, \(\) => \{/g) || []).length === 2, '');
+  ok('跳过判据只看 res（req.destroyed 在请求体读完后就是 true，拿它当判据会把所有请求静默丢掉）',
+    adm.includes('if (res.writableEnded || res.destroyed) return;') && !adm.includes('!req.destroyed'), '');
+
+  const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
+  ok('开放 API 的导入与网页共用同一把队列',
+    op.includes('async function runOpenImport(req, body)')
+    && op.includes('function runOpenImportSync(req, body)')
+    && op.includes('await importFlow.runExclusive('), '');
+
+  const mcp = fs.readFileSync(path.join(ROOT, 'src/routes/mcp.js'), 'utf8');
+  ok('MCP 工具包装能等异步结果（导入工具排队列后返回的是 Promise）',
+    mcp.includes('const runTool = async (fn) => { try { return toolResult(await fn()); }'), '');
+
+  const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  ok('健康检查超时给 15 秒（大额导入是同步的，5 秒会把正常导入判成不健康）',
+    dockerfile.includes('--timeout=15s'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -843,28 +843,44 @@ router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
 // 所以这里自己挂一个解析器，且必须排在鉴权之后（与 routes/ai.js 的 bigJson 同一约定）
 const importJson = express.json({ limit: '32mb' });
 
+/**
+ * 重活（预览 / 提交）串行执行，拿到结果再回给客户端。
+ * 排队与「两次之间让出两轮事件循环」的逻辑在 import-flow.js 的 runExclusive 里，开放 API / MCP 走同一把队列。
+ * @param {object} res
+ * @param {() => ({status?:number, body:object}|void)} work 同步执行，返回要回给客户端的 JSON
+ */
+function runHeavy(res, work) {
+  importFlow.runExclusive(work).then((out) => {
+    try {
+      // 排队的这几秒里客户端可能已经断开：没有可回的东西，直接收工。
+      // 只看 res：请求体读完时 req.destroyed 已经是 true（Node 读完自动销毁 incoming 流），拿它当判据会把所有请求都静默丢掉
+      if (res.writableEnded || res.destroyed) return;
+      if (!out.ok) return res.status(400).json({ ok: false, error: out.error.message });
+      if (out.value) res.status(out.value.status || 200).json(out.value.body);
+    } catch { /* 回包时客户端已断开；这里绝不能再抛，否则未捕获的 Promise 拒绝会把整个进程带走 */ }
+  });
+}
+
 // 预览要把整个 27MB 请求体读进内存并解析（commit 只拿 token，是轻的），必须占大请求名额：
 // 没有闸门时几个并发上传就能把 1g 的容器撑到 OOM，而 commit 侧完全没有这层保护
 router.post('/api/import/preview', auth.requireLogin, auth.requireLedgerWrite, bigInflight, importJson, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  try {
+  runHeavy(res, () => {
     const { dataUrl, fileName } = req.body || {};
-    res.json({ ok: true, ...importFlow.previewImport({ ledgerId, userId: req.session.userId, dataUrl, fileName }) });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
-  }
+    return { body: { ok: true, ...importFlow.previewImport({ ledgerId, userId: req.session.userId, dataUrl, fileName }) } };
+  });
 });
 
 router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  try {
+  runHeavy(res, () => {
     // 默认账户不能是已停用的：兜底行会被写进停用账户，而账户总览与净资产都不含停用账户 —— 钱从统计里凭空消失。
     // （开放 API 侧已经有同样的校验，见 openapi.js 的 assertActiveAccount；网页侧原来漏了）
     const defId = req.body.default_account_id ? Number(req.body.default_account_id) : null;
     if (defId) {
       const acc = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', defId, ledgerId);
       if (acc && Number(acc.is_archived)) {
-        return res.status(400).json({ ok: false, error: '默认账户已停用：请先在「账户管理」里恢复它，或换一个账户' });
+        return { status: 400, body: { ok: false, error: '默认账户已停用：请先在「账户管理」里恢复它，或换一个账户' } };
       }
     }
     const r = importFlow.commitImport({
@@ -878,10 +894,8 @@ router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (r
       defaultAccountId: defId,
     });
     auth.audit(req, 'import.commit', { ledgerId, detail: `${r.fileName} 导入 ${r.imported} 笔` });
-    res.json({ ok: true, ...r, redirect: '/import' });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
-  }
+    return { body: { ok: true, ...r, redirect: '/import' } };
+  });
 });
 
 router.get('/export', auth.requireLogin, (req, res) => {

@@ -55,6 +55,14 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
   if (!m) throw new Error('请选择 CSV 账单文件');
   const buf = Buffer.from(m[1], 'base64');
   if (buf.length > MAX_FILE_BYTES) throw new Error('文件请小于 20MB');
+  // 行数闸门的前置粗筛：整份解析很贵（13MB 实测 2.4 秒，期间事件循环被占住，内存峰值也很高），
+  // 一眼就超限的文件不该先把时间与内存花掉才被拒。按换行符数粗算；解析会丢行（表头、空行、已关闭的交易），
+  // 所以留 3 倍 + 2000 行余量：只拦「明显超限」的，不会误伤正常文件（真被误伤时用户本来也要拆文件）。
+  let approxRows = 0;
+  for (let at = buf.indexOf(10); at !== -1; at = buf.indexOf(10, at + 1)) approxRows += 1;
+  if (approxRows > MAX_IMPORT_ROWS * 3 + 2000) {
+    throw new Error(`一次最多导入 ${MAX_IMPORT_ROWS} 行（这个文件约 ${approxRows} 行），请按时间范围拆成多个文件再导入`);
+  }
   const parsed = importer.parseBill(buf);
   if (parsed.error) throw new Error(parsed.error);
   // 行数闸门放在缓存之前：超限的预览既不该占内存，也不该让用户走到「确认导入」才被拒
@@ -134,4 +142,25 @@ function commitImport({ ledgerId, userId, token, autoCreateAccount = true, inclu
   return { ...r, fileName: cached.fileName, source: cached.source };
 }
 
-module.exports = { previewImport, commitImport };
+/**
+ * 重活串行：预览（整份解析）与提交（整批写库）都是同步的，一次几秒，期间整个进程无响应。
+ * 实测两份 2 万行账单同时提交：连着跑时，排在中间的请求要等两次的时长（/healthz 最慢 4.3 秒）；
+ * 排成队列并在两次之间让出两轮事件循环后，降到一次提交的时长（3.1 秒）—— 镜像健康检查的超时是 5 秒。
+ * 只让一轮（setImmediate）不够：两次提交会排在同一个 check 阶段里连着跑，中间的请求插不进来。
+ * 排队的请求不拒绝（导入照常完成），只是晚一点开始。
+ * （试过在途闸门：同步任务下它一次都不会触发 —— 第一个响应结束时名额已释放，第二个请求才走到闸门。）
+ * 网页与开放 API / MCP 共用这一把队列：智能体和家人同时导入时一样会叠在一起。
+ * @param {() => any} work 同步执行的重活
+ * @returns {Promise<{ok:true, value:any}|{ok:false, error:Error}>} 永不 reject —— 出错也走 ok:false，由调用方决定怎么回
+ */
+let heavyChain = Promise.resolve();
+function runExclusive(work) {
+  heavyChain = heavyChain.then(() => new Promise((resolve) => {
+    setImmediate(() => setImmediate(() => {
+      try { resolve({ ok: true, value: work() }); } catch (e) { resolve({ ok: false, error: e }); }
+    }));
+  }));
+  return heavyChain;
+}
+
+module.exports = { previewImport, commitImport, runExclusive };

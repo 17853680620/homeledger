@@ -25,7 +25,9 @@ USER node
 
 EXPOSE 5111
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+# 超时给 15 秒：账单导入是同步的（2 万行实测 3–5 秒，NAS 上更慢），期间整个进程无响应，
+# 5 秒会把正常的大额导入判成不健康。真卡死时 3 次重试（约 90 秒）照样能发现。
+HEALTHCHECK --interval=30s --timeout=15s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||5111)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "--no-warnings", "server.js"]
