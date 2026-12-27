@@ -584,13 +584,14 @@
   }
 
   /**
-   * AI 请求的前端超时：跟着服务端的 ai.timeout_ms 走（设置页可调到 120 秒），再多等 15 秒。
-   * 写死 90 秒的话，服务端还没超时前端就先放弃了：用户看到「请求超时」而模型其实还在跑，
-   * 勾了「识别后自动入库」的话账已经记进去了，重试一次就是重复记账。
+   * AI 请求的前端超时：服务端瞬态失败会退避后**重试一次**（ai.js 的 callModel），
+   * 最坏耗时是 2×timeout + 退避，所以这里按两倍算再多等 15 秒。
+   * 只按一倍算的话：服务端第二次尝试还在跑，前端已经 abort 并提示「请求超时」，
+   * 而服务端不会因为断连而取消 —— 勾了「识别后自动入库」的话账照样写进去了，用户重发一次就是重复记账。
    */
   function aiTimeoutMs() {
     const meta = document.querySelector('meta[name="ai-timeout"]');
-    return (Number(meta && meta.content) || 90000) + 15000;
+    return (Number(meta && meta.content) || 90000) * 2 + 15000;
   }
 
   /** 草稿气泡上的「确认记入 / 取消」 */
@@ -716,7 +717,17 @@
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);
         addBubble('bot error', esc(msg) + (isCfg ? ' <a href="/settings">去配置 →</a>' : ''));
       } else if (!data.items || !data.items.length) {
-        addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。');
+        // 空结果也要把 warnings / low_confidence 带出来：模型 401、没开视觉、有几笔把握不足被跳过 ——
+        // 只说「没识别到」的话用户只会反复重发、反复花钱
+        let extra = '';
+        if (data.warnings && data.warnings.length) extra += `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>`;
+        const shaky = data.low_confidence || [];
+        if (shaky.length) {
+          extra += `<div class="tiny muted mt4">这 ${shaky.length} 笔把握不足，没有自动入账，请手动补录：`
+            + shaky.map((it) => `${esc(it.merchant || it.note || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}`).join('、')
+            + '</div>';
+        }
+        addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。' + extra);
       } else {
         const bubble = addBubble('bot', resultHtml(data));
         bindAccountSelects(bubble, data);

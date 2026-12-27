@@ -152,6 +152,7 @@
     let failed = false;
     let lastText = ''; // 最近一次识别到的文本，结束时连同 onEnd 一起交给调用方
     let primed = false; // 壳里用 getUserMedia 预热过 WebView 的麦克风权限没有
+    let stopWatchdog = 0; // stop() 之后 onend 迟迟不来的兜底定时器
     const inShell = !!(window.Capacitor && window.Capacitor.Plugins);
     const setState = (on) => { listening = on; if (cb.onStateChange) cb.onStateChange(on); };
     const report = (code) => {
@@ -167,6 +168,7 @@
     };
     const start = () => {
       if (listening) return;
+      clearTimeout(stopWatchdog);
       // 上一轮实例的回调全部作废：它的 onend 可能在这一轮开始之后才派发（onerror 之后浏览器还会补一个 onend），
       // 留着就会拿这一轮的 failed / lastText 去收这一轮的工，甚至把这一轮的「在听」状态关掉
       if (rec) {
@@ -188,6 +190,7 @@
         if (cb.onResult) cb.onResult(text);
       };
       rec.onerror = (ev) => {
+        clearTimeout(stopWatchdog);
         // 出错立刻收工：不能等 onend（有的环境不触发，按钮会一直卡在「正在听…」）
         failed = true;
         setState(false);
@@ -204,7 +207,7 @@
         }
         report(code);
       };
-      rec.onend = () => { setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); };
+      rec.onend = () => { clearTimeout(stopWatchdog); setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); };
       setState(true);
       try { rec.start(); } catch (e) { setState(false); if (cb.onError) cb.onError('start-failed'); }
     };
@@ -214,7 +217,17 @@
       stop() {
         if (!rec) return;
         // 手动停止：onend 里照常回调，调用方决定要不要继续处理已说出的内容
-        try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); }
+        try { rec.stop(); } catch (e) { setState(false); if (cb.onEnd) cb.onEnd({ failed, text: failed ? '' : lastText }); return; }
+        // 有的内核 / WebView 在 stop() 之后不派发 onend：按钮会永远卡在「正在听…」，而且 listening 一直是 true，
+        // 之后每一次按下都在 start() 第一行静默 return —— 只能刷新页面。挂个看门狗兜底（壳里的原生引擎也是这么加的）。
+        clearTimeout(stopWatchdog);
+        stopWatchdog = setTimeout(() => {
+          if (!listening) return; // onend 已经来过了
+          if (rec) { rec.onresult = null; rec.onerror = null; rec.onend = null; try { rec.abort(); } catch (e) { /* 已停 */ } }
+          setState(false);
+          // 已经识别到文字就照常交出去（用户的话没白说），一个字都没有才算失败
+          if (cb.onEnd) cb.onEnd({ failed: !lastText, text: lastText });
+        }, 3000);
       },
       // 上滑取消：已经识别到的内容直接丢弃，不往调用方送
       cancel() {
@@ -669,7 +682,14 @@
           ac = new AC();
           // 没有用户手势直接建的 AudioContext 可能是 suspended，suspended 时 onaudioprocess 不触发
           if (ac.state === 'suspended') { try { await ac.resume(); } catch (e) { /* 有的 WebView 不给 resume，照常录 */ } }
-          if (stale()) { dropOwn(); return; }
+          if (stale() || cancelled) { dropOwn(); return; }
+          // resume() 期间用户可能已经松手：此刻 recording 还是 false，stop() 会直接 no-op ——
+          // 不在这里拦下的话麦克风会在松手后继续录到 60 秒上限，还把一段环境噪音整段送去识别
+          if (userReleased()) {
+            dropOwn();
+            if (cb.onEnd) cb.onEnd({ failed: false, text: '' });
+            return;
+          }
           stream = mic;
           ctx = ac;
           const source = ac.createMediaStreamSource(mic);
@@ -698,14 +718,21 @@
           // 优先用自建的流式服务（边说边出字、音频不出 NAS）；拿不到会话就退回「累积上传」
           try {
             const r = await postJson('/api/ai/asr/stream', { op: 'start' });
-            if (r && r.ok && r.session && !cancelled && !stale()) {
+            // 收工 / 取消 / 换了一轮：finish() 不自增 session，所以 stale() 仍是 false ——
+            // 不看 recording 的话这里会把 streamTimer / autoStop 建在 cleanup() 之后：
+            // 泄漏的 autoStop 60 秒后会把用户正在进行的新一轮录音掐断并上传，泄漏的 interval 与新一轮并存
+            if (stale() || cancelled || !recording) {
+              if (r && r.ok && r.session) postJson('/api/ai/asr/stream', { op: 'cancel', session: r.session }).catch(() => {});
+              dropOwn();
+              return;
+            }
+            if (r && r.ok && r.session) {
               streamSession = r.session;
               finalSource = r.finalSource === 'model' ? 'model' : 'local';
               streamTimer = setInterval(flushStream, ASR_STREAM_MS);
             }
           } catch (e) { /* 没有流式服务 */ }
-          if (stale()) { dropOwn(); return; } // 等会话期间又按了一轮：这一轮自己建的音频图自己收
-          if (cancelled) return; // 上面等会话期间用户已经松手取消了
+          if (stale() || cancelled || !recording) { dropOwn(); return; }
           if (!streamSession) startCumulativeLive();
           autoStop = setTimeout(() => { if (recording) finish(true); }, ASR_MAX_MS);
         } catch (e) {

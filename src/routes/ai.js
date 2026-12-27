@@ -18,11 +18,14 @@ const asrStream = require('../lib/asr-stream');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
-const { aiLimit, asrStreamLimit, aiInflight } = require('../lib/ratelimit');
+const { aiLimit, asrStreamLimit, aiInflight, asrStreamInflight } = require('../lib/ratelimit');
 
 const router = express.Router();
 // 截图请求体最大约 64MB：只在登录与限流之后才解析（原因见 server.js 的 SKIP_GLOBAL_BODY）
 const bigJson = express.json({ limit: '64mb' });
+// 语音整段上传：音频上限 10MB（asr.MAX_AUDIO_BYTES），base64 后约 13.4MB —— 16MB 够用。
+// 原来挂的是 64MB 的 bigJson：四个并发就能把 4×64MB 读进内存，解析完才被 parseAudio 拒掉。
+const asrJson = express.json({ limit: '16mb' });
 // 流式分片：单段上限 2MB（见下面 chunk 分支），base64 之后约 2.7MB，留到 4MB。
 // 这条路径也在 SKIP_GLOBAL_BODY 里（全局解析器只有 4MB 且排在鉴权之前），所以必须自己挂一个。
 const streamJson = express.json({ limit: '4mb' });
@@ -255,6 +258,12 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     let created = [];
     let errors = [];
     let linked = [];
+    if (autoSave && (res.destroyed || res.writableEnded)) {
+      // 客户端已经断开（前端超时 abort，或用户切走了）：识别结果没人接收，照样入库的话
+      // 用户看到的是「请求超时」，重发一次同一笔就记两遍。这里只丢弃本次结果，存下的截图照常回滚。
+      rollbackImages(ledgerId, saved);
+      return res.status(499).json({ ok: false, error: '客户端已断开，本次未入库' });
+    }
     if (autoSave) {
       const list = usable.map((it) => ({
         type: it.type || 'expense',
@@ -287,7 +296,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       });
       created = batch.ids;
       errors = batch.errors.map((e) => {
-        const it = items[e.index] || {};
+        // batch.errors 的下标是相对 list（= usable，已过滤掉低把握 / 暂填账户的子集）的，
+        // 不是全量 items —— 用 items[e.index] 会点名到另一笔记录上，用户会去改错的那一笔
+        const it = usable[e.index] || {};
         return `${it.merchant || it.note || '一笔'}：${e.message}`;
       });
       linked = linkedNow;
@@ -335,7 +346,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
  * 录音 → 文本：App 里系统语音不可用时的兜底（浏览器录音后上传到这里）。
  * 复用 AI 配置的接口地址与 Key（MiniMax 是 /speech_to_text），不新增凭据。
  */
-router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, aiInflight, bigJson, async (req, res) => {
+router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, aiInflight, asrJson, async (req, res) => {
   const body = req.body || {};
   try {
     const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh' });
@@ -354,7 +365,9 @@ router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, 
  * 本地流式识别（自建服务）的会话桥接：浏览器按住说话时每 250ms 送一段音频过来，
  * 这里转给流式服务并把最新的识别文本回给浏览器。op：start / chunk / finish / cancel。
  */
-router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, asrStreamLimit, streamJson, async (req, res) => {
+// 流式分片也要占在途名额：限流只管每分钟 600 次，一次灌满就能让几十个 1MB 包体同时进内存
+// （body-parser 在 handler 之前就把整个 body 读完了），1GB 上限下会被 OOM kill
+router.post('/api/ai/asr/stream', auth.requireLogin, auth.requireLedgerWrite, asrStreamLimit, asrStreamInflight, streamJson, async (req, res) => {
   const body = req.body || {};
   const userId = req.session.userId;
   const op = String(body.op || '');

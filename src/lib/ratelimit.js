@@ -101,4 +101,11 @@ const bigInflight = inflight(2);
  */
 const aiInflight = inflight(4, '模型服务繁忙，请稍后再试');
 
-module.exports = { hit, middleware, aiLimit, asrStreamLimit, anonFlood, anonFloodKey, inflight, bigInflight, aiInflight };
+/**
+ * 语音流式分片：每 250ms 一段、每段最多 1MB 的包体。限流只管每分钟次数（600 次），
+ * 不管同时在途多少个 —— 灌满一个窗口就能让几十个包体同时进内存，1GB 上限下会被 OOM kill。
+ * 流式会话正常只有 1 个在途（start 之后是 chunk），2 个名额够用；被挡的请求前端会退回累积上传。
+ */
+const asrStreamInflight = inflight(2, '语音数据处理中，请稍后再试');
+
+module.exports = { hit, middleware, aiLimit, asrStreamLimit, asrStreamInflight, anonFlood, anonFloodKey, inflight, bigInflight, aiInflight };

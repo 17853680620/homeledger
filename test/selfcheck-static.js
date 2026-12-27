@@ -947,6 +947,36 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     restoreIdx > 0 && trashView.slice(Math.max(0, restoreIdx - 300), restoreIdx).includes('canWrite(ledger && ledger.role)'), '');
 }
 
+// 第九批：AI / 语音链路（子 agent 审计 + 逐条复核）
+{
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  // finish() 不自增 session，所以收工之后 stale() 仍是 false；await 之后不看 recording 就会把
+  // streamTimer / autoStop 建在 cleanup() 之后 —— 泄漏的 autoStop 60 秒后会掐断正在进行的新一轮录音
+  ok('录音引擎在 await 之后复查 recording（否则定时器泄漏到下一轮，60 秒后掐断新录音）',
+    appJs.includes('if (stale() || cancelled || !recording) {') && appJs.includes("op: 'cancel', session: r.session"), '');
+  ok('Web Speech 的 stop() 挂看门狗（onend 不来时按钮永远卡住、之后每次按下都静默 return）',
+    appJs.includes('stopWatchdog = setTimeout(') && appJs.includes('clearTimeout(stopWatchdog)'), '');
+
+  const asst = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  ok('前端 AI 超时按服务端最坏耗时算（服务端瞬态失败会重试一次 = 2×timeout）',
+    /\* 2 \+ 15000/.test(asst), '');
+  ok('空识别结果也把 warnings / low_confidence 告诉用户（否则用户只会反复重发）',
+    asst.includes('data.low_confidence') && asst.includes('把握不足，没有自动入账'), '');
+
+  const aiRoute = fs.readFileSync(path.join(ROOT, 'src/routes/ai.js'), 'utf8');
+  ok('语音整段上传用 16MB 解析器（音频上限 10MB，原来挂 64MB 的 bigJson）',
+    aiRoute.includes("const asrJson = express.json({ limit: '16mb' })") && aiRoute.includes('aiInflight, asrJson'), '');
+  ok('语音流式分片挂在途闸门（限流只管次数，不管同时在途多少个包体）',
+    aiRoute.includes('asrStreamLimit, asrStreamInflight, streamJson'), '');
+  ok('自动入库的失败文案按下标取 usable（batch.errors 的下标相对 usable，不是全量 items）',
+    aiRoute.includes('const it = usable[e.index] || {};'), '');
+  ok('客户端已断开时自动入库不写库（否则用户看到超时重发一次就是重复记账）',
+    aiRoute.includes('res.destroyed || res.writableEnded') && aiRoute.includes('客户端已断开'), '');
+
+  const rl = fs.readFileSync(path.join(ROOT, 'src/lib/ratelimit.js'), 'utf8');
+  ok('语音流式分片有独立在途闸门', rl.includes('const asrStreamInflight = inflight(2'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
