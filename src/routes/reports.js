@@ -39,9 +39,13 @@ function parseRange(q, ledgerId) {
     };
   }
   if (preset === 'all') {
-    // 起始日取「当前账本」最早的一笔交易；账本里还没有记录时退回本月
-    const first = get('SELECT MIN(txn_date) AS d FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
-    return { start: first?.d || `${curMonth}-01`, end: today, label: '全部时间', preset, key: 'all' };
+    // 起止取「当前账本」最早与最晚的一笔交易；账本里还没有记录时退回本月。
+    // 结束日原来写死今天：只记了未来日期（周期账单预记、订阅扣费日）时，未来流水被整段排除，
+    // 报表合计与账户余额（含未来流水）对不上；最早一笔晚于今天时区间还会倒置成空，整页显示 0。
+    const row = get('SELECT MIN(txn_date) AS lo, MAX(txn_date) AS hi FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId);
+    const start = row?.lo || `${curMonth}-01`;
+    const end = row?.hi && row.hi > today ? row.hi : today;
+    return { start, end, label: '全部时间', preset, key: 'all' };
   }
   // 月份必须真实存在：2026-13 会被 \d{2} 放行，然后标签写「2026年13月」、区间查不到任何数据
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(q.month || '')) ? q.month : curMonth;

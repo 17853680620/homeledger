@@ -1336,6 +1336,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && ai.includes('if (fingerprint) rememberConfirm(fingerprint, body);'), '');
 }
 
+// 第二十五批：报表 / 日历 / 搜索的正确性与健壮性
+{
+  const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
+  ok('月份参数必须真实存在（2026-13 会被 \\d{2} 放行，然后星期错位、热力图 NaN）',
+    dash.includes('const MONTH_RE = /^\\d{4}-(0[1-9]|1[0-2])$/;') && !dash.includes('/^\\d{4}-\\d{2}$/'), '');
+  ok('日历选中日期必须是真实存在、且属于所看月份的一天（2026-02-30 原来静默进位到 3 月 2 日）',
+    dash.includes('txn.isValidDate(rawDate) && rawDate.startsWith(`${month}-`)'), '');
+  ok('日历当天合计取查询结果的 sum（原来只按拿到的 100 行累加，超过 100 笔就少算）',
+    dash.includes('selectedSum: dayList.sum, selectedTotal: dayList.total'), '');
+  ok('搜索：重复的查询参数取第一个值（数组绑进 SQL 会整页 500）',
+    dash.includes('const first = (v) => (Array.isArray(v) ? v[0] : v);'), '');
+  ok('搜索：关键词限长 100；日期区间校验后明说被忽略',
+    dash.includes('const keyword = kwRaw.slice(0, 100);') && dash.includes('const invalidDates = ['), '');
+
+  const rep = fs.readFileSync(path.join(ROOT, 'src/routes/reports.js'), 'utf8');
+  ok('报表「全部时间」的结束日取库里最晚一笔（原来写死今天：未来流水被排除，区间还可能倒置成空）',
+    rep.includes('SELECT MIN(txn_date) AS lo, MAX(txn_date) AS hi'), '');
+
+  const txnLib = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('分类聚合按 id 分组（同名分类原来被合并，下钻却拆开，合计对不上）',
+    txnLib.includes('GROUP BY COALESCE(pc.id, c.id, -1)'), '');
+
+  const cal = fs.readFileSync(path.join(ROOT, 'src/views/calendar.ejs'), 'utf8');
+  ok('日历：当天合计取全量、截断有提示、外币行标币种',
+    cal.includes('selectedSum.expense') && cal.includes('这天共') && cal.includes('t.currency !== baseCurrency'), '');
+
+  const repView = fs.readFileSync(path.join(ROOT, 'src/views/reports.ejs'), 'utf8');
+  ok('报表「结余」卡片说明口径（不含转账 / 借贷 / 投资 / 余额调整）',
+    repView.includes('不含转账 / 借贷 / 投资 / 余额调整'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

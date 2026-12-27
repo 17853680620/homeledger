@@ -905,7 +905,11 @@ function summary(ledgerId, start, end) {
   return { income, expense, net: income - expense, count: Number(row?.count || 0) };
 }
 
-/** 按一级分类聚合 */
+/**
+ * 按一级分类聚合。
+ * GROUP BY 用 id 不用名字：系统分类与自建分类同名（都叫「餐饮」）时，按名字会把两个分类合并成一行，
+ * 而下钻（subcategoryBreakdown）按 c.id 分组会把它们拆开 —— 环形图与下钻明细的合计对不上。
+ */
 function categoryBreakdown(ledgerId, start, end, kind = 'expense') {
   const types = kind === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
   const rows = all(
@@ -918,7 +922,7 @@ function categoryBreakdown(ledgerId, start, end, kind = 'expense') {
      LEFT JOIN categories pc ON pc.id = c.parent_id
      WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
        AND t.type IN (${types.map(() => '?').join(',')})
-     GROUP BY COALESCE(pc.name, c.name, '未分类')
+     GROUP BY COALESCE(pc.id, c.id, -1)
      ORDER BY total DESC`,
     ledgerId, start, end, ...types
   );

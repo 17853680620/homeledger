@@ -76,6 +76,13 @@
   <% if (invalidRange && invalidRange.length) { %>
     <div class="flash warn mt12"><span>金额区间里的<%= invalidRange.join('、') %>不是合法金额，这一项已忽略。</span></div>
   <% } %>
+  <%# 日期区间同理：2026-02-30 会把 2/28 排除在外，起始日晚于结束日会静默返回空 %>
+  <% if (invalidDates && invalidDates.length) { %>
+    <div class="flash warn mt12"><span>日期区间里的<%= invalidDates.join('、') %>无效，这一项已忽略。</span></div>
+  <% } %>
+  <% if (keywordTruncated) { %>
+    <div class="flash warn mt12"><span>关键词太长，只按前 100 个字符搜索。</span></div>
+  <% } %>
 </div>
 
 <% if (hasQuery) { %>

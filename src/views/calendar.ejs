@@ -52,12 +52,16 @@
         <h2><%= helpers.relDate(selected) %></h2>
         <span class="muted small"><%= helpers.weekdayOf(selected) %></span>
       </div>
-      <% var daySum = selectedRows.reduce(function(acc, t){ if (t.is_expense) acc.expense += t.amount_base_cents; if (t.is_income) acc.income += t.amount_base_cents; return acc; }, { expense: 0, income: 0 }); %>
+      <%# 合计取查询结果给的 sum（不受 100 条分页影响）：原来只按拿到的行累加，
+          某天超过 100 笔时右侧合计会比左边日历格里的当日金额小，而且没有任何截断提示 %>
       <div class="row between wrap mb12">
-        <span class="small">支出 <b class="amount expense"><%= helpers.fmtAmount(daySum.expense) %></b></span>
-        <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(daySum.income) %></b></span>
+        <span class="small">支出 <b class="amount expense"><%= helpers.fmtAmount(selectedSum.expense) %></b></span>
+        <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(selectedSum.income) %></b></span>
         <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a><% } %>
       </div>
+      <% if (selectedTotal > selectedRows.length) { %>
+        <div class="notice mb12">这天共 <%= selectedTotal %> 笔，下面只列出前 <%= selectedRows.length %> 笔；上方合计是全部 <%= selectedTotal %> 笔的。</div>
+      <% } %>
       <% if (!selectedRows.length) { %>
         <div class="empty" style="padding:22px 8px">这天还没有记录</div>
       <% } else { %>
@@ -82,6 +86,8 @@
             </div>
             <div class="txn-amt amount <%= amtClassOf(t) %>">
               <%= amtSignOf(t) %><%= helpers.fmtAmount(t.flow === 'adjust' ? Math.abs(Number(t.amount_cents)) : t.amount_cents) %>
+              <%# 外币行显示的是原币金额，与上方按本位币算的合计对不上：标出币种（与交易列表同一写法） %>
+              <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %></div><% } %>
             </div>
           </div>
         <% }); %>

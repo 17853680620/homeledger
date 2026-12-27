@@ -10,6 +10,12 @@ const { budgetPeriodRange, budgetUsedInRange } = require('../lib/scheduler');
 
 const router = express.Router();
 
+/**
+ * 月份参数必须真实存在：2026-13 / 2026-00 会被 \d{2} 放行，然后星期错位、
+ * 热力图算出 NaN（viewBox="0 0 518 NaN"，整张图不渲染）。与报表页同一口径。
+ */
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 /* -------------------------------- 首页仪表盘 ------------------------------- */
 
 router.get('/', auth.requireLogin, (req, res) => {
@@ -18,7 +24,7 @@ router.get('/', auth.requireLogin, (req, res) => {
     return res.render('no-ledger', { title: '开始使用', activeNav: 'home' });
   }
   const ledgerId = Number(ledger.id);
-  const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
+  const month = MONTH_RE.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
   const range = { start: `${month}-01`, end: `${month}-31` };
 
   const cur = txn.summary(ledgerId, range.start, range.end);
@@ -107,7 +113,7 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
+  const month = MONTH_RE.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
   const days = txn.dailyBreakdown(ledgerId, `${month}-01`, `${month}-31`);
   const dayMap = new Map(days.map((d) => [d.date, d]));
   const cells = [];
@@ -120,17 +126,24 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
     cells.push({ ...info, day: d, date });
   }
   const monthSummary = txn.summary(ledgerId, `${month}-01`, `${month}-31`);
-  const maxExpense = Math.max(...days.map((d) => d.expense), 1);
+  const maxExpense = days.reduce((m, d) => Math.max(m, Number(d.expense) || 0), 1);
   // 没传 date 时取「所看月份」的一天：原来一律取今天，翻到别的月份时右侧「当天明细」还显示今天，
-  // 点「＋ 补记」跳到记一笔页预填的也是今天 —— 想补记上个月的账，结果记到今天去了
-  const selected = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || ''))
-    ? req.query.date
+  // 点「＋ 补记」跳到记一笔页预填的也是今天 —— 想补记上个月的账，结果记到今天去了。
+  // 传了 date 也必须是真实存在、且属于所看月份的一天：2026-02-30 会被格式正则放行、
+  // JS 解析时静默进位到 3 月 2 日（标题写 2 月 30 日、星期却是 3 月 2 日的）；跨月的 date 会让右侧明细与左边日历对不上。
+  const rawDate = String(req.query.date || '');
+  const selected = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && txn.isValidDate(rawDate) && rawDate.startsWith(`${month}-`)
+    ? rawDate
     : (month === monthOfToday() ? todayStr() : `${month}-01`);
-  const selectedRows = txn.listTransactions(ledgerId, { from: selected, to: selected, pageSize: 100 }).rows;
+  const dayList = txn.listTransactions(ledgerId, { from: selected, to: selected, pageSize: 100 });
 
   res.render('calendar', {
     title: '记账日历', activeNav: 'calendar', month, monthLabel: u.monthLabel(month),
-    cells, days, monthSummary, maxExpense, selected, selectedRows, today: todayStr(), WEEKDAYS: u.WEEKDAYS,
+    cells, days, monthSummary, maxExpense, selected,
+    // 合计与总数取自查询结果（不受 100 条分页影响）：原来页面只按拿到的 100 行累加，
+    // 某天超过 100 笔时右侧「支出 / 收入」会比左边日历格里的当日金额小，且没有任何截断提示
+    selectedRows: dayList.rows, selectedSum: dayList.sum, selectedTotal: dayList.total,
+    today: todayStr(), WEEKDAYS: u.WEEKDAYS,
   });
 });
 
@@ -150,16 +163,33 @@ router.get('/search', auth.requireLogin, (req, res) => {
     minRaw && minCents === null ? `下限「${minRaw}」` : null,
     maxRaw && maxCents === null ? `上限「${maxRaw}」` : null,
   ].filter(Boolean);
+  // 重复的查询参数（?type=a&type=b）会被 Express 解析成数组，原样传下去 node:sqlite 绑定直接抛错（整页 500）：
+  // 这几个字符串字段一律取第一个值（数字字段过 Number 后变成 NaN，不会参与绑定）
+  const first = (v) => (Array.isArray(v) ? v[0] : v);
+  const kwRaw = String(first(req.query.q) || '').trim();
+  const fromRaw = String(first(req.query.from) || '').trim();
+  const toRaw = String(first(req.query.to) || '').trim();
+  // 关键词限长 100：不限的话 8KB 的关键词会让 count / 列表 / 合计三条 SQL 各做一次全表 LIKE，
+  // 还会被回显进每一个分页链接（HTML 体积成倍膨胀）
+  const keyword = kwRaw.slice(0, 100);
+  // 日期必须真实存在：2026-02-30 会把 2/28 排除在外、起始日晚于结束日会静默返回空 ——
+  // 与金额区间同一口径：非法就明说这一项被忽略，而不是给一个看着正常的空结果
+  const dateOk = (v) => !v || txn.isValidDate(v);
+  const invalidDates = [
+    !dateOk(fromRaw) ? `起始日「${fromRaw}」` : null,
+    !dateOk(toRaw) ? `结束日「${toRaw}」` : null,
+    dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw ? '起始日晚于结束日' : null,
+  ].filter(Boolean);
   const f = {
-    keyword: String(req.query.q || '').trim(),
-    type: req.query.type || '',
+    keyword,
+    type: first(req.query.type) || '',
     categoryId: req.query.category_id ? Number(req.query.category_id) : null,
     accountId: req.query.account_id ? Number(req.query.account_id) : null,
     memberId: req.query.member_id ? Number(req.query.member_id) : null,
     tagId: req.query.tag_id ? Number(req.query.tag_id) : null,
-    source: req.query.source || '',
-    from: req.query.from || '',
-    to: req.query.to || '',
+    source: first(req.query.source) || '',
+    from: invalidDates.length ? '' : fromRaw,
+    to: invalidDates.length ? '' : toRaw,
     minCents,
     maxCents,
     sort: req.query.sort || 'date_desc',
@@ -178,6 +208,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
     title: '搜索与筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange,
+    invalidDates, keywordTruncated: kwRaw.length > keyword.length,
     form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),
   });

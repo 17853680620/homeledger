@@ -65,6 +65,8 @@
     <div class="value amount <%= sum.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(sum.net) %></div>
     <% var saveRate = sum.income > 0 ? (sum.net / sum.income) * 100 : null; %>
     <div class="delta">储蓄率 <%= saveRate === null || saveRate < -100 ? '—' : saveRate.toFixed(1) + '%' %></div>
+    <%# 结余是「收入 − 支出」，与账户余额的变化天然不等：转账 / 借贷 / 投资 / 余额调整都不计收支 %>
+    <div class="tiny muted">不含转账 / 借贷 / 投资 / 余额调整</div>
   </div>
   <div class="stat">
     <div class="label">笔均支出</div>

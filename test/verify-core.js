@@ -196,6 +196,27 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const s2 = await admin.get('/search?max=0');
     check('「金额 ≤ 0」真的按 0 筛（原来被当成没填，返回全部）',
       s2.status === 200 && s2.text.includes(`找到 <b>${expectN}</b> 笔`), `HTTP ${s2.status}，期望 ${expectN} 笔`);
+    // 重复的查询参数会被 Express 解析成数组，原样传给 node:sqlite 会抛错（整页 500）
+    const s3 = await admin.get('/search?type=expense&type=income');
+    check('重复的查询参数不炸（原来数组直接绑进 SQL，500）', s3.status === 200, `HTTP ${s3.status}`);
+    const s4 = await admin.get('/search?from=2026-02-30');
+    check('不存在的日期明说被忽略（原来静默把 2/28 排除在外）',
+      s4.status === 200 && s4.text.includes('日期区间里的') && s4.text.includes('无效'), `HTTP ${s4.status}`);
+    const s5 = await admin.get('/search?from=2026-12-01&to=2026-01-01');
+    check('起始日晚于结束日明说被忽略（原来静默返回空）',
+      s5.status === 200 && s5.text.includes('起始日晚于结束日'), `HTTP ${s5.status}`);
+    const longKw = '关'.repeat(200);
+    const s6 = await admin.get('/search?q=' + encodeURIComponent(longKw));
+    check('超长关键词被截断并明说（原来 8KB 关键词会让三条 SQL 各做一次全表 LIKE）',
+      s6.status === 200 && s6.text.includes('只按前 100 个字符搜索'), `HTTP ${s6.status}`);
+    // 日历：13 月 / 00 月会被 \d{2} 放行，然后星期错位、热力图算出 NaN
+    const cal13 = await admin.get('/calendar?month=2026-13');
+    check('13 月被当成非法月份回落到本月（原来星期错位、热力图 NaN）',
+      cal13.status === 200 && !cal13.text.includes('2026年13月') && !cal13.text.includes('NaN'), `HTTP ${cal13.status}`);
+    const calBad = await admin.get('/calendar?month=2026-02&date=2026-02-30');
+    check('不存在的选中日期回落到当月 1 号（原来静默进位到 3 月 2 日）',
+      calBad.status === 200 && !calBad.text.includes('2月30日') && calBad.text.includes('date=2026-02-01'),
+      `HTTP ${calBad.status}`);
   }
 
   /* ---------------------- 分摊在列表里看得见 ---------------------- */
