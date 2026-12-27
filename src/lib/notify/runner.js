@@ -24,12 +24,15 @@ function parseDetail(raw) {
   return { results: [], late: false };
 }
 
-/** 放弃一期时给账本的可写成员留一条站内通知（去重键保证同一期只提醒一次） */
+/**
+ * 放弃一期时留一条站内通知（去重键保证同一期只提醒一次）。
+ * 只发给站点管理员：通知渠道配置只有管理员能看，普通成员点「查看」只会落到没有通知配置的设置页。
+ */
 function notifyGiveUp(freq, key, ledgerId, state) {
   const dedupeKey = `digest-giveup:${freq}:${key}`;
   if (auth.alreadyNotified(dedupeKey)) return;
   const failed = (state.results || []).filter((r) => !r.ok).map((r) => r.channel).join('、') || '未知渠道';
-  for (const uid of auth.ledgerWriterIds(ledgerId)) {
+  for (const uid of auth.notifyAdminIds(ledgerId)) {
     auth.notify(uid, {
       kind: 'warn',
       ledgerId,

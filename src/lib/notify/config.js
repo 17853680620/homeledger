@@ -96,10 +96,12 @@ function resolveLedgerId(cfg = getNotifyConfig()) {
   return first ? Number(first.id) : 0;
 }
 
-function validate(body, before) {
+function validate(body) {
   const str = (k) => String(body[k] == null ? '' : body[k]).trim();
   const out = {};
-  const time = str('notify.time') || before.time;
+  // 留空原来会静默回落旧值：提示「已保存」但发送时间其实没变，用户以为改了
+  const time = str('notify.time');
+  if (!time) throw new Error('发送时间不能为空（HH:MM）');
   if (!TIME_RE.test(time)) throw new Error('发送时间格式不对（HH:MM）');
   out.time = time;
 
@@ -129,7 +131,7 @@ function validate(body, before) {
  */
 function saveNotifyConfig(body = {}) {
   const before = getNotifyConfig();
-  const v = validate(body, before);
+  const v = validate(body);
   const str = (k) => String(body[k] == null ? '' : body[k]).trim();
   const on = (k) => (body[k] ? 'true' : 'false');
   // 密钥：留空 = 保持原值；勾选清除才清空

@@ -746,6 +746,8 @@
                 <td class="col-act">
                   <form method="post" action="/settings/api-tokens/<%= t.id %>/revoke" style="display:inline" data-confirm="吊销「<%= t.name %>」（<%= t.owner %>）？用它的工具会立刻失效，且无法恢复。">
                     <input type="hidden" name="_csrf" value="<%= csrf %>">
+                    <%# 吊销后跳回「系统管理」标签，否则会被带到「开放 API」 %>
+                    <input type="hidden" name="via" value="admin">
                     <button class="btn btn-sm btn-danger" type="submit">吊销</button>
                   </form>
                 </td>

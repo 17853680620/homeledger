@@ -42,6 +42,15 @@ function includeInNetOf(body) {
 function createAccount(ledgerId, body = {}) {
   const name = String(body.name || '').trim();
   if (!name) throw new Error('请填写账户名称');
+  // 同名账户不允许再建：按名字解析（开放 API / 智能体 / 账单导入）时同名会静默取第一个，
+  // 钱可能记到用户没点名的那个账户上；停用的同名账户也算（导入遇到它会「恢复」而不是新建）。
+  const trimmed = name.slice(0, 30);
+  const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, trimmed);
+  if (dup) {
+    throw new Error(dup.is_archived
+      ? `已经有一个叫「${trimmed}」的停用账户：请到账户管理恢复它，或换一个名字`
+      : `已经有一个叫「${trimmed}」的账户了：请换一个名字，或直接用那个账户`);
+  }
   // 白名单按「自己的键」判：ACCOUNT_TYPE_MAP 是普通对象，type=constructor 之类会取到原型上的值，
   // 非法账户类型会原样落库（界面上按类型分组、图标、统计都认不出它）。
   // 未知类型落成 cash 是网页表单的有意兜底（表单只有合法选项）；开放 API 侧要报错，见 openapi.js 的 assertOpenAccountType

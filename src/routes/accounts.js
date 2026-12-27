@@ -206,8 +206,25 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
   };
   const result = txn.listTransactions(ledgerId, f);
   const form = fd.txFormData(ledgerId);
+  // 筛选区间内这个账户的「流入 / 流出」：listTransactions 的 sum 只算收支（不含转账 / 借贷 / 投资 / 余额调整），
+  // 只看那两数用户在这页对不上账（初始余额 + 收支 ≠ 当前余额）。这里按 txnEffects 的口径补一份余额变动。
+  const flowRows = all(
+    `SELECT type, account_id, to_account_id, SUM(amount_base_cents) AS amt FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND (account_id = ? OR to_account_id = ?)
+       AND (? = '' OR txn_date >= ?) AND (? = '' OR txn_date <= ?)
+     GROUP BY type, account_id, to_account_id`,
+    ledgerId, Number(acc.id), Number(acc.id), f.from, f.from, f.to, f.to
+  );
+  let inflow = 0;
+  let outflow = 0;
+  for (const r of flowRows) {
+    for (const e of txnEffects({ type: r.type, amount_base_cents: Number(r.amt), account_id: r.account_id, to_account_id: r.to_account_id })) {
+      if (Number(e.accountId) !== Number(acc.id)) continue;
+      if (e.delta > 0) inflow += e.delta; else outflow += -e.delta;
+    }
+  }
   res.render('account-detail', {
-    title: `账户 · ${acc.name}`, activeNav: 'accounts', acc, f, result,
+    title: `账户 · ${acc.name}`, activeNav: 'accounts', acc, f, result, flow: { inflow, outflow },
     groups: txn.groupByDate(result.rows), form,
     typeLabel: ACCOUNT_TYPE_MAP[acc.type]?.label || acc.type,
   });

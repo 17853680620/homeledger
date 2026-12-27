@@ -29,7 +29,9 @@
       <span class="expense"><%= helpers.fmtAmount(result.sum.expense) %></span> /
       <span class="income"><%= helpers.fmtAmount(result.sum.income) %></span>
     </div>
-    <div class="delta"><%= f.from || '开始' %> ~ <%= f.to || '至今' %></div>
+    <div class="delta"><%= f.from || '开始' %> ~ <%= f.to || '至今' %>（不含转账 / 借贷 / 投资 / 余额调整）</div>
+    <%# 余额变动按 txnEffects 口径算（含上面被排除的类型），否则「初始余额 + 收支 ≠ 当前余额」用户在这页对不上账 %>
+    <div class="delta">余额变动：流入 <%= helpers.fmtAmount(flow.inflow) %> · 流出 <%= helpers.fmtAmount(flow.outflow) %></div>
   </div>
 </div>
 

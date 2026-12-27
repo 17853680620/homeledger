@@ -105,9 +105,12 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     : null;
   if (oneShot && oneShot.kind === 'pw') {
     // 管理员重置的口令：明文只在这一次的响应里给管理员本人看（不写 session，库里只有哈希）
+    // 重置自己时当前这个浏览器会话会被 flash 改写重新落库、仍然保持登录，提示不能照搬「会话已清除」
     res.locals.flash = {
       type: 'success',
-      message: `已重置 ${oneShot.name} 的密码为：${oneShot.pw}（登录会话与 API 令牌已清除，请转告本人后尽快修改）`,
+      message: oneShot.self
+        ? `已重置你自己的密码为：${oneShot.pw}（你的 API 令牌已清除；当前这个浏览器会话保持登录，其它设备上的会话已失效）`
+        : `已重置 ${oneShot.name} 的密码为：${oneShot.pw}（登录会话与 API 令牌已清除，请转告本人后尽快修改）`,
     };
   }
   const isAdmin = !!res.locals.user.is_admin;
@@ -287,8 +290,9 @@ router.post('/settings/api-tokens/:id/revoke', auth.requireLogin, (req, res) => 
     auth.audit(req, 'api.token.revoke', { entity: 'api_token', entityId: id, detail: `吊销令牌「${row.name}」` });
     req.session.flash = { type: 'success', message: `令牌「${row.name}」已吊销` };
   }
-  // 从「MCP 接入」卡片点的吊销回到那一页，否则回「开放 API」
-  res.redirect(String(req.body.via || '') === 'mcp' ? '/settings#mcp' : '/settings#api');
+  // 从「MCP 接入」/「系统管理」卡片点的吊销回到那一页，否则回「开放 API」
+  const via = String(req.body.via || '');
+  res.redirect(via === 'mcp' ? '/settings#mcp' : via === 'admin' ? '/settings#admin' : '/settings#api');
 });
 
 /* ------------------------------ MCP 接入设置 ------------------------------ */
@@ -1305,10 +1309,14 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       run('DELETE FROM sessions WHERE user_id = ?', id);
       auth.revokeUserTokens(id);
       // 新口令只经一次性加密 Cookie 交给下一次渲染（不写 session：明文不能落进 sessions 表）
-      setOnce(req, res, key, { kind: 'pw', name: user.display_name, pw });
+      const isSelfReset = Number(req.session.userId) === Number(id);
+      setOnce(req, res, key, { kind: 'pw', name: user.display_name, pw, self: isSelfReset });
       // 另存一条不含口令的提示：改写 session 才会触发保存——重置自己时本会话已被上面的 DELETE 删掉，
       // 不保存的话下一次请求就是未登录，新口令的明文永远没人看得到
-      res.flash('success', `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
+      // （也正因为这条 flash 改写了 session，重置自己时当前浏览器会话会重新落库、仍保持登录）
+      res.flash('success', isSelfReset
+        ? '已重置你自己的密码（你的 API 令牌已清除；当前这个浏览器会话保持登录）'
+        : `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
       break;
     }
     case 'delete': {

@@ -575,6 +575,20 @@ function ledgerWriterIds(ledgerId) {
 }
 
 /**
+ * 通知渠道配置只有站点管理员能看（设置 → 通知推送）：「渠道发送失败已放弃」这类通知发给普通成员，
+ * 对方点「查看」只会落到一个没有通知配置的设置页。先取该账本里的管理员成员，没有再退回全站管理员。
+ */
+function notifyAdminIds(ledgerId) {
+  const inLedger = all(
+    `SELECT m.user_id FROM ledger_members m JOIN users u ON u.id = m.user_id
+     WHERE m.ledger_id = ? AND u.is_admin = 1 AND u.status = 'active'`,
+    ledgerId
+  ).map((r) => Number(r.user_id));
+  if (inLedger.length) return inLedger;
+  return all("SELECT id FROM users WHERE is_admin = 1 AND status = 'active'").map((r) => Number(r.id));
+}
+
+/**
  * 吊销开放 API 令牌。用户被禁用 / 删除、被移出账本、账本被删除时都要调用，
  * 否则令牌不随会话一起失效，被禁用的人仍能通过开放 API 记账
  * @param {{ledgerId?: number|null}} [o] 传 ledgerId 时只吊销绑定该账本的令牌
@@ -597,7 +611,7 @@ module.exports = {
   csrfToken, csrfProtect, configureCsrf, safeNext, sameToken,
   revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
-  notify, ledgerWriterIds, alreadyNotified,
+  notify, ledgerWriterIds, notifyAdminIds, alreadyNotified,
   tooManyAttempts, recordFailure, clearFailures,
   readCookie, hashToken,
 };

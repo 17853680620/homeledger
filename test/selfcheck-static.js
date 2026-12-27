@@ -1697,6 +1697,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     setView.includes('当前会话保持登录'), '');
 }
 
+// 第三十八批：通知只发给能看配置的人、提示与事实一致、批量删除后不落在空页、账户详情能对上账
+{
+  const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
+  const runner = fs.readFileSync(path.join(ROOT, 'src/lib/notify/runner.js'), 'utf8');
+  ok('「发送失败已放弃」只发给站点管理员（通知配置只有管理员能看）',
+    authJs.includes('function notifyAdminIds') && runner.includes('auth.notifyAdminIds(ledgerId)')
+    && !runner.includes('auth.ledgerWriterIds(ledgerId) {\n    auth.notify'), '');
+
+  const adminRoute = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
+  ok('重置自己密码时提示如实（当前浏览器会话保持登录，其它会话与令牌已清）',
+    adminRoute.includes('oneShot.self') && adminRoute.includes('当前这个浏览器会话保持登录'), '');
+  ok('从「系统管理」吊销令牌后跳回 #admin', adminRoute.includes("via === 'admin' ? '/settings#admin'"), '');
+
+  const cfgJs = fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8');
+  ok('发送时间不能留空（原来静默回落旧值却提示已保存）', cfgJs.includes('发送时间不能为空'), '');
+
+  const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  ok('批量删除 / 彻底删除 / 恢复后跳回时去掉页码（否则落在空页还提示「还没有记录」）',
+    txnRoute.includes("['delete', 'purge', 'restore'].includes(action)") && txnRoute.includes("u.searchParams.delete('page')"), '');
+
+  const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
+  const accDetail = fs.readFileSync(path.join(ROOT, 'src/views/account-detail.ejs'), 'utf8');
+  ok('账户详情页补「余额变动：流入 / 流出」（收支合计不含转账，借贷投资余额调整也对不上账）',
+    accRoute.includes('flow: { inflow, outflow }') && accDetail.includes('余额变动：流入'), '');
+
+  const setView = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  ok('系统管理的令牌吊销表单带 via=admin', setView.includes('name="via" value="admin"'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

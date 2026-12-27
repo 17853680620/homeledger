@@ -379,7 +379,16 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     default:
       res.flash('error', '未知操作');
   }
-  res.redirect(auth.safeNext(req.body.back) || '/transactions');
+  // 删除 / 彻底删除 / 恢复之后列表变短：带着原页码回去可能落在空页上（还提示「还没有记录」），所以去掉页码
+  let backTo = auth.safeNext(req.body.back) || '/transactions';
+  if (['delete', 'purge', 'restore'].includes(action)) {
+    try {
+      const u = new URL(backTo, 'http://localhost');
+      u.searchParams.delete('page');
+      backTo = u.pathname + u.search + u.hash;
+    } catch { /* back 不是能解析的路径时原样回去 */ }
+  }
+  res.redirect(backTo);
 });
 
 module.exports = router;
