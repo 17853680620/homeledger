@@ -15,19 +15,33 @@ const importer = require('./importers');
  */
 function buildImportPreview(ledgerId, parsed) {
   const cats = fd.flatCategories(ledgerId);
+  // 按「写法 → 结果」缓存分类与账户解析（与提交侧 importers.js 的 makeResolvers 同一口径）：
+  // 原来预览每行都要重新查一遍（resolveCategoryId 会把本账本全部分类整份查出来物化），
+  // 200 条示例 + 20 条中性行 × 每行 3 次 ≈ 660 次查询、十几万行物化，而一份账单里写法高度重复。
+  const catCache = new Map();
+  const resolveCat = (name, kind) => {
+    const key = `${kind}|${name}`;
+    if (!catCache.has(key)) catCache.set(key, ai.resolveCategoryId(ledgerId, name, kind));
+    return catCache.get(key);
+  };
+  const accCache = new Map();
+  const resolveAcc = (name) => {
+    if (!accCache.has(name)) accCache.set(name, ai.resolveAccountId(ledgerId, name));
+    return accCache.get(name);
+  };
   const guessCat = (r) => {
     if (r.neutral) return '账户间转账（不计收支）';
     const kind = r.type === 'income' ? 'income' : 'expense';
-    const direct = r.category_hint ? ai.resolveCategoryId(ledgerId, r.category_hint, kind) : null;
+    const direct = r.category_hint ? resolveCat(r.category_hint, kind) : null;
     if (direct) return cats.find((c) => Number(c.id) === Number(direct))?.path || r.category_hint;
     const kw = ai.classifyByKeywords(r.text);
     if (kw) {
       // 口径必须与 importers.js 的入库一致（分类不跨 kind）：预览显示收入分类、入库却落到支出兜底，就是所见非所得
-      const cid = ai.resolveCategoryId(ledgerId, kw.category, kind);
+      const cid = resolveCat(kw.category, kind);
       if (cid) return cats.find((c) => Number(c.id) === Number(cid))?.path || kw.category;
     }
     // 兜底也用与入库相同的解析（resolveCategoryId('其他支出') 命中的是父分类，写死「其他支出/其他」会对不上）
-    const fb = ai.resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
+    const fb = resolveCat(kind === 'income' ? '其他收入' : '其他支出', kind);
     return (fb && cats.find((c) => Number(c.id) === Number(fb))?.path) || (kind === 'income' ? '其他收入' : '其他支出');
   };
   // 账单写的账户名在账本里对不上：预览必须标出来 —— 原来「账户」列照常显示账单里的名字，
@@ -41,7 +55,7 @@ function buildImportPreview(ledgerId, parsed) {
   const accountHit = new Map();
   const accountExists = (hint) => {
     if (!accountHit.has(hint)) {
-      accountHit.set(hint, !!ai.resolveAccountId(ledgerId, hint) || archivedNames.has(normName(hint)));
+      accountHit.set(hint, !!resolveAcc(hint) || archivedNames.has(normName(hint)));
     }
     return accountHit.get(hint);
   };
@@ -66,13 +80,13 @@ function buildImportPreview(ledgerId, parsed) {
     // 与入库同一口径：解析不出的那一侧只有理财产品账户、付款侧的代付卡会被自动新建，其余一律跳过
     const canCreate = (name, isFrom) =>
       importer.isAutoCreatableAccount(name) || (isFrom && r.not_own && importer.isForeignPayAccount(name));
-    const fromId = sides.from ? ai.resolveAccountId(ledgerId, sides.from) : null;
+    const fromId = sides.from ? resolveAcc(sides.from) : null;
     const fromNew = !fromId && canCreate(sides.from, true);
     let toId = null;
     let toName = sides.to[0] || '—';
     let toNew = false;
     for (const cand of sides.to) {
-      const id = ai.resolveAccountId(ledgerId, cand);
+      const id = resolveAcc(cand);
       if (id) { toId = id; toName = cand; break; }
       if (importer.isAutoCreatableAccount(cand)) { toNew = true; toName = cand; break; }
     }

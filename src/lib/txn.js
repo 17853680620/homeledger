@@ -1021,10 +1021,19 @@ function splitsOf(txnId) {
  * 自动台账原地更新而不是 DELETE + 重建：否则每记一笔无关流水台账 id 就变，「核销」表单随时报「台账不存在」。
  */
 function syncDebts(ledgerId) {
-  const rows = all(
-    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('lend','borrow')`,
+  // 本金与还款一次查出来（原来两条 SQL 各扫一遍整本未删除流水）：每笔流水的增 / 改 / 删 / 恢复 /
+  // 彻底删除都会走到这里，20 万行下两条变一条能省一半。还款侧仍在 JS 里按 related_id 过滤，
+  // 口径与原来一样（related_id 非空的是「核销手工台账」产生的流水，不该再减同名的自动台账）。
+  const rows = [];
+  const repays = [];
+  for (const t of all(
+    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL
+       AND type IN ('lend','borrow','repay_receive','repay_pay')`,
     ledgerId
-  );
+  )) {
+    if (t.type === 'lend' || t.type === 'borrow') rows.push(t);
+    else if (t.related_id == null) repays.push(t);
+  }
   // 已结清台账不重建，简单策略：按 对手方+方向 聚合未结清
   const map = new Map();
   for (const t of rows) {
@@ -1042,13 +1051,9 @@ function syncDebts(ledgerId) {
     if (t.txn_date < cur.earliest) cur.earliest = t.txn_date;
     map.set(key, cur);
   }
-  // 还款金额。related_id 非空的是「核销手工台账」产生的流水，不该再减同名的自动台账
+  // 还款金额（见上面：related_id 非空的已经在取数时滤掉）
   const repay = new Map();
-  for (const t of all(
-    `SELECT * FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('repay_receive','repay_pay')
-       AND related_id IS NULL`,
-    ledgerId
-  )) {
+  for (const t of repays) {
     const counterparty = String(t.merchant || '').trim() || '未指定';
     const key = `${t.type === 'repay_receive' ? 'lend' : 'borrow'}|${counterparty}`;
     repay.set(key, (repay.get(key) || 0) + Number(t.amount_base_cents));

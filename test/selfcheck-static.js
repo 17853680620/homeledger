@@ -2785,6 +2785,27 @@ console.log(out.join('\n'));
     && trJs.includes("const { all, get, run, tx, todayStr, TXN_TYPE_MAP } = require('../db');"), '');
 }
 
+// 第九十一批：syncDebts 两次查询合并一条 / 设置页计数 / 导入预览解析缓存
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const admJs = read('src/routes/admin.js');
+  const preJs = read('src/lib/import-preview.js');
+
+  ok('syncDebts 的本金与还款合成一条查询（还款侧仍按 related_id 过滤，口径不变）',
+    txnJs.includes("AND type IN ('lend','borrow','repay_receive','repay_pay')")
+    && txnJs.includes('else if (t.related_id == null) repays.push(t);')
+    && txnJs.includes('for (const t of repays) {'), '');
+  ok('设置页：每用户流水数改成一次 GROUP BY，hasTxns 用 EXISTS（原来整表 COUNT 跑两遍 + 每用户一个相关子查询）',
+    admJs.includes("all('SELECT user_id, COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL GROUP BY user_id')")
+    && admJs.includes("SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL) AS x")
+    && !admJs.includes('(SELECT COUNT(*) FROM transactions t WHERE t.user_id = u.id AND t.deleted_at IS NULL) AS txn_count'), '');
+  ok('导入预览按「写法 → 结果」缓存分类与账户解析（与提交侧 makeResolvers 同口径）',
+    preJs.includes('const catCache = new Map();') && preJs.includes('const accCache = new Map();')
+    && preJs.includes('const fromId = sides.from ? resolveAcc(sides.from) : null;')
+    && preJs.includes('const id = resolveAcc(cand);'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

@@ -123,19 +123,24 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   // 管理员：附带「系统管理」区块数据（用户 / 统计 / 审计日志）
   let adminData = null;
   if (isAdmin) {
+    // 每个用户的流水数一次 GROUP BY 查出来再拼：原来是每行一个相关子查询，
+    // 单用户大账本时每个用户都要扫一遍他的全部流水
+    const txnCountByUser = new Map(
+      all('SELECT user_id, COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL GROUP BY user_id')
+        .map((r) => [Number(r.user_id), Number(r.c)])
+    );
     adminData = {
       // 只取页面要用的列，不把 password_hash 一起查出来
       users: all(
         `SELECT u.id, u.username, u.email, u.display_name, u.avatar_color, u.avatar_path, u.theme, u.is_admin,
             u.status, u.last_login_at, u.created_at,
-          (SELECT COUNT(*) FROM ledger_members m WHERE m.user_id = u.id) AS ledger_count,
-          (SELECT COUNT(*) FROM transactions t WHERE t.user_id = u.id AND t.deleted_at IS NULL) AS txn_count
+          (SELECT COUNT(*) FROM ledger_members m WHERE m.user_id = u.id) AS ledger_count
          FROM users u
          -- 已删除的账号（username 被改成 原名_deleted_N）不出现在列表里：软删后那一行本来还留着，
          -- 行尾的「启用」会把已删账号复活。审计与流水仍按 user_id 关联，不受影响
          WHERE instr(u.username, '_deleted_') = 0
          ORDER BY u.id`
-      ),
+      ).map((u) => ({ ...u, txn_count: txnCountByUser.get(Number(u.id)) || 0 })),
       stats: {
         users: Number(get("SELECT COUNT(*) AS c FROM users WHERE instr(username, '_deleted_') = 0")?.c || 0),
         ledgers: Number(get('SELECT COUNT(*) AS c FROM ledgers')?.c || 0),
@@ -169,8 +174,9 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // 只传设置页用到的那几项：allSettings() 里含明文 ai.api_key，不该进任何用户的模板
     settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
       .map((k) => [k, getSetting(k, '')])),
-    // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰
-    hasTxns: Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0) > 0,
+    // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰。
+    // 管理员的 stats.txns 已经跑过同一条整表 COUNT；这里只要「有没有」，用 EXISTS 不必再扫一遍
+    hasTxns: !!get('SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL) AS x')?.x,
     // 备份已上传但还没替换数据库文件：页面顶部要一直提醒，否则用户以为已经还原了
     restorePending: isAdmin && hasPendingRestore(),
     isAdmin,
