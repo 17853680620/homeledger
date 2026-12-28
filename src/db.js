@@ -427,6 +427,18 @@ CREATE TABLE IF NOT EXISTS digest_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_digest_created ON digest_runs(created_at);
 
+-- AI 记账的防重指纹：同一批草稿 / 同一句话被重复提交时原样回放上次结果。
+-- 原来只在进程内存里留 30 秒：「看到超时隔一分钟再点」或容器重启都会整批重复记账。
+-- 主键约束 + 事务内写入：两个相同请求并发时只有一个能写进去。
+CREATE TABLE IF NOT EXISTS ai_confirms (
+  fingerprint TEXT PRIMARY KEY,
+  ledger_id   INTEGER NOT NULL,
+  user_id     INTEGER NOT NULL,
+  response    TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_confirms_created ON ai_confirms(created_at);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER,

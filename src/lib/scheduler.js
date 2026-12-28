@@ -240,6 +240,10 @@ function runDueRecurring(today = todayStr(), errors = null) {
         let periods = 0;
         let n = 0;
         let skippedOld = 0;
+        // 真正入账的首末计划日：有跳期（cutoff 之前的期数只推进不入账）时，
+        // 通知里写 backlog[0] ~ backlog[periods-1] 会把「被跳过的那几期」说成已补入
+        let postedFirst = null;
+        let postedLast = null;
         let current = rule;
         // cutoff 之前的期数只推进执行日、不入账（见 MAX_CATCHUP_DAYS）
         const cutoff = addDays(today, -MAX_CATCHUP_DAYS);
@@ -248,6 +252,10 @@ function runDueRecurring(today = todayStr(), errors = null) {
             skippedOld++;
             advanceRule(current);
           } else {
+            // postRule 会把执行日推进到下一期，所以要在调用前取这一期的计划日
+            const planned = String(current.next_run_at).slice(0, 10);
+            if (!postedFirst) postedFirst = planned;
+            postedLast = planned;
             n += postRule(current, items, postAs);
             periods++;
           }
@@ -256,7 +264,7 @@ function runDueRecurring(today = todayStr(), errors = null) {
           current = next;
         }
         if (periods) recalcBalances(rule.ledger_id);
-        return { n, periods, skippedOld };
+        return { n, periods, skippedOld, postedFirst, postedLast };
       });
     } catch (e) {
       // 单条规则失败不能带走同轮其它规则：原来这里抛出去整个 runDueRecurring 就中断了，
@@ -300,13 +308,15 @@ function runDueRecurring(today = todayStr(), errors = null) {
       // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
       // 键里带本批首末期间而不是 today：积压超过 CATCH_UP_MAX 时下一轮还会再补一批，
       // 按 today 去重会让后面几批静默入账，余额跳变无迹可寻
-      const dedupeKey = `recurring:catchup:${rule.id}:${backlog[0]}~${backlog[periods - 1]}`;
+      const from = posted.postedFirst || backlog[0];
+      const to = posted.postedLast || backlog[periods - 1];
+      const dedupeKey = `recurring:catchup:${rule.id}:${from}~${to}`;
       if (!alreadyNotified(dedupeKey)) {
         for (const uid of ledgerWriterIds(rule.ledger_id)) {
           notify(uid, {
             kind: 'recurring', ledgerId: rule.ledger_id,
             title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
-            body: `积压的 ${backlog[0]} ~ ${backlog[periods - 1]} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
+            body: `积压的 ${from} ~ ${to} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
             link: '/recurring',
           });
         }
@@ -626,6 +636,8 @@ function cleanup() {
   step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
   // 备份临时副本与 pre-restore-*：原来只在进程启动时清一次，反复还原排障（同一个进程里）会线性吃掉数据卷
   step('备份临时文件', () => { backupSweep.sweepBackupTemps(); backupSweep.sweepPreRestoreBackups(); });
+  // AI 记账的防重指纹（窗口 24 小时）：留 7 天足够覆盖「隔一天又发同一句」的误判，再久只会占地方
+  step('AI 防重指纹', () => run('DELETE FROM ai_confirms WHERE created_at < ?', `${addDays(todayStr(), -7)} 00:00:00`));
   // 通知表只增不减（预算预警、订阅提醒、账单小结每月都在写）：已读且超过 90 天的删掉，
   // 免得表无限膨胀 —— 去重查询与侧栏未读角标都要扫它。未读的一条都不动（用户还没看）。
   step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));

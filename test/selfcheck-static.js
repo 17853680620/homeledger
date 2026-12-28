@@ -1339,7 +1339,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('AI 自动入库按输入指纹防重（前端超时后重发同一句不再记一遍）',
     ai.includes('function chatFingerprint(ledgerId, userId, text, images)')
     && ai.includes('const fingerprint = autoSaveOn ? chatFingerprint(')
-    && ai.includes('if (fingerprint) rememberConfirm(fingerprint, body);'), '');
+    && ai.includes('if (fingerprint && created.length) saveConfirm(fingerprint, ledgerId, req.session.userId, body);')
+    && ai.includes('const hitBody = fingerprint ? findConfirm(fingerprint) : null;'), '');
 }
 
 // 第二十五批：报表 / 日历 / 搜索的正确性与健壮性
@@ -2365,6 +2366,34 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     /function ensureForeignAccount[\s\S]{0,400}?createdList\.length >= MAX_AUTO_ACCOUNTS/.test(importersJs), '');
   ok('AI 配置的一串 setSetting 包在事务里（原来 14 次各自提交，失败会存一半）',
     adminJs.includes('const saveAll = () => {') && adminJs.includes('tx(saveAll);'), '');
+}
+
+// 第六十九批：AI 防重指纹落库、周期账单补扣通知的期号区间
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const dbJs = read('src/db.js');
+  const aiJs = read('src/routes/ai.js');
+  const schedulerJs = read('src/lib/scheduler.js');
+
+  ok('AI 防重指纹有表（主键约束 + 事务内写入，跨进程 / 重启有效）',
+    dbJs.includes('CREATE TABLE IF NOT EXISTS ai_confirms (') && dbJs.includes('fingerprint TEXT PRIMARY KEY'), '');
+  ok('查 / 写指纹都走表，窗口 24 小时（原来进程内 Map 只留 30 秒）',
+    aiJs.includes('function findConfirm(fingerprint)') && aiJs.includes('function saveConfirm(fingerprint, ledgerId, userId, body)')
+    && aiJs.includes('const CONFIRM_DEDUPE_MS = 24 * 60 * 60 * 1000;')
+    && !aiJs.includes('const recentConfirms = new Map()') && !aiJs.includes('rememberConfirm('), '');
+  ok('指纹与流水同事务写入（事务里再查一次，并发时只有一个能写进去）',
+    aiJs.includes('const outcome = tx(() => {') && aiJs.includes('const again = findConfirm(fingerprint);')
+    && aiJs.includes('if (ids.length) saveConfirm(fingerprint, ledgerId, userId, resBody);'), '');
+  ok('自动入库也写指纹（原来 chat 分支只查不写，30 秒窗口形同虚设）',
+    aiJs.includes('if (fingerprint && created.length) saveConfirm(fingerprint, ledgerId, req.session.userId, body);')
+    && aiJs.includes('const hitBody = fingerprint ? findConfirm(fingerprint) : null;'), '');
+  ok('调度器清掉 7 天前的指纹',
+    schedulerJs.includes("step('AI 防重指纹'"), '');
+  ok('周期账单补扣通知用真正入账的首末计划日（有跳期时不再把被跳过的期数说成已补入）',
+    schedulerJs.includes('let postedFirst = null;') && schedulerJs.includes('postedLast = planned;')
+    && schedulerJs.includes('return { n, periods, skippedOld, postedFirst, postedLast };')
+    && schedulerJs.includes('const from = posted.postedFirst || backlog[0];')
+    && schedulerJs.includes('`recurring:catchup:${rule.id}:${from}~${to}`'), '');
 }
 
 console.log(out.join('\n'));

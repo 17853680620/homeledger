@@ -10,7 +10,7 @@
  */
 const crypto = require('node:crypto');
 const express = require('express');
-const { all, get, run, tx, todayStr } = require('../db');
+const { all, get, run, tx, todayStr, nowStr } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const asr = require('../lib/asr');
@@ -60,10 +60,9 @@ router.get('/ai', auth.requireLogin, (req, res) => {
  * 窗口只取几十秒：两次确认之间隔着重新识别，落在窗口内的相同内容基本就是重复提交。
  * 局限：只在本进程内有效（重启 / 多实例部署时不跨进程去重）。
  */
-const CONFIRM_DEDUPE_MS = 30 * 1000;
-const recentConfirms = new Map();
+const CONFIRM_DEDUPE_MS = 24 * 60 * 60 * 1000;
 /**
- * 在途指纹：自动入库的查（recentConfirms）与写（rememberConfirm）之间隔着整个模型调用，
+ * 在途指纹：自动入库的查（findConfirm）与写（saveConfirm）之间隔着整个模型调用，
  * 两个并发相同请求都能通过查询 —— 两份都调模型、都入库。第二个请求在这里就被拒。
  */
 const inflightFingerprints = new Set();
@@ -73,11 +72,19 @@ function confirmFingerprint(ledgerId, userId, imageIds, list) {
   return crypto.createHash('sha256').update(JSON.stringify({ ledgerId, userId, imageIds, list })).digest('hex');
 }
 
-/** 记下这次确认的结果，顺手清掉过期条目（窗口很短，不需要定时器） */
-function rememberConfirm(fingerprint, body) {
-  const now = Date.now();
-  for (const [k, v] of recentConfirms) if (now - v.at >= CONFIRM_DEDUPE_MS) recentConfirms.delete(k);
-  recentConfirms.set(fingerprint, { at: now, body });
+/** 查指纹：命中且还在窗口内就返回上次的结果（落库后跨进程 / 重启也有效） */
+function findConfirm(fingerprint) {
+  const row = get('SELECT response, created_at FROM ai_confirms WHERE fingerprint = ?', fingerprint);
+  if (!row) return null;
+  const at = new Date(String(row.created_at).replace(' ', 'T')).getTime();
+  if (!Number.isFinite(at) || Date.now() - at >= CONFIRM_DEDUPE_MS) return null;
+  try { return JSON.parse(row.response); } catch { return null; }
+}
+
+/** 记下这次的结果：只在真的写进库时调用（一笔都没成的批次要留着让用户改了重试） */
+function saveConfirm(fingerprint, ledgerId, userId, body) {
+  run('INSERT OR REPLACE INTO ai_confirms (fingerprint, ledger_id, user_id, response, created_at) VALUES (?,?,?,?,?)',
+    fingerprint, ledgerId, userId, JSON.stringify(body), nowStr());
 }
 
 /**
@@ -132,10 +139,10 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
 
   // 命中指纹：原样回放上次结果（与开放 API 的 draft_id 重放同一口径），不再写库
   const fingerprint = confirmFingerprint(ledgerId, userId, imageIds, list);
-  const hit = recentConfirms.get(fingerprint);
-  if (hit && Date.now() - hit.at < CONFIRM_DEDUPE_MS) {
+  const hitBody = findConfirm(fingerprint);
+  if (hitBody) {
     return res.json({
-      ...hit.body,
+      ...hitBody,
       duplicate: true,
       warnings: ['这批记录刚才已经记入过，下面是上次的结果，没有重复记账'],
     });
@@ -144,26 +151,37 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
   // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建（300 笔实测阻塞 10.3 秒）
   // 入库与关联图片放同一个事务（createTransactions 自带 tx()，嵌套时是 SAVEPOINT）。
   // 原来关联图片在事务外：中途抛错时流水已落库、截图却没挂上，指纹也没记，用户再点一次就整批重复记账。
-  const { batch, linked } = tx(() => {
+  const outcome = tx(() => {
+    // 事务里再查一次：单进程同步 DB 下两个请求是串行的，第二个会在这里看到第一个写的指纹
+    const again = findConfirm(fingerprint);
+    if (again) return { replay: again };
     const b = txn.createTransactions(ledgerId, userId, list);
     // 附件关联：数量一致时一一对应，否则全部挂到第一笔
-    return { batch: b, linked: att.linkImagesToTxns({ ledgerId, imageIds, txnIds: b.ids }) };
+    const l = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: b.ids });
+    const ids = b.ids;
+    const errs = b.errors.map((e) => {
+      const it = items[e.index] || {};
+      return `${it.merchant || it.note || '一笔'}：${e.message}`;
+    });
+    // failed_indexes 相对请求里的 items 顺序：页面据此把已入库的草稿摘掉，只留失败的让用户改了重试
+    const resBody = {
+      ok: ids.length > 0, created: ids.length, ids, linked: l, errors: errs,
+      failed_indexes: b.errors.map((e) => e.index),
+      redirect: errs.length ? null : '/transactions',
+    };
+    // 指纹与流水同生共死：只记住真写进库的（一笔都没成的批次要留着让用户改了重试）
+    if (ids.length) saveConfirm(fingerprint, ledgerId, userId, resBody);
+    return { body: resBody };
   });
-  const created = batch.ids;
-  const errors = batch.errors.map((e) => {
-    const it = items[e.index] || {};
-    return `${it.merchant || it.note || '一笔'}：${e.message}`;
-  });
-
-  auth.audit(req, 'ai.confirm', { ledgerId, detail: `入库 ${created.length} 笔，失败 ${errors.length}` });
-  // failed_indexes 相对请求里的 items 顺序：页面据此把已入库的草稿摘掉，只留失败的让用户改了重试
-  const body = {
-    ok: created.length > 0, created: created.length, ids: created, linked, errors,
-    failed_indexes: batch.errors.map((e) => e.index),
-    redirect: errors.length ? null : '/transactions',
-  };
-  // 只记住真写进库的：一笔都没成的批次要留着让用户改了重试，不能被当成「已处理」
-  if (created.length) rememberConfirm(fingerprint, body);
+  if (outcome.replay) {
+    return res.json({
+      ...outcome.replay,
+      duplicate: true,
+      warnings: ['这批记录刚才已经记入过，下面是上次的结果，没有重复记账'],
+    });
+  }
+  const body = outcome.body;
+  auth.audit(req, 'ai.confirm', { ledgerId, detail: `入库 ${body.created} 笔，失败 ${body.errors.length}` });
   res.json(body);
 });
 
@@ -206,12 +224,12 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     // 放在存图与调模型之前：命中时这次请求什么都不做（不落盘截图、不花钱调模型）。
     const autoSaveOn = ai.getAiConfig().autoSave;
     const fingerprint = autoSaveOn ? chatFingerprint(ledgerId, req.session.userId, text, images) : null;
-    const hit = fingerprint ? recentConfirms.get(fingerprint) : null;
-    if (hit && Date.now() - hit.at < CONFIRM_DEDUPE_MS) {
+    const hitBody = fingerprint ? findConfirm(fingerprint) : null;
+    if (hitBody) {
       return res.json({
-        ...hit.body,
+        ...hitBody,
         duplicate: true,
-        warnings: [...(hit.body.warnings || []), '同样的内容刚才已经自动记入过（30 秒内重复提交），下面是上次的结果，没有重复记账；确实是第二笔的话请稍等半分钟再发'],
+        warnings: [...(hitBody.warnings || []), '同样的内容刚才已经自动记入过，下面是上次的结果，没有重复记账；确实是第二笔的话请换个说法或稍后再发'],
       });
     }
     // 在途占位：查（上面）与写（rememberConfirm）之间隔着整个模型调用，两个并发相同请求都能通过查询
@@ -392,8 +410,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
       images: saved,
     };
-    // 自动入库的结果按输入指纹记一笔：30 秒内同样的内容再发一次就原样回放，不再写库
-    if (fingerprint) rememberConfirm(fingerprint, body);
+    // 自动入库的结果按输入指纹落库：同样的内容再发一次就原样回放，不再写库（跨进程 / 重启也有效）。
+    // 只在真的写进库时记：一笔都没入库（全部跳过或失败）时重发是期望行为，不能被当成「已处理」
+    if (fingerprint && created.length) saveConfirm(fingerprint, ledgerId, req.session.userId, body);
     res.json(body);
   } catch (e) {
     // 请求失败时本次存下的截图不能留着：文件和 attachments 行会一直挂到 30 天后的定期清理
