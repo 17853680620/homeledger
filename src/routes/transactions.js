@@ -140,6 +140,8 @@ router.get('/', auth.requireLogin, (req, res) => {
     tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
     // 来源不做枚举校验：取值比下拉里的多，拦错会误伤
     source: first(req.query.source) || '',
+    // 「待确认」筛选：取值只有两个，非法值点名说被忽略（与其它筛选同一口径）
+    status: enumParam(req.query.status, '状态', ['cleared', 'pending'], ignoredFilters) || '',
     month: monthParam(req.query.month, ignoredFilters),
     from,
     to,

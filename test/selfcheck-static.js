@@ -3368,7 +3368,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adminJs.includes("blockers.push('账户余额')") && adminJs.includes("blockers.push('订阅')")
     && adminJs.includes("blockers.push('预算')") && adminJs.includes("blockers.push('储蓄目标')")
     && adminJs.includes("blockers.push('借贷台账')") && adminJs.includes("blockers.push('周期账单')")
-    && adminJs.includes('SELECT COUNT(*) AS c FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0'), '');
+    && adminJs.includes('SELECT EXISTS(SELECT 1 FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0) AS x')
+    && adminJs.includes('const blockers = currencyBlockers();'), '');
   ok('还款 / 账单日提醒里的金额用站点本位币（账户 currency 只是标签）',
     schedJs.includes('const amountText = (cents) => `${fmtAmount(cents)}（${txn.baseCurrency()}）`;')
     && !schedJs.includes('amountText(debt, a.currency)'), '');
@@ -4598,6 +4599,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && asJs.includes('点条目可以带预填到「记一笔」补录'), '');
   ok('截图库：未关联截图写明怎么留着用',
     attView.includes('用「上传截图」重新选一次'), '');
+}
+
+// 第一百五十批：口径与交互小项（订阅待扣按期数 / 本位币下拉同判据 / 切主题不丢标签 / 待确认筛选 / 小结截断说明）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const subs = read('src/lib/subscriptions.js');
+  const adm = read('src/routes/admin.js');
+  const setView = read('src/views/settings.ejs');
+  const layout = read('src/views/layout.ejs');
+  const txnLib = read('src/lib/txn.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const txnView = read('src/views/transactions.ejs');
+  const dig = read('src/lib/notify/digest.js');
+  const rend = read('src/lib/notify/render.js');
+  ok('订阅「本月待扣」按期数算（每周扣的不再只算 1 笔，逾期的也算进来）',
+    subs.includes('function chargesInMonth(sub, month) {')
+    && subs.includes('dueThisMonth: live.reduce((sum, s) => sum + chargesInMonth(s, month), 0)'), '');
+  ok('本位币下拉与保存守卫共用 currencyBlockers()',
+    adm.includes('function currencyBlockers() {') && adm.includes('const blockers = currencyBlockers();')
+    && adm.includes('currencyBlockers: currencyBlockers(),')
+    && setView.includes("currencyBlockers.length ? 'disabled' : ''") && !setView.includes('hasTxns'), '');
+  ok('侧栏切主题后回到同一个标签（表单带 back，路由优先用它）',
+    layout.includes('id="themeForm"') && layout.includes("f.querySelector('input[name=\"back\"]')")
+    && adm.includes('auth.safeNext(req.body.back) || auth.safeNext(req.get(\'referer\'), req.get(\'host\')) || \'/\';'), '');
+  ok('明细页「待确认」筛选：内核 / 路由 / 视图三处',
+    txnLib.includes("if (f.status) { where.push('t.status = ?'); params.push(f.status); }")
+    && txnRoutes.includes("status: enumParam(req.query.status, '状态', ['cleared', 'pending'], ignoredFilters) || ''")
+    && txnView.includes("f.status === 'pending'") && txnView.includes('name="status"') && txnView.includes('f.status'), '');
+  ok('账单小结「近期到期」超过 8 项时写明「另有 N 项未列出」',
+    dig.includes('recurringTotal:') && dig.includes('subscriptionsTotal:')
+    && rend.includes('另有 ${moreText} 项未列出') && rend.includes("'另有 ' + moreHtml + ' 项未列出"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

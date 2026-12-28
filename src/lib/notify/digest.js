@@ -101,6 +101,13 @@ function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {
         ORDER BY next_charge_at LIMIT 8`,
       ledgerId, horizon
     ),
+    // 各只列 8 条：积压超过 8 项时用户只看到最旧的 8 个，正文要说出「另有 N 项未列出」
+    recurringTotal: Number(get(
+      'SELECT COUNT(*) AS c FROM recurring_rules WHERE ledger_id = ? AND is_active = 1 AND next_run_at <= ?', ledgerId, horizon
+    )?.c || 0),
+    subscriptionsTotal: Number(get(
+      "SELECT COUNT(*) AS c FROM subscriptions WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at <= ?", ledgerId, horizon
+    )?.c || 0),
     goals,
     accounts: txn.accountOverview(ledgerId),
   };

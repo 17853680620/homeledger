@@ -98,6 +98,20 @@ function advance(dateStr, sub = {}) {
  * @param {string} today YYYY-MM-DD
  * @returns {string[]} 每一期的计划扣费日，最早的一期在最前
  */
+/**
+ * 某条订阅在这个月里还要扣几期：从 next_charge_at 起逐期往后推，只数落在 month 里的计划日
+ * （含已经到期但还没扣的）。与 dueDates 同一套推进口径，坏数据用 500 期封顶。
+ */
+function chargesInMonth(sub, month) {
+  let d = String(sub.next_charge_at || '').slice(0, 10);
+  let n = 0;
+  for (let guard = 0; d && d.slice(0, 7) <= month && guard < 500; guard++) {
+    if (d.slice(0, 7) === month) n++;
+    d = advance(d, sub);
+  }
+  return n;
+}
+
 function dueDates(sub, today) {
   const dates = [];
   let d = String(sub.next_charge_at || '').slice(0, 10);
@@ -240,8 +254,10 @@ function overview(ledgerId) {
     annualTotal: baseLive.reduce((sum, s) => sum + Number(s.annual_cents), 0),
     foreignLiveCount: live.length - baseLive.length,
     annualPaidCount: live.filter((s) => s.cycle === 'yearly' || s.cycle === 'half_yearly').length,
-    // 本月还要扣多少（未扣的）
-    dueThisMonth: live.filter((s) => String(s.next_charge_at).slice(0, 7) === month).length,
+    // 本月还要扣多少期（未扣的）：按计划扣费日逐期数，不按订阅条数 ——
+    // 原来只数「下次扣费日落在本月」的条数：每周扣的订阅一个月扣 4 次只算 1 笔，
+    // 逾期的（下次扣费日还在上个月）一条都不算，和同页「已过期未处理」的期数对不上
+    dueThisMonth: live.reduce((sum, s) => sum + chargesInMonth(s, month), 0),
     thisMonthCharged,
     upcoming,
   };

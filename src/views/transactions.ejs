@@ -17,7 +17,7 @@
   var curMonth = monthNow.getFullYear() + '-' + String(monthNow.getMonth() + 1).padStart(2, '0');
   // 标签页跳转过来时筛选项只存在于 URL 里，页面得自己把名字找出来显示
   var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');
-  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || (f.sort && f.sort !== 'date_desc'));
+  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || f.status || (f.sort && f.sort !== 'date_desc'));
 %>
 
 <div class="card tight mb16">
@@ -33,6 +33,8 @@
     <a class="chip <%= f.kind === 'income' ? 'primary' : '' %>" href="/transactions<%= qs({ kind:'income', type:'', page:1 }) %>">只看收入</a>
     <a class="chip <%= f.type === 'transfer' ? 'primary' : '' %>" href="/transactions<%= qs({ type:'transfer', kind:'', page:1 }) %>">只看转账</a>
     <a class="chip <%= f.reimbursable === 'yes' ? 'primary' : '' %>" href="/transactions<%= qs({ reimbursable:'yes', page:1 }) %>">待报销</a>
+    <%# 标了「待确认」的流水原来除了翻列表没有任何办法找出来 %>
+    <a class="chip <%= f.status === 'pending' ? 'primary' : '' %>" href="/transactions<%= qs({ status: f.status === 'pending' ? '' : 'pending', page:1 }) %>">待确认</a>
     <%# 站内 AI 记账现在一律写 source='ai_chat'（助手面板文字 / 语音 / 截图都走它），ai_screenshot 只有历史数据会有；
         服务端 source 是单值等值匹配，所以两个来源各给一个 chip，想合并成一个得先让服务端支持多值。
         api_open / api_open_ai 是开放 API 与 MCP 记入的（微信记账走的就是这条路），漏了它们这些流水在筛选里就是隐形的 %>
@@ -54,6 +56,7 @@
     <input type="hidden" name="kind" value="<%= f.kind %>">
     <input type="hidden" name="source" value="<%= f.source %>">
     <input type="hidden" name="reimbursable" value="<%= f.reimbursable %>">
+    <input type="hidden" name="status" value="<%= f.status %>">
     <input type="hidden" name="tag_id" value="<%= f.tagId || '' %>">
     <% if (f.tagId) { %>
       <%# 标签筛选是 URL 带进来的，页面上原本没有任何提示，用户会以为看到的是全部流水 %>

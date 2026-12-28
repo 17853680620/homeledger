@@ -61,6 +61,8 @@ function textLines(data, llm) {
     const overdue = (d) => (data.today && String(d) < data.today ? '已逾期 ' : '');
     data.recurring.forEach((r) => out.push(`· 周期账单「${r.name}」${overdue(r.next_run_at)}${r.next_run_at}`));
     data.subscriptions.forEach((x) => out.push(`· 订阅「${x.name}${x.plan ? `（${x.plan}）` : ''}」${overdue(x.next_charge_at)}${x.next_charge_at} ${subAmount(x, base)}`));
+    const moreText = (Number(data.recurringTotal) || 0) - data.recurring.length + (Number(data.subscriptionsTotal) || 0) - data.subscriptions.length;
+    if (moreText > 0) out.push(`· 另有 ${moreText} 项未列出（各只列最近到期的 8 项）`);
   }
   if (data.goals.length) {
     out.push('', '储蓄目标：');
@@ -122,6 +124,8 @@ function htmlBody(data, llm) {
     const overdue = (d) => (data.today && String(d) < data.today ? '已逾期 ' : '');
     const rows = data.recurring.map((r) => [`周期账单 · ${r.name}`, `${overdue(r.next_run_at)}${r.next_run_at}`, ''])
       .concat(data.subscriptions.map((x) => [`订阅 · ${x.name}${x.plan ? `（${x.plan}）` : ''}`, `${overdue(x.next_charge_at)}${x.next_charge_at}`, subAmount(x, base)]));
+    const moreHtml = (Number(data.recurringTotal) || 0) - data.recurring.length + (Number(data.subscriptionsTotal) || 0) - data.subscriptions.length;
+    if (moreHtml > 0) rows.push(['另有 ' + moreHtml + ' 项未列出（各只列最近到期的 8 项）', '', '']);
     parts.push(section('近期到期（未来 14 天，含逾期）', table(['项目', '日期', '金额'], rows)));
   }
   if (data.goals.length) {

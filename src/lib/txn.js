@@ -145,6 +145,8 @@ function buildWhere(ledgerId, f = {}) {
     params.push(f.accountId, f.accountId);
   }
   if (f.memberId) { where.push('t.user_id = ?'); params.push(f.memberId); }
+  // 待确认 / 已确认：标了「待确认」的流水原来除了翻列表没有任何办法找出来
+  if (f.status) { where.push('t.status = ?'); params.push(f.status); }
   if (f.source) { where.push('t.source = ?'); params.push(f.source); }
   if (f.tagId) {
     where.push('EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = t.id AND tt.tag_id = ?)');

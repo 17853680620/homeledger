@@ -199,9 +199,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     // 只传设置页用到的那几项（白名单）：库里 settings 表存着明文 ai.api_key（getSetting('ai.api_key')），不该进任何用户的模板
     settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
       .map((k) => [k, getSetting(k, '')])),
-    // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰。
-    // 管理员的 stats.txns 已经跑过同一条整表 COUNT；这里只要「有没有」，用 EXISTS 不必再扫一遍
-    hasTxns: !!get('SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL) AS x')?.x,
+    // 本位币不可改的原因（与 /settings/site 的守卫同一份判据），页面据此把下拉置灰并说明原因
+    currencyBlockers: currencyBlockers(),
     // 备份已上传但还没替换数据库文件：页面顶部要一直提醒，否则用户以为已经还原了
     restorePending: isAdmin && hasPendingRestore(),
     // 说明文件是 rename 之后才写的：进程在两步之间被杀 / 磁盘满时它可能不存在，横幅要有兜底文案
@@ -528,8 +527,10 @@ router.post('/settings/password', auth.requireLogin, (req, res) => {
 router.post('/theme/:mode', auth.requireLogin, (req, res) => {
   const mode = req.params.mode === 'dark' ? 'dark' : 'light';
   run('UPDATE users SET theme = ? WHERE id = ?', mode, req.session.userId);
-  // 只回到站内页面（Referer 可被伪造，不能直接拿来跳转）
-  const back = auth.safeNext(req.get('referer'), req.get('host')) || '/';
+  // 只回到站内页面（Referer 可被伪造，不能直接拿来跳转）。
+  // 表单带的 back 是浏览器当前的路径 + hash：Referer 不带 fragment，浏览器发的 Referer 里没有 #ai，
+  // 侧栏切个主题就把设置页的标签重置回第一个。
+  const back = auth.safeNext(req.body.back) || auth.safeNext(req.get('referer'), req.get('host')) || '/';
   res.redirect(back);
 });
 
@@ -608,6 +609,26 @@ router.post('/settings/ai', auth.requireLogin, auth.requireAdmin, u.asyncRoute(a
   res.redirect('/settings#ai');
 }));
 
+/**
+ * 本位币能不能改：这几类存量金额都按本位币存（历史 amount_base_cents 是按当时的本位币折算的，
+ * 改设置不会重算，报表与净资产会整体错一个汇率）。
+ * POST /settings/site 的守卫与设置页下拉的置灰共用这一份 —— 原来页面只按「有没有流水」置灰，
+ * 全新站点先建账户填了初始余额时，下拉可改、提交才被拒。
+ * 用 EXISTS 而不是 COUNT：设置页每次打开都要跑，EXISTS 不必扫整表。
+ */
+function currencyBlockers() {
+  const blockers = [];
+  const has = (sql) => !!get(sql)?.x;
+  if (has('SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL) AS x')) blockers.push('流水');
+  if (has('SELECT EXISTS(SELECT 1 FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0) AS x')) blockers.push('账户余额');
+  if (has('SELECT EXISTS(SELECT 1 FROM subscriptions) AS x')) blockers.push('订阅');
+  if (has('SELECT EXISTS(SELECT 1 FROM budgets) AS x')) blockers.push('预算');
+  if (has('SELECT EXISTS(SELECT 1 FROM goals) AS x')) blockers.push('储蓄目标');
+  if (has('SELECT EXISTS(SELECT 1 FROM debts) AS x')) blockers.push('借贷台账');
+  if (has('SELECT EXISTS(SELECT 1 FROM recurring_rules) AS x')) blockers.push('周期账单');
+  return blockers;
+}
+
 router.post('/settings/site', auth.requireLogin, auth.requireAdmin, (req, res) => {
   // 清空站点名称原来会静默不写、照样提示「已保存」：要么写空串、要么明说不行 —— 顶栏与标题都靠它
   const siteName = String(req.body['site.name'] || '').trim().slice(0, 20);
@@ -627,18 +648,9 @@ router.post('/settings/site', auth.requireLogin, auth.requireAdmin, (req, res) =
     // 回收站里的不算在用（否则删光流水也改不了本位币），但改完要提醒那些记录是按旧本位币记的
     const curCur = String(getSetting('site.currency', 'CNY')).toUpperCase();
     if (nextCur !== curCur) {
-      // 除了流水还有几类存量金额同样按本位币存：账户的初始余额 / 账面余额、订阅、预算、储蓄目标、
-      // 借贷台账、周期账单。原来只数流水 —— 全新站点先建账户填了初始余额再改本位币，净资产会整体错
-      // 一个汇率且零提示；已建的本位币订阅会立刻变成「外币」从此不再自动扣费
-      const blockers = [];
-      const has = (sql) => Number(get(sql)?.c || 0) > 0;
-      if (has('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')) blockers.push('流水');
-      if (has('SELECT COUNT(*) AS c FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0')) blockers.push('账户余额');
-      if (has('SELECT COUNT(*) AS c FROM subscriptions')) blockers.push('订阅');
-      if (has('SELECT COUNT(*) AS c FROM budgets')) blockers.push('预算');
-      if (has('SELECT COUNT(*) AS c FROM goals')) blockers.push('储蓄目标');
-      if (has('SELECT COUNT(*) AS c FROM debts')) blockers.push('借贷台账');
-      if (has('SELECT COUNT(*) AS c FROM recurring_rules')) blockers.push('周期账单');
+      // 判据与设置页下拉的置灰共用 currencyBlockers()（除了流水还有账户余额 / 订阅 / 预算 / 储蓄目标 /
+      // 借贷台账 / 周期账单：这些金额同样按本位币存）
+      const blockers = currencyBlockers();
       if (blockers.length) {
         res.flash('error', `已有${blockers.join('、')}，不能再改本位币（当前 ${curCur}）：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率`);
         return res.redirect('/settings#site');
