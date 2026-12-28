@@ -110,6 +110,10 @@
       <div class="field"><a class="btn btn-ghost" href="/transactions">清空</a></div>
     <% } %>
   </form>
+  <%# 数字型筛选（分类 / 账户 / 成员 / 标签）解析不出正整数：原来静默丢掉，页面照常显示结果 %>
+  <% if (ignoredFilters && ignoredFilters.length) { %>
+    <div class="flash warn mt12"><span><%= ignoredFilters.join('、') %>这一项不是合法的筛选值，已忽略。</span></div>
+  <% } %>
 </div>
 
 <div class="row between mb12">

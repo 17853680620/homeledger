@@ -581,8 +581,24 @@ function envBool(name) {
   return ['true', '1', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
 }
 
+/**
+ * 数字型筛选参数（分类 / 账户 / 成员 / 标签的 id）：解析不出正整数就当没传，并记进 ignored 供页面提示。
+ * 重复参数（?category_id=1&category_id=2）会被 Express 解析成数组，Number(['1','2']) 是 NaN；
+ * 非数字（?category_id=abc）同样是 NaN。原来直接把 NaN 传给内核，`if (f.categoryId)` 对 NaN 为假 →
+ * 筛选被静默丢掉，页面照样显示「找到 N 笔」，用户以为筛过了。
+ * 数组取第一个（与关键词 / 日期区间用 first() 的口径一致），不记为忽略。
+ */
+function parseIdParam(v, ignored, label) {
+  const raw = Array.isArray(v) ? v[0] : v;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const n = Number(String(raw).trim());
+  if (!Number.isInteger(n) || n <= 0) { if (ignored) ignored.push(label); return null; }
+  return n;
+}
+
 module.exports = {
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, asyncRoute, safeSize, envBool,
+  parseIdParam,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,

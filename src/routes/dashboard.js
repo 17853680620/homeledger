@@ -185,13 +185,15 @@ router.get('/search', auth.requireLogin, (req, res) => {
     !dateOk(toRaw) ? `结束日「${toRaw}」` : null,
     dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw ? '起始日晚于结束日' : null,
   ].filter(Boolean);
+  // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
+  const ignoredFilters = [];
   const f = {
     keyword,
     type: first(req.query.type) || '',
-    categoryId: req.query.category_id ? Number(req.query.category_id) : null,
-    accountId: req.query.account_id ? Number(req.query.account_id) : null,
-    memberId: req.query.member_id ? Number(req.query.member_id) : null,
-    tagId: req.query.tag_id ? Number(req.query.tag_id) : null,
+    categoryId: u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
+    memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
+    tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
     source: first(req.query.source) || '',
     // 报销筛选原来只在明细页有：搜索页传了也被忽略（f 里没这个键），页面照样显示「找到 N 笔」
     reimbursable: first(req.query.reimbursable) || '',
@@ -214,7 +216,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
-    title: '搜索与筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange,
+    title: '搜索与筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters,
     invalidDates, keywordTruncated: kwRaw.length > keyword.length,
     form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),

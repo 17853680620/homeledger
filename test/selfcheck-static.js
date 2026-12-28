@@ -2415,6 +2415,27 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && calendarView.includes('charts.calendarHeatmap({ month: month, days: days, today: today, compact: true })'), '');
 }
 
+// 第七十一批：数字型筛选参数非法 / 重复时不再静默丢弃
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const utilJs = read('src/lib/util.js');
+  const txRoutes = read('src/routes/transactions.js');
+  const dashRoutes = read('src/routes/dashboard.js');
+  const txView = read('src/views/transactions.ejs');
+  const searchView = read('src/views/search.ejs');
+
+  ok('util 提供 parseIdParam：解析不出正整数就当没传并记进忽略列表',
+    utilJs.includes('function parseIdParam(v, ignored, label)')
+    && utilJs.includes('if (!Number.isInteger(n) || n <= 0) { if (ignored) ignored.push(label); return null; }')
+    && utilJs.includes('parseIdParam,'), '');
+  ok('明细与搜索两个入口都用它解析分类 / 账户 / 成员 / 标签',
+    (txRoutes.match(/u\.parseIdParam\(req\.query\.\w+, ignoredFilters, '/g) || []).length === 4
+    && (dashRoutes.match(/u\.parseIdParam\(req\.query\.\w+, ignoredFilters, '/g) || []).length === 4, '');
+  ok('两个页面都把被忽略的项点名提示（原来静默丢掉，页面照样显示「找到 N 笔」）',
+    txView.includes('这一项不是合法的筛选值，已忽略') && searchView.includes('这一项不是合法的筛选值，已忽略')
+    && txRoutes.includes('form, ignoredFilters,') && dashRoutes.includes('invalidRange, ignoredFilters,'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

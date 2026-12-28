@@ -96,13 +96,15 @@ router.get('/', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
+  const ignoredFilters = [];
   const f = {
     type: req.query.type || '',
     kind: req.query.kind || '',
-    categoryId: req.query.category_id ? Number(req.query.category_id) : null,
-    accountId: req.query.account_id ? Number(req.query.account_id) : null,
-    memberId: req.query.member_id ? Number(req.query.member_id) : null,
-    tagId: req.query.tag_id ? Number(req.query.tag_id) : null,
+    categoryId: u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
+    memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
+    tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
     source: req.query.source || '',
     month: req.query.month || '',
     from: req.query.from || '',
@@ -117,7 +119,7 @@ router.get('/', auth.requireLogin, (req, res) => {
   const form = fd.txFormData(ledgerId, req.session.userId);
   res.render('transactions', {
     title: '账单明细', activeNav: 'transactions',
-    f, result, groups: txn.groupByDate(result.rows), form,
+    f, result, groups: txn.groupByDate(result.rows), form, ignoredFilters,
     totalPages: result.pages,
   });
 });
