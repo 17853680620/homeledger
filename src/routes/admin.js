@@ -126,8 +126,10 @@ router.get('/settings', auth.requireLogin, (req, res) => {
   }
   const isAdmin = !!res.locals.user.is_admin;
   const apiTokens = all(
-    `SELECT id, name, token_tail, scope, last_used_at, created_at, expires_at FROM api_tokens
-     WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`,
+    // 带上绑定账本：令牌在签发时绑到「当时所在的账本」，列表里原来不显示，多账本用户看不出这个令牌能写哪个账本
+    `SELECT t.id, t.name, t.token_tail, t.scope, t.last_used_at, t.created_at, t.expires_at, t.ledger_id, l.name AS ledger_name
+     FROM api_tokens t LEFT JOIN ledgers l ON l.id = t.ledger_id
+     WHERE t.user_id = ? AND t.revoked_at IS NULL ORDER BY t.id DESC`,
     res.locals.user.id
   );
   // 管理员：附带「系统管理」区块数据（用户 / 统计 / 审计日志）
@@ -139,8 +141,16 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       all('SELECT user_id, COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL GROUP BY user_id')
         .map((r) => [Number(r.user_id), Number(r.c)])
     );
-    // 审计日志分页：原来只有「最近 60 条」，想查上周谁改了什么，只要期间有 60 条新记录就查不到
-    const auditPage = Math.min(Math.max(Number.parseInt(String(req.query.audit_page || '1'), 10) || 1, 1), 10000);
+    // 审计日志分页：原来只有「最近 60 条」，想查上周谁改了什么，只要期间有 60 条新记录就查不到。
+    // 页码按实际页数夹：原来夹在 1~10000，页码填大了会翻到一个空表（页头却写着「第 10000 页」），
+    // 填 0 / 负数 / 非数字会静默回到第 1 页 —— 这两种都要说出来。
+    const auditTotal = Number(get('SELECT COUNT(*) AS c FROM audit_logs')?.c || 0);
+    const auditPages = Math.max(1, Math.ceil(auditTotal / 60));
+    const auditWanted = Array.isArray(req.query.audit_page)
+      ? NaN
+      : Number.parseInt(String(req.query.audit_page ?? '1'), 10);
+    const auditPage = Math.min(Math.max(Number.isFinite(auditWanted) ? auditWanted : 1, 1), auditPages);
+    const auditPageClamped = !Number.isFinite(auditWanted) || auditWanted < 1 || auditWanted > auditPages;
     adminData = {
       // 只取页面要用的列，不把 password_hash 一起查出来
       users: all(
@@ -162,16 +172,16 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         uploadsSize: attachments.uploadsSize(),
         // 通知与审计从不清理：给条数与最早一条的日期，让管理员判断要不要定保留期
         notifications: Number(get('SELECT COUNT(*) AS c FROM notifications')?.c || 0),
-        auditLogs: Number(get('SELECT COUNT(*) AS c FROM audit_logs')?.c || 0),
+        auditLogs: auditTotal,
         oldestNotification: get('SELECT MIN(created_at) AS t FROM notifications')?.t || null,
         oldestAudit: get('SELECT MIN(created_at) AS t FROM audit_logs')?.t || null,
       },
       audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60 OFFSET ?', (auditPage - 1) * 60),
-      auditPage,
+      auditPage, auditPages, auditPageClamped,
       // 全站令牌（管理员可见 + 可吊销）：原来设置页只列自己的令牌，别人的令牌泄露后管理员没有止损手段
       allTokens: all(
-        `SELECT t.id, t.name, t.token_tail, t.scope, t.created_at, t.expires_at, t.last_used_at, u.username AS owner
-         FROM api_tokens t JOIN users u ON u.id = t.user_id
+        `SELECT t.id, t.name, t.token_tail, t.scope, t.created_at, t.expires_at, t.last_used_at, t.ledger_id, l.name AS ledger_name, u.username AS owner
+         FROM api_tokens t JOIN users u ON u.id = t.user_id LEFT JOIN ledgers l ON l.id = t.ledger_id
          WHERE t.revoked_at IS NULL ORDER BY t.id DESC LIMIT 100`
       ),
       // 超过 100 个未吊销令牌时列表只是最新 100 个：最旧的（最可能泄露、最需要止损的）看不到，页面要说出来
@@ -869,15 +879,20 @@ router.get('/members', auth.requireLogin, (req, res) => {
   const ledgerId = Number(ledger.id);
   const members = fd.members(ledgerId);
   // 邀请码等于账本的门禁钥匙：只有管理员及以上能看到邀请记录
-  const invites = auth.canManage(ledger.role)
+  const canSeeInvites = auth.canManage(ledger.role);
+  const invites = canSeeInvites
     ? all('SELECT i.*, u.display_name AS creator FROM ledger_invites i LEFT JOIN users u ON u.id = i.created_by WHERE i.ledger_id = ? ORDER BY i.id DESC LIMIT 20', ledgerId)
     : [];
+  // 超过 20 条时列表只是最近 20 条：更早的邀请在这里看不到、也作废不了，页面要说出来
+  const invitesTotal = canSeeInvites
+    ? Number(get('SELECT COUNT(*) AS c FROM ledger_invites WHERE ledger_id = ?', ledgerId)?.c || 0)
+    : 0;
   const stats = txn.memberBreakdown(ledgerId, `${todayStr().slice(0, 7)}-01`, `${todayStr().slice(0, 7)}-31`);
   const statMap = new Map(stats.map((s) => [Number(s.id), s]));
   res.render('members', {
     title: '成员权限', activeNav: 'members',
     members: members.map((m) => ({ ...m, stat: statMap.get(Number(m.user_id)) || { cnt: 0, expense: 0, income: 0 } })),
-    invites,
+    invites, invitesTotal,
   });
 });
 

@@ -16,11 +16,7 @@
   var monthNow = new Date();
   var curMonth = monthNow.getFullYear() + '-' + String(monthNow.getMonth() + 1).padStart(2, '0');
   // 标签页跳转过来时筛选项只存在于 URL 里，页面得自己把名字找出来显示
-  var tagFilterName = '';
-  if (f.tagId) {
-    var hit = (form.tags || []).filter(function(t){ return Number(t.id) === Number(f.tagId); })[0];
-    tagFilterName = hit ? hit.name : ('#' + f.tagId);
-  }
+  var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');
   var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || (f.sort && f.sort !== 'date_desc'));
 %>
 

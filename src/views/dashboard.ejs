@@ -18,6 +18,10 @@
   var dupNames = Object.keys(nameCount).filter(function(n){ return nameCount[n] > 1; });
 %>
 
+<% if (monthInvalid) { %>
+  <div class="flash warn mb12"><span>月份「<%= rawMonth %>」不是合法的写法（应为「年-月」，月份 01–12），已改看本月。</span></div>
+<% } %>
+
 <div class="grid grid-4 mb16">
   <div class="stat">
     <div class="label">本月支出</div>

@@ -225,15 +225,17 @@
   <div class="notice small">你在当前账本只有只读权限：这里只能签发<b>只读</b>令牌（只能查账，不能记账）。</div>
   <% } %>
 
+  <div class="notice small mb12">令牌在签发时绑定到当时所在的账本，列表里会写出来；「未绑定」表示签发时没有账本，它会跟着账号的可写账本走。</div>
   <% if (apiTokens.length) { %>
     <div class="scroll-x">
       <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
       <table class="table">
-        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>绑定账本</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of apiTokens) { %>
             <tr>
               <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
+              <td><% if (!t.ledger_id) { %><span class="muted">未绑定</span><% } else if (t.ledger_name) { %><%= t.ledger_name %><% } else { %><span class="muted">账本已不存在</span><% } %></td>
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
@@ -370,11 +372,12 @@
     <div class="scroll-x">
       <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
       <table class="table">
-        <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>绑定账本</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of mcpTokens) { %>
             <tr>
               <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
+              <td><% if (!t.ledger_id) { %><span class="muted">未绑定</span><% } else if (t.ledger_name) { %><%= t.ledger_name %><% } else { %><span class="muted">账本已不存在</span><% } %></td>
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
@@ -793,6 +796,7 @@
     <% } %>
     <div class="notice small mb12">
       令牌等于写账权限：泄露后在这里吊销（别人的令牌也能吊销）。带有效期的令牌到期自动失效。
+      「绑定账本」是签发时所在的账本；「未绑定」的令牌会跟着账号的可写账本走。
     </div>
     <% if (!admin.allTokens.length) { %>
       <div class="empty" style="padding:20px">还没有任何令牌</div>
@@ -800,12 +804,13 @@
       <div class="scroll-x">
         <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
         <table class="table">
-          <thead><tr><th>名称</th><th>所属账号</th><th>权限</th><th>尾号</th><th>到期</th><th scope="col" class="col-act">操作</th></tr></thead>
+          <thead><tr><th>名称</th><th>所属账号</th><th>绑定账本</th><th>权限</th><th>尾号</th><th>到期</th><th scope="col" class="col-act">操作</th></tr></thead>
           <tbody>
             <% for (const t of admin.allTokens) { %>
               <tr>
                 <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
                 <td><%= t.owner %></td>
+                <td><% if (!t.ledger_id) { %><span class="muted">未绑定</span><% } else if (t.ledger_name) { %><%= t.ledger_name %><% } else { %><span class="muted">账本已不存在</span><% } %></td>
                 <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
                 <td class="mono">…<%= t.token_tail %></td>
                 <%# 到期的令牌照样列出来（到期时间显示在过去）但没标「已过期」：用户会以为它还能用 %>
@@ -828,6 +833,9 @@
 
   <div class="card">
     <div class="card-head"><h2>操作审计日志</h2><span class="muted small">共 <%= admin.stats.auditLogs %> 条 · 第 <%= admin.auditPage %> 页（每页 60 条）</span></div>
+    <% if (admin.auditPageClamped) { %>
+      <div class="notice warn small mb12">页码不在有效范围内（只有 1~<%= Math.max(1, Math.ceil((admin.stats.auditLogs || 0) / 60)) %> 页），已显示第 <%= admin.auditPage %> 页。</div>
+    <% } %>
     <% const auditPages = Math.max(1, Math.ceil((admin.stats.auditLogs || 0) / 60)); %>
     <% if (auditPages > 1) { %>
       <div class="row mb8" style="gap:8px">

@@ -151,9 +151,12 @@ router.get('/', auth.requireLogin, (req, res) => {
   };
   const result = txn.listTransactions(ledgerId, f);
   const form = fd.txFormData(ledgerId);
+  // 标签名按 id 直接查：form.tags 只取使用次数前 100 个，标签多了以后被筛的那个可能不在里面，
+  // 筛选条原来会显示成「#123」而不是标签名
+  const tagName = f.tagId ? String(get('SELECT name FROM tags WHERE id = ? AND ledger_id = ?', f.tagId, ledgerId)?.name || '') : '';
   res.render('transactions', {
     title: '账单明细', activeNav: 'transactions',
-    f, result,
+    f, result, tagName,
     // 按金额排序时同一天的行会散开，按日分组会出现多个「同一天」的小计头（各带一个不同的本页合计，看着像重复入账）。
     // 这时不分组：整页一组（txn-list 对没有日期的分组不渲染日期头）。
     groups: String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }] : txn.groupByDate(result.rows),

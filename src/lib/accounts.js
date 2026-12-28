@@ -4,7 +4,7 @@
  * 校验与写入只此一份——两边各写一套规则的话，迟早一边改了另一边没改。
  * 失败一律抛错，消息就是给调用方看的说明。
  */
-const { get, run, tx, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
 const { notFound } = require('./errors');
@@ -56,6 +56,20 @@ function parseCreditLimit(raw) {
 }
 
 /**
+ * 账户名归一化：与「按名字解析账户」的口径一致 —— ai.resolveAccountId 与 importers.reactivateArchived
+ * 都去掉全部空白后再比（账单写「招商 银行」也要能落到「招商银行」上）。
+ */
+const normAccountName = (s) => String(s || '').replace(/\s/g, '');
+
+/** 找同名的账户（按归一化口径，忽略空白差异）；exceptId 用于改名时排除自己。 */
+function findDupAccount(ledgerId, name, exceptId) {
+  const target = normAccountName(name);
+  if (!target) return null;
+  return all('SELECT id, name, is_archived FROM accounts WHERE ledger_id = ?', ledgerId)
+    .find((a) => Number(a.id) !== Number(exceptId || 0) && normAccountName(a.name) === target) || null;
+}
+
+/**
  * 新建账户。
  * @returns {{id: number, name: string}}
  */
@@ -64,12 +78,14 @@ function createAccount(ledgerId, body = {}) {
   if (!name) throw new Error('请填写账户名称');
   // 同名账户不允许再建：按名字解析（开放 API / 智能体 / 账单导入）时同名会静默取第一个，
   // 钱可能记到用户没点名的那个账户上；停用的同名账户也算（导入遇到它会「恢复」而不是新建）。
+  // 判重与解析同一口径（去掉全部空白再比）：原来这里是精确匹配，「招商 银行」与「招商银行」能同时建出来，
+  // 而账单 / 智能体按名字解析时两者归一化后完全相同、只会落到先查到的那个 —— 钱记到用户没点名的账户上。
   const trimmed = name.slice(0, 30);
-  const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ?', ledgerId, trimmed);
+  const dup = findDupAccount(ledgerId, trimmed);
   if (dup) {
     throw new Error(dup.is_archived
-      ? `已经有一个叫「${trimmed}」的停用账户：请到账户管理恢复它，或换一个名字`
-      : `已经有一个叫「${trimmed}」的账户了：请换一个名字，或直接用那个账户`);
+      ? `已经有一个叫「${dup.name}」的停用账户：请到账户管理恢复它，或换一个名字`
+      : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`);
   }
   // 白名单按「自己的键」判：ACCOUNT_TYPE_MAP 是普通对象，type=constructor 之类会取到原型上的值，
   // 非法账户类型会原样落库（界面上按类型分组、图标、统计都认不出它）。
@@ -148,12 +164,13 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   if (!name) throw new Error('请填写账户名称');
   // 与新建同一口径：改名不能造出同名账户。开放 API / MCP / 导入都按名字解析账户，同名时静默取第一个，
   // 钱会记到用户没点名的那个账户上（createAccount 早就拦了，改名这条路原来没拦）。
-  if (name !== acc.name) {
-    const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);
+  // 判重与解析同一口径（见 createAccount）：只改空白不算改名，不拦；改完与别的账户归一化后相同就拦
+  if (normAccountName(name) !== normAccountName(acc.name)) {
+    const dup = findDupAccount(ledgerId, name, id);
     if (dup) {
       throw new Error(dup.is_archived
-        ? `已经有一个叫「${name}」的停用账户：请到账户管理恢复它，或换一个名字`
-        : `已经有一个叫「${name}」的账户了：请换一个名字，或直接用那个账户`);
+        ? `已经有一个叫「${dup.name}」的停用账户：请到账户管理恢复它，或换一个名字`
+        : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`);
     }
   }
   const currency = parseCurrency(body.currency, acc.currency);

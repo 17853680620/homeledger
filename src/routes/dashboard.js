@@ -16,6 +16,9 @@ const router = express.Router();
  */
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
+/** 查询参数取第一个（重复参数 `?month=a&month=b` 原来被 String() 拼成 "a,b" 直接判非法）：与明细页同一口径。 */
+const firstParam = (v) => (Array.isArray(v) ? String(v[0] ?? '') : String(v ?? ''));
+
 /* -------------------------------- 首页仪表盘 ------------------------------- */
 
 router.get('/', auth.requireLogin, (req, res) => {
@@ -24,7 +27,10 @@ router.get('/', auth.requireLogin, (req, res) => {
     return res.render('no-ledger', { title: '开始使用', activeNav: 'home' });
   }
   const ledgerId = Number(ledger.id);
-  const month = MONTH_RE.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
+  // 写法不对时要说出来：原来静默退回本月，用户以为看到的是自己选的那个月（合计全错）
+  const rawMonth = firstParam(req.query.month);
+  const monthOk = MONTH_RE.test(rawMonth);
+  const month = monthOk ? rawMonth : monthOfToday();
   const range = { start: `${month}-01`, end: `${month}-31` };
 
   const cur = txn.summary(ledgerId, range.start, range.end);
@@ -88,7 +94,7 @@ router.get('/', auth.requireLogin, (req, res) => {
   res.render('dashboard', {
     title: '总览',
     activeNav: 'home',
-    month,
+    month, monthInvalid: !!rawMonth && !monthOk, rawMonth,
     monthLabel: u.monthLabel(month),
     cur, prev, prevMonth, prevPartial, prevEndDay: prevPartial ? todayDay : null,
     trend,
@@ -125,7 +131,10 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const month = MONTH_RE.test(String(req.query.month || '')) ? req.query.month : monthOfToday();
+  // 写法不对时要说出来：原来静默退回本月，用户以为看到的是自己选的那个月（合计全错）
+  const rawMonth = firstParam(req.query.month);
+  const monthOk = MONTH_RE.test(rawMonth);
+  const month = monthOk ? rawMonth : monthOfToday();
   const days = txn.dailyBreakdown(ledgerId, `${month}-01`, `${month}-31`);
   const dayMap = new Map(days.map((d) => [d.date, d]));
   const cells = [];
@@ -143,14 +152,14 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
   // 点「＋ 补记」跳到记一笔页预填的也是今天 —— 想补记上个月的账，结果记到今天去了。
   // 传了 date 也必须是真实存在、且属于所看月份的一天：2026-02-30 会被格式正则放行、
   // JS 解析时静默进位到 3 月 2 日（标题写 2 月 30 日、星期却是 3 月 2 日的）；跨月的 date 会让右侧明细与左边日历对不上。
-  const rawDate = String(req.query.date || '');
-  const selected = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && txn.isValidDate(rawDate) && rawDate.startsWith(`${month}-`)
-    ? rawDate
-    : (month === monthOfToday() ? todayStr() : `${month}-01`);
+  const rawDate = firstParam(req.query.date);
+  const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && txn.isValidDate(rawDate) && rawDate.startsWith(`${month}-`);
+  const selected = dateOk ? rawDate : (month === monthOfToday() ? todayStr() : `${month}-01`);
   const dayList = txn.listTransactions(ledgerId, { from: selected, to: selected, pageSize: 100 });
 
   res.render('calendar', {
     title: '记账日历', activeNav: 'calendar', month, monthLabel: u.monthLabel(month),
+    monthInvalid: !!rawMonth && !monthOk, rawMonth, dateInvalid: !!rawDate && !dateOk, rawDate,
     cells, days, monthSummary, maxExpense, selected,
     // 合计与总数取自查询结果（不受 100 条分页影响）：原来页面只按拿到的 100 行累加，
     // 某天超过 100 笔时右侧「支出 / 收入」会比左边日历格里的当日金额小，且没有任何截断提示

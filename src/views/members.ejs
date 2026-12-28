@@ -89,6 +89,9 @@
       <% } else if (!invites.length) { %>
         <div class="empty" style="padding:16px">暂无邀请</div>
       <% } %>
+      <% if (invitesTotal > invites.length) { %>
+        <div class="notice warn small mb12">共 <%= invitesTotal %> 条邀请记录，这里只显示最近 <%= invites.length %> 条；更早的邀请在这里看不到、也作废不了。</div>
+      <% } %>
       <% invites.forEach(function(i){ %>
         <div style="border-bottom:1px dashed var(--border);padding:8px 0">
           <div class="row between">

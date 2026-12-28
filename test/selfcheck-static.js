@@ -4076,7 +4076,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     openapi.includes('const categoryPathOf = (t) =>') && openapi.includes('category: categoryPathOf(t),')
     && openapi.includes('pc.name AS category_parent') && mcp.includes('category: t.category_path,'), '');
   ok('账户改名也拦同名（新建早就拦了）',
-    accLib.includes("const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);"), '');
+    accLib.includes('const dup = findDupAccount(ledgerId, name, id);')
+    && accLib.includes('if (normAccountName(name) !== normAccountName(acc.name)) {'), '');
   ok('到期自动记账 / 自动扣费只能在网页端开启（REST 侧显式拒绝，与 MCP 契约对齐）',
     openapi.includes("throw apiErr('forbidden', 403, '到期自动记账只能在网页端开启")
     && openapi.includes("throw apiErr('forbidden', 403, '自动扣费只能在网页端开启"), '');
@@ -4372,6 +4373,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('manifest 与 apple-touch-icon 带版本参数',
     srv.includes("manifest: APP_VERSION + '-' + assetStamp('manifest.webmanifest'),")
     && layout.includes('/static/manifest.webmanifest?v=<%= assetV.manifest %>'), '');
+}
+
+// 第一百四十三批：管理页与主流程的六条遗留 P3
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const acc = read('src/lib/accounts.js');
+  const aiJs = read('src/lib/ai.js');
+  const adm = read('src/routes/admin.js');
+  const dash = read('src/routes/dashboard.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const setView = read('src/views/settings.ejs');
+  const memView = read('src/views/members.ejs');
+  const calView = read('src/views/calendar.ejs');
+  const homeView = read('src/views/dashboard.ejs');
+  const txnView = read('src/views/transactions.ejs');
+  ok('账户判重与「按名字解析」同一口径（去空白后比），只改空白不算改名',
+    acc.includes('const normAccountName = (s) => String(s || \'\').replace(/\\s/g, \'\');')
+    && acc.includes('const dup = findDupAccount(ledgerId, trimmed);')
+    && acc.includes('if (normAccountName(name) !== normAccountName(acc.name)) {')
+    && aiJs.includes("replace(/\\s/g, '')"), '');
+  ok('令牌列表带「绑定账本」（本人 / MCP / 全站三张表）',
+    adm.includes('t.ledger_id, l.name AS ledger_name') && (setView.match(/<th>绑定账本<\/th>/g) || []).length === 3
+    && setView.includes('令牌在签发时绑定到当时所在的账本'), '');
+  ok('审计页码按实际页数夹，被夹时给提示',
+    adm.includes('const auditPages = Math.max(1, Math.ceil(auditTotal / 60));') && adm.includes('auditPageClamped')
+    && setView.includes('页码不在有效范围内'), '');
+  ok('邀请记录超过 20 条时说明总数',
+    adm.includes('const invitesTotal = canSeeInvites') && memView.includes('共 <%= invitesTotal %> 条邀请记录'), '');
+  ok('首页与日历的非法月份 / 日期点名（原来静默退回本月）',
+    dash.includes('monthInvalid: !!rawMonth && !monthOk') && dash.includes('dateInvalid: !!rawDate && !dateOk')
+    && calView.includes('不是合法的写法') && homeView.includes('不是合法的写法')
+    && calView.includes('不是所看月份里的有效日期'), '');
+  ok('明细页按标签筛选显示标签名（不再受「使用次数前 100 个」限制）',
+    txnRoutes.includes("const tagName = f.tagId ? String(get('SELECT name FROM tags WHERE id = ? AND ledger_id = ?'")
+    && txnView.includes("var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
