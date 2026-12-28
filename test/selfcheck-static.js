@@ -2585,8 +2585,6 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !schedulerJs.includes("if (get('SELECT 1 AS ok FROM attachments WHERE rel_path = ?', rel)) continue;"), '');
 }
 
-console.log(out.join('\n'));
-
 // 第八十批：AI 侧 —— MCP 统一错误包装、图片配对、测试连接不计入熔断、总开关提示、语音错误口径
 {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -2715,7 +2713,7 @@ console.log(out.join('\n'));
     && !txnJs.includes('const sum = get('), '');
   ok('合计仍只算收支、且是全量口径（不随分页变）',
     txnJs.includes('COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => \'?\').join(\',\')}) THEN t.amount_base_cents ELSE 0 END),0) AS income')
-    && txnJs.includes('...INCOME_TYPES, ...EXPENSE_TYPES, ...params'), '');
+    && txnJs.includes('...aggTypes, ...params'), '');
 }
 
 // 第八十八批：审计复核成立的数据一致性问题（停用账户卡死写操作 / 报销隐形 / 跨批恢复 / 恢复提示 / 预算币种 / 开放 API 分摊）
@@ -2815,7 +2813,7 @@ console.log(out.join('\n'));
 
   ok('明细 / 搜索的聚合在无关键词时不 JOIN 分类与账户表（否则覆盖索引失效）',
     txnJs.includes('const aggFrom = f.keyword') && txnJs.includes(": 'transactions t';")
-    && txnJs.includes('FROM ${aggFrom} WHERE ${sql}'), '');
+    && txnJs.includes('FROM ${aggFrom} WHERE ${where}'), '');
   ok('聚合用的覆盖索引已加（与「不 JOIN」配套，单独做哪一样都不提速）',
     dbJs.includes('idx_txn_agg ON transactions(ledger_id, deleted_at, type, amount_base_cents)'), '');
   ok('账户页近 30 天先按（类型, 付款账户, 收款账户）聚合再跑余额引擎（与账户明细页同一写法）',
@@ -2851,6 +2849,20 @@ console.log(out.join('\n'));
     dbJs.includes('收款侧的 id 表达式写成 CASE 而不是统一 COALESCE'), '');
 }
 
+// 第九十五批：listTransactions 的聚合在按账户筛选时拆成两条走索引的子查询
+{
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('聚合在按账户筛选时拆成两条 UNION ALL 的子查询之和（OR 用不上 idx_txn_account / idx_txn_to_account）',
+    txnJs.includes('SELECT SUM(c) AS c, SUM(income) AS income, SUM(expense) AS expense FROM (')
+    && txnJs.includes('${aggSelect(`${sqlNoAcc} AND t.account_id = ?`)}')
+    && txnJs.includes('AND t.to_account_id = ? AND (t.account_id IS NULL OR t.account_id <> ?)'), '');
+  ok('第二段排掉 account_id 已是本账户的行（否则两端同账户的脏数据会被算两次），列表那条仍用原 OR',
+    txnJs.includes('const { sql: sqlNoAcc, params: paramsNoAcc } = buildWhere(ledgerId, { ...f, accountId: null });')
+    && txnJs.includes("where.push('(t.account_id = ? OR t.to_account_id = ?)');"), '');
+}
+
+// 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
+console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

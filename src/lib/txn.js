@@ -228,14 +228,32 @@ function listTransactions(ledgerId, f = {}) {
   const aggFrom = f.keyword
     ? 'transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id'
     : 'transactions t';
-  const agg = get(
-    `SELECT
+  const aggTypes = [...INCOME_TYPES, ...EXPENSE_TYPES];
+  const aggSelect = (where) => `SELECT
        COUNT(*) AS c,
        COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS income,
        COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS expense
-     FROM ${aggFrom} WHERE ${sql}`,
-    ...INCOME_TYPES, ...EXPENSE_TYPES, ...params
-  );
+     FROM ${aggFrom} WHERE ${where}`;
+  let agg;
+  if (f.accountId) {
+    // 按账户筛选时 `(t.account_id = ? OR t.to_account_id = ?)` 用不上 idx_txn_account / idx_txn_to_account
+    //（planner 只能按账本扫，20 万行约 184ms）：聚合拆成两条各自走索引的子查询相加
+    //（与 accounts.js 的账户明细页同一手法）。第二段要排掉 account_id 已是本账户的行 ——
+    // 否则两端同账户的脏数据会被算两次。列表那条仍用原 OR：带 LIMIT，本来就快。
+    const { sql: sqlNoAcc, params: paramsNoAcc } = buildWhere(ledgerId, { ...f, accountId: null });
+    const acc = Number(f.accountId);
+    agg = get(
+      `SELECT SUM(c) AS c, SUM(income) AS income, SUM(expense) AS expense FROM (
+         ${aggSelect(`${sqlNoAcc} AND t.account_id = ?`)}
+         UNION ALL
+         ${aggSelect(`${sqlNoAcc} AND t.to_account_id = ? AND (t.account_id IS NULL OR t.account_id <> ?)`)}
+       )`,
+      ...aggTypes, ...paramsNoAcc, acc,
+      ...aggTypes, ...paramsNoAcc, acc, acc
+    );
+  } else {
+    agg = get(aggSelect(sql), ...aggTypes, ...params);
+  }
   const total = Number(agg?.c || 0);
 
   const sortMap = {
