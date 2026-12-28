@@ -199,8 +199,7 @@ function buildRecurringItems(ledgerId, body, fallbackNote) {
     });
   });
   if (!items.length) throw new Error('请至少填写一项金额');
-  const badItem = items.find((it) => !it.account_id
-    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+  const badItem = txn.findBrokenRuleItem(items);
   if (badItem) {
     throw new Error(badItem.type === 'transfer'
       ? '转账明细要同时选转出与转入账户，且不能是同一个账户'

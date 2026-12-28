@@ -1,7 +1,7 @@
 'use strict';
 /** 交易：列表 / 记一笔 / 编辑 / 批量操作 / 报销 */
 const express = require('express');
-const { all, get, run, tx, todayStr, TXN_TYPE_MAP } = require('../db');
+const { all, get, run, tx, todayStr, TXN_TYPE_MAP, nowStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -333,7 +333,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
         // （开放 API 的 /changes 轮询会把它当「刚改过」推给智能体）
         changed += run(
           `UPDATE transactions SET category_id = ?, updated_at = ? WHERE ledger_id = ? AND deleted_at IS NULL AND id IN (${ph})`,
-          cid, require('../db').nowStr(), ledgerId, ...part,
+          cid, nowStr(), ledgerId, ...part,
         ).changes;
       }
       auth.audit(req, 'txn.bulk_category', { entity: 'transaction', ledgerId, detail: `批量改分类 ${cid}，${changed} 笔` });
@@ -375,7 +375,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
         const ph = part.map(() => '?').join(',');
         n += run(
           `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND deleted_at IS NULL AND type IN (${expenseMarks}) AND id IN (${ph})`,
-          require('../db').nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...part
+          nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...part
         ).changes;
       }
       auth.audit(req, 'txn.bulk_reimbursable', { entity: 'transaction', ledgerId, detail: `批量标记待报销 ${n} 笔` });

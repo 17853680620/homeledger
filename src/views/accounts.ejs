@@ -230,9 +230,8 @@
   });
   var sel = document.getElementById('new-acc-type');
   if (sel) sel.addEventListener('change', function(){
-    // 15 种账户类型都要有图标（与 db.js 的 ACCOUNT_TYPES 一致）：缺项时选到那些类型图标不会跟着变
-    var map = { cash:'💵', debit:'🏦', credit:'💳', consumer_credit:'🧾', virtual:'📱', money_market:'🪙', ecny:'💴',
-      prepaid:'🎫', investment:'📈', social_security:'🏛️', real_asset:'🏡', receivable:'📥', payable:'📤', loan:'🏚️', other:'📦' };
+    // 图标表从 ACCOUNT_TYPES 生成：原来硬编码 15 项，加第 16 种类型时新建表单的图标不会跟着变
+    var map = <%- helpers.jsonForScript(ACCOUNT_TYPES.reduce(function(m, t){ m[t.key] = t.icon; return m; }, {})) %>;
     // 必须锁定新建表单里的那个图标框：document.querySelector('input[name="icon"]') 拿到的是
     // 第一个账户「编辑表单」里那个隐藏的图标框，结果新账户图标不变、已有账户的图标被静默改掉。
     // 新建表单的 id 一律用 f-new-* 前缀：编辑表单是 f-<名>-<实体 id>，用 -2 当后缀会和 id=2 的实体撞

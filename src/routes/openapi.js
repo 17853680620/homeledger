@@ -589,7 +589,8 @@ router.post('/transactions/batch', (req, res) => {
 /* ----------------------------- 截图 / 文本识别 ----------------------------- */
 
 const MAX_IMAGES = 6;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+// 单张字节上限与 attachments 共用一份（原来各写一份，改一边不会影响另一边）
+const MAX_IMAGE_BYTES = att.MAX_IMAGE_BYTES;
 /** 单次识别最多入库的笔数（限流按请求计数，不设上限一次就能写上百笔）。截断在 lib/ai.js 的 analyzeBill 里 */
 const MAX_AI_ITEMS = ai.MAX_AI_ITEMS;
 

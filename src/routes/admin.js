@@ -6,10 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
-const {
-  all, get, run, tx, nowStr, todayStr, DATA_DIR, DB_FILE,
-  getSetting, setSetting, createDefaultAccounts, addLedgerMember,
-} = require('../db');
+const { all, get, run, tx, nowStr, todayStr, DATA_DIR, DB_FILE, getSetting, setSetting, createDefaultAccounts, addLedgerMember, SCHEMA_VERSION } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
@@ -467,7 +464,7 @@ router.post('/theme/:mode', auth.requireLogin, (req, res) => {
   res.redirect(back);
 });
 
-router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdmin, u.asyncRoute(async (req, res) => {
+router.post('/settings/ai', auth.requireLogin, auth.requireAdmin, u.asyncRoute(async (req, res) => {
   const keys = ['ai.enabled', 'ai.base_url', 'ai.api_key', 'ai.model', 'ai.vision', 'ai.timeout_ms', 'ai.auto_save'];
   const baseUrl = String(req.body['ai.base_url'] || '').trim();
   // 先校验再写库，避免存了一半
@@ -541,7 +538,7 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   res.redirect('/settings#ai');
 }));
 
-router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
+router.post('/settings/site', auth.requireLogin, auth.requireAdmin, (req, res) => {
   // 清空站点名称原来会静默不写、照样提示「已保存」：要么写空串、要么明说不行 —— 顶栏与标题都靠它
   const siteName = String(req.body['site.name'] || '').trim().slice(0, 20);
   if (!siteName) { res.flash('error', '站点名称不能为空'); return res.redirect('/settings#site'); }
@@ -583,7 +580,7 @@ router.post('/settings/site', auth.requireLogin, require('../lib/auth').requireA
  * 测试连接：只用页面上填的值试一次，不写库。
  * 「测试」不该顺手把半截配置存下来
  */
-router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, u.asyncRoute(async (req, res) => {
+router.post('/api/ai/test', auth.requireLogin, auth.requireAdmin, aiLimit, u.asyncRoute(async (req, res) => {
   const saved = ai.getAiConfig();
   const override = {};
   const baseUrl = String(req.body.base_url || '').trim();
@@ -612,7 +609,7 @@ router.post('/api/ai/test', auth.requireLogin, require('../lib/auth').requireAdm
  * 拉取可用模型列表（只查询、不写库）
  * 允许带上页面上还没保存的 base_url / api_key，方便「先填地址 → 拉列表 → 选模型 → 保存」
  */
-router.post('/api/ai/models', auth.requireLogin, require('../lib/auth').requireAdmin, aiLimit, async (req, res) => {
+router.post('/api/ai/models', auth.requireLogin, auth.requireAdmin, aiLimit, async (req, res) => {
   try {
     const baseUrl = String(req.body.base_url || '').trim();
     // 同 /api/ai/test：地址来自请求体、不写库，出站闸门在这里也要过一遍
@@ -1235,7 +1232,7 @@ function inspectDb(buf) {
   // 拿它当上限会把所有较新的备份都拒掉 —— 而那恰恰是最需要还原的时候
   const curVersion = Math.max(
     Number(get('PRAGMA user_version')?.user_version || 0),
-    Number(require('../db').SCHEMA_VERSION || 0),
+    Number(SCHEMA_VERSION || 0),
   );
   // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
   // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
@@ -1283,7 +1280,7 @@ function inspectDb(buf) {
 }
 
 /** 放弃挂起的还原：只删「待恢复的那份」与说明文件，正式库一个字节都没动过（还原要用户手工改名覆盖才生效） */
-router.post('/backup/restore/abandon', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
+router.post('/backup/restore/abandon', auth.requireLogin, auth.requireAdmin, (req, res) => {
   let removed = 0;
   for (const name of ['restore-pending.db', 'RESTORE-PENDING.txt']) {
     const f = path.join(DATA_DIR, name);

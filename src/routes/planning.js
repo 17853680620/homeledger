@@ -152,8 +152,7 @@ function buildBacklog(rules, today) {
     .filter((r) => Number(r.is_active) === 1 && String(r.next_run_at || '').slice(0, 10) <= today)
     .map((r) => {
       const dates = dueDates(r, today);
-      const broken = r.items.find((it) => !it.account_id
-        || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+      const broken = txn.findBrokenRuleItem(r.items);
       const blocked = !r.items.length ? 'no_items' : (broken ? 'broken_item' : null);
       const autoPost = !!Number(r.auto_post);
       return {
@@ -347,8 +346,7 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   if (!items.length) { res.flash('error', '这条规则没有可记账的明细，请删除后重新创建'); return res.redirect('/recurring'); }
   // 老规则可能是在「账户可留空」时建的：没账户的明细不能入账（会生成无账户流水，余额一分不动）；
   // 转账明细缺转入账户或两端相同同样不能入账
-  const broken = items.find((it) => !it.account_id
-    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
+  const broken = txn.findBrokenRuleItem(items);
   if (broken) {
     res.flash('error', broken.type === 'transfer'
       ? '这条规则有转账明细缺转入账户（或两端是同一个账户），无法记账：请删除后重新创建'
@@ -557,7 +555,7 @@ router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (re
   // 原来的条件把这些行一并挡掉了 —— 表现是点「删除」没反应，却提示「已删除」。
   const removed = run(
     'DELETE FROM debts WHERE id = ? AND ledger_id = ? AND (note IS NULL OR note != ?)',
-    Number(req.params.id), Number(res.locals.ledger.id), '系统自动汇总'
+    Number(req.params.id), Number(res.locals.ledger.id), AUTO_DEBT_NOTE
   );
   // 影响 0 行也报成功会让用户以为删掉了：系统自动汇总的行由流水核销维护、不能单独删，跨账本或不存在的 id 同理
   if (removed.changes) res.flash('success', '台账已删除');

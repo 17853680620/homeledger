@@ -1,7 +1,7 @@
 'use strict';
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting, isFatalSqliteError } = require('../db');
-const { lastMonths, toBase, uid, strictCents, fmtAmount } = require('./util');
+const { lastMonths, toBase, uid, strictCents, fmtAmount, colorFor } = require('./util');
 const { notFound, invalid } = require('./errors');
 const attach = require('./attachments');
 const crypto = require('node:crypto');
@@ -213,6 +213,18 @@ function attachSplits(rows) {
     t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}${cur}`).join('、');
   }
   return rows;
+}
+
+/**
+ * 周期账单明细里「不能入账」的那一项，找不到返回 undefined：
+ *   · 没选账户 —— 会生成无账户流水：钱进收支、预算和报表，但任何账户余额都不动，而且不报错；
+ *   · 转账缺转入账户，或两端是同一个账户。
+ * 判定只此一份：创建校验、调度补扣、积压清单、立即记账四处原来各写一遍（字符级相同），
+ * 放这里是因为 planning.js 依赖 scheduler.js，反过来再 require 会成环。
+ */
+function findBrokenRuleItem(items) {
+  return (items || []).find((it) => !it.account_id
+    || (it.type === 'transfer' && (!it.to_account_id || Number(it.to_account_id) === Number(it.account_id))));
 }
 
 function listTransactions(ledgerId, f = {}) {
@@ -989,7 +1001,7 @@ function applyTags(txnId, ledgerId, tagsInput, replace = false) {
   for (const name of names) {
     let tag = get('SELECT * FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name);
     if (!tag) {
-      const info = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, colorFromName(name));
+      const info = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, colorFor(name));
       tag = { id: info.lastInsertRowid };
     }
     // INSERT OR IGNORE 已经忽略重复主键，不需要再包一层 try/catch：
@@ -999,13 +1011,6 @@ function applyTags(txnId, ledgerId, tagsInput, replace = false) {
   // 标签真的变了才动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔刚被打上标签」
   if (changed) run('UPDATE transactions SET updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), txnId, ledgerId);
   return changed;
-}
-
-function colorFromName(name) {
-  const palette = ['#4f7cff', '#13c2c2', '#52c41a', '#fa8c16', '#eb2f96', '#722ed1', '#fa541c'];
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 997;
-  return palette[h % palette.length];
 }
 
 /* ---------------------------------- 分账 ---------------------------------- */
@@ -1376,7 +1381,7 @@ function netWorthTrend(ledgerId, months = 6) {
 module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
   pickAccount, pickCategory, buildWhere,
-  listTransactions, listRecent, groupByDate, getTransaction,
+  listTransactions, listRecent, findBrokenRuleItem, groupByDate, getTransaction,
   // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,

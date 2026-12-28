@@ -17,7 +17,7 @@
  *
  * 所有金额单位为「分」。
  */
-const { all, get, run, tx, nowStr, todayStr } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, recalcBalances } = require('../db');
 const { notify, ledgerWriterIds, alreadyNotified, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
@@ -411,7 +411,7 @@ function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
     return rowId;
   });
   if (!silent) {
-    try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, date, e); }
+    try { recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, date, e); }
   }
   return txnId;
 }
@@ -482,7 +482,7 @@ function runDue(today = todayStr()) {
           cursor = advance(cursor, sub);
           guard++;
         }
-        if (charged) require('../db').recalcBalances(Number(sub.ledger_id));
+        if (charged) recalcBalances(Number(sub.ledger_id));
       });
     } catch (e) {
       // 扣不了不能连累整个调度任务：不产生流水、不推进扣费日，只提醒一次让用户手动处理。

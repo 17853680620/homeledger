@@ -2357,7 +2357,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const exportView = read('src/views/export.ejs');
 
   ok('订阅补扣整条放进同一个事务、末尾重算余额（原来余额在事务外，进程被杀会长期停在旧值）',
-    subsJs.includes('if (charged) require(\'../db\').recalcBalances(Number(sub.ledger_id));')
+    subsJs.includes('if (charged) recalcBalances(Number(sub.ledger_id));')
     && subsJs.includes('stat.charged -= chargedN'), '');
   ok('小结发送前先占位，留痕失败或进程被杀时不会每 30 分钟重发同一期',
     runnerJs.includes('function markSending(') && runnerJs.includes('markSending(freq, data.key, ledgerId)')
@@ -2777,7 +2777,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dashJs.includes('const recent = txn.listRecent(ledgerId, 8);')
     && txnJs.includes('function listRecent(ledgerId, limit = 8) {')
     && txnJs.includes('WHERE t.ledger_id = ? AND t.deleted_at IS NULL ORDER BY t.txn_date DESC, t.id DESC LIMIT ?')
-    && txnJs.includes('listTransactions, listRecent, groupByDate, getTransaction,'), '');
+    && txnJs.includes('listTransactions, listRecent, findBrokenRuleItem, groupByDate, getTransaction,'), '');
   ok('待报销查询补了索引',
     dbJs.includes('idx_txn_reimburse ON transactions(ledger_id, deleted_at, is_reimbursable, reimbursed_at)'), '');
   ok('订阅扣费后不再重复重算余额（事务里已经算过，扣费日更新不碰流水）',
@@ -2785,7 +2785,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && (subJs.match(/recalcBalances\(Number\(sub\.ledger_id\)\)/g) || []).length === 2, '');
   ok('批量打标签整批放进一个事务（原来每笔各自自动提交，几千次 fsync）',
     trJs.includes('tx(() => { for (const id of ids) if (txn.applyTags(id, ledgerId, tag, false)) tagged++; });')
-    && trJs.includes("const { all, get, run, tx, todayStr, TXN_TYPE_MAP } = require('../db');"), '');
+    && trJs.includes('run, tx,') && trJs.includes("} = require('../db');"), '');
 }
 
 // 第九十一批：syncDebts 两次查询合并一条 / 设置页计数 / 导入预览解析缓存
@@ -2989,7 +2989,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     admJs.includes('try { fs.unlinkSync(pendingTmp); }') && sweepJs.includes('RESTORE_TMP_RE')
     && admJs.includes('restore-pending-${Date.now()}-${crypto.randomBytes(4).toString'), '');
   ok('还原校验的结构版本上限取代码版本（迁移中止期间不再把所有较新的备份都拒掉）',
-    admJs.includes("require('../db').SCHEMA_VERSION") && dbJs.includes('  SCHEMA_VERSION,'), '');
+    admJs.includes('Number(SCHEMA_VERSION || 0),') && dbJs.includes('  SCHEMA_VERSION,'), '');
   ok('xlsx 解析用 indexOf 线性推进（原来的正则组合是 O(n²)，一份 32KB 的构造文件就能挂死全站）',
     xlsxJs.includes('function nextTag(xml, tag, from) {') && !xlsxJs.includes('const rowRe =')
     && !xlsxJs.includes('const siRe ='), '');
@@ -3117,6 +3117,38 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     read('src/routes/ai.js').includes('共用同一个 10 分钟窗口')
     && read('public/js/app.js').includes('或到 60 秒上限')
     && read('src/lib/notify/config.js').includes('resolveLedgerId 对 0 的处理是'), '');
+}
+
+// 第一百零五批：代码健康度审计里「能合的」低风险部分（判定收成一份 / 标签默认色统一 / 常量共用 / 图标表跟着类型表 / 内联 require）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const planJs = read('src/lib/planning.js');
+  const schJs = read('src/lib/scheduler.js');
+  const planRoute = read('src/routes/planning.js');
+  const openJs = read('src/routes/openapi.js');
+  const accView = read('src/views/accounts.ejs');
+  const admJs = read('src/routes/admin.js');
+  const trJs = read('src/routes/transactions.js');
+  const subJs = read('src/lib/subscriptions.js');
+
+  ok('周期账单「明细能不能入账」的判定只此一份（四处原来各写一遍）',
+    txnJs.includes('function findBrokenRuleItem(items) {')
+    && planJs.includes('const badItem = txn.findBrokenRuleItem(items);')
+    && schJs.includes('const broken = txn.findBrokenRuleItem(items);')
+    && planRoute.includes('const broken = txn.findBrokenRuleItem(r.items);')
+    && planRoute.includes('const broken = txn.findBrokenRuleItem(items);'), '');
+  ok('标签默认色统一用 util.colorFor（原来记一笔自动建的标签与标签管理页手工建的用两套算法）',
+    !txnJs.includes('function colorFromName') && txnJs.includes('colorFor(name)')
+    && txnJs.includes('fmtAmount, colorFor } = require'), '');
+  ok('开放 API 的单张图片上限与 attachments 共用一份常量',
+    openJs.includes('const MAX_IMAGE_BYTES = att.MAX_IMAGE_BYTES;'), '');
+  ok('账户新建表单的类型图标表从 ACCOUNT_TYPES 生成（原来硬编码 15 项）',
+    accView.includes("helpers.jsonForScript(ACCOUNT_TYPES.reduce(") && !accView.includes("var map = { cash:'"), '');
+  ok('保留备注「系统自动汇总」在路由里用本文件的常量；顶部已 require 的不再内联 require',
+    planRoute.includes('Number(res.locals.ledger.id), AUTO_DEBT_NOTE')
+    && !admJs.includes("require('../lib/auth').requireAdmin") && !admJs.includes("require('../db').SCHEMA_VERSION")
+    && !trJs.includes("require('../db').nowStr()") && !subJs.includes("require('../db').recalcBalances("), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

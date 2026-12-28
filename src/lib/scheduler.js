@@ -202,8 +202,7 @@ function runDueRecurring(today = todayStr(), errors = null) {
     // 钱会进收支、预算和报表，但任何账户余额都不动，而且不报错。
     // 转账明细缺转入账户、或两端是同一个账户，同样不能入账。
     // 不推进执行日：用户补上账户后下次轮询照常入账；同一执行日只提醒一次
-    const broken = items.find((p) => !p.account_id
-      || (p.type === 'transfer' && (!p.to_account_id || Number(p.to_account_id) === Number(p.account_id))));
+    const broken = txn.findBrokenRuleItem(items);
     if (broken) {
       const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}`;
       if (!alreadyNotified(dedupeKey)) {
