@@ -12,9 +12,11 @@
   <div class="card">
     <% rows.forEach(function(n){ %>
       <div class="row" style="padding:11px 0;border-bottom:1px dashed var(--border);<%= n.is_read ? 'opacity:.62' : '' %>">
-        <span style="font-size:18px">
+        <span style="font-size:18px" aria-hidden="true">
           <%= n.kind === 'danger' ? '🚨' : n.kind === 'warn' ? '⚠️' : n.kind === 'success' ? '🎉' : '🔔' %>
         </span>
+        <%# 级别不能只靠 emoji：读屏要听到「危险 / 警告」 %>
+        <span class="tiny muted"><%= n.kind === 'danger' ? '危险' : n.kind === 'warn' ? '警告' : n.kind === 'success' ? '完成' : '通知' %></span>
         <div style="flex:1;min-width:0">
           <div class="row" style="gap:8px">
             <b><%= n.title %></b>

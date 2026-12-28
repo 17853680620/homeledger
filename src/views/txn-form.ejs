@@ -53,16 +53,16 @@
     <div>
       <div class="card">
         <div class="row between mb12">
-          <div class="type-tabs" style="flex:1" role="radiogroup" aria-label="交易类型">
+          <div class="type-tabs" style="flex:1" role="group" aria-label="交易类型">
             <% typeList.forEach(function(x){ %>
-              <button type="button" role="radio" aria-checked="<%= cur === x.key ? 'true' : 'false' %>" data-type="<%= x.key %>" class="<%= cur === x.key ? 'active' : '' %>"><%= x.icon %> <%= x.label %></button>
+              <button type="button" aria-pressed="<%= cur === x.key ? 'true' : 'false' %>" data-type="<%= x.key %>" class="<%= cur === x.key ? 'active' : '' %>"><%= x.icon %> <%= x.label %></button>
             <% }); %>
           </div>
         </div>
-        <div class="row mb16" style="gap:6px;flex-wrap:wrap">
+        <div class="row mb16" style="gap:6px;flex-wrap:wrap" role="group" aria-label="更多交易类型">
           <span class="tiny muted">更多类型：</span>
           <% moreTypes.forEach(function(x){ %>
-            <button type="button" role="radio" aria-checked="<%= cur === x.key ? 'true' : 'false' %>" class="chip <%= cur === x.key ? 'primary' : '' %>" data-type="<%= x.key %>"><%= x.icon %> <%= x.label %></button>
+            <button type="button" aria-pressed="<%= cur === x.key ? 'true' : 'false' %>" class="chip <%= cur === x.key ? 'primary' : '' %>" data-type="<%= x.key %>"><%= x.icon %> <%= x.label %></button>
           <% }); %>
         </div>
 
@@ -215,15 +215,15 @@
                   <div class="small bold muted mb8"><%= root.icon %> <%= root.name %></div>
                   <div class="cat-grid">
                     <% root.children.forEach(function(c){ %>
-                      <a class="cat-item <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(c.id) ? 'true' : 'false' %>" href="#" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
-                        <span class="ci"><%= c.icon %></span>
+                      <button type="button" class="cat-item <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(c.id) ? 'true' : 'false' %>" data-id="<%= c.id %>" data-name="<%= c.name %>" data-path="<%= root.name %>/<%= c.name %>">
+                        <span class="ci" aria-hidden="true"><%= c.icon %></span>
                         <span><%= c.name %></span>
-                      </a>
+                      </button>
                     <% }); %>
-                    <a class="cat-item <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(root.id) ? 'true' : 'false' %>" href="#" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
-                      <span class="ci">📁</span>
+                    <button type="button" class="cat-item <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>" aria-pressed="<%= Number(selectedCat) === Number(root.id) ? 'true' : 'false' %>" data-id="<%= root.id %>" data-name="<%= root.name %>" data-path="<%= root.name %>（不细分）">
+                      <span class="ci" aria-hidden="true">📁</span>
                       <span>不细分</span>
-                    </a>
+                    </button>
                   </div>
                 </div>
               <% }); %>
@@ -325,11 +325,11 @@
     // 选中状态原来只有 class：读屏完全看不出选了哪个类型（选错类型 = 记错账方向）
     document.querySelectorAll('.type-tabs [data-type]').forEach(function(b){
       b.classList.toggle('active', b.dataset.type === type);
-      b.setAttribute('aria-checked', String(b.dataset.type === type));
+      b.setAttribute('aria-pressed', String(b.dataset.type === type));
     });
     document.querySelectorAll('.chip[data-type]').forEach(function(b){
       b.classList.toggle('primary', b.dataset.type === type);
-      b.setAttribute('aria-checked', String(b.dataset.type === type));
+      b.setAttribute('aria-pressed', String(b.dataset.type === type));
     });
     applyType(type);
     // 收支类别变了，或分类卡片被隐藏（转账 / 余额调整）：旧分类不能再留在隐藏域里提交，

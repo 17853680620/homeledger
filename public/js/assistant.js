@@ -53,7 +53,10 @@
   }
   const lockBackdrop = (on) => {
     if (typeof window.hlSetInert !== 'function') return; // app.js 没加载时退化成不锁背景
-    [document.getElementById('sidebar'), document.querySelector('main.main'), document.querySelector('.mobile-nav')]
+    // skip-link 是 body 的直接子元素（在 .shell 之外）：不锁它的话，键盘用户从面板末尾 Tab 出去
+    // 会落到「跳到主内容」上，再按回车跳进已被 inert 的 #main —— 焦点逃出模态框
+    [document.getElementById('sidebar'), document.querySelector('main.main'), document.querySelector('.mobile-nav'),
+      document.querySelector('.skip-link')]
       .forEach((el) => window.hlSetInert(el, on));
   };
   function open() {

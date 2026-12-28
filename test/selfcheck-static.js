@@ -1962,9 +1962,12 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 
   ok('记账页有「跳过分类选择，直接到保存」的链接（分类栅格近两百个 tab stop，保存按钮在它之后）',
     formView.includes('class="skip-cat" href="#submit-btn"') && css.includes('.skip-cat:focus {'), '');
-  ok('类型与分类的选中状态对读屏可见（role=radio + aria-checked / aria-pressed）',
-    formView.includes('role="radiogroup"') && formView.includes('aria-checked=') && formView.includes('aria-pressed=')
-    && formView.includes("b.setAttribute('aria-checked', String(b.dataset.type === type))")
+  ok('类型与分类的选中状态对读屏可见（两组类型与分类都用 aria-pressed 的 toggle 语义）',
+    formView.includes('aria-pressed=') && formView.includes('role="group" aria-label="交易类型"')
+    && formView.includes('role="group" aria-label="更多交易类型"')
+    && formView.includes("b.setAttribute('aria-pressed', String(b.dataset.type === type))")
+    && formView.includes('<button type="button" class="cat-item')
+    && !formView.includes('role="radio"') && !formView.includes('aria-checked=')
     && appJs.includes("i.setAttribute('aria-pressed', String(i === item))"), '');
   ok('抽屉打开时底部导航与 AI 浮层也被锁住（原来只在 main 里设 inert，Tab 会逃出抽屉）',
     appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock))"), '');
@@ -3016,6 +3019,28 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('uploads 根目录只删符合截图命名的散落文件（原来等于无条件清空）',
     schJs.includes('只删符合截图命名') && schJs.includes('(png|jpe?g|webp|gif|heic|bmp)')
     && schJs.includes('/i.test(ent.name)) continue;'), '');
+}
+
+// 第一百零二批：可访问性审计的 5 条严重项（触屏触控目标 / 模态框焦点锁 / 装饰 emoji / 类型切换语义 / 分类项按钮）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const cssJs = read('public/css/app.css');
+  const asstJs = read('public/js/assistant.js');
+  const formView = read('src/views/txn-form.ejs');
+  const listView = read('src/views/partials/txn-list.ejs');
+
+  ok('触屏设备（不只是窄屏）也有 44px 触控目标：横屏一过 820px 断点就退回 28px，误触删除的代价最大',
+    cssJs.includes('@media (pointer: coarse)') && cssJs.includes('.txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }'), '');
+  ok('AI 面板的模态框锁也覆盖 skip-link（它是 body 的直接子元素，不锁的话焦点能 Tab 出去）',
+    asstJs.includes("document.querySelector('.skip-link')"), '');
+  ok('分类 emoji 与通知图标标为装饰（aria-hidden），通知级别用文字表达',
+    listView.includes('class="txn-ico" aria-hidden="true"')
+    && read('src/views/notifications.ejs').includes('aria-hidden="true"')
+    && read('src/views/notifications.ejs').includes("n.kind === 'danger' ? '危险'"), '');
+  ok('类型切换与分类项都用 button + aria-pressed（radio 语义不完整、aria-pressed 在 link 上无效）',
+    formView.includes('role="group" aria-label="交易类型"') && formView.includes('role="group" aria-label="更多交易类型"')
+    && formView.includes('<button type="button" class="cat-item')
+    && cssJs.includes('font-family: inherit; line-height: inherit;'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

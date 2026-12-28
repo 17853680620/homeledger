@@ -482,6 +482,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   padding: 10px 4px; border-radius: var(--radius-sm); border: 1px solid var(--border);
   background: var(--card); cursor: pointer; font-size: var(--fs-xs); color: var(--text-2);
   text-align: center; transition: all .13s;
+  /* 现在是 <button>（aria-pressed 在 link 角色上无效）：补上继承，否则会用浏览器默认字体与行高 */
+  font-family: inherit; line-height: inherit;
 }
 .cat-item:hover { border-color: var(--primary); color: var(--primary); }
 .cat-item.selected { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 600; }
@@ -978,6 +980,21 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .ai-actions .ai-confirm-btn, .ai-actions .ai-cancel-btn { min-height: 44px; }
   /* 窄屏不再叠 AI 浮钮：底栏已有 AI 入口（AI 只留一个入口），而浮钮固定在右下角、
      正好盖住列表页右对齐的金额。/ai 页仍内嵌同一个面板，功能不受影响 */
+  .ai-fab { display: none; }
+}
+
+/* 触屏设备（不只是窄屏）：iPhone 横屏 844px、平板横屏都过了 820px 的断点，整块窄屏规则失效 ——
+   退回桌面布局后流水行的编辑 / 删除从 44px 掉回 28px、分页 32px、按钮 26–36px，
+   而误触删除的代价最大。底栏在横屏下不显示，AI 入口在侧栏，所以浮钮也照旧收掉。 */
+@media (pointer: coarse) {
+  .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }
+  .ai-icon-btn { min-width: 40px; min-height: 40px; }
+  .nav-toggle, .user-menu-btn { min-width: 44px; min-height: 44px; }
+  .btn-sm, .btn-xs { min-height: 36px; }
+  a.chip, button.chip { min-height: 32px; }
+  .ai-talk { min-height: 44px; }
+  .ai-send { min-width: 44px; min-height: 44px; }
+  .ai-actions .ai-confirm-btn, .ai-actions .ai-cancel-btn { min-height: 44px; }
   .ai-fab { display: none; }
 }
 
