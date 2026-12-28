@@ -306,6 +306,9 @@ function linkImagesToTxns({ ledgerId, imageIds = [], txnIds = [], aiStatus = 'li
   const ids = imageIds.map(Number).filter(Boolean);
   const txns = txnIds.map(Number).filter(Boolean);
   if (!ids.length || !txns.length) return [];
+  // 图比流水多 = 有流水入库失败：原来把剩下的图全挂到第一笔成功的流水上，
+  // 失败那几笔的图既丢了、也可能挂错账（对账 / 报销拿错凭证）。保持未关联，留给用户改好重试。
+  if (ids.length > txns.length) return [];
   const pairs = [];
   ids.forEach((aid, i) => {
     const target = txns.length === ids.length ? txns[i] : txns[0];

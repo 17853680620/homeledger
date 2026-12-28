@@ -1064,7 +1064,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const ai = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
   ok('模型熔断恢复是半开的（冷却结束只放一个探测请求，不是一下子放满 4 个名额）',
     ai.includes('let breakerHalfOpen = false') && ai.includes('if (breakerHalfOpen && inflight >= 1)')
-    && /breakerHalfOpen = false;\s*return out;/.test(ai), '');
+    && /breakerHalfOpen = false;[\s\S]{0,60}?return out;/.test(ai), '');
 }
 
 // 第十三批：通知文案与去重键（订阅补记失败、储蓄目标过期）
@@ -2584,6 +2584,38 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 }
 
 console.log(out.join('\n'));
+
+// 第八十批：AI 侧 —— MCP 统一错误包装、图片配对、测试连接不计入熔断、总开关提示、语音错误口径
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const mcpJs = read('src/routes/mcp.js');
+  const attLib = read('src/lib/attachments.js');
+  const aiLib = read('src/lib/ai.js');
+  const asrLib = read('src/lib/asr.js');
+  const serverJs = read('server.js');
+  const layoutView = read('src/views/layout.ejs');
+
+  ok('MCP 的 ping / list_recent_transactions / list_categories 也走 runTool（原来异常原样抛给 SDK，模型看到 SQLite 原文且没有 retryable）',
+    mcpJs.includes("server.registerTool('ping', TOOL_CONFIGS.ping, async () => runTool(() => {")
+    && mcpJs.includes("async ({ limit }) => runTool(() => recentOpenTransactions(")
+    && mcpJs.includes("server.registerTool('list_categories', TOOL_CONFIGS.list_categories, async () => runTool(() => {"), '');
+  ok('recognize_bill 草稿分支取分类 / 账户也兜住异常',
+    mcpJs.includes('cats = fd.flatCategories(ledgerId);') && mcpJs.includes('return failResult(e);'), '');
+  ok('图比流水多（部分流水入库失败）时不再全挂到第一笔',
+    attLib.includes('if (ids.length > txns.length) return [];'), '');
+  ok('管理员「测试连接」不计入全局熔断（成功也不清零真实故障的计数）',
+    aiLib.includes('if (e2.transient && !bypassBreaker) noteModelFailure();')
+    && aiLib.includes('if (!bypassBreaker) {') && aiLib.includes('failStreak = 0;'), '');
+  ok('AI 总开关关闭但配置齐全时给出准确提示（原来落进「尚未配置模型」）',
+    aiLib.includes('} else if (!cfg.enabled && isAiReady(cfg)) {') && aiLib.includes('AI 记账总开关已关闭'), '');
+  ok('面板角标区分「模型已关闭」与「未配置模型」',
+    serverJs.includes('res.locals.aiConfigured = aiLib.isAiReady();')
+    && layoutView.includes("aiUsable ? '已配置模型' : (aiConfigured ? '模型已关闭 · 规则解析' : '未配置模型 · 规则解析')"), '');
+  ok('语音识别的上游错误原文只进日志（与 modelError 同一口径）',
+    asrLib.includes('console.error(`[asr] 上游 ${status}：${upstream.slice(0, 200)}`);')
+    && asrLib.includes('return known || `语音识别服务返回 ${status}，请稍后重试`;'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

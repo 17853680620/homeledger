@@ -633,10 +633,10 @@ module.exports = ({
       },
     };
 
-    server.registerTool('ping', TOOL_CONFIGS.ping, async () => {
+    server.registerTool('ping', TOOL_CONFIGS.ping, async () => runTool(() => {
       const ledger = get('SELECT name FROM ledgers WHERE id = ?', ledgerId);
-      return toolResult({ ok: true, ledger: ledger ? ledger.name : null, user: username, today: todayStr() });
-    });
+      return { ok: true, ledger: ledger ? ledger.name : null, user: username, today: todayStr() };
+    }));
 
     server.registerTool('record_transaction', TOOL_CONFIGS.record_transaction, async (args) => runTool(() => createOpenTransaction(req, args)));
 
@@ -650,8 +650,15 @@ module.exports = ({
         return failResult(e);
       }
       if (!out.confirmed) {
-        const cats = fd.flatCategories(ledgerId);
-        const accounts = fd.accounts(ledgerId);
+        let cats;
+        let accounts;
+        try {
+          cats = fd.flatCategories(ledgerId);
+          accounts = fd.accounts(ledgerId);
+        } catch (e) {
+          // 这两句在 runOpenAiBill 的 try 之外：数据库故障时原来直接抛给 SDK，模型看到 SQLite 原文且没有 retryable
+          return failResult(e);
+        }
         return toolResult({
           confirmed: false,
           engine: out.engine,
@@ -697,7 +704,7 @@ module.exports = ({
 
     server.registerTool('import_bill', TOOL_CONFIGS.import_bill, async (args) => runTool(() => runOpenImport(req, args)));
 
-    server.registerTool('list_recent_transactions', TOOL_CONFIGS.list_recent_transactions, async ({ limit }) => toolResult(recentOpenTransactions(ledgerId, limit, req.openAuth.userId).map((t) => ({
+    server.registerTool('list_recent_transactions', TOOL_CONFIGS.list_recent_transactions, async ({ limit }) => runTool(() => recentOpenTransactions(ledgerId, limit, req.openAuth.userId).map((t) => ({
       id: t.id,
       type: t.type,
       date: t.txn_date,
@@ -767,13 +774,13 @@ module.exports = ({
 
     server.registerTool('list_changes', TOOL_CONFIGS.list_changes, async (args) => runTool(() => listOpenChanges(ledgerId, args.cursor)));
 
-    server.registerTool('list_categories', TOOL_CONFIGS.list_categories, async () => {
+    server.registerTool('list_categories', TOOL_CONFIGS.list_categories, async () => runTool(() => {
       const cats = fd.flatCategories(ledgerId);
-      return toolResult({
+      return {
         expense: cats.filter((c) => c.kind === 'expense').map((c) => c.path),
         income: cats.filter((c) => c.kind === 'income').map((c) => c.path),
-      });
-    });
+      };
+    }));
 
     return mcp;
   }

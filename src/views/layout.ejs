@@ -198,8 +198,9 @@
   <header class="ai-head">
     <div class="ai-head-meta">
       <b>AI 记账</b>
-      <%# 只校验了配置是否填全（isAiUsable），并没有真的连过模型：写「已连接」会让用户在每发一次都失败时怀疑是自己用法问题 %>
-      <span id="aiStatus"><%= aiUsable ? '已配置模型' : '未配置模型 · 规则解析' %></span>
+      <%# 只校验了配置是否填全（isAiUsable），并没有真的连过模型：写「已连接」会让用户在每发一次都失败时怀疑是自己用法问题。
+          配置齐全但总开关关着时要说「已关闭」，否则用户以为要去配模型 %>
+      <span id="aiStatus"><%= aiUsable ? '已配置模型' : (aiConfigured ? '模型已关闭 · 规则解析' : '未配置模型 · 规则解析') %></span>
     </div>
     <% if (!aiUsable) { %><a class="btn btn-sm" href="/settings">去配置</a><% } %>
     <button id="aiClear" class="ai-icon-btn" type="button" title="清空对话" aria-label="清空对话"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/></svg></button>

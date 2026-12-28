@@ -298,7 +298,11 @@ app.use((req, res, next) => {
   res.locals.today = db.todayStr();
   res.locals.now = db.nowStr();
   res.locals.activeNav = '';
-  res.locals.aiUsable = require('./src/lib/ai').isAiUsable();
+  const aiLib = require('./src/lib/ai');
+  res.locals.aiUsable = aiLib.isAiUsable();
+  // 配置齐全但总开关关着：面板角标要说「已关闭」而不是「未配置」，否则用户以为要去配模型。
+  // 名字不能叫 aiReady：dashboard.js 给总览渲染时自己传了同名变量（值是 isAiUsable()），会把这里覆盖掉
+  res.locals.aiConfigured = aiLib.isAiReady();
   next();
 });
 

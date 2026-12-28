@@ -118,8 +118,11 @@ function wavRms(buf) {
 }
 
 function errorText(status, raw) {
-  let msg = '';
-  try { msg = (JSON.parse(raw) || {}).error?.message || ''; } catch { /* 不是 JSON 就只给状态码 */ }
+  // 上游原文只进日志：它可能带上游自己的内部信息 / URL / 提示，直接拼给用户看不懂也欠妥
+  // （与 ai.js 的 modelError 同一口径）
+  let upstream = '';
+  try { upstream = String((JSON.parse(raw) || {}).error?.message || ''); } catch { /* 不是 JSON 就只有状态码 */ }
+  if (upstream) console.error(`[asr] 上游 ${status}：${upstream.slice(0, 200)}`);
   const known = {
     401: 'API Key 无效或已过期（设置 → AI 记账）',
     402: '模型账户余额不足',
@@ -127,7 +130,7 @@ function errorText(status, raw) {
     422: '这段音频无法识别（可能包含敏感内容）',
     429: '触发模型限流，请稍后再试',
   }[status];
-  return known ? `${known}${msg ? '：' + msg : ''}` : `语音识别服务返回 ${status}${msg ? '：' + msg : ''}`;
+  return known || `语音识别服务返回 ${status}，请稍后重试`;
 }
 
 /**

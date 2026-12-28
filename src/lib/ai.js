@@ -659,12 +659,17 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false,
         out = await requestModel(messages, cfg, { signal });
       } catch (e2) {
         e2.retried = true;
-        if (e2.transient) noteModelFailure();
+        // bypassBreaker 是管理员「测试连接」用的（没保存的备选地址）：它失败不代表线上模型有问题，
+        // 原来照样计数 —— 连点 5 次就把全局熔断打开 60 秒，所有人的识别都降级为规则解析
+        if (e2.transient && !bypassBreaker) noteModelFailure();
         throw e2;
       }
     }
-    failStreak = 0;
-    breakerHalfOpen = false;
+    // 同理：测试成功也不该把真实故障的 failStreak 清零
+    if (!bypassBreaker) {
+      failStreak = 0;
+      breakerHalfOpen = false;
+    }
     return out;
   } finally {
     inflight -= 1;
@@ -1011,6 +1016,11 @@ async function analyzeBill({ images = [], text = '', ledgerId, signal }) {
     }
   } else if (images.length && !cfg.vision) {
     warnings.push('当前模型未开启视觉能力，无法读取截图内容。');
+  } else if (!cfg.enabled && isAiReady(cfg)) {
+    // 配置齐全但总开关关着：原来落到下面的「尚未配置 AI 模型」，与用户实际操作相反
+    warnings.push(images.length
+      ? 'AI 记账总开关已关闭：本次截图未被识别（在「设置 → AI 记账」中打开开关后可识别账单截图）。'
+      : 'AI 记账总开关已关闭，当前使用内置规则解析（在「设置 → AI 记账」中打开开关后可获得更强识别能力）。');
   } else if (!isAiReady()) {
     // 未配模型时规则引擎只能解析文字：纯截图进来必然零结果，原来的「当前使用内置规则解析」会让人以为截图也认得
     warnings.push(images.length
