@@ -21,13 +21,13 @@
 
 | 脚本 | 干什么 |
 |---|---|
-| `scripts/deploy.sh` | Jenkins 侧编排：暂存 compose 与本 README、起帮手容器、显式登录 Harbor、备份旧 compose |
-| `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`**（并把原来的挪进 `.deploy-state.prev`） |
+| `scripts/deploy.sh` | Jenkins 侧编排：暂存 compose 与本 README、起帮手容器、显式登录 Harbor；**compose 的备份与覆盖交给 `remote-deploy.sh` 在锁内做**（通过 `STAGE_COMPOSE` 告诉它暂存的新版在哪） |
+| `scripts/remote-deploy.sh` | NAS 侧：拿部署锁 → **在锁内备份旧 compose 到 `.docker-compose.yaml.bak` 并换成暂存的新版**（回滚路径不传 `STAGE_COMPOSE`，不会碰 `.bak`）→ 拉镜像 → 换容器 → 健康检查 → 失败自动回滚到 `.deploy-state` 记的上一版；**成功才写 `.deploy-state`**（并把原来的挪进 `.deploy-state.prev`） |
 | `scripts/rollback.sh` | Jenkins 侧编排：冒烟 / 版本一致性在**部署成功之后**失败时由共享库的 `rollbackOnFailure` 调起 —— **先拿部署锁**（读 `.deploy-state.prev`、还原 `.docker-compose.yaml.bak` 都在锁内做，否则与并发部署交错会读到过期的上一版、或把 `.bak` 覆盖成新部署刚写好的 compose）、读目标机的 `.deploy-state.prev`、**先跑 `check-rollback-schema.sh`**、还原 `.docker-compose.yaml.bak`、用上一版的 tag 重新走一遍 `remote-deploy.sh`（关掉二次回滚；锁的 fd 传下去，`DEPLOY_LOCK_ALREADY_HELD=1` 让它不再重复 flock）。回滚失败不会让构建变绿，库里会明说「线上仍是失败的那一版」 |
 | `scripts/check-rollback-schema.sh` | 回滚前的 schema 校验（**只读**，在帮手容器里跑）：回滚只换镜像、不回库结构，库里已跑过更新的迁移时回旧镜像会坏（删除路径被外键拦住）。只在**能明确判定「库 user_version > 目标镜像 SCHEMA_VERSION」**时 exit 3 拦住自动回滚；读不到库 / 读不到镜像常量 / 版本兼容都放行（exit 0）—— 回滚是救火动作，误拦比漏拦更糟 |
 | `scripts/smoke.sh` | 部署后冒烟（**只读**），四条判据：① 跑的是本项目镜像且 tag 的 sha 部分等于本次构建（部署没生效 / 已回滚会红）；② 容器 `running` + `healthy`（没配 HEALTHCHECK 直接红）；③ 从宿主侧再打一次 `/healthz`；④ 启动日志里没有「外键迁移失败」（迁移失败只打日志、应用照常启动，容器会 healthy、/healthz 会通，只有日志能看出来；读不到日志只警告不算红）。前三项缺一即红，**只在生产跑一次**（流水线已不发布 staging） |
-| `scripts/precheck-orphans.sh` | 部署前预检（**只读**）：从线上库自己的 schema 推导外键，数「NOT NULL 外键列」上的悬空行 —— 有就中止发布（exit 1），预检做不下去也中止（exit 2）；线上容器不存在（首次部署）或没在跑则跳过放行。⚠️ 它查的是**库里现有**的外键：本次新加的外键要等那批迁移跑过才会被检查到，所以首次给库加外键的那次部署它是空跑的 |
-| `scripts/verify_deploy_state.sh` | 版本一致性（**只读**）：部署目录的 `.deploy-state` 必须与本次构建是**同一个提交**（比 sha 部分，不是完整 TAG —— 同 sha 重复构建会跳过重启，状态文件仍停在上一个构建号，镜像内容一致不算红）；不是同一个提交判 1，读不到或没注入 TAG 判 2 |
+| `scripts/precheck-orphans.sh` | 部署前预检（**只读**）：数「NOT NULL 外键列」上的悬空行 —— 有就中止发布（exit 1），预检做不下去也中止（exit 2）；线上容器不存在（首次部署）或没在跑则跳过放行。查两类外键：库里现有的（从线上库自己的 schema 推导）+ **本次要补的**（从 `src/db.js` 的 `FOREIGN_KEYS` 解析，库里的现状查不到「还没迁移的新外键」，而那正是这个预检要防的）；列可空 / 表不在库里等列进「未检查」并说明原因 |
+| `scripts/verify_deploy_state.sh` | 版本一致性（**只读**）：线上必须与本次构建是**同一个提交**（比 sha 部分，不是完整 TAG —— 同 sha 重复构建会跳过重启，状态文件仍停在上一个构建号，镜像内容一致不算红）。**以容器实际跑的镜像为准**：`.deploy-state` 只是它的记录，读不到状态文件或记的是旧值时看容器镜像（与 `smoke.sh` 同一口径）—— 原来读不到状态文件就判「无法判定」，库会把它当部署后失败、把一次健康部署回滚到上上版。不是同一个提交判 1，读不到且容器也不是本次镜像判 2 |
 
 流程本身在**共享库 `release-pipeline`**（`git@github.com:17853680620/release-pipeline.git`）：阶段顺序、触发与并发控制都在库里，仓库的 `Jenkinsfile` 只声明这个项目的配置。
 
@@ -43,6 +43,9 @@ compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以�
 
 ⚠️ **别用 `TAG="$(cat .deploy-state)"`**：`.deploy-state` 记的就是**当前线上版本**（部署成功才写），
 拿它再 `up` 一次只是把现役版本重建一遍，**不是回滚**。真回滚要自己从 Harbor 挑一个旧 tag，**并且把 `.deploy-state` 一起改掉**。
+
+⚠️ **手动回滚前先拿部署锁**（在部署目录里 `exec 9>.deploy.lock && flock 9`）：流水线部署现在在**锁内**备份 / 覆盖 compose，
+手动回滚在锁外改 compose 与 `.deploy-state` 的话，两者交错会让回滚基准错一版。
 
 ⚠️⚠️ **2026-12-24 起（v1.4.1，提交 `650d4f3`）：库结构升到 schema 2（22 张表补了 43 条真外键）——回滚到 1.4.0 及更早的镜像会出问题。**
 迁移是幂等的单向门：旧镜像启动时不会把外键拆掉，于是**旧代码的删除路径会被外键拦住**——

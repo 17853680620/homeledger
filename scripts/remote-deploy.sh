@@ -61,7 +61,12 @@ log "目录=${SERVICE_DIR}"
 
 command -v docker >/dev/null || { err "docker 不可用"; exit 1; }
 docker compose version >/dev/null 2>&1 || { err "docker compose 插件不可用"; exit 1; }
-[ -f "${SERVICE_DIR}/docker-compose.yaml" ] || { err "缺少 ${SERVICE_DIR}/docker-compose.yaml"; exit 1; }
+# compose 的存在性等拿到锁、换成暂存的新版之后再保证（首次部署时这里还没有文件）：
+# 原来 deploy.sh 在锁外就把新版拷进来了，所以这里能直接查；现在拷贝挪进了锁内
+if [ -z "${STAGE_COMPOSE:-}" ] && [ ! -f "${SERVICE_DIR}/docker-compose.yaml" ]; then
+  err "缺少 ${SERVICE_DIR}/docker-compose.yaml（也没有暂存的新版可换）"
+  exit 1
+fi
 
 cd "$SERVICE_DIR"
 
@@ -108,9 +113,23 @@ PREV_TAG=""
 log "当前版本=${PREV_TAG:-<首次部署>}"
 
 COMPOSE_BAK="${COMPOSE_BAK:-${SERVICE_DIR}/.docker-compose.yaml.bak}"
-# 回滚基准必须由编排方（deploy.sh）在**覆盖之前**备份：这里拿到锁时 compose 已经是流水线同步过来的
-# 新版，在这里备份会把基准记成新版，失败时「还原」等于把刚失败的新 compose 再跑一遍。
-[ -f "$COMPOSE_BAK" ] && log "compose 回滚基准=${COMPOSE_BAK}" || log "无 compose 回滚基准"
+# ---------- compose：备份旧版 + 换成新版（必须在锁内） ----------
+# 原来由 deploy.sh 在**锁外**做：一次部署与一次回滚交错时，回滚刚把 .bak 还原成旧 compose，
+# 部署又把它覆盖成新版、并把 .bak 写成刚还原的那份 → 回滚基准错一版（旧镜像配新 compose）。
+# 挪进锁内之后，回滚与部署不会同时动 compose；回滚路径不传 STAGE_COMPOSE，也就不会碰 .bak。
+STAGE_COMPOSE="${STAGE_COMPOSE:-}"
+if [ -n "$STAGE_COMPOSE" ] && [ -f "$STAGE_COMPOSE" ]; then
+  if [ -f "${SERVICE_DIR}/docker-compose.yaml" ]; then
+    cp "${SERVICE_DIR}/docker-compose.yaml" "$COMPOSE_BAK" || { err "备份 compose 回滚基准失败（${COMPOSE_BAK}）"; exit 1; }
+    log "compose 回滚基准已备份到 ${COMPOSE_BAK}"
+  else
+    log "没有现成的 compose（首次部署）→ 不写回滚基准"
+  fi
+  cp "$STAGE_COMPOSE" "${SERVICE_DIR}/docker-compose.yaml" || { err "写新版 compose 失败"; exit 1; }
+  log "compose 已换成暂存的新版"
+else
+  log "没有暂存的 compose（回滚路径）→ 沿用当前 compose，不动回滚基准"
+fi
 
 # ---------- 健康检查 ----------
 # 定义排在最前面：同版本跳过、回滚后的复查都要用（compose up 失败时会立刻回滚，那时函数必须已定义）
@@ -157,7 +176,7 @@ PREV_SHA="${PREV_TAG##*-}"
 if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
   if service_ok; then
     log "同一版本已部署且服务健康（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
-    # ⚠️ 跳过时 compose 文件已经被 deploy.sh 覆盖成新版，但容器没换 —— 文件与线上容器不一致；
+    # ⚠️ 跳过时 compose 文件已经被本脚本换成新版（锁内），但容器没换 —— 文件与线上容器不一致；
     #   更要命的是下次部署失败时 .bak 会被记成这个「从未生效过的新版」，回滚就成了「旧镜像 + 新 compose」。
     #   所以跳过时把 compose 还原成部署前那份（.bak 正是它）。还原失败只告警：跳过本身是成功路径。
     cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml" \

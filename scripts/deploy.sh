@@ -82,9 +82,13 @@ DEPLOY_LOCK="${SERVICE_DIR}/.deploy.lock"
 DEPLOY_LOCK_REQUIRE_SHARED=1
 HEALTH_URL="${HEALTH_URL:-}"
 export IMAGE TAG SERVICE DEPLOY_ROOT HEALTH_URL DEPLOY_LOCK DEPLOY_LOCK_REQUIRE_SHARED
+# STAGE_COMPOSE：告诉 remote-deploy.sh 暂存的新版 compose 在哪 —— 由它**拿到部署锁之后**自己备份旧版再换。
+# 原来这里在锁外就备份 + 覆盖：一次部署与一次回滚交错时，回滚刚把 .bak 还原成旧 compose，
+# 部署又覆盖成新版、并把 .bak 写成刚还原的那份 → 回滚基准错一版。
 docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
   -e IMAGE -e TAG -e SERVICE -e DEPLOY_ROOT -e HEALTH_URL \
   -e DEPLOY_LOCK -e DEPLOY_LOCK_REQUIRE_SHARED \
+  -e STAGE_COMPOSE=/staging/docker-compose.yaml \
   -e HARBOR_USER -e HARBOR_PASS -e REGISTRY \
   -v "${SERVICE_DIR}:${SERVICE_DIR}" \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -97,15 +101,11 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     DOCKER_CONFIG=\"\$(mktemp -d)\"
     export DOCKER_CONFIG
     printf '%s' \"\$HARBOR_PASS\" | docker login \"\$REGISTRY\" -u \"\$HARBOR_USER\" --password-stdin
-    # 备份旧 compose（回滚基准）—— 必须在覆盖之前：remote-deploy.sh 拿到部署锁时 compose 已经是
-    # 流水线同步过来的新版，在那里备份会把回滚基准记成新版，失败时「还原」等于把刚失败的新 compose 再跑一遍。
-    # 并发部署由共享库的 disableConcurrentBuilds() 挡在前面，锁外备份的窗口够用。
-    [ -f ./docker-compose.yaml ] && cp ./docker-compose.yaml ./.docker-compose.yaml.bak || true
-    cp /staging/docker-compose.yaml ./docker-compose.yaml
+    # README 不参与回滚，照旧在这里同步；compose 的备份与覆盖交给 remote-deploy.sh 在锁内做
     [ -f /staging/README.md ] && cp /staging/README.md ./README.md || true
     cp /staging/remote-deploy.sh /tmp/remote-deploy.sh
     chmod +x /tmp/remote-deploy.sh
-    # 部署参数（IMAGE / TAG / SERVICE / DEPLOY_ROOT / HEALTH_URL / DEPLOY_LOCK*）已由 -e 注入
+    # 部署参数（IMAGE / TAG / SERVICE / DEPLOY_ROOT / HEALTH_URL / DEPLOY_LOCK* / STAGE_COMPOSE）已由 -e 注入
     bash /tmp/remote-deploy.sh
   " || RC=$?
 

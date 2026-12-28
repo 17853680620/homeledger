@@ -604,9 +604,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('同版本跳过时把 compose 还原成部署前那份（否则回滚基准错一版）',
     /cp "\$COMPOSE_BAK" "\$\{SERVICE_DIR\}\/docker-compose\.yaml"/.test(skipBlock), '');
   const dp = fs.readFileSync(path.join(ROOT, 'scripts/deploy.sh'), 'utf8');
-  // 只拦「把东西写进 .bak」：cp 的**目标**是 "$COMPOSE_BAK"。rollback 里 cp "$COMPOSE_BAK" "…" 是从 .bak 读，方向相反、不该拦
-  ok('compose 回滚基准只由 deploy.sh 在覆盖之前备份（remote-deploy.sh 不写 .bak）',
-    /cp \.\/docker-compose\.yaml \.\/\.docker-compose\.yaml\.bak/.test(dp) && !/cp\s+("[^"]*"|\S+)\s+"\$COMPOSE_BAK"/.test(rd), '');
+  // 旧设计是「deploy.sh 在锁外备份、remote-deploy.sh 绝不写 .bak」；第 116 批把它反过来：
+  // 备份与覆盖都挪进锁内（见下面第一百一十六批的断言），这里只保留「跳过时还原 compose」那条
+  ok('compose 回滚基准由 remote-deploy.sh 在锁内备份（deploy.sh 不再在锁外写 .bak）',
+    !/cp \.\/docker-compose\.yaml \.\/\.docker-compose\.yaml\.bak/.test(dp)
+    && /cp "\$\{SERVICE_DIR\}\/docker-compose\.yaml" "\$COMPOSE_BAK"/.test(rd), '');
 }
 
 // 后台任务：某一步整体失败时必须点名具体步骤。只报计数的话，管理员看到的「周期账单 0 笔」
@@ -3527,6 +3529,29 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('余额重算仍在每条规则自己的事务里（第 68 批的教训：移出事务会留下「流水已入库、余额停在旧值」）',
     sched.includes('if (periods) recalcBalances(rule.ledger_id);')
     && sched.includes('posted = tx(() => {'), '');
+}
+
+// 第一百一十六批：compose 的备份与覆盖挪进部署锁内（第七轮定界项里不依赖拍板与青账同步的一条）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const deploySh = read('scripts/deploy.sh');
+  const remote = read('scripts/remote-deploy.sh');
+
+  ok('deploy.sh 不再在锁外备份 / 覆盖 compose，只暂存并把路径交给 remote-deploy.sh',
+    deploySh.includes('-e STAGE_COMPOSE=/staging/docker-compose.yaml')
+    && !deploySh.includes('cp ./docker-compose.yaml ./.docker-compose.yaml.bak')
+    && !deploySh.includes('cp /staging/docker-compose.yaml ./docker-compose.yaml'), '');
+  ok('remote-deploy.sh 拿到锁之后自己备份旧 compose 并换成暂存的新版；回滚路径不碰 .bak',
+    remote.includes('STAGE_COMPOSE="${STAGE_COMPOSE:-}"')
+    && remote.includes('cp "${SERVICE_DIR}/docker-compose.yaml" "$COMPOSE_BAK"')
+    && remote.includes('cp "$STAGE_COMPOSE" "${SERVICE_DIR}/docker-compose.yaml"')
+    && remote.includes('没有暂存的 compose（回滚路径）→ 沿用当前 compose，不动回滚基准')
+    && remote.includes('compose 回滚基准已备份到'), '');
+  ok('首次部署（部署目录里还没有 compose）不再被存在性检查挡在锁外',
+    remote.includes('if [ -z "${STAGE_COMPOSE:-}" ] && [ ! -f "${SERVICE_DIR}/docker-compose.yaml" ]; then'), '');
+  ok('部署文档写明 compose 在锁内换、手动回滚要先拿锁',
+    read('deploy/README.md').includes('在锁内备份旧 compose 到 `.docker-compose.yaml.bak` 并换成暂存的新版')
+    && read('deploy/README.md').includes('手动回滚前先拿部署锁'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
