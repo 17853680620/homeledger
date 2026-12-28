@@ -3,7 +3,7 @@
  * 账单导入预览拼装：把 parseBill 的解析结果变成示例行与汇总。
  * 网页端预览（admin.js）用这一份。
  */
-const { TXN_TYPE_MAP } = require('../db');
+const { TXN_TYPE_MAP, all } = require('../db');
 const ai = require('./ai');
 const fd = require('./formdata');
 const importer = require('./importers');
@@ -30,6 +30,21 @@ function buildImportPreview(ledgerId, parsed) {
     const fb = ai.resolveCategoryId(ledgerId, kind === 'income' ? '其他收入' : '其他支出', kind);
     return (fb && cats.find((c) => Number(c.id) === Number(fb))?.path) || (kind === 'income' ? '其他收入' : '其他支出');
   };
+  // 账单写的账户名在账本里对不上：预览必须标出来 —— 原来「账户」列照常显示账单里的名字，
+  // 用户核对完点确认，这些行要么静默落到默认账户（打「猜的」标记）、要么整行失败，
+  // 而失败文案还写着「账单没写付款账户」，与预览显示的账户名直接矛盾。
+  // 与提交侧同口径：现役账户（ai.resolveAccountId）+ 提交时会被恢复的已停用同名账户
+  // （importers.js 的 reactivateArchived）。但这里只读不写 —— 预览不能真的把停用账户恢复掉。
+  // 口径不一致的后果：预览标了「账本里没有」，提交却悄悄恢复了停用账户并入账。
+  const normName = (x) => String(x || '').replace(/\s/g, '');
+  const archivedNames = new Set(all('SELECT name FROM accounts WHERE ledger_id = ? AND is_archived = 1', ledgerId).map((a) => normName(a.name)));
+  const accountHit = new Map();
+  const accountExists = (hint) => {
+    if (!accountHit.has(hint)) {
+      accountHit.set(hint, !!ai.resolveAccountId(ledgerId, hint) || archivedNames.has(normName(hint)));
+    }
+    return accountHit.get(hint);
+  };
   // 页面与工具看到的每一行都带类型中文名、建议分类与建议账户
   const withGuess = (r) => {
     const base = {
@@ -39,6 +54,7 @@ function buildImportPreview(ledgerId, parsed) {
       guess_account: r.account_hint || '—',
       // 账单没写收/付款方式、账户是从说明文字里猜出来的：页面要标出来，不能当真实账户展示
       guess_account_guessed: !!r.account_guessed,
+      account_missing: !!r.account_hint && !accountExists(r.account_hint),
     };
     if (!r.neutral) return base;
     // 两端账户按账单语义推（与 importers.js 的 importRecords 同一份 neutralSides），

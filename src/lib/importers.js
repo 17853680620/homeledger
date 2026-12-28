@@ -175,7 +175,9 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
 
 /** 年在前（2026-03-04 / 2026年3月4日 / 2026.03.04）与年在后（03/04/2026）两种写法 */
 const YEAR_FIRST_RE = /(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})/;
-const YEAR_LAST_RE = /(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})/;
+const YEAR_LAST_RE = /(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|\d{2})/;
+/** 紧凑写法 20260304：银行流水里很常见，原来整份文件会因为日期全不认而被丢 */
+const COMPACT_RE = /^(\d{4})(\d{2})(\d{2})$/;
 
 /**
  * 把账单里的日期文本规范成 YYYY-MM-DD。
@@ -193,10 +195,19 @@ function normalizeDate(v, yearLastOrder = 'mdy') {
     [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   } else {
     m = s.match(YEAR_LAST_RE);
-    if (!m) return null;
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    [y, mo, d] = yearLastOrder === 'dmy' ? [Number(m[3]), b, a] : [Number(m[3]), a, b];
+    if (!m) {
+      // 紧凑写法（20260304）没有分隔符，两个正则都不认
+      m = s.match(COMPACT_RE);
+      if (!m) return null;
+      [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    } else {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      let yy = Number(m[3]);
+      // 两位年份按 POSIX 惯例补世纪：00–69 → 20xx，70–99 → 19xx
+      if (m[3].length === 2) yy = yy <= 69 ? 2000 + yy : 1900 + yy;
+      [y, mo, d] = yearLastOrder === 'dmy' ? [yy, b, a] : [yy, a, b];
+    }
   }
   if (mo < 1 || mo > 12) return null;
   if (d < 1 || d > new Date(y, mo, 0).getDate()) return null;
@@ -782,9 +793,13 @@ function importRecords({
           if (!accountId) {
             accountFailed++; failed++;
             // 超限与「账单本来就没写付款方式」要说清：否则用户以为是账单的问题
+            // 超限、写了但对不上、根本没写，三种原因要分开：原来一律写「账单没写付款账户」，
+            // 而预览里这行明明显示着账户名，用户无从判断是账单的问题还是账户名对不上
             noteFailed(rec, resolvers.accountCapped && rec.account_hint
               ? `单次导入最多自动新建 ${MAX_AUTO_ACCOUNTS} 个账户，「${rec.account_hint}」没有建，这笔没入库`
-              : '账单没写付款账户');
+              : rec.account_hint
+                ? `账单写的付款账户「${rec.account_hint}」在账本里没有，这笔没入库`
+                : '账单没写付款账户');
             throw ROW_SKIPPED;
           }
           // 账单没写收/付款方式、账户是从文字里猜的：照样入库（不能丢行），但要计数并留痕，让用户能核对

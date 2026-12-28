@@ -1143,7 +1143,7 @@ if (hasPendingRestore()) {
 /** 备份：下载 SQLite 数据库文件 */
 // 下载整库是「读数据 + 落临时文件 + 写审计」的有副作用动作，必须走 POST + CSRF：
 // 挂在 GET 上的话，别的站点一个 <img src="/backup/db"> 就能让管理员的浏览器反复触发
-router.post('/backup/db', auth.requireLogin, auth.requireAdmin, (req, res, next) => {
+router.post('/backup/db', auth.requireLogin, auth.requireAdmin, bigInflight, (req, res, next) => {
   const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);

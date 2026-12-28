@@ -13,6 +13,11 @@ const previewCache = new Map(); // token -> { records, neutralRecords, source, f
 /** 预览缓存条数上限：超过就淘汰最旧的一条，避免占着内存不释放 */
 const PREVIEW_CACHE_MAX = 50;
 /**
+ * 预览缓存的记录总数上限。条数上限挡不住内存：一份预览最坏 2 万条（≈10MB），
+ * 50 条全满就是 500MB，而容器 mem_limit 只有 1g —— OOM kill 后预览令牌丢失、用户要重传。
+ */
+const PREVIEW_MAX_RECORDS = 200000;
+/**
  * 单用户同时保留的预览条数。一份预览来自最大 20MB 的 CSV 解析结果，
  * 只靠全局 50 条上限的话，单个用户连续上传就能把常驻内存顶到 GB 级。
  */
@@ -35,6 +40,15 @@ function cachePreview(token, value) {
   if (previewCache.size >= PREVIEW_CACHE_MAX) {
     const oldest = previewCache.keys().next().value;
     previewCache.delete(oldest);
+  }
+  // 再按记录总数封顶：满了就从最旧的开始淘汰，直到总条数降下来
+  const sizeOf = (v) => (v && v.records ? v.records.length : 0) + (v && v.neutralRecords ? v.neutralRecords.length : 0);
+  let total = sizeOf(value);
+  for (const v of previewCache.values()) total += sizeOf(v);
+  while (total > PREVIEW_MAX_RECORDS && previewCache.size) {
+    const oldestKey = previewCache.keys().next().value;
+    total -= sizeOf(previewCache.get(oldestKey));
+    previewCache.delete(oldestKey);
   }
   previewCache.set(token, value);
 }

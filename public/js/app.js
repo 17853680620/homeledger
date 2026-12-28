@@ -1264,6 +1264,7 @@
           '<td class="small muted">' + esc(r.guess_category || '—') + '</td>' +
           '<td class="small muted">' + esc(r.guess_account || '—') +
             (r.guess_account_guessed ? ' <span class="chip warn" title="账单没写收/付款方式，这个账户是从说明文字里猜的">猜的</span>' : '') +
+            (r.account_missing ? ' <span class="chip warn" title="账单写的这个账户在账本里没有：勾选「自动创建缺失的支付账户」会新建，否则这笔会落到默认账户或整行失败">账本里没有</span>' : '') +
             '</td></tr>';
       });
       html += '</tbody></table></div>';
