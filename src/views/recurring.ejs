@@ -105,8 +105,10 @@
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <% if (!edit) { %>
         <div class="field">
-          <label>常用账单快选（点一下带出名称 / 频率 / 分类，账户要自己选）</label>
-          <div class="row wrap" style="gap:6px">
+          <%# 下面是一组按钮而不是一个控件：<label> 既没有 for 也不包控件，等于一句没人听见的裸文字。
+              改成普通文字 + role="group"，读屏进这一组时会先念组名 %>
+          <div class="field-label" id="rec-preset-label">常用账单快选（点一下带出名称 / 频率 / 分类，账户要自己选）</div>
+          <div class="row wrap" style="gap:6px" role="group" aria-labelledby="rec-preset-label">
             <% presets.forEach(function(p){ %>
               <button type="button" class="chip rec-preset" data-name="<%= p.name %>" data-frequency="<%= p.frequency %>" data-type="<%= p.type %>" data-category-id="<%= p.category_id %>"><%= p.icon %> <%= p.name %></button>
             <% }); %>
@@ -119,8 +121,9 @@
         </div>
 
         <div class="field">
-          <label>金额明细</label>
-          <div id="rec-items">
+          <%# 同上：这一组里是好几行「类型 / 金额 / 分类 / 账户 / 备注」，组名交给 role="group" %>
+          <div class="field-label" id="rec-items-label">金额明细</div>
+          <div id="rec-items" role="group" aria-labelledby="rec-items-label">
             <%# 编辑时按原有明细逐行预填（可能多行）；新建时给一行空的 %>
             <% (edit && edit.items.length ? edit.items : [null]).forEach(function(it){ %>
             <div class="row rec-item mb8" style="gap:6px;flex-wrap:wrap">

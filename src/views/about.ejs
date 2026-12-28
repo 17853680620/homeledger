@@ -68,7 +68,10 @@
     <% if (issuesUrl) { %>
       <a class="btn btn-primary" href="<%= issuesUrl %>" target="_blank" rel="noopener">去 GitHub 提需求 / 报 Bug</a>
     <% } else { %>
-      <span class="btn" style="opacity:.55;cursor:not-allowed" title="仓库地址无效">去 GitHub 提需求 / 报 Bug</span>
+      <%# 仓库地址没配时这里只是长得像按钮的一段文字，点了没反应：读屏只念文字、不知道它不可用。
+          标成 role="button" + aria-disabled，读屏会念「按钮，不可用」（用 span 是为了保留 title 悬停提示，
+          disabled 的 button 在部分浏览器里收不到指针事件、tooltip 出不来） %>
+      <span class="btn" role="button" aria-disabled="true" style="opacity:.55;cursor:not-allowed" title="仓库地址无效">去 GitHub 提需求 / 报 Bug</span>
       <div class="tiny muted" style="margin-top:6px">仓库地址无效：请检查 <b>src/lib/about.js</b> 的 <code>GITHUB_REPO</code> 或环境变量 <code>HOMELEDGER_GITHUB_REPO</code>。</div>
     <% } %>
   </div>

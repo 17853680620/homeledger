@@ -86,8 +86,9 @@
               <a href="/accounts/<%= a.id %>">明细</a>
               <%# 只读成员只留「明细」：编辑 / 余额调整 / 停用 / 删除点了都会跳 403 整页错误 %>
               <% if (canWrite(ledger && ledger.role)) { %>
-              <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="false">编辑</a>
-              <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false">余额调整</a>
+              <%# aria-controls 指向被展开的那块：读屏用户听到「已折叠」时才知道折叠的是哪个区域 %>
+              <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="false" aria-controls="acc-edit-form-<%= a.id %>">编辑</a>
+              <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-ghost btn-xs">停用</button>
@@ -100,7 +101,7 @@
             </div>
 
             <% if (canWrite(ledger && ledger.role)) { %>
-            <div class="acc-edit-form hidden mt12" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+            <div class="acc-edit-form hidden mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <div class="row wrap" style="gap:10px">
@@ -123,7 +124,7 @@
               </form>
             </div>
 
-            <div class="acc-adjust-form hidden mt12" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+            <div class="acc-adjust-form hidden mt12" id="acc-adjust-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>/adjust">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <p class="small muted mb8">把这个账户的账面余额对齐到实际金额，差额会记为一笔「余额调整」，不影响收支统计。</p>

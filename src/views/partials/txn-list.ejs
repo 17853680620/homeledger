@@ -30,8 +30,9 @@
           <% if (g.income) { %><span class="amount income">+<%= helpers.fmtAmount(g.income) %></span><% } %>
           <% if (g.expense) { %><span class="amount expense">-<%= helpers.fmtAmount(g.expense) %></span><% } %>
           <%# 日合计只统计本页的流水（groupByDate 对传进来的这一页求和）：某天超过一页时，
-              翻页后同一天会显示两个不同的合计，与页头的全量合计对不上。标注口径，别让用户拿来对账 %>
-          <% if (g.income || g.expense) { %><span class="muted tiny" title="只统计本页显示的流水，跨页时同一天的合计会分在两页">本页</span><% } %>
+              翻页后同一天会显示两个不同的合计，与页头的全量合计对不上。标注口径，别让用户拿来对账。
+              口径原来只在 title 里：读屏基本不念 title，补一段只给读屏的文本（.sr-only 视觉上隐藏） %>
+          <% if (g.income || g.expense) { %><span class="muted tiny" title="只统计本页显示的流水，跨页时同一天的合计会分在两页">本页<span class="sr-only">（只统计本页显示的流水，跨页时同一天的合计会分在两页）</span></span><% } %>
         </span>
       </div>
       <% g.items.forEach(function(t){ %>

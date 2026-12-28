@@ -1752,8 +1752,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('记账表单有分摊提示位', formView.includes('id="split-hint"'), '');
 
   const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
-  ok('flash 是 sticky（设置页跳 #ai / #notify 锚点后提示仍在视口内）',
-    css.includes('position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 25;'), '');
+  ok('flash 是 sticky（设置页跳 #ai / #notify 锚点后提示仍在视口内；顶栏实测 69px，留 3px 缝）',
+    css.includes('position: sticky; top: calc(72px + env(safe-area-inset-top, 0px)); z-index: 25;'), '');
 }
 
 // 第四十批：分类与标签的改名 / 改色入口
@@ -2309,10 +2309,12 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     (settingsView.match(/<td><%= t\.name %><% if \(t\.expires_at/g) || []).length === 3, '');
   ok('抽屉只在「自己锁过」时解锁（否则 resize 会把灯箱的锁清掉）',
     appJs.includes('let drawerLocked = false;') && appJs.includes('} else if (drawerLocked) {'), '');
-  ok('内联表单切换同步 aria-expanded（账户编辑 / 余额调整、预算修改）',
-    accountsView.includes('class="acc-edit" data-id="<%= a.id %>" aria-expanded="false"')
-    && accountsView.includes('aria-expanded="false">余额调整</a>')
-    && budgetsView.includes('class="budget-edit" data-id="<%= b.id %>" aria-expanded="false"')
+  ok('内联表单切换同步 aria-expanded 并用 aria-controls 指明展开的是哪块（账户编辑 / 余额调整、预算修改）',
+    accountsView.includes('class="acc-edit" data-id="<%= a.id %>" aria-expanded="false" aria-controls="acc-edit-form-<%= a.id %>"')
+    && accountsView.includes('aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>')
+    && accountsView.includes('id="acc-edit-form-<%= a.id %>"') && accountsView.includes('id="acc-adjust-form-<%= a.id %>"')
+    && budgetsView.includes('class="budget-edit" data-id="<%= b.id %>" aria-expanded="false" aria-controls="budget-edit-form-<%= b.id %>"')
+    && budgetsView.includes('id="budget-edit-form-<%= b.id %>"')
     && accountsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))")
     && budgetsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))"), '');
 }
@@ -3149,6 +3151,77 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     planRoute.includes('Number(res.locals.ledger.id), AUTO_DEBT_NOTE')
     && !admJs.includes("require('../lib/auth').requireAdmin") && !admJs.includes("require('../db').SCHEMA_VERSION")
     && !trJs.includes("require('../db').nowStr()") && !subJs.includes("require('../db').recalcBalances("), '');
+}
+
+// 第一百零六批：可访问性审计剩下的 12 条低优先级项
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const css = read('public/css/app.css');
+  const layoutView = read('src/views/layout.ejs');
+  const settingsView = read('src/views/settings.ejs');
+  const recurringView = read('src/views/recurring.ejs');
+  const subView = read('src/views/subscriptions.ejs');
+  const goalsView = read('src/views/goals.ejs');
+  const ledgersView = read('src/views/ledgers.ejs');
+  const catView = read('src/views/categories.ejs');
+  const txnListView = read('src/views/partials/txn-list.ejs');
+  const aboutView = read('src/views/about.ejs');
+  const tokenView = read('src/views/partials/new-token.ejs');
+  const exportView = read('src/views/export.ejs');
+  const tagsView = read('src/views/tags.ejs');
+  const formView = read('src/views/txn-form.ejs');
+  const asstJs = read('public/js/assistant.js');
+  const errorView = read('src/views/error.ejs');
+  const noLedgerView = read('src/views/no-ledger.ejs');
+
+  ok('错误页与「还没有账本」页不再各有两个 h1（顶栏已经有一个），字号沿用 --fs-xl',
+    errorView.includes('<h2 style="margin-bottom:8px;font-size:var(--fs-xl)"><%= title %></h2>')
+    && noLedgerView.includes('<h2 style="margin-bottom:8px;font-size:var(--fs-xl)">还没有账本</h2>')
+    && !errorView.includes('<h1') && !noLedgerView.includes('<h1'), '');
+  ok('9 处没有 for 也不包控件的 label 改成普通文字 + role=group（组名读屏能听见）',
+    recurringView.includes('role="group" aria-labelledby="rec-preset-label"')
+    && recurringView.includes('role="group" aria-labelledby="rec-items-label"')
+    && subView.includes('role="group" aria-labelledby="sub-preset-label"')
+    && settingsView.includes('role="group" aria-labelledby="mcp-tools-label"')
+    && settingsView.includes('role="group" aria-labelledby="mcp-endpoint-label"')
+    && settingsView.includes('aria-labelledby="mcp-token-label"')
+    && settingsView.includes('role="group" aria-labelledby="mcp-example-label"')
+    && settingsView.includes('role="group" aria-labelledby="notify-freq-label"')
+    && goalsView.includes('<div class="field-label">已存金额</div>')
+    && css.includes('.field > label, .field > .field-label'), '');
+  ok('关键输入补了可见 label（令牌名称 / 权限 / 有效期、恢复备份文件、标签颜色），不再只有 aria-label',
+    settingsView.includes('for="f-token-name"') && settingsView.includes('for="f-token-scope"') && settingsView.includes('for="f-token-expires"')
+    && settingsView.includes('for="f-mcp-token-name"') && settingsView.includes('for="f-mcp-token-scope"') && settingsView.includes('for="f-mcp-token-expires"')
+    && !settingsView.includes('aria-label="令牌名称"') && !settingsView.includes('aria-label="令牌权限"') && !settingsView.includes('aria-label="有效期"')
+    && exportView.includes('for="restore-file"') && tagsView.includes('for="f-tag-color"'), '');
+  ok('分摊行整组挂到「AA 分账」标题上（行内两个输入框只有 aria-label）',
+    formView.includes('id="split-rows" role="group" aria-labelledby="split-rows-label"')
+    && formView.includes('<h2 id="split-rows-label">AA 分账</h2>'), '');
+  ok('账本页点「编辑」跳过来后焦点落在编辑表单上（给容器而不是输入框：手机上不弹软键盘）',
+    ledgersView.includes('id="edit-<%= l.id %>" tabindex="-1"')
+    && ledgersView.includes('el.focus({ preventScroll: true });'), '');
+  ok('带触屏的设备一律放开流水行的编辑 / 删除（主指针是鼠标时 hover: none 不成立）',
+    css.includes('@media (hover: none), (any-pointer: coarse) { .txn-act { opacity: 1; } }'), '');
+  ok('只靠 title 传达的口径补了只给读屏的文本（分类近一年金额、日合计只算本页）；关于页假按钮标成不可用',
+    css.includes('.sr-only {')
+    && catView.includes('<span class="sr-only">近一年 <%= c.stat.cnt %> 笔，共 <%= helpers.fmtAmount(c.stat.total) %></span>')
+    && txnListView.includes('<span class="sr-only">（只统计本页显示的流水')
+    && aboutView.includes('role="button" aria-disabled="true"'), '');
+  ok('新令牌的「显示」是开关（aria-pressed）且明文区域会播报（role=status）',
+    tokenView.includes('id="token-toggle" aria-pressed="false"')
+    && tokenView.includes("this.setAttribute('aria-pressed', String(shown));")
+    && tokenView.includes('id="new-token-value" role="status"'), '');
+  ok('用户菜单是披露而不是 ARIA menu（去掉 aria-haspopup，补初始 aria-expanded 与 aria-controls）',
+    layoutView.includes('id="userMenuBtn" aria-label="用户菜单" aria-expanded="false" aria-controls="userMenuDrop"'), '');
+  ok('统计卡金额放不下时断行，不再撑出卡片',
+    css.includes('font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }'), '');
+  ok('语音浮层是带名字的对话框，打开时焦点进浮层、结束回按钮；AI 面板输入框保留可访问名称',
+    asstJs.includes("mask.setAttribute('role', 'dialog');")
+    && asstJs.includes("mask.setAttribute('aria-modal', 'true');")
+    && asstJs.includes("mask.setAttribute('aria-label', '语音输入');")
+    && asstJs.includes('mask.focus({ preventScroll: true });')
+    && asstJs.includes('if (!talkBtn.hidden) talkBtn.focus({ preventScroll: true });')
+    && layoutView.includes('id="aiText" rows="1" aria-label="输入消费内容"'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

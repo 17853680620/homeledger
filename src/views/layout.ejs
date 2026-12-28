@@ -139,7 +139,9 @@
       <div class="user-menu" id="userMenu">
         <%# 窄屏下 .user-menu-name 被隐藏，按钮就没有可访问名称了（读屏只念「按钮」）；头像的 title 原来写
             「点击更换头像」，但窄屏点头像只是展开菜单（app.js 里直接 return），文案与行为相反 —— 都去掉，名称交给 aria-label %>
-        <button class="user-menu-btn" type="button" id="userMenuBtn" aria-haspopup="true" aria-label="用户菜单">
+        <%# 展开的是一段普通链接列表、不是 ARIA menu：aria-haspopup="true" 会让读屏念「菜单」并期待方向键操作。
+            这是一个「点开 / 收起」的披露（app.js 点击时同步 aria-expanded），补上初始值与 aria-controls %>
+        <button class="user-menu-btn" type="button" id="userMenuBtn" aria-label="用户菜单" aria-expanded="false" aria-controls="userMenuDrop">
           <% if (helpers.avatarUrl(user)) { %>
             <img id="userMenuAvatar" class="avatar avatar-img avatar-click" src="<%= helpers.avatarUrl(user) %>" alt="">
           <% } else { %>

@@ -2,9 +2,11 @@
 <div class="notice" id="new-token-box" style="border:2px solid var(--income)">
   <b>令牌「<%= newToken.name %>」已创建</b> —— 明文仅本次展示，请立即复制保存：
   <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
-    <code class="mono" id="new-token-value" data-token="<%= newToken.token %>"
+    <%# role="status"：点「显示」后明文才出现，读屏用户需要听到它变了（否则只听到按钮名字变成「隐藏」） %>
+    <code class="mono" id="new-token-value" role="status" data-token="<%= newToken.token %>"
           style="flex:1;min-width:260px;padding:8px 12px;background:var(--card-2);border:1px solid var(--border);border-radius:6px;word-break:break-all">••••••••••••••••••••••••</code>
-    <button class="btn btn-sm" type="button" id="token-toggle">显示</button>
+    <%# aria-pressed：这是一个开关（显示 / 隐藏同一个东西），不是两个不同的动作 %>
+    <button class="btn btn-sm" type="button" id="token-toggle" aria-pressed="false">显示</button>
     <button class="btn btn-sm btn-primary" type="button" id="token-copy">复制令牌</button>
   </div>
   <div class="tiny muted mt8">刷新或离开本页后将无法再次查看（库中只存摘要），届时只能吊销后重新生成。</div>
@@ -19,6 +21,7 @@
     shown = !shown;
     code.textContent = shown ? real : '••••••••••••••••••••••••';
     this.textContent = shown ? '隐藏' : '显示';
+    this.setAttribute('aria-pressed', String(shown));
   });
   document.getElementById('token-copy').addEventListener('click', function () {
     var btn = this;

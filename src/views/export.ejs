@@ -86,8 +86,10 @@
     <br>只能上传「下载 .db 数据库」得到的备份，或停掉容器后整个 <span class="mono">data</span> 目录拷出来的数据库文件：
     服务运行时直接拷主库文件会漏掉已提交但还没落盘的流水，这种文件会被直接拒绝。
   </div>
-  <div class="row wrap">
-    <input type="file" id="restore-file" accept=".db,application/octet-stream" style="max-width:340px" aria-label="选择要恢复的数据库备份文件">
+  <div class="field" style="margin-bottom:0">
+    <%# 高风险操作：以前只有 aria-label，明眼人看到的就是一个孤零零的文件选择框。补可见 label %>
+    <label for="restore-file">选择要恢复的数据库备份文件</label>
+    <input type="file" id="restore-file" accept=".db,application/octet-stream" style="max-width:340px">
   </div>
 </div>
 <% } %>

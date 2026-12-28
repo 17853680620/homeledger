@@ -348,7 +348,8 @@ svg { vertical-align: middle; }
 
 /* 表单 */
 .field { margin-bottom: 14px; }
-.field > label { display: block; font-size: var(--fs-sm); color: var(--text-2); font-weight: 550; margin-bottom: 6px; }
+/* .field-label 是「一组控件」的名字（里面是按钮 / 多个输入框，用 label 标不了）：样式与 label 一致 */
+.field > label, .field > .field-label { display: block; font-size: var(--fs-sm); color: var(--text-2); font-weight: 550; margin-bottom: 6px; }
 .field .help { font-size: var(--fs-xs); color: var(--muted); margin-top: 5px; line-height: 1.5; }
 input[type="text"], input[type="password"], input[type="number"], input[type="date"],
 input[type="email"], input[type="month"], input[type="time"], input[type="search"],
@@ -406,7 +407,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   border-color: var(--border-strong);
 }
 .stat .label { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 5px; }
-.stat .value { margin-top: 5px; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+/* overflow-wrap：金额位数多（净资产 / 大额流水）时在窄卡片里会撑出边框；只在放不下时才断行 */
+.stat .value { margin-top: 5px; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat .delta { font-size: var(--fs-sm); margin-top: 3px; color: var(--muted); }
 .stat .delta.up { color: var(--expense); }
 .stat .delta.down { color: var(--income); }
@@ -442,9 +444,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-sub { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .txn-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: var(--fs-lg); white-space: nowrap; }
 .txn-act { opacity: 0; transition: opacity .15s; display: flex; gap: 4px; }
-/* 键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开 */
+/* 键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开。
+   any-pointer: coarse —— 触屏笔记本 / 二合一设备主指针是鼠标（hover: hover），但手指照样点不到
+   靠 hover 才现形的编辑 / 删除按钮，所以只要设备带触屏就一律放开 */
 .txn:hover .txn-act, .txn:focus-within .txn-act { opacity: 1; }
-@media (hover: none) { .txn-act { opacity: 1; } }
+@media (hover: none), (any-pointer: coarse) { .txn-act { opacity: 1; } }
 .txn.pending { opacity: .7; }
 
 /* 进度条 */
@@ -513,8 +517,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   display: flex; align-items: center; gap: 9px; padding: 11px 14px; border-radius: var(--radius-sm);
   margin-bottom: 16px; font-size: var(--fs-md); border: 1px solid transparent; animation: slideIn .28s ease;
   /* 贴在顶栏下面跟着滚：设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，
-     留在页头的提示条就在视口外了 —— 用户以为没保存。app.js 会在几秒后把它淡出并恢复成普通块 */
-  position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 25;
+     留在页头的提示条就在视口外了 —— 用户以为没保存。app.js 会在几秒后把它淡出并恢复成普通块。
+     顶栏实测 69px（宽窄屏都是，没有页面带副标题）：按 64px 算上沿会被顶栏压住 5px，留 3px 缝 */
+  position: sticky; top: calc(72px + env(safe-area-inset-top, 0px)); z-index: 25;
   box-shadow: var(--shadow-sm);
 }
 .flash.success { background: var(--income-soft); color: #12693a; border-color: color-mix(in srgb, var(--income) 25%, transparent); }
@@ -640,6 +645,14 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
 /* 键盘焦点环用实色：原来 55% 透明度的主色在浅底上太淡，键盘用户找不到自己在哪 */
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* 只给读屏的文本：视觉上隐藏（不用 display:none / visibility:hidden，那两种读屏也不读）。
+   口径类信息（日合计只算本页、分类近一年金额）以前只写在 title 里，读屏基本不念、触屏也没有悬停 */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%);
+  white-space: nowrap; border: 0;
+}
 
 /* 跳到主内容：默认移出视口，聚焦时滑入。z-index 高过 toast（200）与 AI 面板（70） */
 .skip-link {

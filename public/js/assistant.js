@@ -292,6 +292,12 @@
   function createVoiceUi() {
     const mask = document.createElement('div');
     mask.className = 'vo-mask hidden';
+    // 按住说话时这块浮层盖住整个面板：标成对话框并给名字，读屏才知道「现在在语音输入」而不是一片空白。
+    // tabindex="-1"：打开时把焦点接进来（浮层不是输入框，手机上不会弹软键盘）
+    mask.setAttribute('role', 'dialog');
+    mask.setAttribute('aria-modal', 'true');
+    mask.setAttribute('aria-label', '语音输入');
+    mask.setAttribute('tabindex', '-1');
     mask.innerHTML = ''
       // aria-live 只挂在实时文字上：面板里还有每 250ms 刷新的计时器和波形，整个面板都播报会把读屏刷屏
       + '<div class="vo-panel">'
@@ -325,6 +331,7 @@
         liveEl.textContent = '';
         engineEl.textContent = '';
         mask.classList.remove('hidden', 'vo-cancel');
+        mask.focus({ preventScroll: true });
         this.setHint();
         this.tick();
         this.timer = setInterval(() => this.tick(), 250);
@@ -339,6 +346,9 @@
         if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
         mask.classList.add('hidden');
         mask.classList.remove('vo-cancel');
+        // 焦点还给了「按住 说话」按钮（它是这个浮层的开关）；按钮已经不在了（识别完切回键盘模式）就不动焦点，
+        // 免得焦点落到一个已经隐藏的元素上、键盘用户从头 Tab
+        if (!talkBtn.hidden) talkBtn.focus({ preventScroll: true });
         talkBtn.classList.remove('vo-active');
         talkBtn.textContent = '按住 说话';
       },

@@ -61,7 +61,8 @@
 
         <div class="row tiny mt12" style="gap:10px">
           <%# 只读成员点了没反应：JS 只把外层 div 的 hidden 去掉，里面的 form 被只读 CSS 压着（display:none） %>
-          <% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit" data-id="<%= b.id %>" aria-expanded="false">修改</a><% } %>
+          <%# aria-controls 指向被展开的那块：读屏用户听到「已折叠」时才知道折叠的是哪个区域 %>
+          <% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit" data-id="<%= b.id %>" aria-expanded="false" aria-controls="budget-edit-form-<%= b.id %>">修改</a><% } %>
           <form method="post" action="/budgets/<%= b.id %>/toggle" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost btn-xs"><%= b.is_active ? '停用' : '启用' %></button>
@@ -72,7 +73,7 @@
           </form>
         </div>
 
-        <div class="budget-edit-form hidden mt12" data-id="<%= b.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+        <div class="budget-edit-form hidden mt12" id="budget-edit-form-<%= b.id %>" data-id="<%= b.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
           <form method="post" action="/budgets/<%= b.id %>">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <div class="row wrap" style="gap:10px">

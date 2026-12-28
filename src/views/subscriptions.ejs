@@ -198,7 +198,9 @@
 
       <% if (!isEdit) { %>
         <div class="field">
-          <label>常用服务快选（点一下带出名称 / 图标 / 周期）</label>
+          <%# 下面是一整组按钮（按类别分了几段）：<label> 没有 for 也不包控件，改成普通文字 + role="group" %>
+          <div class="field-label" id="sub-preset-label">常用服务快选（点一下带出名称 / 图标 / 周期）</div>
+          <div role="group" aria-labelledby="sub-preset-label">
           <% presetGroups.forEach(function(g){ %>
             <div class="tiny muted mt8"><%= g.title %></div>
             <div class="row wrap" style="gap:6px">
@@ -207,6 +209,7 @@
               <% }); %>
             </div>
           <% }); %>
+          </div>
           <div class="help mt8">不在列表里的服务，直接在下面手填名称即可。</div>
         </div>
       <% } %>

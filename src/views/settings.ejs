@@ -189,16 +189,19 @@
     <div class="field" style="flex:1;min-width:180px;margin:0">
       <%# 原来只有 aria-label：界面上不举示例、不写占位提示，这个框就完全空白 %>
       <label class="tiny muted" for="f-token-name">令牌名称</label>
-      <input type="text" name="name" id="f-token-name" aria-label="令牌名称" maxlength="30" required>
+      <input type="text" name="name" id="f-token-name" maxlength="30" required>
     </div>
     <div class="field" style="flex:0 0 150px;margin:0">
-      <select name="scope" aria-label="令牌权限">
+      <%# 三个控件原来只有 aria-label：读屏能念出名字，明眼人看不出哪个下拉是权限、哪个是有效期 %>
+      <label class="tiny muted" for="f-token-scope">令牌权限</label>
+      <select name="scope" id="f-token-scope">
         <option value="write">可读写</option>
         <option value="read">只读（只能查账）</option>
       </select>
     </div>
     <div class="field" style="flex:0 0 130px;margin:0">
-      <select name="expires_in_days" aria-label="有效期">
+      <label class="tiny muted" for="f-token-expires">有效期</label>
+      <select name="expires_in_days" id="f-token-expires">
         <option value="0">永不过期</option>
         <option value="30">30 天</option>
         <option value="90">90 天</option>
@@ -277,8 +280,9 @@
     <label class="check mb12"><input type="checkbox" name="mcp.enabled" value="1" <%= mcp.enabled ? 'checked' : '' %><%= isAdmin ? '' : ' disabled' %>> 启用 MCP 端点</label>
     <% if (!isAdmin) { %><div class="tiny muted mb12">总开关与工具清单是站点级设置，只有管理员可以修改。</div><% } %>
     <div class="field">
-      <label>助手可用的工具（站点级，所有令牌共用）</label>
-      <div class="row wrap" style="gap:8px 18px">
+      <%# 一组复选框：<label> 没有 for 也不包控件，改成普通文字 + role="group"（组名让读屏知道这 36 个勾是干什么的） %>
+      <div class="field-label" id="mcp-tools-label">助手可用的工具（站点级，所有令牌共用）</div>
+      <div class="row wrap" style="gap:8px 18px" role="group" aria-labelledby="mcp-tools-label">
         <% mcpToolCatalog.forEach(function (t) { %>
           <label class="check" style="flex:1 1 260px"><input type="checkbox" name="mcp.tools" value="<%= t.name %>" <%= mcp.tools.includes(t.name) ? 'checked' : '' %><%= isAdmin ? '' : ' disabled' %>> <%= t.label %></label>
         <% }); %>
@@ -301,8 +305,9 @@
   <div class="divider"></div>
 
   <div class="field">
-    <label>端点地址</label>
-    <div class="row wrap" style="gap:8px">
+    <%# 下面是「地址 + 复制」两个控件：<label> 没有 for 也不包控件，改成普通文字 + role="group" %>
+    <div class="field-label" id="mcp-endpoint-label">端点地址</div>
+    <div class="row wrap" style="gap:8px" role="group" aria-labelledby="mcp-endpoint-label">
       <code class="mono" id="mcp-endpoint" style="flex:1;min-width:220px;padding:8px 12px;background:var(--card-2);border:1px solid var(--border);border-radius:6px;word-break:break-all">/api/open/mcp</code>
       <button class="btn btn-sm" type="button" id="mcp-endpoint-copy">复制</button>
     </div>
@@ -310,20 +315,28 @@
   </div>
 
   <div class="field">
-    <label>为助手签发令牌</label>
+    <%# 下面是三个控件排成一行：<label> 没有 for 也不包控件，改成普通文字，名字借给 form（aria-labelledby） %>
+    <div class="field-label" id="mcp-token-label">为助手签发令牌</div>
     <% if (ledger && canWrite(ledger.role)) { %>
-    <form method="post" action="/settings/api-tokens" class="row wrap" style="gap:12px">
+    <form method="post" action="/settings/api-tokens" class="row wrap" style="gap:12px" aria-labelledby="mcp-token-label">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="via" value="mcp">
-      <div style="flex:1;min-width:180px"><input type="text" name="name" value="MCP · Octop" maxlength="30" required aria-label="令牌名称"></div>
-      <div style="flex:0 0 150px">
-        <select name="scope" aria-label="令牌权限">
+      <%# 三个控件原来只有 aria-label：界面上不举示例、不写占位提示，就成了三个没有名字的框。
+          与上面「开放 API」的签发行同款：补可见 label，id 用 f-mcp-* 前缀免得和那一行撞 %>
+      <div class="field" style="flex:1;min-width:180px;margin:0">
+        <label class="tiny muted" for="f-mcp-token-name">令牌名称</label>
+        <input type="text" name="name" value="MCP · Octop" maxlength="30" required id="f-mcp-token-name">
+      </div>
+      <div class="field" style="flex:0 0 150px;margin:0">
+        <label class="tiny muted" for="f-mcp-token-scope">令牌权限</label>
+        <select name="scope" id="f-mcp-token-scope">
           <option value="write">可读写</option>
           <option value="read">只读（只能查账）</option>
         </select>
       </div>
-      <div style="flex:0 0 130px">
-        <select name="expires_in_days" aria-label="有效期">
+      <div class="field" style="flex:0 0 130px;margin:0">
+        <label class="tiny muted" for="f-mcp-token-expires">有效期</label>
+        <select name="expires_in_days" id="f-mcp-token-expires">
           <option value="0">永不过期</option>
           <option value="30">30 天</option>
           <option value="90">90 天</option>
@@ -372,8 +385,9 @@
 
   <div class="divider"></div>
 
-  <div class="field" style="margin-bottom:0">
-    <label>接入示例（Octop → 添加自定义连接器）</label>
+  <div class="field" style="margin-bottom:0" role="group" aria-labelledby="mcp-example-label">
+    <%# 下面是「说明文字 + 复制配置」按钮：<label> 没有 for 也不包控件，改成普通文字 + role="group" %>
+    <div class="field-label" id="mcp-example-label">接入示例（Octop → 添加自定义连接器）</div>
     <div class="tiny muted mono" style="line-height:1.9;word-break:break-all">
       Transport：streamable_http<br>
       URL：<span id="mcp-example-url">/api/open/mcp</span><br>
@@ -476,8 +490,9 @@
     </div>
 
     <div class="field">
-      <label>发送周期（各自独立开关；到点后由后台任务发出）</label>
-      <div class="row wrap" style="gap:14px;align-items:center">
+      <%# 四个开关 + 四个下拉是一组：<label> 没有 for 也不包控件，改成普通文字 + role="group" %>
+      <div class="field-label" id="notify-freq-label">发送周期（各自独立开关；到点后由后台任务发出）</div>
+      <div class="row wrap" style="gap:14px;align-items:center" role="group" aria-labelledby="notify-freq-label">
         <label class="check"><input type="checkbox" name="notify.weekly.enabled" value="1" <%= notify.cfg.freq.weekly.enabled ? 'checked' : '' %>> 周报</label>
         <select name="notify.weekly.weekday" aria-label="周报发送日" style="max-width:120px">
           <% ['周一','周二','周三','周四','周五','周六','周日'].forEach(function (w, i) { %>

@@ -1,7 +1,9 @@
 <div class="card" style="max-width:520px;margin:40px auto">
   <div class="empty" style="padding-bottom:8px">
     
-    <h1 style="margin-bottom:8px"><%= title %></h1>
+    <%# 顶栏已经有一个 h1（标题就是同一个 title）：这里再用 h1，标题大纲里就是两个同级 h1、读屏把同一句话念两遍。
+        降成 h2，字号沿用 h1 的 --fs-xl，视觉不变 %>
+    <h2 style="margin-bottom:8px;font-size:var(--fs-xl)"><%= title %></h2>
     <p class="muted"><%= message %></p>
   </div>
   <div class="row" style="justify-content:center;margin-top:16px">

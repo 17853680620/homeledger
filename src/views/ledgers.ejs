@@ -42,7 +42,8 @@
       </div>
 
       <% if (canManage(l.role)) { %>
-      <div class="ledger-edit-form <%= String(q.edit) === String(l.id) ? '' : 'hidden' %> mt12" id="edit-<%= l.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+      <%# tabindex="-1"：点「编辑」跳过来时脚本把焦点接到这块表单上（焦点给容器而不是输入框：手机上不弹软键盘） %>
+      <div class="ledger-edit-form <%= String(q.edit) === String(l.id) ? '' : 'hidden' %> mt12" id="edit-<%= l.id %>" tabindex="-1" style="background:var(--card-2);padding:12px;border-radius:10px">
         <form method="post" action="/ledgers/<%= l.id %>">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
           <div class="row wrap" style="gap:10px">
@@ -107,7 +108,11 @@
 <script nonce="<%= cspNonce %>">
 (function(){
   document.querySelectorAll('.ledger-edit-form').forEach(function(el){
-    if (!el.classList.contains('hidden')) el.scrollIntoView({ block:'center' });
+    if (el.classList.contains('hidden')) return;
+    el.scrollIntoView({ block: 'center' });
+    // 点「编辑」跳过来后焦点还停在文档开头：键盘 / 读屏用户得从头 Tab 一遍才能到这块表单。
+    // 焦点给容器（tabindex="-1"）而不是第一个输入框 —— 手机上自动 focus 输入框会弹软键盘把表单顶掉一半
+    el.focus({ preventScroll: true });
   });
 })();
 </script>

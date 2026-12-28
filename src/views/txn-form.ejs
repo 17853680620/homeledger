@@ -171,10 +171,12 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>AA 分账</h2>
+          <h2 id="split-rows-label">AA 分账</h2>
           <span class="muted small">可选，用于朋友聚餐/团队开销</span>
         </div>
-        <div id="split-rows">
+        <%# 每一行的两个输入框只有 aria-label（「分摊人」/「分摊金额」）：把整组挂到卡片标题上，
+            读屏进这一组会先念「AA 分账」，不至于只听到一串「编辑框」 %>
+        <div id="split-rows" role="group" aria-labelledby="split-rows-label">
           <% (splitRows || []).forEach(function(s){ %>
             <div class="row split-row mb8">
               <input type="text" name="split_name" value="<%= s.member_name || '' %>" maxlength="30" aria-label="分摊人" style="flex:1">
