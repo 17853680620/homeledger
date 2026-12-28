@@ -54,6 +54,18 @@
   // 原来把 role/aria-live 加在新插入的 toast 元素上，等于先插元素再声明自己是 live region，
   // 多数读屏不播报。所以容器在 DOMContentLoaded 就建好并常驻（早于任何用户操作），toast 只是往里追加；
   // 不在顶层建：app.js 会被测试套件在 Node vm 里加载，顶层不能碰 DOM。
+  /**
+   * 延后执行的动作：用户一旦开始新的交互（点链接 / 按键）就作废。
+   * 原来的裸 setTimeout 会在用户刚点下链接时把它覆盖成自己那次跳转 / 重载。
+   */
+  function laterUnlessBusy(fn, ms) {
+    const t = setTimeout(fn, ms);
+    const cancel = () => clearTimeout(t);
+    document.addEventListener('pointerdown', cancel, { once: true, capture: true });
+    document.addEventListener('keydown', cancel, { once: true, capture: true });
+    return t;
+  }
+
   function toastBox() {
     let box = $('#toast-box');
     if (box) return box;
@@ -152,7 +164,9 @@
         ? '这台手机的系统语音服务不可用：请确认没有停用系统语音服务，或换用浏览器打开'
         : '浏览器不允许语音识别，请换用 Chrome / Edge / Safari';
     }
-    return SPEECH_ERRORS[c] || ('语音识别失败：' + (c || '未知错误'));
+    // 未收录的码（浏览器的 aborted / language-not-supported、原生插件抛的英文 message）原来原样露出：
+    // 给一句能照着做的话，不把内部错误码摆给用户
+    return SPEECH_ERRORS[c] || '语音识别没成功，请再说一次；一直失败请到「设置 → 运行信息 → 语音自检」看看';
   }
 
   /**
@@ -1077,7 +1091,7 @@
         const row = document.createElement('div');
         row.className = 'row split-row mb8';
         // 不用 placeholder（界面不举示例、不占位提示）：这两格在紧凑行里没有可见 label，用 aria-label 顶上
-        row.innerHTML = '<input type="text" name="split_name" aria-label="分摊成员" style="flex:1">' +
+        row.innerHTML = '<input type="text" name="split_name" aria-label="分摊人" style="flex:1">' +
           '<input type="text" name="split_amount" aria-label="分摊金额" inputmode="decimal" style="flex:1">' +
           '<button type="button" class="btn btn-sm btn-ghost del-split" aria-label="删掉这一行">✕</button>';
         splitWrap.appendChild(row);
@@ -1173,7 +1187,11 @@
       const commitBtn = document.querySelector('#imp-commit');
       // 已结算（结果不确定 / 预览已过期 / 已导入）的按钮仍然 disabled，但不能再拦「重新选文件」——
       // 否则文案让人重新上传、界面却做不到，只能整页刷新（刷新后预览与令牌全丢）
-      if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) return;
+      if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) {
+        // 原来静默 return：上传区照旧写着「把账单文件拖到这里」，用户选完文件页面毫无变化，只能反复试
+        toast('正在导入上一个文件，请等它完成后再换文件', 'warn');
+        return;
+      }
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
       const my = ++seq;
       preview.innerHTML = '<div class="card"><span class="muted">正在解析账单文件…</span></div>';
@@ -1345,7 +1363,7 @@
             return;
           }
           // 有「猜的账户」提示时多留一会儿再跳转，否则提示一闪就没了
-          setTimeout(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
+          laterUnlessBusy(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
         } else {
           // 网络异常 / 超时属于「结果未知」：服务端可能已经导完（预览令牌是一次性的，重试必然失败）。
           // 这时不能再说「导入失败」并把按钮恢复成「重试导入」—— 点了只会拿到「预览已过期」。
@@ -1661,7 +1679,8 @@
       closeBtn.type = 'button';
       closeBtn.setAttribute('aria-label', '关闭');
       closeBtn.textContent = '✕';
-      closeBtn.style.cssText = 'position:absolute;top:14px;right:14px;width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:18px;line-height:1;cursor:pointer';
+      // 安全区：APK 全屏（viewport-fit=cover）与 iPhone 横屏下，固定 14px 会让 ✕ 落在状态栏或圆角下面点不到
+      closeBtn.style.cssText = 'position:absolute;top:calc(14px + env(safe-area-inset-top,0px));right:calc(14px + env(safe-area-inset-right,0px));width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:18px;line-height:1;cursor:pointer';
       mask.appendChild(closeBtn);
       const hint = document.createElement('div');
       hint.style.cssText = 'position:absolute;bottom:12px;left:0;right:0;text-align:center;color:rgba(255,255,255,.72);font-size:12px';
@@ -1718,7 +1737,7 @@
           toast('已删除', 'success');
           // 删的是本页最后一笔时，页码会停在空页、还提示「没有符合筛选条件的记录」：
           // 按批量删除的同一口径去掉 page 参数（transactions.js 的批量分支就是这么做的）
-          setTimeout(() => {
+          laterUnlessBusy(() => {
             const u = new URL(location.href);
             // 只有本页删空才去 page：第 2 页删一笔（还剩 39 笔）原来也会被扔回第 1 页 ——
             // 筛选条件还在、页码丢了，用户得重新翻回去
@@ -1771,8 +1790,13 @@
    */
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return;
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (e) {
+        // 权限被拒 / 文档失焦（站点被嵌进 iframe 时常见）：往下走 execCommand 兜底，
+        // 与设置页 / 新令牌页那两份实现行为一致（原来这里直接抛，调用方弹 prompt 让人手抄）
+      }
     }
     const ta = document.createElement('textarea');
     ta.value = text;
@@ -1883,7 +1907,7 @@
         const res = await postJson('/settings/avatar', { dataUrl });
         if (!res.ok) return toast(res.error || '上传失败', 'error');
         toast('头像已更新', 'success');
-        setTimeout(() => window.location.reload(), 600);
+        laterUnlessBusy(() => window.location.reload(), 600);
       } catch (e) {
         toast('上传失败：' + e.message, 'error');
       }
@@ -1902,7 +1926,7 @@
         const res = await postJson('/settings/avatar/clear', {});
         if (!res.ok) return toast(res.error || '操作失败', 'error');
         toast('已恢复默认头像', 'success');
-        setTimeout(() => window.location.reload(), 600);
+        laterUnlessBusy(() => window.location.reload(), 600);
       });
     }
   }
@@ -1929,7 +1953,8 @@
         setInert($('.content', main), lock);
       }
       // 底部导航与 AI 浮钮 / 面板在 main 之外：不锁的话抽屉打开时 Tab 会跳到它们上面，焦点逃出抽屉
-      [$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock));
+      // .skip-link 是 body 的直接子元素（在 .shell 之外）：不锁的话抽屉打开时 Tab 会落到它上面、焦点逃出抽屉
+      [$('.mobile-nav'), $('#aiFab'), $('#aiPanel'), $('.skip-link')].forEach((el) => setInert(el, lock));
       // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
       // iOS Safari 上只锁 body 拦不住文档滚动（html 也要锁），否则抽屉开着时背景页会跟着滚
       // 灯箱等其他浮层也可能持锁：只有抽屉自己锁过才解锁，否则 resize 触发 sync 时会把灯箱的锁清掉
@@ -2164,6 +2189,11 @@
     // 只处理 `.content > .flash` 的话它们会永远保持 sticky、滚动时一直压在结果表上
     const els = document.querySelectorAll('.content .flash');
     if (!els.length) return;
+    // 服务端提示条（保存成功 / 操作失败）读屏听不到：整页重载后焦点回到文档开头，提示条既不在焦点处也不播报。
+    // 不能给那个 div 加属性（青账契约按正则解析它），套一层又会把它变成 sticky 的包含块（吸顶失效），
+    // 所以写进 layout 里常驻的 sr-only live region —— 内容在加载后才写入，live region 只播报「变化」。
+    const say = $('#flash-say');
+    if (say) setTimeout(() => { say.textContent = (els[0].textContent || '').trim(); }, 120);
     setTimeout(() => {
       els.forEach((el) => {
         el.style.transition = 'opacity .6s ease';

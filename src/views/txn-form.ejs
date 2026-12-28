@@ -249,7 +249,7 @@
         <div class="mt12">
           <div class="kv"><span class="k">创建时间</span><span class="v mono"><%= helpers.fmtDateTime(t.created_at) %></span></div>
           <div class="kv"><span class="k">最后修改</span><span class="v mono"><%= helpers.fmtDateTime(t.updated_at) %></span></div>
-          <div class="kv"><span class="k">来源</span><span class="v"><%= t.source %></span></div>
+          <div class="kv"><span class="k">来源</span><span class="v"><%= helpers.sourceLabel(t.source) %></span></div>
         </div>
         <% } %>
       </div>

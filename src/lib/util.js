@@ -623,7 +623,18 @@ function parseIdParam(v, ignored, label) {
   return n;
 }
 
+/** 流水来源给用户看的中文（编辑页原来直接印 ai_chat / api_open_ai 这些英文枚举；搜索页的筛选下拉是另一份） */
+const SOURCE_LABELS = {
+  manual: '手动记账', ai_screenshot: 'AI 截图', ai_chat: 'AI 助手', import: '账单导入',
+  recurring: '周期账单', subscription: '订阅扣费', api_open: '开放 API', api_open_ai: '开放 API · AI 识别',
+};
+function sourceLabel(source) {
+  const s = String(source || '');
+  return SOURCE_LABELS[s] || s || '—';
+}
+
 module.exports = {
+  sourceLabel,
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, asyncRoute, safeSize, envBool,
   parseIdParam,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,

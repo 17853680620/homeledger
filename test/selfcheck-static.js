@@ -1987,7 +1987,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && appJs.includes("item.setAttribute('aria-pressed', 'true');")
     && appJs.includes("prev.setAttribute('aria-pressed', 'false');"), '');
   ok('抽屉打开时底部导航与 AI 浮层也被锁住（原来只在 main 里设 inert，Tab 会逃出抽屉）',
-    appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock))"), '');
+    appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel'), $('.skip-link')].forEach((el) => setInert(el, lock))"), '');
   ok('数字格式化只限记账表单（搜索页的金额区间原来被改成 1500.00 / 1e3 → 1000.00）',
     appJs.includes("if (!inp.closest('#txn-form')) return;"), '');
   ok('在页面空白处拖放文件不再让浏览器打开它（导入页的预览与令牌会全丢）',
@@ -2939,7 +2939,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes("const unknown = /网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500;")
     && appJs.includes("btn.textContent = unknown ? '结果不确定' : '预览已过期';")
     && appJs.includes("btn.dataset.settled = '1';")
-    && appJs.includes('if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) return;'), '');
+    && appJs.includes('if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) {')
+    && appJs.includes("toast('正在导入上一个文件，请等它完成后再换文件', 'warn');"), '');
   ok('AI 面板的软键盘避让没被后面的同名规则覆盖',
     cssJs.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }')
     && !cssJs.includes('.ai-panel-inline { height: 68vh;'), '');
@@ -4080,6 +4081,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('到期自动记账 / 自动扣费只能在网页端开启（REST 侧显式拒绝，与 MCP 契约对齐）',
     openapi.includes("throw apiErr('forbidden', 403, '到期自动记账只能在网页端开启")
     && openapi.includes("throw apiErr('forbidden', 403, '自动扣费只能在网页端开启"), '');
+}
+
+// 第一百三十二批：前端 P3（导入在途提示、灯箱安全区、复制兜底、flash 播报、抽屉锁 skip-link、来源中文、语音错误文案、定时器不劫持导航）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const layout = read('src/views/layout.ejs');
+  const util = read('src/lib/util.js');
+  const txnForm = read('src/views/txn-form.ejs');
+  ok('延后动作在用户开始新交互时作废（导入跳转 / 删除重载 / 头像重载原来会覆盖用户刚点的链接）',
+    appJs.includes('function laterUnlessBusy(fn, ms) {')
+    && (appJs.match(/laterUnlessBusy\(/g) || []).length >= 5 && !appJs.includes("setTimeout(() => window.location.reload(), 600);"), '');
+  ok('导入进行中再选文件有提示', appJs.includes("toast('正在导入上一个文件，请等它完成后再换文件', 'warn');"), '');
+  ok('灯箱关闭按钮避开安全区', appJs.includes('top:calc(14px + env(safe-area-inset-top,0px))'), '');
+  ok('copyText 在剪贴板权限被拒时退回 execCommand',
+    appJs.includes('await navigator.clipboard.writeText(text);') && appJs.includes('} catch (e) {')
+    && appJs.includes('往下走 execCommand 兜底'), '');
+  ok('服务端提示条播报给读屏（常驻 sr-only live region + 加载后写入）',
+    layout.includes('id="flash-say"') && layout.includes('aria-live="polite"')
+    && appJs.includes("const say = $('#flash-say');") && appJs.includes('say.textContent = (els[0].textContent || \'\').trim();'), '');
+  ok('抽屉打开时也锁 skip-link', appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel'), $('.skip-link')]"), '');
+  ok('来源显示中文（编辑页原来印英文枚举）',
+    util.includes('function sourceLabel(source) {') && util.includes("api_open_ai: '开放 API · AI 识别'")
+    && txnForm.includes('helpers.sourceLabel(t.source)') && !txnForm.includes('<%= t.source %>'), '');
+  ok('未收录的语音错误码给可执行的文案；分摊行的 aria-label 与视图统一',
+    appJs.includes('语音识别没成功，请再说一次') && appJs.includes('aria-label="分摊人" style="flex:1"'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
