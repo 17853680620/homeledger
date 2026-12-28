@@ -226,7 +226,13 @@
         if (stoppedByMask) { stoppedByMask = false; return; }
         if (voiceUi.state === 'transcribing') cancelTalk();
       });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && voiceUi.recording) cancelTalk(); });
+      document.addEventListener('keydown', (e) => {
+        if (voiceUi.state === 'idle') return;
+        // 转写最长几十秒，键盘用户必须能取消（原来只有录音中认 Escape，转写中只能干等）
+        if (e.key === 'Escape') { cancelTalk(); return; }
+        // 浮层声明了 aria-modal：Tab 不能落到被遮住的页面上（浮层里没有可聚焦控件，焦点钉在遮罩上）
+        if (e.key === 'Tab') e.preventDefault();
+      });
       // 切后台就别让麦克风一直开着
       document.addEventListener('visibilitychange', () => { if (document.hidden && voiceUi.recording) cancelTalk(); });
     }
@@ -345,6 +351,10 @@
         engineEl.textContent = '';
         mask.classList.remove('hidden', 'vo-cancel');
         mask.focus({ preventScroll: true });
+        // 进浮层栈：安卓返回键先关浮层，而不是后退离开页面（正在录 / 正在转写的这一轮全丢）
+        if (typeof window.hlPushOverlay === 'function') {
+          this.unregisterOverlay = window.hlPushOverlay(() => { if (voiceUi.state !== 'idle') cancelTalk(); });
+        }
         this.setHint();
         this.tick();
         this.timer = setInterval(() => this.tick(), 250);
@@ -359,9 +369,13 @@
         if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
         mask.classList.add('hidden');
         mask.classList.remove('vo-cancel');
+        if (this.unregisterOverlay) { this.unregisterOverlay(); this.unregisterOverlay = null; }
         // 焦点还给了「按住 说话」按钮（它是这个浮层的开关）；按钮已经不在了（识别完切回键盘模式）就不动焦点，
         // 免得焦点落到一个已经隐藏的元素上、键盘用户从头 Tab
         if (!talkBtn.hidden) talkBtn.focus({ preventScroll: true });
+        // 识别完切回键盘模式时「按住 说话」已经隐藏：焦点交给模式切换按钮（按钮不会弹软键盘），
+        // 否则焦点落到 body，键盘用户得从文档开头重新 Tab
+        else if (modeBtn && !modeBtn.hidden) modeBtn.focus({ preventScroll: true });
         talkBtn.classList.remove('vo-active');
         talkBtn.textContent = '按住 说话';
       },
@@ -407,12 +421,13 @@
       },
       fail(msg) { this.close(); addBubble('bot error', esc(msg)); },
       done(text) {
-        this.close();
         const t = String(text || '').trim();
-        if (!t) { addBubble('bot error', esc('没听清，请再说一次')); return; }
-        // 先切回键盘模式再写值：识别完要让用户看见文字（金额要核对），而输入框还 hidden 时 scrollHeight 是 0，
-        // 自适应高度会把高度压成 0（长句被裁成一行半）
+        // 先切回键盘模式再收摊：close() 里「按钮已经不在了就不动焦点」的判断才会命中（焦点交给模式切换按钮）。
+        // 原来先 close() 把焦点给了 talkBtn、随后 setVoiceMode(false) 把它藏掉，焦点直接落到 body。
+        // 写值也必须在切模式之后：输入框还 hidden 时 scrollHeight 是 0，自适应高度会把高度压成 0（长句被裁成一行半）
         setVoiceMode(false);
+        this.close();
+        if (!t) { addBubble('bot error', esc('没听清，请再说一次')); return; }
         textEl.value = t;
         textEl.dispatchEvent(new Event('input')); // 触发输入框自适应高度
       },

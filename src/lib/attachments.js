@@ -148,12 +148,16 @@ const AVATAR_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image
 function serveUploads(req, res) {
   let rel;
   try { rel = decodeURIComponent(req.path).replace(/^\/+/, ''); } catch { return res.status(400).end(); }
-  if (!rel || rel.includes('\0')) return res.status(404).end();
+  // 冒号只可能来自盘符（C:…）或 UNC（\\server\…）：落盘文件名是重新生成的，不含冒号，直接拒掉
+  if (!rel || rel.includes('\0') || rel.includes(':')) return res.status(404).end();
   // dot-segment 归一化必须在判「是不是头像」之前做：express 的 req.path 不做归一化，
   // 「avatars/../202512/x.png」以 avatars/ 开头（被当成头像 → 跳过账本成员校验），
   // 而 path.resolve 之后又落在 uploads/202512/x.png（仍在根目录内）——
   // 任何登录用户都能读到别的账本的账单截图（授权绕过）。
-  const norm = path.posix.normalize(rel);
+  // 反斜杠在 Windows 上是路径分隔符：path.posix.normalize 不认它，而下面的 path.resolve（win32）认 ——
+  // 「avatars/..\202512/x.png」posix 归一化后原样保留 → 被当成头像（跳过账本成员校验），
+  // path.resolve 之后却落在 uploads/202512/x.png（仍在根内）→ 任何登录用户都能读到别的账本的截图。
+  const norm = path.posix.normalize(rel.replace(/\\/g, '/'));
   if (norm.startsWith('..') || path.posix.isAbsolute(norm)) return res.status(403).end();
   // 回收站里的文件不对外提供（库里没有对应行也会 404，这里显式拒掉更干净）
   if (norm === TRASH_DIR || norm.startsWith(`${TRASH_DIR}/`)) return res.status(404).end();

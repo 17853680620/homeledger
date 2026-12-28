@@ -801,7 +801,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const att = fs.readFileSync(path.join(ROOT, 'src/lib/attachments.js'), 'utf8');
   const serve = (att.match(/function serveUploads[\s\S]*?\n\}/) || [''])[0];
   ok('/uploads 先归一化 dot-segment 再判头像（否则 avatars/../ 能绕过账本成员校验）',
-    /path\.posix\.normalize\(rel\)/.test(serve) && /const isAvatar = norm\.startsWith/.test(serve), '');
+    /path\.posix\.normalize\(rel\.replace\(/.test(serve) && /const isAvatar = norm\.startsWith/.test(serve), '');
 
   // 自动回滚的 schema 判据必须 `|| rc=$?`：这段在 set -euo pipefail 里，裸调用返回非 0 会让脚本
   // 当场退出，后面的 `rc=$?` / `if [ "$rc" = 3 ]` / elif 放行 全是死代码 —— 判据自身故障（exit 1/2/127）
@@ -3896,7 +3896,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes("document.querySelectorAll('button[form=\"' + e.target.id + '\"]')"), '');
   ok('未保存提醒：只拦站内导航（链接与切账本），提交后不再拦',
     appJs.includes('function initUnsavedGuard() {') && appJs.includes('initUnsavedGuard();')
-    && appJs.includes("document.addEventListener('submit', () => { submitting = true; dirty = false; }, true);"), '');
+    && appJs.includes("e.target.closest('a[href]')") && appJs.includes('if (submitting) return;'), '');
   ok('AI 面板：确认记入在途时不清空；会话过期跳转前把内容存下来、打开时恢复',
     asJs.includes("if (msgs.querySelector('.ai-confirm-btn:disabled')) return;")
     && asJs.includes("sessionStorage.setItem('hl-ai-pending'") && asJs.includes("sessionStorage.getItem('hl-ai-pending')"), '');
@@ -4022,6 +4022,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('报表与首页写明「按整笔金额统计，不含 AA 分摊」；有同名分类时给出说明',
     repView.includes('按整笔金额统计，不含 AA 分摊') && dashView.includes('按整笔金额统计，不含 AA 分摊')
     && repView.includes('有分类重名（') && dashView.includes('有分类重名（'), '');
+}
+
+// 第一百三十批：前端交互健壮性（未保存提醒 / 账本下拉 / 语音浮层 / 还原反馈）+ /uploads 反斜杠授权绕过
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const asrJs = read('public/js/assistant.js');
+  const att = read('src/lib/attachments.js');
+  ok('未保存提醒按表单区分：别的表单（主题切换 / 停用 / 删除）提交要先确认；data-confirm 取消不再误关守卫',
+    appJs.includes('let dirtyForm = null;')
+    && appJs.includes('if (dirtyForm && e.target !== dirtyForm && !ask()) { e.preventDefault(); return; }')
+    && appJs.includes('window.hlUnsavedConfirm = () => !dirtyForm || submitting || ask();'), '');
+  ok('登录 / 注册 / 初始化页不启用未保存提醒（点「注册一个」原来会弹「未保存」）',
+    appJs.includes("if (document.querySelector('.auth-wrap')) return;"), '');
+  ok('账本切换下拉的确认放在 change 里，取消则恢复原值（click 拦不住已经展开的下拉）',
+    appJs.includes("if (typeof window.hlUnsavedConfirm === 'function' && !window.hlUnsavedConfirm()) { el.value = prev; return; }")
+    && appJs.includes("$$('[data-auto-submit]').forEach("), '');
+  ok('还原上传有进行中反馈（原来只有文件选择框变灰）',
+    appJs.includes('正在上传并校验备份') && appJs.includes('const clearNotice = () =>'), '');
+  ok('/uploads 反斜杠不再绕过账本成员校验（Windows 上 path.resolve 认反斜杠而 posix.normalize 不认）',
+    att.includes("path.posix.normalize(rel.replace(/\\\\/g, '/'))") && att.includes("rel.includes(':')"), '');
+  ok('语音识别成功后焦点不再落到 body（先切模式再收摊，焦点给模式切换按钮）',
+    asrJs.includes('else if (modeBtn && !modeBtn.hidden) modeBtn.focus({ preventScroll: true });')
+    && asrJs.includes('先切回键盘模式再收摊'), '');
+  ok('语音浮层：转写中也能按 Escape 取消、Tab 钉在浮层里、进浮层栈（安卓返回键先关浮层）',
+    asrJs.includes("if (voiceUi.state === 'idle') return;") && asrJs.includes("if (e.key === 'Tab') e.preventDefault();")
+    && asrJs.includes('this.unregisterOverlay = window.hlPushOverlay('), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

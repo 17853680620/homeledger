@@ -1482,12 +1482,30 @@
         }
         // 读文件与请求期间禁用：并发两次恢复会各自生成安全备份，后者覆盖 restore-pending.db
         restoreInput.disabled = true;
+        // 整个过程原来只有「文件选择框变灰」这一个信号：慢链路或大库时用户以为没反应而刷新 / 重选文件
+        // （重选会覆盖掉服务端刚落好的 restore-pending.db）。成功 / 失败分支已经用 #restore-result，这里复用同一个盒子。
+        const setNotice = (text) => {
+          let box = $('#restore-result');
+          if (!box) {
+            box = document.createElement('div');
+            box.id = 'restore-result';
+            const row = restoreInput.closest('.row') || restoreInput;
+            row.insertAdjacentElement('afterend', box);
+          }
+          box.className = 'notice mt8';
+          box.setAttribute('role', 'status');
+          box.setAttribute('aria-live', 'polite');
+          box.textContent = text;
+        };
+        const clearNotice = () => { const box = $('#restore-result'); if (box) box.remove(); };
+        setNotice(`正在上传并校验备份（约 ${(f.size / 1048576).toFixed(1)} MB），请不要关闭或刷新页面…`);
         let dataUrl;
         try { dataUrl = await fileToDataUrl(f); } catch (e) {
           // 读不出来的文件（被移走 / 网盘占位符 / SAF 授权过期）：原来直接抛未捕获的 rejection，
           // 界面零反馈，而且输入框没清空，再选同一个文件不触发 change，只能整页刷新。
           restoreInput.value = '';
           restoreInput.disabled = false;
+          clearNotice();
           toast('读取备份文件失败：' + ((e && e.message) || '文件读不出来'), 'error');
           return;
         }
@@ -1515,6 +1533,7 @@
           box.textContent = res.message || '已接收，请按页面提示完成恢复';
           return;
         }
+        clearNotice();
         toast('失败：' + ((res && res.error) || '请求失败'), 'error');
       });
     }
@@ -1985,7 +2004,14 @@
     });
     // 顶栏的账本切换下拉：选完就提交
     $$('[data-auto-submit]').forEach((el) => {
-      el.addEventListener('change', () => { if (el.form) el.form.submit(); });
+      // 确认必须放在 change 里：<select> 的下拉在 mousedown 就展开了，click 上 preventDefault 关不掉它，
+      // 随后 change 触发 form.submit()（不派发 submit 事件）照样跳走 —— 用户回答了「不离开」却还是离开了。
+      let prev = el.value;
+      el.addEventListener('change', () => {
+        if (typeof window.hlUnsavedConfirm === 'function' && !window.hlUnsavedConfirm()) { el.value = prev; return; }
+        prev = el.value;
+        if (el.form) el.form.submit();
+      });
     });
   }
 
@@ -2087,34 +2113,44 @@
    * 只跟踪 method=post 的表单：列表页的筛选是 GET，改了再点链接不该弹提示。
    */
   function initUnsavedGuard() {
-    let dirty = false;
+    // 登录 / 注册 / 初始化页只有两三个字段，误报比丢数据更烦（点「注册一个」就弹「未保存」）
+    if (document.querySelector('.auth-wrap')) return;
+    let dirtyForm = null;
     let submitting = false;
-    const inPostForm = (t) => !!(t && t.closest && t.closest('form[method="post"], form[method="POST"]'));
-    const mark = () => { dirty = true; };
+    const postFormOf = (t) => (t && t.closest ? t.closest('form[method="post"], form[method="POST"]') : null);
+    const ask = () => window.confirm('这个页面有未保存的输入，离开会丢掉它们。确定继续吗？');
+    // 供自动提交（下拉切换账本）复用：form.submit() 不派发 submit 事件，capture 监听拿不到
+    window.hlUnsavedConfirm = () => !dirtyForm || submitting || ask();
+    const mark = (t) => { const f = postFormOf(t); if (f) dirtyForm = f; };
     document.addEventListener('input', (e) => {
       const t = e.target;
-      if (!inPostForm(t)) return;
+      if (!postFormOf(t)) return;
       if (t.type === 'hidden' || t.type === 'file' || t.type === 'checkbox' || t.type === 'radio') return;
-      mark();
+      mark(t);
     }, true);
     document.addEventListener('change', (e) => {
       const t = e.target;
-      if (!inPostForm(t)) return;
-      if (t.tagName === 'SELECT' || t.type === 'checkbox' || t.type === 'radio') mark();
+      if (!postFormOf(t)) return;
+      if (t.tagName === 'SELECT' || t.type === 'checkbox' || t.type === 'radio') mark(t);
     }, true);
-    // 提交后不再拦：表单已经发出去了，这时弹「未保存」只会让人以为没提交
-    document.addEventListener('submit', () => { submitting = true; dirty = false; }, true);
+    // 提交后不再拦：表单已经发出去了，这时弹「未保存」只会让人以为没提交。
+    // 但**别的**表单（侧栏主题切换、列表里的停用 / 删除…）提交等于整页重载，已填内容会静默消失 ——
+    // 原来不分表单一律放行；data-confirm 弹窗点「取消」时 preventDefault 生效、页面没走，守卫却已经被关掉了。
+    document.addEventListener('submit', (e) => {
+      if (submitting) return;
+      if (dirtyForm && e.target !== dirtyForm && !ask()) { e.preventDefault(); return; }
+      submitting = true;
+      dirtyForm = null;
+    }, true);
     document.addEventListener('click', (e) => {
-      if (!dirty || submitting) return;
-      const el = e.target && e.target.closest ? e.target.closest('a[href], [data-auto-submit]') : null;
+      if (!dirtyForm || submitting) return;
+      const el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
       if (!el) return;
       const href = el.getAttribute('href') || '';
-      if (el.tagName === 'A') {
-        // 锚点、下载、新窗口、跨源链接都不拦
-        if (!href || href.startsWith('#') || el.target === '_blank' || el.hasAttribute('download')) return;
-        if (/^[a-z]+:/i.test(href) && !href.startsWith(location.origin)) return;
-      }
-      if (!window.confirm('这个页面有未保存的输入，离开会丢掉它们。确定继续吗？')) {
+      // 锚点、下载、新窗口、跨源链接都不拦
+      if (!href || href.startsWith('#') || el.target === '_blank' || el.hasAttribute('download')) return;
+      if (/^[a-z]+:/i.test(href) && !href.startsWith(location.origin)) return;
+      if (!ask()) {
         e.preventDefault();
         e.stopPropagation();
       } else {
