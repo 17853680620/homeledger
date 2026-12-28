@@ -1391,8 +1391,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     plan.includes("saved >= target ? 'done' : 'active'"), '');
 
   const sub = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
-  ok('没开自动续费的订阅不发「即将扣费」提醒（runDue 已发「到期待确认」，原来两条互相矛盾）',
-    sub.includes('if (sub.auto_renew && days !== null && days >= 0 && days <= ahead) {'), '');
+  ok('不会被自动扣的订阅不发「即将扣费」提醒（runDue 已发「到期待确认」，原来两条互相矛盾）',
+    sub.includes('if (canAutoCharge(sub) && days !== null && days >= 0 && days <= ahead) {'), '');
 
   const planRoute = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
   ok('借贷合计单独聚合（原来在截断到 300 条的列表里求和，未结清超过 300 条就少算）',
@@ -3510,8 +3510,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     !schedJs.includes('alreadyNotified(') && !subsJs.includes('alreadyNotified(')
     && schedJs.includes("const { notifyAll, ledgerWriterIds, notifyAdminIds } = require('./auth');")
     && subsJs.includes("const { notifyAll, ledgerWriterIds, audit } = require('./auth');")
-    && (schedJs.match(/notifyAll\(/g) || []).length === 11
-    && (subsJs.match(/notifyAll\(/g) || []).length === 5, '');
+    // 调度器那几处改走 safeNotify（同一个 notifyAll，包一层 try/catch），订阅侧多了一处重算失败通知
+    && (schedJs.match(/notifyAll\(/g) || []).length === 10
+    && (subsJs.match(/notifyAll\(/g) || []).length === 6, '');
   ok('放弃一期的通知也按人查重；小结的站内通知本来就把 uid 写进键里，保持不变',
     runnerJs.includes('auth.notifyAll(auth.notifyAdminIds(ledgerId), {')
     && runnerJs.includes('const dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`;'), '');
@@ -4735,6 +4736,30 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('开放 API 重复确认时带上图片挂到了哪笔',
     openapi.includes('txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,')
     && openapi.includes('txn_id: img.txn_id ?? null }))'), '');
+}
+
+// 第一百五十四批：调度器与长任务（第十六轮审计）—— 失败分支要留痕 + 通知
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const subs = read('src/lib/subscriptions.js');
+  const sch = read('src/lib/scheduler.js');
+  const run = read('src/lib/notify/runner.js');
+  const adm = read('src/routes/admin.js');
+  ok('即将扣费提醒只给真会被自动扣的订阅；重算失败补站内通知',
+    subs.includes('if (canAutoCharge(sub) && days !== null') && subs.includes('dedupeKey: `sub-recalc:${sub.id}:${when}`'), '');
+  ok('读不出明细 / 没有可写成员的周期账单都留痕（通知 + 手动执行里点名），不再静默',
+    sch.includes('recurring:noitems:') && sch.includes('recurring:noactor:') && sch.includes('function safeNotify(')
+    && sch.includes('读不出明细，未自动记账') && sch.includes('没有可记账的成员，未自动记账'), '');
+  ok('跳过的旧期数只推进执行日、不写 last_run_at',
+    sch.includes('function advanceRuleWithoutPosting(rule) {') && sch.includes('advanceRuleWithoutPosting(current);'), '');
+  ok('还原宽限期对「未关联截图」与「孤儿文件」两步都生效；标记读不出来时按宽限仍在处理',
+    sch.includes('function inRestoreGrace() {') && (sch.match(/if \(inRestoreGrace\(\)\) return;/g) || []).length >= 2
+    && sch.includes('本轮不清理截图'), '');
+  ok('小结：留痕三次失败按结果降级占位、汇总账本没了通知管理员、单周期抛错不影响其它周期',
+    run.includes("run('UPDATE digest_runs SET status = ? WHERE freq = ? AND period_key = ? AND ledger_id = ? AND status = ?'")
+    && run.includes('digest-noledger:') && run.includes('这一轮发送失败'), '');
+  ok('手动执行后台任务的审计按实际结果写',
+    adm.includes('手动执行后台任务：周期账单') && adm.includes('手动执行后台任务失败：'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

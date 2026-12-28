@@ -1827,17 +1827,22 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
 
 /** 立即执行一次后台任务（周期账单/预警检查） */
 router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, res) => {
-  // 它会补扣订阅 / 周期账单并重算余额：原来没有任何审计，事后无法回答「这三笔是什么时候被补扣的」
-  auth.audit(req, 'scheduler.manual', { detail: '手动执行后台任务（补扣、余额重算、清理）' });
+  // 它会补扣订阅 / 周期账单并重算余额：原来没有任何审计，事后无法回答「这三笔是什么时候被补扣的」。
+  // 审计按**实际结果**写：原来在尝试之前就写，被互斥拒绝的那次也会留下「手动执行后台任务」的记录。
   // 用 runDailyAsync：整轮任务（补扣、余额重算、清理）都在主线程，同步跑会把事件循环堵在这个请求里，
-  // 期间所有请求（含 /healthz）都被挂住；异步版把任务推到下一个宏任务，响应先返回
+  // 期间所有请求（含 /healthz）都被挂住；异步版把任务推到下一个宏任务（不阻塞**其它**请求，本请求仍等整轮跑完）
   const fail = (e) => {
     console.error('[admin] 手动执行后台任务失败：', e && e.message);
+    auth.audit(req, 'scheduler.manual', { detail: `手动执行后台任务失败：${String((e && e.message) || e).slice(0, 120)}` });
     res.flash('error', `执行失败：${u.userMessage(e, '后台任务执行失败，请稍后重试').slice(0, 120)}`);
     res.redirect('/settings#admin');
   };
   require('../lib/scheduler').runDailyAsync().then((r) => {
     const errors = r.errors || [];
+    auth.audit(req, 'scheduler.manual', {
+      detail: `手动执行后台任务：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`
+        + (errors.length ? `；${errors.length} 步失败` : ''),
+    });
     const summary = `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`;
     // 失败要说出来：只报计数的话，「0 笔」和「这一步挂了」在页面上长得一模一样
     if (errors.length) {

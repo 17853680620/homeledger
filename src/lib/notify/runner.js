@@ -142,7 +142,18 @@ async function sendDigest({ freq, ledgerId, now = new Date(), ref = null, cfg = 
   let recorded = false;
   for (let i = 0; i < 3 && !recorded; i += 1) {
     try { recordRun(freq, data.key, ledgerId, status, results, late, llm.text || ''); recorded = true; } catch (e) {
-      if (i === 2) console.error(`[notify] 小结已发出但留痕失败（${freq} ${data.key}），下一轮可能重发：`, e && e.message);
+      if (i === 2) {
+        console.error(`[notify] 小结留痕三次都失败（${freq} ${data.key}）：`, e && e.message);
+        // 占位还停在 sending 的话，runState 会把它算成「已发过」—— 渠道其实全失败时这一期就静默丢了
+        // （既不重试、也永远到不了「放弃这一期」的通知）。按内存里的结果降级：真没发出去的降成
+        // failed/partial（下一轮重试），已经发出去的保持 sending（宁可漏发一期也不重复外发）。
+        if (status === 'failed' || status === 'partial') {
+          try {
+            run('UPDATE digest_runs SET status = ? WHERE freq = ? AND period_key = ? AND ledger_id = ? AND status = ?',
+              status, freq, data.key, ledgerId, 'sending');
+          } catch (e2) { console.error('[notify] 占位降级失败：', e2 && e2.message); }
+        }
+      }
     }
   }
   // 站内通知：账本里能写的成员都看得到；渠道没配好时这是唯一的落地
@@ -152,7 +163,8 @@ async function sendDigest({ freq, ledgerId, now = new Date(), ref = null, cfg = 
   for (const uid of auth.ledgerWriterIds(ledgerId)) {
     // 键里带账本：换了汇总账本后，两本账的同一期不该互相吞掉（否则站内通知这一条会静默消失）
     const dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`;
-    if (auth.alreadyNotified(dedupeKey)) continue;
+    // 查重本身抖一下（SELECT 抛错）不能把这条已经发出去的站内通知丢掉：查不到就照发，靠 dedupe_key 唯一性兜
+    try { if (auth.alreadyNotified(dedupeKey)) continue; } catch { /* 照发 */ }
     // 链接带区间：默认跳当前月，用户点进去看到的数字和这封小结对不上
     const link = `/reports?preset=custom&from=${encodeURIComponent(data.start)}&to=${encodeURIComponent(data.end)}`;
     auth.notify(uid, { kind: status === 'failed' ? 'warn' : 'info', title: msg.title, body, link, ledgerId, dedupeKey });
@@ -188,6 +200,16 @@ async function runDueDigests(now = new Date()) {
     if (!ledgerId) {
       // 设置里选的账本被归档 / 删除后四个周期会静默停发：设置页有提示，但没人盯着设置页
       logOncePerDay('no-ledger', () => console.warn('[notify] 没有可汇总的账本（设置里选的账本已归档或已删除），账单小结已停发'));
+      // 只有容器日志没人看得见：给管理员发一条站内通知（去重键按配置的账本 id，换了账本会再提醒一次）
+      try {
+        auth.notifyAll(auth.notifyAdminIds(0), {
+          kind: 'warn',
+          title: '账单小结已停发',
+          body: '设置里选的汇总账本已归档或已删除，账单小结发不出去：请到「设置 → 通知推送」重新选一个账本。',
+          link: '/settings#notify',
+          dedupeKey: `digest-noledger:${cfg.ledgerId || 0}`,
+        });
+      } catch (e) { console.error('[notify] 停发提醒写入失败：', e && e.message); }
       return [];
     }
     const sent = [];
@@ -217,7 +239,12 @@ async function runDueDigests(now = new Date()) {
         // 记录里看不出哪几个渠道失败：宁可这一轮不发，也不能给已成功的渠道发第二封
         if (!only.length) continue;
       }
-      sent.push(await sendDigest({ freq, ledgerId, now, ref: sendDate, cfg, only, prevResults: state.results, late, aiText: state.aiText }));
+      // 单个周期抛错（账本在两次 await 之间被归档、查重 SELECT 抖动）不能带走本轮剩下的周期
+      try {
+        sent.push(await sendDigest({ freq, ledgerId, now, ref: sendDate, cfg, only, prevResults: state.results, late, aiText: state.aiText }));
+      } catch (e) {
+        console.error(`[notify] ${freq} ${key} 这一轮发送失败（下一轮会重试）：`, e && e.message);
+      }
     }
     return sent;
   } finally {

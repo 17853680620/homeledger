@@ -69,6 +69,48 @@ function advanceRule(rule) {
 }
 
 /**
+ * 只推进执行日、不动 last_run_at：被跳过的旧期数（超过 MAX_CATCHUP_DAYS）没有入账，
+ * last_run_at 的语义是「上次入账的计划日」—— 写成跳过期的话，用户手里已经打开的「立即记一笔」
+ * 表单会被 runSignature 判成「这条刚刚已经执行过」，尽管后台一分钱都没记。
+ */
+function advanceRuleWithoutPosting(rule) {
+  run('UPDATE recurring_rules SET next_run_at = ? WHERE id = ?', advanceDate(rule.next_run_at, rule), rule.id);
+}
+
+/**
+ * 还原宽限期内一律不清理（返回 true = 本轮别删）：还原后库里 attachments 回到备份时间点，
+ * 之后上传 / 才挂到流水上的截图在库里要么没有行、要么 txn_id 回到 NULL，mtime / created_at 又是老的 ——
+ * 不给宽限的话启动 3 秒那一轮就把它们删光（用户以为有 7 天）。
+ * 「未关联截图」与「孤儿文件」两步共用这一份判据（原来只有后者看标记，前者会把还原后未关联的截图直接删掉）。
+ * 标记读不出来（空文件 / 写了一半）时按「宽限仍在」处理：宁可暂停清理，也不能在还原刚完成时删图。
+ */
+function inRestoreGrace() {
+  const graceFile = path.join(DATA_DIR, 'orphan-grace-until');
+  try {
+    if (!fs.existsSync(graceFile)) return false;
+    const until = new Date(fs.readFileSync(graceFile, 'utf8').trim());
+    if (Number.isFinite(until.getTime())) {
+      if (until.getTime() > Date.now()) return true;
+      try { fs.unlinkSync(graceFile); } catch { /* 删不掉就下一轮再试 */ }
+      return false;
+    }
+    console.error('[scheduler] 还原宽限标记读不出来（内容不是日期）：本轮不清理截图，留着标记下一轮再试');
+    return true;
+  } catch (e) {
+    console.error('[scheduler] 还原宽限标记读取失败：', e && e.message, '—— 本轮不清理截图');
+    return true;
+  }
+}
+
+/** 提醒类通知写不进去（DB 抖动）不能带走同轮后面的规则：只记日志 */
+function safeNotify(userIds, payload, label) {
+  try { return notifyAll(userIds, payload); } catch (e) {
+    console.error(`[scheduler] ${label} 的通知写入失败：`, e && e.message);
+    return 0;
+  }
+}
+
+/**
  * 周期账单入账流水在 ai_json 里留下的归属标记：规则 id。
  * 「已入账次数」要按规则 id 精确统计（planning.js 的 /recurring），不能靠 note 模糊匹配——
  * 规则名互相包含（「房租」与「房租2」）会串号，明细自带备注时也对不上。
@@ -215,7 +257,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       // 每 7 天最多重提一次，直到用户手动「立即记一笔」把执行日推进。
       const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
       const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}:w${week}`;
-      notifyAll(ledgerWriterIds(rule.ledger_id), {
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'recurring', ledgerId: rule.ledger_id,
         title: `周期账单待确认：${rule.name}`,
         body: `计划日期 ${rule.next_run_at} |${dedupeKey}`,
@@ -224,8 +266,21 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       continue;
     }
 
-    // 规则里没有可记的明细：只推进执行日，避免每次轮询都被取出来
-    if (!items.length) { advanceRule(rule); continue; }
+    // 规则里没有可记的明细（payload 坏了 / 老格式）：原来静默推进执行日 —— 每一期都不入账、执行日照推、
+    // 不写 errors、也不发通知，用户只看到「执行日一直在走、账没记」。改成与「没选账户」同一口径：
+    // 不推进、每周最多提醒一次、进 errors（管理员点「立即执行」能点名）
+    if (!items.length) {
+      const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
+      const dedupeKey = `recurring:noitems:${rule.id}:${rule.next_run_at}:w${week}`;
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
+        kind: 'recurring', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」读不出明细，未自动记账`,
+        body: `计划日期 ${rule.next_run_at}：这条规则的明细读不出来（可能是很早以前建的或被手工改过），请到周期账单里重新保存一次 |${dedupeKey}`,
+        link: '/recurring',
+      }, `周期账单「${rule.name}」读不出明细`);
+      if (errors) errors.push({ step: '周期账单', message: `「${rule.name}」读不出明细，未自动记账` });
+      continue;
+    }
     // 明细没选账户（老规则是在「账户可留空」时建的）：不能生成无账户流水——
     // 钱会进收支、预算和报表，但任何账户余额都不动，而且不报错。
     // 转账明细缺转入账户、或两端是同一个账户，同样不能入账。
@@ -235,7 +290,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       // 同上：规则没推进执行日，键带「逾期第几周」才会在用户补好账户之前每周重提一次
       const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
       const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}:w${week}`;
-      notifyAll(ledgerWriterIds(rule.ledger_id), {
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'recurring', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」没选好账户，未自动记账`,
         body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选好账户（转账要选转出与转入两端） |${dedupeKey}`,
@@ -243,9 +298,22 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       });
       continue;
     }
-    // 账本暂时没有可写成员：等有了再记
+    // 账本暂时没有可写成员：等有了再记。原来静默 continue —— 管理员点「立即执行」看到「周期账单 0 笔」，
+    // 与「本来就没到期」无法区分
     const postAs = rulePostUser(rule, payload);
-    if (!postAs) continue;
+    if (!postAs) {
+      const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
+      const dedupeKey = `recurring:noactor:${rule.id}:${rule.next_run_at}:w${week}`;
+      // 收件人用账本管理员：这条规则的前提就是「没有可写成员」，ledgerWriterIds 这时是空的
+      safeNotify(notifyAdminIds(rule.ledger_id), {
+        kind: 'recurring', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」没有可记账的成员，未自动记账`,
+        body: `计划日期 ${rule.next_run_at}：这个账本现在没有可写成员（创建者被降级或移出），请到「成员权限」里恢复一个可写成员 |${dedupeKey}`,
+        link: '/members',
+      }, `周期账单「${rule.name}」没有可写成员`);
+      if (errors) errors.push({ step: '周期账单', message: `「${rule.name}」没有可记账的成员，未自动记账` });
+      continue;
+    }
 
     // 积压多期时一次补齐（口径与手动「立即记一笔」一致），每期按它自己的计划日期入账。
     // 原来每次轮询只补一期：停机三个月回来要等三轮才追平，而手动点一次却会把积压全丢掉。
@@ -275,7 +343,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
         for (let guard = 0; current.next_run_at <= today && periods < CATCH_UP_MAX && guard < 5000; guard++) {
           if (current.next_run_at < cutoff) {
             skippedOld++;
-            advanceRule(current);
+            advanceRuleWithoutPosting(current);
           } else {
             // postRule 会把执行日推进到下一期，所以要在调用前取这一期的计划日
             const planned = String(current.next_run_at).slice(0, 10);
@@ -658,6 +726,9 @@ function cleanup() {
   // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
   // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
   step('未关联截图', () => {
+    // 还原宽限期内不清理：备份时间点之前上传、之后才挂到流水上的截图，还原后 txn_id 回到 NULL、
+    // created_at 却是老的 —— 原来这一步不看宽限标记，还原后 3 秒就把它们连文件一起删了
+    if (inRestoreGrace()) return;
     const cutoff = `${addDays(todayStr(), -attach.ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
     const keptCutoff = `${addDays(todayStr(), -attach.KEPT_ATTACHMENT_DAYS)} 00:00:00`;
     for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
@@ -671,17 +742,9 @@ function cleanup() {
   step('孤儿文件', () => {
     const root = attach.uploadsRoot();
     if (!fs.existsSync(root)) return;
-    // 还原宽限期：还原后库里 attachments 回到备份时间点，之后上传的截图在库里没有行、
-    // mtime 又是上传时刻（可能是一年前）—— 不给宽限的话这一轮就把它们删光（用户以为有 7 天）。
-    // 标记由还原上传时写入（data/orphan-grace-until），过期后照常清理。
-    try {
-      const graceFile = path.join(DATA_DIR, 'orphan-grace-until');
-      if (fs.existsSync(graceFile)) {
-        const until = new Date(fs.readFileSync(graceFile, 'utf8').trim());
-        if (Number.isFinite(until.getTime()) && until.getTime() > Date.now()) return;
-        try { fs.unlinkSync(graceFile); } catch { /* 删不掉就下一轮再试 */ }
-      }
-    } catch { /* 标记读不了就照常清理 */ }
+    // 还原宽限期（与「未关联截图」共用 inRestoreGrace）：标记由还原上传时写入（data/orphan-grace-until），
+    // 过期后照常清理；读不出来时按「宽限仍在」处理
+    if (inRestoreGrace()) return;
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let removed = 0;
     // 一次取全量 rel_path 在内存里比对：原来逐个文件查一次库，1 万张截图就是 1 万次同步查询

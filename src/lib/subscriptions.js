@@ -362,6 +362,16 @@ function noteRecalcFailed(sub, when, e) {
     entity: 'subscription', entityId: Number(sub.id), ledgerId: Number(sub.ledger_id),
     detail: `扣费日 ${when} 记账后余额重算失败：${reason}`,
   });
+  // 只有控制台与审计表没人看得见：流水已入库、余额停在旧值，家里得有人知道（去重键按订阅 + 扣费日）
+  try {
+    notifyAll(ledgerWriterIds(sub.ledger_id), {
+      kind: 'warn', ledgerId: Number(sub.ledger_id),
+      title: `订阅「${sub.name}」记账后余额没重算成功`,
+      body: `扣费日 ${when}：流水已入库，但账户余额停在旧值（${reason}）。下一次记账会自动重算；也可以到「账户」页核对。`,
+      link: '/accounts',
+      dedupeKey: `sub-recalc:${sub.id}:${when}`,
+    });
+  } catch (e) { console.error('[subscriptions] 重算失败的通知写入失败：', e && e.message); }
 }
 
 /**
@@ -609,7 +619,9 @@ function checkReminders(today = todayStr()) {
     const ahead = Math.max(0, Number(sub.reminder_days) || 0);
     // 没开自动续费的订阅不会自动扣费：到期那天 runDue 会发「到期待确认」，
     // 这里再发一条「即将扣费」就是两条互相矛盾的提醒（一条说将扣费、一条说不会扣）
-    if (sub.auto_renew && days !== null && days >= 0 && days <= ahead) {
+    // 用 canAutoCharge 而不是只看 auto_renew：外币 / 没选扣费账户 / 账户已停用的订阅到了点 charge() 会抛错，
+    // 先发一条「将扣」再发一条「不会自动折算入账」是两条互相矛盾的提醒（页面「本月待扣」也已经按同一判据过滤）
+    if (canAutoCharge(sub) && days !== null && days >= 0 && days <= ahead) {
       const key = `sub:${sub.id}:${sub.next_charge_at}`;
       n += notifyAll(ledgerWriterIds(sub.ledger_id), {
         kind: 'info', ledgerId: sub.ledger_id,
