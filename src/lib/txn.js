@@ -257,6 +257,20 @@ function listTransactions(ledgerId, f = {}) {
   };
 }
 
+/**
+ * 最近 N 笔（默认按日期倒序），**不跑总数与合计的聚合**。
+ * 首页只要几行展示，而 listTransactions 的 count + sum 是整本账扫一遍（20 万行约 216ms）——
+ * 只要行的时候不该为聚合买单，所以单独给一个只取行的入口，口径与 listTransactions 默认一致
+ *（本账本、未删除、按 txn_date DESC, id DESC）。
+ */
+function listRecent(ledgerId, limit = 8) {
+  const n = Math.min(Math.max(Math.trunc(Number(limit)) || 8, 1), 200);
+  return attachSplits(all(
+    `${TXN_SELECT} WHERE t.ledger_id = ? AND t.deleted_at IS NULL ORDER BY t.txn_date DESC, t.id DESC LIMIT ?`,
+    ledgerId, n
+  ).map(decorate));
+}
+
 function groupByDate(rows) {
   const groups = [];
   let cur = null;
@@ -1334,7 +1348,7 @@ function netWorthTrend(ledgerId, months = 6) {
 module.exports = {
   INCOME_TYPES, EXPENSE_TYPES, TXN_SELECT, decorate,
   pickAccount, pickCategory, buildWhere,
-  listTransactions, groupByDate, getTransaction,
+  listTransactions, listRecent, groupByDate, getTransaction,
   // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,

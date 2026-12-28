@@ -2761,6 +2761,30 @@ console.log(out.join('\n'));
     txnJs.includes('if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_AMOUNT_CENTS) {'), '');
 }
 
+// 第九十批：性能（首页只取行 / 待报销索引 / 订阅不再重复重算 / 批量打标签包事务）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const dashJs = read('src/routes/dashboard.js');
+  const subJs = read('src/lib/subscriptions.js');
+  const trJs = read('src/routes/transactions.js');
+  const dbJs = read('src/db.js');
+
+  ok('首页的「最近 8 笔」走 listRecent（不跑 count + sum 聚合，口径与列表一致）',
+    dashJs.includes('const recent = txn.listRecent(ledgerId, 8);')
+    && txnJs.includes('function listRecent(ledgerId, limit = 8) {')
+    && txnJs.includes('WHERE t.ledger_id = ? AND t.deleted_at IS NULL ORDER BY t.txn_date DESC, t.id DESC LIMIT ?')
+    && txnJs.includes('listTransactions, listRecent, groupByDate, getTransaction,'), '');
+  ok('待报销查询补了索引',
+    dbJs.includes('idx_txn_reimburse ON transactions(ledger_id, deleted_at, is_reimbursable, reimbursed_at)'), '');
+  ok('订阅扣费后不再重复重算余额（事务里已经算过，扣费日更新不碰流水）',
+    subJs.includes('余额不用在这里再算一遍')
+    && (subJs.match(/recalcBalances\(Number\(sub\.ledger_id\)\)/g) || []).length === 2, '');
+  ok('批量打标签整批放进一个事务（原来每笔各自自动提交，几千次 fsync）',
+    trJs.includes('tx(() => { for (const id of ids) if (txn.applyTags(id, ledgerId, tag, false)) tagged++; });')
+    && trJs.includes("const { all, get, run, tx, todayStr, TXN_TYPE_MAP } = require('../db');"), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

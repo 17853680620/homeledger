@@ -1,7 +1,7 @@
 'use strict';
 /** 交易：列表 / 记一笔 / 编辑 / 批量操作 / 报销 */
 const express = require('express');
-const { all, get, run, todayStr, TXN_TYPE_MAP } = require('../db');
+const { all, get, run, tx, todayStr, TXN_TYPE_MAP } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -348,8 +348,10 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       const tag = String(req.body.tag || '').trim();
       if (!tag) { res.flash('error', '请输入标签名'); break; }
       // 按实际生效的条数报：原来用 ids.length，一笔都没加进去也提示「已为 N 笔添加标签」
+      // 整批放进一个事务：applyTags 每笔要跑 4 条语句、各自自动提交，2000 笔就是几千次 fsync
+      //（NAS 上按 1–5ms/次估是 4–20 秒主线程阻塞）；顺带让「加了一半」不会发生
       let tagged = 0;
-      for (const id of ids) if (txn.applyTags(id, ledgerId, tag, false)) tagged++;
+      tx(() => { for (const id of ids) if (txn.applyTags(id, ledgerId, tag, false)) tagged++; });
       auth.audit(req, 'txn.bulk_tag', { entity: 'transaction', ledgerId, detail: `批量加标签「${tag}」，${tagged} 笔` });
       if (tagged) res.flash('success', `已为 ${tagged} 笔添加标签「${tag}」`);
       else res.flash('error', `没有一笔新增标签「${tag}」：这些流水可能已经带这个标签，或不属于当前账本`);

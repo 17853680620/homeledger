@@ -524,15 +524,15 @@ function runDue(today = todayStr()) {
     if (sub.trial_ends_on && cursor > sub.trial_ends_on) status = 'active';
     if (charged) {
       // 收尾写库失败不能带走本轮后面的订阅（原来整段在 try 之外，抛出去整个 runDue 就中断了）：
-      // 这条已经扣过费（silent，余额还没重算），必须补一次重算并点名，然后跳过它继续下一条
+      // 这条已经扣过费，跳过它继续下一条。
+      // 余额不用在这里再算一遍：上面的 tx() 在扣费循环结束时就重算过（重算失败会连同扣费一起回滚，
+      // 走 catch 分支、charged 置回 false，根本到不了这里），而这里只改订阅的扣费日、不碰流水。
       try {
         run('UPDATE subscriptions SET next_charge_at = ?, status = ? WHERE id = ?', cursor, status, sub.id);
       } catch (e) {
         console.error(`[scheduler] 订阅「${sub.name}」扣费后更新扣费日失败：`, e && e.message);
-        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e2) { noteRecalcFailed(sub, sub.next_charge_at, e2); }
         continue;
       }
-      try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
     }
     if (skippedFrom) {
       // 去重键按「被跳过的期间范围」算而不是按今天：积压跨天再补扣时，同一批期间不会重复提醒，

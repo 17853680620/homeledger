@@ -556,6 +556,9 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_txn_subscription ON transactions(subscri
 // deleted_at IS NULL，而现有索引里没有这一列 —— 只能按 (ledger_id, txn_date) 扫完整本账再逐行过滤。
 // 补上这一列后，「本账本 + 未删除 + 日期区间」能直接走索引范围扫。
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_ledger_alive_date ON transactions(ledger_id, deleted_at, txn_date);');
+// 首页「待报销」卡片：WHERE ledger_id=? AND deleted_at IS NULL AND is_reimbursable=1 AND reimbursed_at IS NULL。
+// 原来只能按 (ledger_id, deleted_at) 扫完整本未删除流水再逐行过滤（20 万行约 204ms），补齐这两列后是索引范围扫。
+db.exec('CREATE INDEX IF NOT EXISTS idx_txn_reimburse ON transactions(ledger_id, deleted_at, is_reimbursable, reimbursed_at);');
 
 // 以下查询此前都是全表扫描，同样放在补列之后建（幂等，老库升级可重复执行）：
 //   · transactions(ledger_id, updated_at)：开放 API /changes 轮询 WHERE ledger_id=? AND updated_at>=? ORDER BY updated_at
