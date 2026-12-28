@@ -645,6 +645,18 @@
         if (!res.ok || !out.ok) {
           throw new Error(out.error || (out.errors || []).join('；') || (res.ok ? '记入失败' : httpErrorText(res.status)));
         }
+        // 命中防重指纹：服务端原样回放上次结果、没有再写库。原来的代码只看 ok / created，
+        // 于是气泡照样渲染「已记 N 笔」—— 用户以为第二笔记上了，实际被静默吞掉
+        if (out.duplicate) {
+          const warn = document.createElement('div');
+          warn.className = 'ai-warn';
+          warn.textContent = '⚠ ' + ((out.warnings && out.warnings[0])
+            || '这批记录刚才已经记入过，本次没有再记；确实是另一笔的话请换个说法或稍后再发');
+          bubble.appendChild(warn);
+          okBtn.disabled = false;
+          okBtn.textContent = '确认记入';
+          return;
+        }
         // 部分失败：把已入库的摘掉，只留没记上的那几笔重新出「确认记入」。
         // 整批重提会把已经成功的再写一遍（服务端按内容指纹去重，改过任何一项指纹就变了）；
         // 已经挂到流水上的截图也不能再传 —— linkImagesToTxns 会无条件覆盖 txn_id，重传会把图从成功的流水上挪走。

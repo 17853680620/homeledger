@@ -824,7 +824,9 @@ async function runOpenAiBillInner(req, body, signal) {
  */
 function aiBillError(e) {
   if (e && e.status) return e;
-  return apiErr('upstream_unavailable', 503, `识别服务暂时不可用，请稍后重试（${(e && e.message) || '未知错误'}）`);
+  // 第四个参数 cause 不能省：classifyApiError 靠它把数据库故障认成 db_unavailable + retryable，
+  // 漏掉的话会被当成上游不可用（甚至在别处被当成 400 参数错），调用方就放弃重试了
+  return apiErr('upstream_unavailable', 503, `识别服务暂时不可用，请稍后重试（${(e && e.message) || '未知错误'}）`, e);
 }
 
 /** 截图 / 文本识别记账的对外入口（REST 路由与 MCP 工具共用） */
@@ -1188,7 +1190,9 @@ function accountRow(ledgerId, id) {
 function accountErr(e) {
   // 优先看机器可读的 code，文案比对只作兜底（万一有新增路径忘了带 code，不会退化成 400）
   const notFound = isNotFound(e) || e.message === '账户不存在';
-  return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+  // 第四个参数 cause 不能省：没有它，SQLITE_BUSY / 磁盘满这类瞬态故障会被分类成 400 + retryable:false，
+  // 调用方判定「参数错了、重试没意义」而放弃，实际重试就能成功
+  return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message, e);
 }
 
 /**
@@ -1368,7 +1372,8 @@ function patchIds(ledgerId, body) {
 function planErr(e, notFoundMessage) {
   // 同上：优先机器可读的 code，文案比对只作兜底
   const notFound = isNotFound(e) || e.message === notFoundMessage;
-  return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+  // 同 accountErr：cause 决定数据库故障能不能被认成可重试
+  return apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message, e);
 }
 
 function listOpenBudgets(ledgerId) {
@@ -1742,7 +1747,7 @@ function depositOpenGoalOnce(req, id, body) {
     }, userId);
   } catch (e) {
     const notFound = isNotFound(e) || e.message === '目标不存在';
-    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message, e);
   }
   auth.audit(req, 'goal.deposit', { ledgerId, entity: 'goal', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.saved}` });
   return { id: r.id, name: r.name, saved: r.saved / 100, status: r.status, just_done: r.justDone };
@@ -1777,7 +1782,7 @@ function settleOpenDebtOnce(req, id, body) {
     r = planningLib.settleDebt(ledgerId, id, { ...body, account_id: accountId, amount: amt(body.amount) }, userId);
   } catch (e) {
     const notFound = isNotFound(e) || e.message === '台账不存在';
-    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message);
+    throw apiErr(notFound ? 'not_found' : 'invalid_request', notFound ? 404 : 400, e.message, e);
   }
   auth.audit(req, 'debt.settle', { ledgerId, entity: 'debt', entityId: id, detail: `开放API·${req.openAuth.tokenName} ${r.amount}` });
   return { id: r.id, amount: r.amount / 100, balance: r.balance / 100, direction: r.direction, counterparty: r.counterparty };

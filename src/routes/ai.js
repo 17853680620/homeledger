@@ -57,10 +57,12 @@ router.get('/ai', auth.requireLogin, (req, res) => {
 /**
  * 同一批草稿被重复提交会把账写两遍：响应丢了用户再点一次「确认记入」（失败时按钮会重新可点）、
  * 网络抖动重放都会走到这里。按钮置灰只能挡住双击，挡不住重放，所以服务端按内容指纹兜底。
- * 窗口只取几十秒：两次确认之间隔着重新识别，落在窗口内的相同内容基本就是重复提交。
- * 局限：只在本进程内有效（重启 / 多实例部署时不跨进程去重）。
+ * 窗口取 10 分钟：覆盖「响应丢了、前端超时后重发」这类真实重复提交，又不会把同一天里
+ * 隔了几小时的第二笔同样的消费（比如两顿午饭都输入「午饭 35 元」）当成重复吞掉。
+ * 命中时必须让前端明确说「本次没有再记」——它原来把 duplicate 丢掉、照样显示「已记 N 笔」。
+ * 指纹落库（ai_confirms），所以跨进程 / 重启也有效。
  */
-const CONFIRM_DEDUPE_MS = 24 * 60 * 60 * 1000;
+const CONFIRM_DEDUPE_MS = 10 * 60 * 1000;
 /**
  * 在途指纹：自动入库的查（findConfirm）与写（saveConfirm）之间隔着整个模型调用，
  * 两个并发相同请求都能通过查询 —— 两份都调模型、都入库。第二个请求在这里就被拒。
@@ -330,7 +332,39 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     }
     let created = [];
     let errors = [];
-    let linked = [];
+    let body;
+    /**
+     * 响应体抽成函数：自动入库分支要在事务里就把它构造好（防重指纹与流水同生共死），
+     * 出草稿分支不进事务、传空数组即可。
+     */
+    const buildBody = (ids, errs, linkedList) => ({
+      ok: usable.length === 0 || errs.length < usable.length,
+      engine: result.engine,
+      model: result.model || null,
+      items: usable,
+      auto_saved: autoSave,
+      needs_confirm: !autoSave && usable.length > 0,
+      created: ids.length,
+      ids,
+      linked: linkedList,
+      errors: errs,
+      warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings],
+      // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过
+      low_confidence: result.low_confidence || [],
+      // 自动入库时被跳过的条目要逐笔点名：光给计数的话，用户不知道是哪几笔没进账，只能自己对着原图找
+      skipped: autoSave
+        ? items.filter((it) => it.low_confidence || it.account_guessed).map((it) => ({
+          merchant: it.merchant || it.note || null,
+          amount_cents: it.amount_cents,
+          currency: it.currency || null,
+          txn_date: it.txn_date || null,
+          reason: it.low_confidence ? 'low_confidence' : 'account_unresolved',
+        }))
+        : [],
+      // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
+      accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
+      images: saved,
+    });
     if (autoSave && (res.destroyed || res.writableEnded)) {
       // 客户端已经断开（前端超时 abort，或用户切走了）：识别结果没人接收，照样入库的话
       // 用户看到的是「请求超时」，重发一次同一笔就记两遍。这里只丢弃本次结果，存下的截图照常回滚。
@@ -356,25 +390,30 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         ai_json: JSON.stringify(it.raw || it).slice(0, 4000),
       }));
       // 一次批量写入：逐笔调用会让 N 笔变成 N 次整账余额重算 + N 次借贷台账重建
-      // 入库与关联图片同事务（与确认分支同一口径：关联失败不能留下「流水已入库、截图没挂上」的半截状态）
-      const { batch, linked: linkedNow } = tx(() => {
+      // 入库、关联图片与防重指纹同事务（与确认分支同一口径）：
+      // 指纹写在事务外的话，进程在提交后、写入前被杀，前端超时重发同一句就会整批重复记账
+      const outcome = tx(() => {
         const b = txn.createTransactions(ledgerId, req.session.userId, list);
         // 附件关联：数量一致时一一对应，否则挂到第一笔
-        return {
-          batch: b,
-          linked: b.ids.length
-            ? att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: b.ids })
-            : [],
-        };
+        const l = b.ids.length
+          ? att.linkImagesToTxns({ ledgerId, imageIds: saved.map((s) => s.id), txnIds: b.ids })
+          : [];
+        const errs = b.errors.map((e) => {
+          // batch.errors 的下标是相对 list（= usable，已过滤掉低把握 / 暂填账户的子集）的，
+          // 不是全量 items —— 用 items[e.index] 会点名到另一笔记录上，用户会去改错的那一笔
+          const it = usable[e.index] || {};
+          return `${it.merchant || it.note || '一笔'}：${e.message}`;
+        });
+        const resBody = buildBody(b.ids, errs, l);
+        // 只在真的写进库时记：一笔都没入库（全部跳过或失败）时重发是期望行为，不能被当成「已处理」
+        if (fingerprint && b.ids.length) saveConfirm(fingerprint, ledgerId, req.session.userId, resBody);
+        return resBody;
       });
-      created = batch.ids;
-      errors = batch.errors.map((e) => {
-        // batch.errors 的下标是相对 list（= usable，已过滤掉低把握 / 暂填账户的子集）的，
-        // 不是全量 items —— 用 items[e.index] 会点名到另一笔记录上，用户会去改错的那一笔
-        const it = usable[e.index] || {};
-        return `${it.merchant || it.note || '一笔'}：${e.message}`;
-      });
-      linked = linkedNow;
+      created = outcome.ids;
+      errors = outcome.errors;
+      body = outcome;
+    } else {
+      body = buildBody([], [], []);
     }
 
     auth.audit(req, 'ai.chat', {
@@ -382,37 +421,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       detail: `${result.engine} 识别 ${items.length} 笔，` + (autoSave ? `入库 ${created.length}，失败 ${errors.length}` : '待确认'),
     });
 
-    const body = {
-      ok: usable.length === 0 || errors.length < usable.length,
-      engine: result.engine,
-      model: result.model || null,
-      items: usable,
-      auto_saved: autoSave,
-      needs_confirm: !autoSave && usable.length > 0,
-      created: created.length,
-      ids: created,
-      linked,
-      errors,
-      warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings],
-      // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过
-      low_confidence: result.low_confidence || [],
-      // 自动入库时被跳过的条目要逐笔点名：光给计数的话，用户不知道是哪几笔没进账，只能自己对着原图找
-      skipped: autoSave
-        ? items.filter((it) => it.low_confidence || it.account_guessed).map((it) => ({
-          merchant: it.merchant || it.note || null,
-          amount_cents: it.amount_cents,
-          currency: it.currency || null,
-          txn_date: it.txn_date || null,
-          reason: it.low_confidence ? 'low_confidence' : 'account_unresolved',
-        }))
-        : [],
-      // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
-      accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
-      images: saved,
-    };
-    // 自动入库的结果按输入指纹落库：同样的内容再发一次就原样回放，不再写库（跨进程 / 重启也有效）。
-    // 只在真的写进库时记：一笔都没入库（全部跳过或失败）时重发是期望行为，不能被当成「已处理」
-    if (fingerprint && created.length) saveConfirm(fingerprint, ledgerId, req.session.userId, body);
+    // 响应体与防重指纹都在上面构造好了（自动入库分支在事务里，出草稿分支在 else 里）
     res.json(body);
   } catch (e) {
     // 请求失败时本次存下的截图不能留着：文件和 attachments 行会一直挂到 30 天后的定期清理
