@@ -105,7 +105,7 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
 
   // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
   const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-  const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat } = buildImportPreview(ledgerId, parsed);
+  const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat, willReactivate } = buildImportPreview(ledgerId, parsed);
 
   return {
     token,
@@ -115,7 +115,12 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     header: parsed.header,
     // 每个字段取自哪一列 + 解析阶段发现的问题（缺收/支列、绑错列、日期口径）：预览页要显示出来
     binding: parsed.binding || null,
-    warnings: parsed.warnings || [],
+    warnings: [
+      ...(parsed.warnings || []),
+      ...(willReactivate && willReactivate.length
+        ? [`有 ${willReactivate.length} 个账户已停用，导入会自动恢复：${willReactivate.slice(0, 5).join('、')}${willReactivate.length > 5 ? ' 等' : ''}（恢复后它们会重新计入账户总览与净资产）`]
+        : []),
+    ],
     count: parsed.records.length,
     // 已在库里的条数（粗估）：重复导入同一份文件时，预览原来显示「N 笔」而提交却全部跳过
     estimatedDup: importer.estimateDuplicates(ledgerId, parsed.records),

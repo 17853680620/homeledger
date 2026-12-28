@@ -859,7 +859,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const util = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
   const clean = (util.match(/function cleanAmount[\s\S]*?\n\}/) || [''])[0];
   ok('金额只在两头剥符号（中间空白须是千分位，否则「12 5」静默变 125 元）',
-    clean.includes('^(-?)') && clean.includes('.trim()') && !clean.includes("replace(/[\\s¥￥$€£元圆块]/g, '')"), '');
+    clean.includes('^([+-]?)') && clean.includes('.trim()') && !clean.includes("replace(/[\\s¥￥$€£元圆块]/g, '')"), '');
 
   // 不认识的类型原来在 insertTransaction / updateTransaction 里被静默回落成支出，
   // insertTxnRow 的类型闸门根本看不到它
@@ -1269,7 +1269,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 
   const flow = fs.readFileSync(path.join(ROOT, 'src/lib/import-flow.js'), 'utf8');
   ok('预览把列对应与告警回给页面',
-    flow.includes('binding: parsed.binding || null,') && flow.includes('warnings: parsed.warnings || [],'), '');
+    flow.includes('binding: parsed.binding || null,') && flow.includes('...(parsed.warnings || []),'), '');
 
   const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
   ok('开放 API 的预览也带列对应与告警（智能体入库前要能核对）',
@@ -3698,6 +3698,49 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('登出销毁失败要留痕，审计写在销毁成功之后',
     authRoutes.includes("auth.audit(req, 'logout.failed'")
     && authRoutes.includes('req.session.destroy((err) => {'), '');
+}
+
+// 第一百二十一批：导入 / 导出口径（第八轮审计：导出再导入的去重、解析边界、预览告知）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const imp = read('src/lib/importers.js');
+  const util = read('src/lib/util.js');
+  const prev = read('src/lib/import-preview.js');
+  const flow = read('src/lib/import-flow.js');
+  const adm = read('src/routes/admin.js');
+  const exportView = read('src/views/export.ejs');
+  ok('去重指纹的商家口径两边一致（导入侧商家为空用备注兜底，库里手工行的文字也在备注里）',
+    imp.includes("const fpMerchant = (merchant, note) => String(merchant || note || '').slice(0, 60);")
+    && imp.includes('merchant: fpMerchant(merchant, desc) || null,')
+    && imp.includes('fpMerchant(t.merchant, t.note)'), '');
+  ok('编码回退按阈值（一个坏字节不再让整份 UTF-8 按 GBK 重解）',
+    imp.includes('const bad = (utf8.match(') && imp.includes('bad <= Math.max(2, Math.floor(utf8.length / 2000))'), '');
+  ok('日期列逐个候选试（银行流水的交易日期 / 交易时间分两列不再整份 0 条入库）',
+    imp.includes("for (const cand of ['交易日期', '日期', 'date', '交易时间', '时间']) {")
+    && imp.includes("normalizeDate(String(r[idx] ?? ''))"), '');
+  ok('CSV 引号允许前导空白（逗号后带空格再跟引号不再把金额劈成两格）',
+    imp.includes("if (cur === '' || /^\\s+$/.test(cur)) { cur = ''; quoted = true; }"), '');
+  ok('备注不再拼自己导出的状态枚举（cleared / pending）',
+    imp.includes("/^(cleared|pending)$/i.test(String(status || '').trim()) ? '' : status"), '');
+  ok('金额：全角数字 / 前导加号 / 科学计数法都能解析',
+    util.includes('const halfWidth = (s) => s')
+    && util.includes('([eE][+-]?\\d+)?$/.test(cleaned)'), '');
+  ok('预览的「转账合计」累加 neutralRecords（原来恒为 0）',
+    prev.includes('for (const r of (parsed.neutralRecords || [])) {') && prev.includes('stat.transfer += r.amount_cents;'), '');
+  ok('预览先说「已停用账户会被恢复」，不再悄悄恢复',
+    prev.includes('willReactivate') && flow.includes('导入会自动恢复'), '');
+  ok('导出筛选参数要校验（NaN 不再静默丢筛选、重复参数不再 500）',
+    adm.includes('必须是正整数（收到「')
+    && adm.includes('导出参数不对：')
+    && adm.includes('accountId: idOf(req.query.account_id'), '');
+  ok('导出分块写入有超时（既不发 FIN 也不报错的连接不再永久挂住）',
+    adm.includes('timer = setTimeout(done, 120000);'), '');
+  ok('导出页 / 导入页 / README 的文案与代码对齐（7 列、本年至今、按账户口径、判重口径、转义范围）',
+    exportView.includes('流水号、汇率、是否可报销、报销时间、AA 分摊、附件数、订单号')
+    && exportView.includes('默认导出本年至今（不含未来日期的流水）')
+    && exportView.includes('「转入该账户」的流水也会算进来')
+    && read('src/views/import.ejs').includes('「日期 + 金额 + 商家（或备注）+ 订单号 + 收支方向」判重')
+    && read('README.md').includes('加一个单引号做转义'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

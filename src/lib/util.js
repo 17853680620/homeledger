@@ -51,18 +51,25 @@ function cleanAmount(input) {
   // 币种符号与空白只剥两头（负号可能写在符号前面，如「-¥12.50」，所以要留着负号）：
   // 出现在中间就是写法有问题，不能当排版符号吞掉。
   // 只剥已知的排版符号：不能把「1e5」里的 e 一起删掉（那会变成 15 元且不报错）。
-  let cleaned = String(input).trim()
-    .replace(/^(-?)[\s¥￥$€£元圆块]+/, '$1')
+  // 全角数字 / 全角正负号 / 全角逗号 / 全角空格先折成半角（不用整体 NFKC：它会把「①」也变成 1）
+  const halfWidth = (s) => s
+    .replace(/[\uFF10-\uFF19]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[\uFF0B\uFF0D\uFF0C]/g, (c) => ({ '\uFF0B': '+', '\uFF0D': '-', '\uFF0C': ',' }[c]))
+    .replace(/\u3000/g, ' ');
+  let cleaned = halfWidth(String(input)).trim()
+    .replace(/^([+-]?)[\s¥￥$€£元圆块]+/, '$1')
     .replace(/[\s¥￥$€£元圆块]+$/, '');
   // 中间剩下的空白 / 符号与逗号（半角 / 全角）都只当千分位用，必须整体符合「三位一组」才剥掉。
   // 原来无条件剥：逗号「12,5」拼成 125、「1,234,56」拼成 123456；空白「12 5」拼成 125、「12 .5」拼成 12.5、
   // 「12$5」拼成 125 —— 金额静默放大 10–1000 倍且不报错（欧洲式小数点写法正是这么写的，用户以为在记 12.5 元）。
   if (/[\s¥￥$€£元圆块,，]/.test(cleaned)) {
     const grouped = cleaned.replace(/，/g, ',').replace(/[\s¥￥$€£元圆块]+/g, ',');
-    if (!/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(grouped)) return null;
+    if (!/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(grouped)) return null;
     cleaned = grouped.replace(/,/g, '');
   }
-  return /^-?(\d+(\.\d*)?|\.\d+)$/.test(cleaned) ? cleaned : null;
+  // 前导 + 与科学计数法（Excel / WPS 另存大额时会出现 1E5、1.5E+05）也认：Number() 能精确解析，
+  // 超限值由 safeCents / MAX_AMOUNT_CENTS 兜住（Infinity 会被 parseAmountToCents 判成 0 → 该行按无效丢弃）
+  return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(cleaned) ? cleaned : null;
 }
 
 /**

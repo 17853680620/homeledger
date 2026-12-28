@@ -108,6 +108,10 @@ function buildImportPreview(ledgerId, parsed) {
     if (!stat.minDate || r.txn_date < stat.minDate) stat.minDate = r.txn_date;
     if (!stat.maxDate || r.txn_date > stat.maxDate) stat.maxDate = r.txn_date;
   }
+  // 转账行都在 neutralRecords 里（records 只含收支），不累加的话页面上那张「转账合计」卡片恒为 0
+  for (const r of (parsed.neutralRecords || [])) {
+    if (r.type === 'transfer') stat.transfer += r.amount_cents;
+  }
 
   const neutralSample = (parsed.neutralRecords || []).slice(0, 20).map(withGuess);
 
@@ -116,10 +120,19 @@ function buildImportPreview(ledgerId, parsed) {
   // 付款账户是猜的行：导入时照样入库（不能丢行），但要告诉用户有多少笔需要核对
   const guessedAccountCount = parsed.records.filter((r) => r.account_guessed).length;
 
+  // 账单里出现「已停用」账户：提交时会自动恢复它（importers.js 的 reactivateArchived），预览必须先说 ——
+  // 否则用户核对完点确认，账户悄悄回到账户总览与净资产里
+  const willReactivate = [...new Set(
+    parsed.records.concat(parsed.neutralRecords || [])
+      .map((r) => r.account_hint)
+      .filter((h) => h && !resolveAcc(h) && archivedNames.has(normName(h)))
+  )];
+
   return {
     sample, neutralSample, stat,
     noAccount: noAccountAll.slice(0, 200), noAccountCount: noAccountAll.length,
     guessedAccountCount,
+    willReactivate,
   };
 }
 

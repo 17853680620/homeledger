@@ -20,7 +20,15 @@ function decodeBuffer(buf) {
     try { return new TextDecoder(enc, { fatal: false }).decode(buf); } catch { return null; }
   };
   const utf8 = tryDecode('utf-8');
-  if (utf8 && !utf8.includes('\uFFFD')) return { text: utf8.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
+  // 出现替换字符才回退 GBK —— 但「一个坏字节 / 备注里一个 U+FFFD」不该让整份 UTF-8 文件按 GBK 重解（中文全变乱码，
+  // 表头是 ASCII 的文件更糟：照样导入，把乱码商家 / 备注静默写进库）。真正的 GBK 文件按 UTF-8 解会出现大量替换字符：
+  // 按绝对数与比例双阈值判断。
+  if (utf8) {
+    const bad = (utf8.match(/\uFFFD/g) || []).length;
+    if (bad === 0 || bad <= Math.max(2, Math.floor(utf8.length / 2000))) {
+      return { text: utf8.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
+    }
+  }
   const gbk = tryDecode('gbk') || tryDecode('gb18030');
   if (gbk) return { text: gbk.replace(/^\uFEFF/, ''), encoding: 'gbk' };
   return { text: utf8 || '', encoding: 'utf-8' };
@@ -45,7 +53,9 @@ function parseCsv(text) {
         if (s[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
       } else cur += ch;
     } else if (ch === '"') {
-      if (cur === '') quoted = true; else cur += ch;
+      // 字段开头（允许前导空白）的引号才算包裹：`, "1,234.00"` 这种写法原来把引号当字面量、
+      // 金额被逗号劈成两格（列错位，可能静默记成另一个金额）
+      if (cur === '' || /^\s+$/.test(cur)) { cur = ''; quoted = true; } else cur += ch;
     } else if (ch === ',') { row.push(cur); cur = ''; }
     else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
     else if (ch === '\r') { /* \r\n 或单独 \r 都不作为内容 */ }
@@ -132,6 +142,12 @@ const EXPORT_TYPE_LABELS = {
 /** 导出里「不计收支」的类型：按中性记录处理（默认不入库），绝不能记成支出 */
 const EXPORT_NEUTRAL_LABELS = new Set(['转账', '借出', '借入', '收回借款', '偿还借款', '投资买入', '投资卖出', '余额调整']);
 
+/**
+ * 指纹里的商家口径：导入侧商家为空时用备注兜底，而库里手工记的行商家是 NULL、文字在备注里 ——
+ * 两边必须同一个口径，否则「导出 CSV 再导入同一账本」时这类行永远对不上指纹、整批重复入账（预览还显示 0 笔重复）。
+ */
+const fpMerchant = (merchant, note) => String(merchant || note || '').slice(0, 60);
+
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo, dateOrder }) {
   // 用 safeCents：超出安全整数范围的金额（列错位把长数字串当金额、或者账单里离谱的天文数字）
   // 不能落库——node:sqlite 会把它存成 REAL，SUM 与余额重算从此变浮点，净资产和报表整体失真
@@ -162,8 +178,10 @@ function normalizeRow({ date, direction, amountText, merchant, desc, categoryTex
     type,
     amount_cents: amountCents,
     txn_date: normalizeDate(date, dateOrder),
-    merchant: (merchant || desc || '').slice(0, 60) || null,
-    note: [categoryText, desc, status].filter(Boolean).join(' · ').slice(0, 200) || null,
+    merchant: fpMerchant(merchant, desc) || null,
+    // 状态列是我们自己导出时的枚举（cleared / pending）时不拼进备注：导出再导入一次后备注会变成「餐饮/午餐 · 午饭 · cleared」
+    note: [categoryText, desc, /^(cleared|pending)$/i.test(String(status || '').trim()) ? '' : status]
+      .filter(Boolean).join(' · ').slice(0, 200) || null,
     category_hint: categoryText || null,
     kind_hint: kindText || null,
     text,
@@ -249,7 +267,16 @@ function parseBill(buffer) {
   const body = rawBody.filter((r) => r.length > 2 && r.join('').replace(/[-,\s]/g, '').length > 0);
   const dropped = rawBody.length - body.length;
 
-  const iDate = headerIndex(header, ['交易时间', '交易日期', '日期', '时间', 'date']);
+  // 日期列逐个候选试：银行流水常把「交易日期」与「交易时间」分两列，先绑「交易时间」会让整份文件 0 条入库
+  // （normalizeDate('14:23:05') 解析不出来）。先挑「能解析出日期」的第一个候选；全都解析不出来时保留第一个，
+  // 错误信息才指得对。
+  let iDate = -1;
+  for (const cand of ['交易日期', '日期', 'date', '交易时间', '时间']) {
+    const idx = headerIndex(header, [cand]);
+    if (idx < 0) continue;
+    if (iDate < 0) iDate = idx;
+    if (body.slice(0, 20).some((r) => normalizeDate(String(r[idx] ?? '')))) { iDate = idx; break; }
+  }
   if (fromXlsx && iDate >= 0) {
     // Excel 常把日期存成序列值（46340.85）；只对日期列还原，其他列的数字不能乱动
     for (const r of body) {
@@ -522,13 +549,14 @@ function buildDupSet(ledgerId, list) {
   // 否则把「导出 CSV」再导入回同一账本时，这些行不在指纹集合里，会整批重复入库（金额翻倍），
   // 而预览还显示「0 笔重复」。
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ?'
+    'SELECT txn_date, amount_base_cents, merchant, note, ai_json, type FROM transactions WHERE ledger_id = ?'
     + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
     ledgerId, ...(minDate ? [minDate, maxDate] : [])
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    const base = fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type);
+    // 商家口径与导入侧一致（fpMerchant）：手工记的行商家是 NULL、文字在备注里
+    const base = fingerprint(t.txn_date, t.amount_base_cents, fpMerchant(t.merchant, t.note), meta && meta.order_no, t.type);
     set.add(base);
     // 没有订单号的行：导入时指纹带「文件内第几次出现」（见 rowFingerprint），老记录按第一次出现算
     if (!(meta && meta.order_no)) set.add(`${base}#0`);

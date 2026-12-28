@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
-const { all, get, run, tx, nowStr, todayStr, DATA_DIR, DB_FILE, getSetting, setSetting, createDefaultAccounts, addLedgerMember, SCHEMA_VERSION } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, DATA_DIR, DB_FILE, getSetting, setSetting, createDefaultAccounts, addLedgerMember, SCHEMA_VERSION, TXN_TYPE_MAP } = require('../db');
 const auth = require('../lib/auth');
 const ai = require('../lib/ai');
 const txn = require('../lib/txn');
@@ -1076,7 +1076,9 @@ const EXPORT_BATCH = 500;
 function writeChunk(res, chunk) {
   if (res.destroyed || res.writableEnded) return Promise.resolve(false);
   const waiting = res.write(chunk) ? null : new Promise((resolve) => {
+    let timer = null;
     const done = () => {
+      if (timer) clearTimeout(timer);
       res.off('drain', done);
       res.off('close', done);
       res.off('error', done);
@@ -1085,8 +1087,11 @@ function writeChunk(res, chunk) {
     res.once('drain', done);
     res.once('close', done);
     // 客户端停读但**不关连接**（不发 FIN）时 drain / close 都不触发，这个 Promise 就永久挂住：
-    // 请求处理器和这条连接一起泄漏，反代超时前不会自愈。再监听 error 兜底。
+    // 请求处理器和这条连接一起泄漏，反代超时前不会自愈。error 兜底之外再加一个上限 ——
+    // 既不发 FIN 也不报错的连接（移动网络断流、浏览器挂起）两分钟后就当它死了。
     res.once('error', done);
+    timer = setTimeout(done, 120000);
+    timer.unref?.();
   });
   return new Promise((resolve) => {
     setImmediate(() => {
@@ -1103,14 +1108,41 @@ function writeChunk(res, chunk) {
 router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req, res, next) => {
   const ledger = res.locals.ledger;
   const ledgerId = Number(ledger.id);
-  const f = {
-    from: req.query.from || '',
-    to: req.query.to || '',
-    type: req.query.type || '',
-    accountId: req.query.account_id ? Number(req.query.account_id) : null,
-    categoryId: req.query.category_id ? Number(req.query.category_id) : null,
-    sort: 'date_asc',
+  // 筛选参数要校验：原来 Number() 直解，account_id=abc 变成 NaN → buildWhere 的 if (f.accountId) 为假、
+  // 筛选被静默丢掉、导出成整本账；重复参数（?type=a&type=b）Express 给数组，node:sqlite 直接抛 500。
+  const firstOf = (v) => (Array.isArray(v) ? v[0] : v);
+  const idOf = (v, label) => {
+    const s = String(firstOf(v) ?? '').trim();
+    if (!s) return null;
+    const n = Number(s);
+    if (!Number.isInteger(n) || n <= 0) throw new Error(`${label} 必须是正整数（收到「${s}」）`);
+    return n;
   };
+  const dateOf = (v, label) => {
+    const s = String(firstOf(v) ?? '').trim();
+    if (!s) return '';
+    if (!txn.isValidDate(s)) throw new Error(`${label} 必须是真实存在的日期（YYYY-MM-DD），收到「${s}」`);
+    return s;
+  };
+  const typeOf = (v) => {
+    const s = String(firstOf(v) ?? '').trim();
+    if (!s) return '';
+    if (!Object.hasOwn(TXN_TYPE_MAP, s)) throw new Error(`type 不是已知的流水类型（收到「${s}」）`);
+    return s;
+  };
+  let f;
+  try {
+    f = {
+      from: dateOf(req.query.from, '起始日期'),
+      to: dateOf(req.query.to, '结束日期'),
+      type: typeOf(req.query.type),
+      accountId: idOf(req.query.account_id, 'account_id'),
+      categoryId: idOf(req.query.category_id, 'category_id'),
+      sort: 'date_asc',
+    };
+  } catch (e) {
+    return res.status(400).type('text/plain; charset=utf-8').send(`导出参数不对：${e.message}`);
+  }
   const { sql, params } = txn.buildWhere(ledgerId, f);
   const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}_不含回收站.csv`;
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
