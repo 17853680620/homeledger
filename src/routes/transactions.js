@@ -427,17 +427,22 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     }
     case 'restore': {
       // 走内核：恢复的同时重算余额与借贷台账，并处理「恢复报销入账时把原支出重新标为已报销」
-      const { n, dangling, archived } = txn.restoreTransactions(ids, ledgerId);
-      auth.audit(req, 'txn.bulk_restore', { entity: 'transaction', ledgerId, detail: `批量恢复 ${n} 笔` });
-      // 一笔都没恢复（重复提交 / 已被别人恢复）不能提示「已恢复 0 笔」：与改分类、标记待报销同一口径
-      if (!n) { res.flash('error', '没有一笔被恢复：这些记录可能已经恢复过，或不属于当前账本'); break; }
-      // 账户 / 分类在回收期间被删掉的：恢复后是空引用，如实告诉用户去补一下（不阻断，否则永远恢复不了）；
-      // 已停用的账户 / 分类也要点名：钱进了收支与报表，账户却不在总览与净资产里
-      const notes = [
-        dangling ? `其中 ${dangling} 笔的账户或分类已被删除` : '',
-        archived ? `${archived} 笔的账户或分类已停用（不计入净资产）` : '',
-      ].filter(Boolean).join('，');
-      res.flash('success', notes ? `已恢复 ${n} 笔记录；${notes}，请到明细里补选` : `已恢复 ${n} 笔记录`);
+      // 内核会因业务规则抛错（只恢复还款、没恢复本金）：不兜住就是 500 页面，用户不知道该补哪一笔
+      try {
+        const { n, dangling, archived } = txn.restoreTransactions(ids, ledgerId);
+        auth.audit(req, 'txn.bulk_restore', { entity: 'transaction', ledgerId, detail: `批量恢复 ${n} 笔` });
+        // 一笔都没恢复（重复提交 / 已被别人恢复）不能提示「已恢复 0 笔」：与改分类、标记待报销同一口径
+        if (!n) { res.flash('error', '没有一笔被恢复：这些记录可能已经恢复过，或不属于当前账本'); break; }
+        // 账户 / 分类在回收期间被删掉的：恢复后是空引用，如实告诉用户去补一下（不阻断，否则永远恢复不了）；
+        // 已停用的账户 / 分类也要点名：钱进了收支与报表，账户却不在总览与净资产里
+        const notes = [
+          dangling ? `其中 ${dangling} 笔的账户或分类已被删除` : '',
+          archived ? `${archived} 笔的账户或分类已停用（不计入净资产）` : '',
+        ].filter(Boolean).join('，');
+        res.flash('success', notes ? `已恢复 ${n} 笔记录；${notes}，请到明细里补选` : `已恢复 ${n} 笔记录`);
+      } catch (e) {
+        failFlash(req, res, '批量恢复', e);
+      }
       break;
     }
     case 'purge': {

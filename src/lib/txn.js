@@ -445,7 +445,8 @@ function assertRepayHasPrincipal(ledgerId, type, merchant, relatedId) {
     reversed
       ? `没有找到「${cp}」的${need}，但有反方向的记录：方向记反了，请改记「${other}」`
       : `没有找到「${cp}」的${need}：记进去后借贷台账不会有任何变化（钱动了、账不减）。`
-        + '如果是以前借的、账上没有记录，请到「借贷台账」手工建一条台账再核销；否则请改记一笔普通的收入 / 支出',
+        + '如果是以前借的、账上没有记录，请到「借贷台账」手工建一条台账再核销；否则请改记一笔普通的收入 / 支出。'
+        + '（同一批提交时请把借出 / 借入排在收 / 还款之前）',
   );
 }
 
@@ -672,6 +673,11 @@ function updateTransaction(id, ledgerId, d) {
   if (type !== old.type || merchant !== (old.merchant || null)) {
     assertRepayHasPrincipal(ledgerId, type, merchant, old.related_id);
   }
+  // 手工台账的核销流水（related_id 指向 debts）不能改类型：repay_receive ↔ repay_pay 翻转时台账余额不动，
+  // 而钱的方向反了（净差两倍金额），自动台账与净资产都察觉不到。
+  if (old.related_id && type !== old.type) {
+    throw invalid('这笔是手工台账的核销流水，不能改类型；要改请先删除它，再按需要的方向重新核销');
+  }
   assertSplits(amount, d.splits);
   // 报销入账是报销流程生成的收入：改掉它的类型，删除 / 恢复时的报销回退（只认 type='reimburse'）就再也找不到它，
   // 它报销过的支出会永远停在「已报销」且引用悬空。反向同理：手工把普通记录改成报销入账不会关联任何支出。
@@ -710,11 +716,9 @@ function updateTransaction(id, ledgerId, d) {
       run('UPDATE transactions SET group_id = NULL WHERE id = ? AND ledger_id = ?', id, ledgerId);
     }
     // 核销手工台账的还款流水被改：金额变了按差额回滚台账余额，类型不再是还款就整笔回滚
-    const wasRepay = old.type === 'repay_receive' || old.type === 'repay_pay';
-    if (wasRepay && old.related_id) {
-      const isRepay = type === 'repay_receive' || type === 'repay_pay';
-      if (!isRepay) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents));
-      else if (Number(old.amount_base_cents) !== Number(base)) adjustManualDebt(ledgerId, old, Number(old.amount_base_cents) - Number(base));
+    // 核销手工台账的还款流水被改（金额 / 类型）：台账余额按流水重算（见 recomputeManualDebt）
+    if ((old.type === 'repay_receive' || old.type === 'repay_pay') && old.related_id) {
+      recomputeManualDebt(ledgerId, old.related_id);
     }
     // 储蓄目标的存款流水被改：按差额回退 / 补回进度（类型不再是支出 / 收入就整笔回退）
     if (old.goal_id) {
@@ -761,13 +765,21 @@ function adjustGoalProgress(goalId, delta) {
  * @param {object} t 流水行（需要 type / related_id / amount_base_cents）
  * @param {number} delta 台账余额的增减（分）：删掉还款 = 加回去，恢复 = 再减掉，改金额 = 按差额
  */
-function adjustManualDebt(ledgerId, t, delta) {
-  if (!t || !t.related_id) return;
-  if (t.type !== 'repay_receive' && t.type !== 'repay_pay') return;
-  const d = get('SELECT id, balance_cents, principal_cents FROM debts WHERE id = ? AND ledger_id = ?', t.related_id, ledgerId);
+/**
+ * 手工借贷台账的余额按「本金 − 这条台账下未删除的收 / 还款流水合计」重算（不再用增量 + 夹取）。
+ * 增量 + 夹到 [0, 本金] 的写法一旦夹过就丢了信息：把核销流水的金额改到超余额（余额被夹到 0）之后再改回来，
+ * 增量全错（本金 1000、核销 600、把 600 改成 1200 再改回 900，台账会显示还欠 300，实际应为 100）。
+ * 按流水重算对任意顺序的编辑 / 删除 / 恢复都幂等。
+ */
+function recomputeManualDebt(ledgerId, debtId) {
+  const d = get('SELECT id, principal_cents FROM debts WHERE id = ? AND ledger_id = ?', debtId, ledgerId);
   if (!d) return;
-  // 夹在 [0, 本金] 之间：余额不能为负，也不能超过本金
-  const next = Math.max(0, Math.min(Number(d.principal_cents), Number(d.balance_cents) + Number(delta)));
+  const paid = Number(get(
+    `SELECT COALESCE(SUM(amount_base_cents), 0) AS s FROM transactions
+     WHERE ledger_id = ? AND related_id = ? AND type IN ('repay_receive', 'repay_pay') AND deleted_at IS NULL`,
+    ledgerId, debtId
+  )?.s || 0);
+  const next = Math.max(0, Math.min(Number(d.principal_cents), Number(d.principal_cents) - paid));
   run('UPDATE debts SET balance_cents = ?, status = ? WHERE id = ? AND ledger_id = ?', next, next <= 0 ? 'closed' : 'open', d.id, ledgerId);
 }
 
@@ -797,8 +809,8 @@ function markDeleted(id, ledgerId) {
       ledgerId, id, ...EXPENSE_TYPES
     );
   }
-  // 核销手工台账的还款流水被删：台账余额加回去
-  adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
+  // 核销手工台账的还款流水被删：台账余额按剩下的流水重算
+  if (t.related_id && (t.type === 'repay_receive' || t.type === 'repay_pay')) recomputeManualDebt(ledgerId, t.related_id);
   // 储蓄目标的存款流水被删：进度回退（否则目标还显示已存，账户里的钱却已经不在了）
   adjustGoalProgress(t.goal_id, -goalDeltaOf(t));
   return true;
@@ -843,17 +855,21 @@ function restoreTransactions(ids, ledgerId) {
   let archived = 0;
   tx(() => {
     const restoredReimburses = [];
+    const restoredRepays = [];
     for (const raw of ids || []) {
       const id = Number(raw);
-      const t = get('SELECT id, type, related_id, goal_id, amount_base_cents, account_id, to_account_id, category_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+      const t = get('SELECT id, type, merchant, related_id, goal_id, amount_base_cents, account_id, to_account_id, category_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
       if (!t) continue;
       // 恢复也要动 updated_at：否则变更轮询看不到「已删除 → 又回来了」
       run('UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ? AND ledger_id = ?', nowStr(), id, ledgerId);
       // 报销入账的重标放到本批全部恢复之后再做（见循环后）：重标 SQL 只认未删除的支出，
       // 同批里「先恢复报销入账、后恢复它报销的那笔支出」时，在循环里重标会被跳过
       if (t.type === 'reimburse') restoredReimburses.push(id);
-      // 恢复的是核销手工台账的还款流水：台账余额要再减回去（删的时候加回去过）
-      adjustManualDebt(ledgerId, t, -Number(t.amount_base_cents));
+      // 恢复的是核销手工台账的还款流水：台账余额按流水重算
+      if (t.related_id && (t.type === 'repay_receive' || t.type === 'repay_pay')) recomputeManualDebt(ledgerId, t.related_id);
+      // 恢复出来的收 / 还款要过本金校验（与写入路径同一道闸门）：只恢复还款、不恢复本金的话，
+      // 钱进了账户而借贷台账与净资产里查不到任何记录 —— 正是 assertRepayHasPrincipal 要防的「钱动了、账不减」。
+      if ((t.type === 'repay_receive' || t.type === 'repay_pay') && !t.related_id) restoredRepays.push(t);
       // 恢复的是储蓄目标的存款流水：进度补回去（删的时候回退过）
       adjustGoalProgress(t.goal_id, goalDeltaOf(t));
       // 账户 / 分类在它躺在回收站期间被删了（删除守卫现在只统计未删除的流水，所以这是可能的）：
@@ -867,6 +883,15 @@ function restoreTransactions(ids, ledgerId) {
       if ((t.account_id && !accA) || (t.to_account_id && !accB) || (t.category_id && !cat)) dangling++;
       else if (Number(accA?.is_archived) || Number(accB?.is_archived) || Number(cat?.is_archived)) archived++;
       n++;
+    }
+    // 收 / 还款的本金校验放在全部恢复之后：同批里「先恢复还款、后恢复本金」也要能过
+    for (const t of restoredRepays) {
+      try {
+        assertRepayHasPrincipal(ledgerId, t.type, t.merchant, t.related_id);
+      } catch (e) {
+        // 写入路径的文案说的是「记进去 / 同一批提交」，在回收站里对不上语境：这里点名要一起恢复哪一笔
+        throw invalid(`恢复失败：${e.message}（请把对应的借出 / 借入那笔一起勾上恢复）`);
+      }
     }
     // 重标已报销：此时本批要恢复的支出都已回到未删除状态，结果与传入顺序无关。
     // 不再要求 deleted_at IS NULL：报销入账被单独恢复、它报销的那笔支出还在回收站时也要标上 ——

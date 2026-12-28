@@ -555,6 +555,16 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
 });
 
 router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  // 有核销流水指着这条台账时不能删：删掉后那些流水的 related_id 永久悬空，既不进自动台账也不进净资产
+  // （之后对同一个人再记一笔借出，台账会显示「还欠我」，而钱早已到账）。与账户 / 分类删除守卫同一写法。
+  const refs = Number(get(
+    "SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL AND type IN ('repay_receive','repay_pay')",
+    Number(res.locals.ledger.id), Number(req.params.id)
+  )?.c || 0);
+  if (refs > 0) {
+    res.flash('error', `这条台账还有 ${refs} 笔核销流水，不能删除（删掉后这些流水既不进自动台账也不进净资产）。请先到账单明细把它们删掉或改掉类型`);
+    return res.redirect('/debts');
+  }
   // note 为 NULL 的台账（手工建、没填备注）也要能删：SQL 里 `note != 'x'` 遇到 NULL 的结果是 NULL 而不是 true，
   // 原来的条件把这些行一并挡掉了 —— 表现是点「删除」没反应，却提示「已删除」。
   const removed = run(

@@ -251,6 +251,12 @@ function createRecurring(ledgerId, body = {}, userId) {
 function updateRecurring(ledgerId, id, body = {}, userId) {
   const old = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!old) throw notFound('周期账单不存在');
+  // 编辑页带着打开时的执行日（expect_next）：期间调度器可能已经自动记过一期并把执行日推进了，
+  // 表单里那个旧值写回去会把已经记过的那一期**再记一遍**（与订阅的 expect_next 同一道防线）。
+  const expectNext = body.expect_next === undefined || body.expect_next === '' ? null : String(body.expect_next).slice(0, 10);
+  if (expectNext && expectNext !== String(old.next_run_at || '').slice(0, 10)) {
+    throw new Error('这条周期账单的执行日已经变了（后台刚自动记过一期），请刷新页面后再保存');
+  }
   let payload;
   try { payload = JSON.parse(old.payload); } catch { payload = null; }
   const name = String(body.name === undefined ? old.name : body.name || '').trim();
@@ -264,9 +270,6 @@ function updateRecurring(ledgerId, id, body = {}, userId) {
   const intervalN = body.interval_n === undefined
     ? Math.max(1, Number(old.interval_n) || 1)
     : Math.max(1, Math.min(365, Number(body.interval_n) || 1));
-  const dayOfMonth = body.day_of_month === undefined
-    ? (old.day_of_month == null ? null : Number(old.day_of_month))
-    : (body.day_of_month ? Math.max(1, Math.min(31, Number(body.day_of_month) || 1)) : null);
   // 显式提交的执行日只校验、不顺延：过去的日期是积压（网页端可补记），推走等于把没记的期数悄悄吞掉
   // 没传就**不写这一列**：写回读到的旧值会把调度器刚推进的日期盖回去，同一期被自动记账两次
   const keepNext = body.next_run_at === undefined;
@@ -276,6 +279,14 @@ function updateRecurring(ledgerId, id, body = {}, userId) {
     if (!txn.isValidDate(rawNext)) throw new Error('下次执行日不对：请填真实存在的日期（YYYY-MM-DD）');
     next = rawNext;
   }
+  // 显式改了执行日、但没传锚点日：按新的执行日重算。否则下一次推进会跳回旧日号 ——
+  // 用户把执行日从 31 号改成 15 号，15 号入账后推进又回到 30/31，表单上「每月几号按下次执行日算」成了假话。
+  const nextChanged = !keepNext && next !== String(old.next_run_at || '').slice(0, 10);
+  const dayOfMonth = body.day_of_month === undefined
+    ? (nextChanged && (frequency === 'monthly' || frequency === 'yearly')
+        ? Math.max(1, Math.min(31, Number(next.slice(8, 10)) || 1))
+        : (old.day_of_month == null ? null : Number(old.day_of_month)))
+    : (body.day_of_month ? Math.max(1, Math.min(31, Number(body.day_of_month) || 1)) : null);
   run(
     `UPDATE recurring_rules SET name=?, payload=?, frequency=?, interval_n=?, day_of_month=?,
      next_run_at = CASE WHEN ? = 1 THEN next_run_at ELSE ? END, auto_post=?

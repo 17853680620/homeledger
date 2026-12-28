@@ -102,6 +102,8 @@
     <div class="card sticky-side write-only">
       <div class="card-head"><h2><%= edit ? '编辑周期账单' : '新建周期账单' %></h2></div>
       <form method="post" action="<%= edit ? '/recurring/' + edit.id : '/recurring' %>" id="rec-form">
+        <%# 编辑页带着打开时的执行日：期间调度器可能已经自动记过一期并推进了执行日，表单里那个旧值写回去会把已经记过的那一期再记一遍 %>
+        <% if (edit) { %><input type="hidden" name="expect_next" value="<%= String(edit.next_run_at || '').slice(0, 10) %>"><% } %>
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <% if (!edit) { %>
         <div class="field">

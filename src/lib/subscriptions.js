@@ -450,8 +450,10 @@ function runDue(today = todayStr()) {
       }
     }
     if (!sub.auto_renew) {
-      // 未开启自动续费：只提醒，等用户自己决定
-      const key = `sub-hold:${sub.id}:${sub.next_charge_at}`;
+      // 未开启自动续费：只提醒，等用户自己决定。扣费日不推进，所以键里要带「逾期第几周」——
+      // 否则第一条提醒发出之后就永远静默（与「仅提醒」的周期账单同一口径，见 scheduler.js 的 w${week}）。
+      const overdueDays = Math.max(0, -(daysUntil(sub.next_charge_at, today) ?? 0));
+      const key = `sub-hold:${sub.id}:${sub.next_charge_at}:w${Math.floor(overdueDays / 7)}`;
       try {
         stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
           kind: 'warn', ledgerId: sub.ledger_id,

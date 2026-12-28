@@ -3936,6 +3936,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('src/views/account-detail.ejs').includes('from=<%= encodeURIComponent(f.from) %>'), '');
 }
 
+// 第一百二十七批：业务规则边界（第十轮审计：周期账单编辑写回过期执行日、手工台账余额重算、核销流水、恢复校验）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const plan = read('src/lib/planning.js');
+  const planRoute = read('src/routes/planning.js');
+  const txnLib = read('src/lib/txn.js');
+  const subs = read('src/lib/subscriptions.js');
+  const recView = read('src/views/recurring.ejs');
+  ok('编辑周期账单带 expect_next：后台刚记过一期时拒绝保存（不会把已经记过的那一期再记一遍）',
+    plan.includes("const expectNext = body.expect_next === undefined || body.expect_next === '' ? null : String(body.expect_next).slice(0, 10);")
+    && plan.includes('这条周期账单的执行日已经变了（后台刚自动记过一期），请刷新页面后再保存')
+    && recView.includes('name="expect_next"'), '');
+  ok('改了「下次执行日」之后锚点日跟着重算（否则下一次推进跳回旧日号）',
+    plan.includes('const nextChanged = !keepNext && next !== String(old.next_run_at || \'\').slice(0, 10);')
+    && plan.includes("? (nextChanged && (frequency === 'monthly' || frequency === 'yearly')"), '');
+  ok('手工台账余额按流水重算（不再用增量 + 夹取：夹过一次就丢了信息）',
+    txnLib.includes('function recomputeManualDebt(ledgerId, debtId) {')
+    && !txnLib.includes('function adjustManualDebt(')
+    && (txnLib.match(/recomputeManualDebt\(ledgerId, /g) || []).length >= 4, '');
+  ok('手工台账的核销流水不能改类型；恢复收 / 还款时校验本金；删台账前查核销流水引用',
+    txnLib.includes('这笔是手工台账的核销流水，不能改类型')
+    && txnLib.includes('assertRepayHasPrincipal(ledgerId, t.type, t.merchant, t.related_id);')
+    && txnLib.includes('恢复失败：${e.message}（请把对应的借出 / 借入那笔一起勾上恢复）')
+    && planRoute.includes('这条台账还有 ${refs} 笔核销流水，不能删除'), '');
+  ok('未开自动续费的订阅到期待确认提醒键带逾期周数（原来只发一次就永久静默）',
+    subs.includes('const overdueDays = Math.max(0, -(daysUntil(sub.next_charge_at, today) ?? 0));')
+    && subs.includes('`sub-hold:${sub.id}:${sub.next_charge_at}:w${Math.floor(overdueDays / 7)}`'), '');
+  ok('批量记账的顺序要求写进报错文案',
+    txnLib.includes('同一批提交时请把借出 / 借入排在收 / 还款之前'), '');
+  ok('批量恢复兜住内核抛错（只恢复还款、没恢复本金时给提示，不是 500 页面）',
+    read('src/routes/transactions.js').includes("failFlash(req, res, '批量恢复', e);"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
