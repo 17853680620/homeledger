@@ -2616,6 +2616,26 @@ console.log(out.join('\n'));
     && asrLib.includes('return known || `语音识别服务返回 ${status}，请稍后重试`;'), '');
 }
 
+
+// 第八十三批：孤儿文件清理按月份子目录轮转（每轮最多 6 个目录）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const schedulerJs = read('src/lib/scheduler.js');
+
+  ok('孤儿清理只扫月份子目录并按轮转每轮最多 6 个（原来每 30 分钟全目录遍历，1 万张约 1–3 秒且全在主线程）',
+    schedulerJs.includes('const ORPHAN_SCAN_BATCH = 6;')
+    && schedulerJs.includes('let orphanScanCursor = 0;')
+    && schedulerJs.includes('.filter((e) => e.isDirectory() &&')
+    && schedulerJs.includes('{6}$/.test(e.name))')
+    && schedulerJs.includes('for (const name of targets) walk(path.join(root, name), name);'), '');
+  ok('目录少（≤ 批大小）时全量扫，小账本与回归用例不受轮转影响',
+    schedulerJs.includes('let targets = monthDirs;')
+    && schedulerJs.includes('if (monthDirs.length > ORPHAN_SCAN_BATCH) {'), '');
+  ok('根目录散落文件也有兜底清理，avatars 与 .trash 仍然不碰',
+    schedulerJs.includes('// 根目录下的散落文件')
+    && schedulerJs.includes("if (rel === 'avatars' || rel === attach.TRASH_DIR) continue;"), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

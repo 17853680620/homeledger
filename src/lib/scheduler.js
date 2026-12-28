@@ -669,6 +669,29 @@ function cleanup() {
     // 一次取全量 rel_path 在内存里比对：原来逐个文件查一次库，1 万张截图就是 1 万次同步查询
     // （本机 1–3 秒、NAS 上更慢，全部在主线程；5 万张时单轮可能逼近 /healthz 的 15 秒超时）
     const known = new Set(all('SELECT rel_path FROM attachments').map((r) => String(r.rel_path)));
+    // 只扫月份子目录（YYYYMM）并按轮转每轮最多 ORPHAN_SCAN_BATCH 个：截图攒到上万张、分布在几十个月份时，
+    // 每轮只 stat 其中一小部分，不再每 30 分钟把整个 uploads 遍历一遍。目录少（≤ 批大小）时全量扫，
+    // 小账本与回归用例不受轮转影响。
+    const monthDirs = fs.readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^\d{6}$/.test(e.name))
+      .map((e) => e.name).sort();
+    let targets = monthDirs;
+    if (monthDirs.length > ORPHAN_SCAN_BATCH) {
+      orphanScanCursor %= monthDirs.length;
+      targets = [];
+      for (let i = 0; i < ORPHAN_SCAN_BATCH; i++) targets.push(monthDirs[(orphanScanCursor + i) % monthDirs.length]);
+      orphanScanCursor = (orphanScanCursor + ORPHAN_SCAN_BATCH) % monthDirs.length;
+    }
+    // 根目录下的散落文件（截图都按 YYYYMM 存，正常不会有，这里只是兜底）
+    for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!ent.isFile() || known.has(ent.name)) continue;
+      const abs = path.join(root, ent.name);
+      try {
+        if (fs.statSync(abs).mtimeMs >= cutoff) continue;
+        fs.unlinkSync(abs);
+        removed++;
+      } catch { /* 删不掉就先留着，下一轮再试 */ }
+    }
     const walk = (dir, prefix) => {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
@@ -687,10 +710,17 @@ function cleanup() {
         try { fs.unlinkSync(abs); removed++; } catch { /* 删不掉就先留着，下一轮再试 */ }
       }
     };
-    walk(root, '');
-    if (removed) console.log(`[scheduler] 清理孤儿文件 ${removed} 个（没有 attachments 行且超过 7 天）`);
+    for (const name of targets) walk(path.join(root, name), name);
+    if (removed) console.log(`[scheduler] 清理孤儿文件 ${removed} 个（没有 attachments 行且超过 7 天；本轮扫了 ${targets.length}/${monthDirs.length} 个月份目录）`);
   });
 }
+
+/**
+ * 孤儿文件清理的月份目录轮转：每轮最多扫 ORPHAN_SCAN_BATCH 个月份目录（见 cleanup 的「孤儿文件」）。
+ * 截图按 YYYYMM 落盘，攒到上万张时全量遍历要 1–3 秒且全在主线程；轮转后每轮只碰一小部分。
+ */
+const ORPHAN_SCAN_BATCH = 6;
+let orphanScanCursor = 0;
 
 /* --------------------------------- 调度入口 -------------------------------- */
 
