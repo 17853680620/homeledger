@@ -446,8 +446,12 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
  */
 router.post('/api/ai/asr', auth.requireLogin, auth.requireLedgerWrite, aiLimit, aiInflight, asrJson, async (req, res) => {
   const body = req.body || {};
+  // 客户端断开就取消上游请求（与 /api/ai/chat 的 clientAbort 同一套）：否则「发请求 → 立刻断开」
+  // 可以让多个上游 ASR 请求同时在途（每个带着 10MB 的 FormData），名额已放、内存却在涨
+  const clientAbort = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) clientAbort.abort(); });
   try {
-    const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh' });
+    const text = await asr.transcribe({ dataUrl: body.audio, language: body.language || 'zh', signal: clientAbort.signal });
     res.json({ ok: true, text });
   } catch (e) {
     // 分类见 lib/ai-error.js：校验类 400 + 原文案、数据库 503、编程错误与网络故障 502 + 通用文案

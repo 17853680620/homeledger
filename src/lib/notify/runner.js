@@ -216,4 +216,15 @@ async function runDueDigests(now = new Date()) {
   }
 }
 
-module.exports = { sendDigest, sendNow, runDueDigests, statusOf, MAX_ATTEMPTS };
+/**
+ * 关闭前等在途的小结发完（最多 timeoutMs）：进程在「已占位、渠道已经发出」之间被杀时，
+ * 这一期会永久停在 sending（runState 判 done：不再重试、也走不到「放弃这一期」的通知）。
+ * 给优雅关闭一个短预算能把这个窗口压到最小；超时也照常退出，不拖住部署。
+ */
+async function waitIdle(timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (running && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  return !running;
+}
+
+module.exports = { sendDigest, sendNow, runDueDigests, statusOf, waitIdle, MAX_ATTEMPTS };

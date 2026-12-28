@@ -356,12 +356,14 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 // 库也来不及关（WAL 不 checkpoint）。compose 没配 stop_grace_period，docker 默认 10 秒后 SIGKILL。
 {
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  const m = serverSrc.match(/setTimeout\(\(\) => \{[\s\S]{0,240}?process\.exit\(0\);\s*\}, (\d+)\)/)
+  const m = serverSrc.match(/setTimeout\(\(\) => \{ drain\.then\(finish\); \}, (\d+)\)/)
+    || serverSrc.match(/setTimeout\(\(\) => \{[\s\S]{0,240}?process\.exit\(0\);\s*\}, (\d+)\)/)
     || serverSrc.match(/setTimeout\(\(\) => process\.exit\(0\), (\d+)\)/);
   const ms = m ? Number(m[1]) : 0;
   ok('SIGTERM 兜底退出时间不少于 5 秒', ms >= 5000, `${ms}ms`);
   ok('SIGTERM 兜底退出前先关库（直接 exit 的话 SQLite 不做 checkpoint，-wal 留在盘上）',
-    /setTimeout\(\(\) => \{\s*try \{ db\.db\.close\(\); \}/.test(serverSrc), '');
+    /const finish = \(\) => \{[\s\S]{0,240}?db\.db\.close\(\)/.test(serverSrc)
+    && serverSrc.includes('drain.then(finish);'), '');
   ok('监听失败给可操作的提示再退出（端口占用 / 没权限原来只有一段堆栈）',
     serverSrc.includes("server.on('error'") && serverSrc.includes('端口 ${PORT} 已被占用'), '');
 }
@@ -3367,6 +3369,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && planLib.includes('u.money(balance, txn.baseCurrency())') && planLib.includes('u.money(current, txn.baseCurrency())')
     && openJs.includes('u.money(data.amount_cents, data.currency || txn.baseCurrency())')
     && !openJs.includes('¥${(data.amount_cents / 100).toFixed(2)}'), '');
+}
+
+// 第一百一十批：调度器与长任务的静默失效（第七轮审计里复核成立的部分）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const schedJs = read('src/lib/scheduler.js');
+  const asrJs = read('src/lib/asr.js');
+  const aiRoute = read('src/routes/ai.js');
+  const runnerJs = read('src/lib/notify/runner.js');
+  const server = read('server.js');
+
+  ok('「仅提醒」模式与「明细没选账户」的周期账单：去重键带逾期周次（原来只提醒一次就永久静默）',
+    schedJs.includes('const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);')
+    && schedJs.includes('const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}:w${week}`;')
+    && schedJs.includes('const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}:w${week}`;')
+    && !schedJs.includes('const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}`;'), '');
+  ok('启动那一轮失败也通知管理员；旧通知清理的注释如实写明「带键的删不掉」',
+    schedJs.includes('if (r && r.errors && r.errors.length) notifySchedulerFailure(r.errors);')
+    && schedJs.includes('调度 / 订阅 / 小结写的通知**每一条都带键**'), '');
+  ok('整段语音识别接上客户端断开信号（上游请求不再等满超时）',
+    asrJs.includes("async function transcribe({ dataUrl, language = 'zh', signal = null }) {")
+    && asrJs.includes('const merged = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;')
+    && asrJs.includes("throw new Error(clientGone ? '客户端已断开' :")
+    && aiRoute.includes("signal: clientAbort.signal });"), '');
+  ok('关闭前给在途小结 4 秒收尾（进程在「已占位、已发出」之间被杀时这一期会永久停在 sending）',
+    runnerJs.includes('async function waitIdle(timeoutMs = 4000) {')
+    && runnerJs.includes('module.exports = { sendDigest, sendNow, runDueDigests, statusOf, waitIdle, MAX_ATTEMPTS };')
+    && server.includes('const drain = notifyRunner.waitIdle(4000).catch(() => {});'), '');
+  ok('库被换过（还原 / 手工覆盖）时启动重新给孤儿清理 7 天宽限',
+    server.includes('function ensureDbIdentity() {')
+    && server.includes("db.setSetting('db.instance_id', fresh);")
+    && server.includes("fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());")
+    && server.includes('ensureDbIdentity();'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

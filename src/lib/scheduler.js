@@ -182,8 +182,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
     const items = ruleItems(payload);
 
     if (!rule.auto_post) {
-      // 「仅提醒」模式：不入账，也不推进执行日（推进了就再也不会提醒）；同一执行日只提醒一次
-      const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}`;
+      // 「仅提醒」模式：不入账，也不推进执行日（推进了就再也不会提醒）。
+      // 键里必须带「逾期第几周」：执行日不推进，键若只带执行日就永远不变 —— 第一条提醒发出后
+      // 之后的每一期都不再提醒（用户没看到就彻底断了；订阅侧因为扣费会推进 next_charge_at 才没这问题）。
+      // 每 7 天最多重提一次，直到用户手动「立即记一笔」把执行日推进。
+      const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
+      const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}:w${week}`;
       if (alreadyNotified(dedupeKey)) continue;
       for (const uid of ledgerWriterIds(rule.ledger_id)) {
         notify(uid, {
@@ -204,7 +208,9 @@ function runDueRecurring(today = todayStr(), errors = null) {
     // 不推进执行日：用户补上账户后下次轮询照常入账；同一执行日只提醒一次
     const broken = txn.findBrokenRuleItem(items);
     if (broken) {
-      const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}`;
+      // 同上：规则没推进执行日，键带「逾期第几周」才会在用户补好账户之前每周重提一次
+      const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
+      const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}:w${week}`;
       if (!alreadyNotified(dedupeKey)) {
         for (const uid of ledgerWriterIds(rule.ledger_id)) {
           notify(uid, {
@@ -644,10 +650,12 @@ function cleanup() {
   step('备份临时文件', () => { backupSweep.sweepBackupTemps(); backupSweep.sweepPreRestoreBackups(); });
   // AI 记账的防重指纹（窗口 24 小时）：留 7 天足够覆盖「隔一天又发同一句」的误判，再久只会占地方
   step('AI 防重指纹', () => run('DELETE FROM ai_confirms WHERE created_at < ?', `${addDays(todayStr(), -7)} 00:00:00`));
-  // 通知表只增不减（预算预警、订阅提醒、账单小结每月都在写）：已读且超过 90 天的删掉，
-  // 免得表无限膨胀 —— 去重查询与侧栏未读角标都要扫它。未读的一条都不动（用户还没看）。
-  // 带去重键的不删：alreadyNotified 靠这张表判断「同一期只提醒一次」，键长期不变的提醒
+  // 通知表：已读且超过 90 天、且**没有去重键**的删掉。未读的一条都不动（用户还没看）。
+  // 带去重键的一律不删：alreadyNotified 靠这张表判断「同一期只提醒一次」，键长期不变的提醒
   //（未开自动记账的周期账单、长期逾期的借贷 / 目标）一旦被清掉，下一轮就会再发一遍。
+  // 代价要说清：调度 / 订阅 / 小结写的通知**每一条都带键**，所以这一步实际上只删得掉历史遗留的
+  // 无键行，调度产生的通知只增不减。量级很小（每条几十字节、每年几百行），真要按期清理得把去重状态
+  // 搬到独立的轻量表（像 digest_runs 那样每期一行）。
   step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));
   // 过期 / 已用过的 AI 草稿
   step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
@@ -827,7 +835,14 @@ function initScheduler(opts = {}) {
           `还款日提醒 ${r.dueDays} / 账单日提醒 ${r.billDays}`
         );
       }
-    }).catch((e) => console.error('[scheduler] 启动检查失败:', e.message));
+    }).then((r) => {
+      // 启动这一轮恰恰是积压最多、最容易失败的一轮（补扣多、清理量大）：步骤级失败也要通知管理员，
+      // 原来只有定时轮调 notifySchedulerFailure，启动轮失败只进容器日志
+      if (r && r.errors && r.errors.length) notifySchedulerFailure(r.errors);
+    }).catch((e) => {
+      console.error('[scheduler] 启动检查失败:', e.message);
+      notifySchedulerFailure([{ step: '整体', message: e.message }]);
+    });
   }, 3000).unref?.();
 
   const timer = setInterval(() => {

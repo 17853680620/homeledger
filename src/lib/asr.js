@@ -137,7 +137,7 @@ function errorText(status, raw) {
  * @param {{dataUrl:string, language?:string}} o language 走请求头（zh / en …），留空为混合语言识别
  * @returns {Promise<string>} 识别出的文本（没人说话时是空串：服务端先按 RMS 判静音，命中的直接返回空串、不请求上游）
  */
-async function transcribe({ dataUrl, language = 'zh' }) {
+async function transcribe({ dataUrl, language = 'zh', signal = null }) {
   const cfg = getAsrConfig();
   if (!cfg.enabled) throw new Error('语音识别没启用：到「设置 → AI 记账」里打开「语音转文字」');
   if (!cfg.url || !cfg.apiKey) throw new Error('还没配置模型接口或 API Key：到「设置 → AI 记账」填好再做语音识别');
@@ -154,6 +154,9 @@ async function transcribe({ dataUrl, language = 'zh' }) {
   form.append('file', new Blob([buf], { type: mime }), `speech.${ext}`);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);
+  // 客户端断开（前端超时 abort / 用户切走）也要取消上游：没人要的请求不该继续占着 10MB 的 FormData
+  // 与 aiInflight 的名额等满超时（/api/ai/chat 早就有 clientAbort，这里对齐）
+  const merged = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
   try {
     const res = await fetch(cfg.url, {
       method: 'POST',
@@ -162,7 +165,7 @@ async function transcribe({ dataUrl, language = 'zh' }) {
         ...(language ? { language } : {}),
       },
       body: form,
-      signal: ctrl.signal,
+      signal: merged,
     });
     const raw = await res.text();
     if (!res.ok) throw new Error(errorText(res.status, raw));
@@ -170,7 +173,10 @@ async function transcribe({ dataUrl, language = 'zh' }) {
     try { data = JSON.parse(raw); } catch { throw new Error('语音识别服务返回的内容无法解析'); }
     return String((data && data.text) || '').trim();
   } catch (e) {
-    if (e && e.name === 'AbortError') throw new Error(`语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`, { cause: e });
+    if (e && e.name === 'AbortError') {
+      const clientGone = !!signal && signal.aborted;
+      throw new Error(clientGone ? '客户端已断开' : `语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`, { cause: e });
+    }
     throw e;
   } finally {
     clearTimeout(timer);

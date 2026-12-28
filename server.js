@@ -51,7 +51,47 @@ function assetStamp(rel) {
 /* ---------------------------------- 初始化 --------------------------------- */
 
 db.init();
+ensureDbIdentity();
 bootstrapAdmin();
+
+/**
+ * 库被换过没有（还原 / 手工覆盖 homeledger.db）。
+ *
+ * 还原后库里 attachments 回到备份时间点，备份之后上传的截图在库里没有行、mtime 又是上传时刻
+ * （可能是一年前）—— 启动 3 秒后的第一轮孤儿清理会把它们删光。上传备份时会写 7 天宽限标记，
+ * 但标记锚在「上传时刻」：隔了 7 天才真正完成还原、或者直接手工换库，标记就没有了。
+ * 这里用「库里的实例 id」与「数据目录里记的上次实例 id」比对，变了就重新给 7 天宽限。
+ * 整个目录一起还原（data/ 连同这个文件）时两边同源，不会误判。
+ */
+function ensureDbIdentity() {
+  try {
+    const idFile = path.join(db.DATA_DIR, 'db-instance-id');
+    const inDb = String(db.getSetting('db.instance_id', '') || '');
+    let onDisk = '';
+    try { onDisk = fs.readFileSync(idFile, 'utf8').trim(); } catch { /* 第一次启动没有这个文件 */ }
+    const write = (id) => { try { fs.writeFileSync(idFile, id); } catch { /* 写不进去就下次再说 */ } };
+    if (!inDb) {
+      // 老库 / 新库：补一个实例 id（写库 + 写文件）
+      const fresh = crypto.randomUUID();
+      db.setSetting('db.instance_id', fresh);
+      write(fresh);
+      return;
+    }
+    if (!onDisk) { write(inDb); return; }
+    if (onDisk === inDb) return;
+    write(inDb);
+    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    try {
+      fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());
+      console.warn(`[restore] 检测到数据库被替换（实例 id ${onDisk.slice(0, 8)} → ${inDb.slice(0, 8)}）：孤儿截图清理宽限到 ${until.toISOString()}`);
+    } catch (e) {
+      console.error('[restore] 检测到数据库被替换，但写宽限标记失败：', e && e.message);
+    }
+  } catch (e) {
+    // 校验本身失败（库读不了 / 没有 settings 表）绝不能挡住启动
+    console.error('[restore] 库实例 id 校验失败（不影响启动）：', e && e.message);
+  }
+}
 
 /**
  * 首次启动且库中无任何用户时，按环境变量自动创建管理员。
@@ -482,17 +522,21 @@ scheduler.initScheduler({ extra: [() => notifyRunner.runDueDigests()] });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log('\n正在关闭服务…');
-    server.close(() => {
+    // 在途的账单小结给 4 秒收尾：进程在「已占位、渠道已经发出」之间被杀时，这一期会永久停在 sending
+    // （调度判 done，不再重试也不通知）。超时也照常退出，不拖住部署
+    const drain = notifyRunner.waitIdle(4000).catch(() => {});
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
       try { db.db.close(); } catch { /* ignore */ }
       process.exit(0);
-    });
+    };
+    server.close(() => { drain.then(finish); });
     // 兜底退出：compose 没配 stop_grace_period 时 docker 默认 10 秒后 SIGKILL，这里留 9 秒给在途请求
     // （备份恢复、导入提交、AI 识别都可能跑几十秒）与关库；原来 3 秒就把它们腰斩了。
     // 兜底里也要关库：直接 exit 的话 SQLite 不做 checkpoint，-wal / -shm 留在盘上（数据不丢，但 WAL 不会截断）
-    setTimeout(() => {
-      try { db.db.close(); } catch { /* 已经被上面的回调关过 */ }
-      process.exit(0);
-    }, 9000).unref?.();
+    setTimeout(() => { drain.then(finish); }, 9000).unref?.();
   });
 }
 
