@@ -235,7 +235,7 @@ function donutChart(items = [], { size = 200, thickness = 26, centerTitle = '', 
       const start = offset;
       offset += len;
       if (dash < 0.3) return;
-      s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${esc(it.color)}"
+      s += `<circle class="cat-seg" cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${esc(it.color)}"
         stroke-width="${thickness}" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
         stroke-dashoffset="${(-start).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" stroke-linecap="butt">
         <title>${esc(it.name)}：${nf(v)}${esc(valueUnit)}（${((v / total) * 100).toFixed(1)}%）</title></circle>`;

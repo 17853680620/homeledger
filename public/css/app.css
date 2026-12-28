@@ -73,12 +73,15 @@
 [data-theme="dark"] {
   --bg: #0e131f;
   --card: #161d2c;
-  --card-2: #1b2333;
-  --border: #232c3f;
-  --border-strong: #2e3950;
+  /* 次级表面与边框原来只比卡片亮一丝（--card-2 对 --card 1.07:1、--border 1.21:1）：
+     进度条 / 排行条的底槽、选中态药丸、chip 边界在深色下几乎看不见，拉开一档 */
+  --card-2: #222c40;
+  --border: #3a4660;
+  --border-strong: #4b5a78;
   --text: #e6eaf3;
   --text-2: #b9c2d4;
-  --muted: #7f8ba2;
+  /* 底色变亮后 --muted 掉到 4.07:1，提一档回到 4.75:1 */
+  --muted: #8b97ad;
   /* 深色底上要的是「更亮」而不是「更深」：语义色单独给一套亮色，
      否则浅色主题那套（为白底挑的）在深色卡片上会掉到 3:1 以下。
      主色 #4f7cff 在深色卡片上只有 4.24–4.54（card-2 不过），#5f8bff 是 4.78–5.85；
@@ -361,6 +364,11 @@ select, textarea {
 input:focus, select:focus, textarea:focus {
   border-color: var(--primary); box-shadow: var(--ring-soft);
 }
+/* 禁用态原来和可用的长得一模一样：作者样式盖掉了浏览器默认的灰字灰底，appearance:none 又去了原生外观，
+   鼠标手型也照旧 —— 用户点了没反应，第一反应是页面坏了 */
+select:disabled, input:disabled, textarea:disabled {
+  background: var(--card-2); color: var(--muted); cursor: not-allowed;
+}
 textarea { resize: vertical; min-height: 72px; line-height: 1.6; }
 select { cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 30px; }
 input[type="color"] { width: 40px; height: 34px; padding: 2px; border-radius: var(--radius-sm); cursor: pointer; }
@@ -562,6 +570,14 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .dropzone:hover, .dropzone.dragover { border-color: var(--primary); background: var(--primary-soft); }
 /* 图表容器 */
 .chart-box { width: 100%; overflow: hidden; }
+/* 图表 SVG 带 height 属性（表现属性）：容器比 viewBox 宽时只能按 1:1 居中，两侧留大片空白、字也小。
+   改成高度随宽度走（比例由 viewBox 决定），封顶 420px 免得宽屏上太高 */
+.chart-box svg { height: auto; max-height: 420px; }
+/* 分类色是库里按浅底挑的固定十六进制（用户可选），深色卡片上有几段对比度不到 3:1（看着像缺了一段） */
+[data-theme="dark"] .legend-dot,
+[data-theme="dark"] .legend-bar i,
+[data-theme="dark"] .rank-track i,
+[data-theme="dark"] .cat-seg { filter: brightness(1.45); }
 /* 宽屏 / 窄屏两版图表：窄屏那版 viewBox 收窄、字号加大，手机上才看得清坐标轴 */
 .chart-narrow { display: none; }
 /* 报表同期对比：区间列不换行（「去年同期」四个字在窄屏会被拆成两行） */
@@ -925,6 +941,23 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 
 @media print {
+  /* 打印一律走浅色：浏览器默认不印背景色、文字色照印，深色主题的浅字落在白纸上等于空白页 */
+  :root, [data-theme="dark"] {
+    --bg: #fff; --card: #fff; --card-2: #fff;
+    --border: #d0d5dd; --border-strong: #98a2b3;
+    --text: #000; --text-2: #333; --muted: #555;
+    --primary: #1d4ed8; --income: #15803d; --expense: #c62828; --warn: #ad4e00;
+    --primary-soft: #fff; --income-soft: #fff; --expense-soft: #fff; --warn-soft: #fff;
+    --on-primary: #fff; --on-expense: #fff;
+    --chart-grid: #ddd; --chart-axis: #555; --chart-text: #333; --chart-text-strong: #000;
+    --shadow: none; --shadow-sm: none;
+  }
+  /* A4 竖版页宽 794px 会命中 ≤820px 的窄屏断点：图表与日历金额要按宽屏版印
+     （否则日历只印整数金额、图表只印 360px 窄版、.hide-narrow 的内容直接消失） */
+  .chart-wide { display: block; }
+  .chart-narrow { display: none; }
+  .cal-cell .cal-short { display: none; }
+  .cal-cell .cal-full { display: inline; }
   /* 浮层 / 浮钮 / 提示条打印时都不该出现（fixed 元素在分页打印里会每页重复） */
   .sidebar, .topbar, .mobile-nav, .btn, .ai-fab, .ai-panel, #toast-box, .bulk-bar, .user-menu, .flash, .skip-link { display: none !important; }
   .content { padding: 0; }

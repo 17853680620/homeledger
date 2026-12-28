@@ -72,7 +72,7 @@
       </div>
       <%# 下载时记下大小与 SHA-256：文件在 NAS 上损坏 / 被截断 / 被误覆盖时，只有还原那一刻才会发现 %>
       <% if (lastBackup && lastBackup.sha256) { %>
-        <div class="tiny muted mt8">最近一次下载：<%= lastBackup.at %> · <%= (lastBackup.bytes / 1048576).toFixed(1) %> MB · SHA-256 <span class="mono"><%= lastBackup.sha256 %></span>（可用 <span class="mono">sha256sum</span> 核对文件是否完好）</div>
+        <div class="tiny muted mt8" style="word-break:break-all">最近一次下载：<%= lastBackup.at %> · <%= (lastBackup.bytes / 1048576).toFixed(1) %> MB · SHA-256 <span class="mono"><%= lastBackup.sha256 %></span>（可用 <span class="mono">sha256sum</span> 核对文件是否完好）</div>
       <% } %>
     <% } else { %>
       <div class="notice small">仅管理员可下载数据库文件。</div>

@@ -1314,11 +1314,13 @@
       // 重复导入同一份文件时，原来的预览显示「N 笔」而提交全部跳过（去重只在提交阶段做）
       // 条数与提交阶段同一份去重口径（见 importers.js 的 buildDupSet）：预览说几笔，提交就跳几笔
       if (res.estimatedDup) {
-        html += '<div class="flash warn">其中 <b>' + res.estimatedDup + '</b> 笔已经在账本里了（日期、金额、商家、订单号、收支方向都对得上），' +
+        // 用 .notice 而不是 .flash：.flash 是 sticky 的，同一张卡片里两条会停在同一个位置完全重叠，
+        // 后一条把「已重复」那条整块盖住；而 initFlash 只处理页面加载时的提示，这两条永远不会被降级
+        html += '<div class="notice warn mb12">其中 <b>' + res.estimatedDup + '</b> 笔已经在账本里了（日期、金额、商家、订单号、收支方向都对得上），' +
           '导入时会自动跳过，实际新增约 ' + Math.max(0, res.count - res.estimatedDup) + ' 笔。</div>';
       }
       if (res.guessedAccountCount) {
-        html += '<div class="flash warn">其中 <b>' + res.guessedAccountCount + '</b> 笔账单没写收/付款方式，' +
+        html += '<div class="notice warn mb12">其中 <b>' + res.guessedAccountCount + '</b> 笔账单没写收/付款方式，' +
           '账户是从说明文字里猜的（标了「猜的」）：导入后请到明细里核对，猜错的改一下账户即可。</div>';
       }
       html += '<div class="scroll-x"><table class="table"><thead><tr><th>日期</th><th>类型</th><th class="num">金额</th><th>商家/说明</th><th>建议分类</th><th>账户</th></tr></thead><tbody>';

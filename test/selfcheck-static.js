@@ -4222,6 +4222,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && runner.includes('const link = `/reports?preset=custom&from='), '');
 }
 
+// 第一百三十七批：视觉与主题 / 打印 / 响应式（第十二轮审计的 P1·P2 + 两条便宜的 P3）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const css = read('public/css/app.css');
+  const appJs = read('public/js/app.js');
+  const charts = read('src/lib/charts.js');
+  const settings = read('src/views/settings.ejs');
+  const exportView = read('src/views/export.ejs');
+  ok('打印时把主题压回浅色（深色主题的浅字印在白纸上等于空白页）',
+    css.includes(':root, [data-theme="dark"] {') && css.includes('--text: #000;'), '');
+  ok('打印时反转窄屏断点（A4 页宽 794px 会命中 ≤820px：图表与日历金额按宽屏版印）',
+    css.includes('.chart-wide { display: block; }') && css.includes('.cal-cell .cal-full { display: inline; }'), '');
+  ok('图表高度随宽度走（原来带 height 属性，容器更宽时只能 1:1 居中、两侧留白）',
+    css.includes('.chart-box svg { height: auto; max-height: 420px; }'), '');
+  ok('深色主题下提亮分类色（库里的十六进制按浅底挑的，有几段对比度不到 3:1）',
+    css.includes('[data-theme="dark"] .cat-seg { filter: brightness(1.45); }') && charts.includes('class="cat-seg"'), '');
+  ok('深色次级表面与边框拉开一档（进度条 / 排行条底槽原来只有 1.07:1）',
+    css.includes('--card-2: #222c40;') && css.includes('--border: #3a4660;') && css.includes('--muted: #8b97ad;'), '');
+  ok('禁用态的下拉 / 输入框有视觉区分（原来和可用的长得一模一样）',
+    css.includes('select:disabled, input:disabled, textarea:disabled {'), '');
+  ok('导入预览的两条提示不再用 sticky 的 .flash（同卡片两条会完全重叠）',
+    appJs.includes('<div class="notice warn mb12">其中 <b>') && !appJs.includes('<div class="flash warn">其中 <b>'), '');
+  ok('长串断词：curl 示例 / SHA-256（窄屏原来整页横向溢出）',
+    settings.includes('line-height:1.9;word-break:break-all') && exportView.includes('style="word-break:break-all">最近一次下载'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
