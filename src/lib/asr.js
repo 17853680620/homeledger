@@ -169,14 +169,26 @@ async function transcribe({ dataUrl, language = 'zh', signal = null }) {
       signal: merged,
     });
     const raw = await res.text();
-    if (!res.ok) throw new Error(errorText(res.status, raw));
+    if (!res.ok) {
+      // 带机器可读的 code：限流 / 上游 5xx / 超时是可重试的，原来它们与「参数错了」一样回 400
+      const err = new Error(errorText(res.status, raw));
+      err.code = res.status === 429 ? 'asr_rate_limited' : (res.status >= 500 ? 'asr_upstream_error' : 'asr_rejected');
+      err.status = res.status;
+      throw err;
+    }
     let data;
-    try { data = JSON.parse(raw); } catch { throw new Error('语音识别服务返回的内容无法解析'); }
+    try { data = JSON.parse(raw); } catch {
+      const err = new Error('语音识别服务返回的内容无法解析');
+      err.code = 'asr_upstream_error';
+      throw err;
+    }
     return String((data && data.text) || '').trim();
   } catch (e) {
     if (e && e.name === 'AbortError') {
       const clientGone = !!signal && signal.aborted;
-      throw new Error(clientGone ? '客户端已断开' : `语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`, { cause: e });
+      const err = new Error(clientGone ? '客户端已断开' : `语音识别超时（${Math.round(cfg.timeoutMs / 1000)} 秒）`, { cause: e });
+      err.code = clientGone ? 'asr_client_gone' : 'asr_timeout';
+      throw err;
     }
     throw e;
   } finally {

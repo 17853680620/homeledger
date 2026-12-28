@@ -3407,7 +3407,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('整段语音识别接上客户端断开信号（上游请求不再等满超时）',
     asrJs.includes("async function transcribe({ dataUrl, language = 'zh', signal = null }) {")
     && asrJs.includes('const merged = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;')
-    && asrJs.includes("throw new Error(clientGone ? '客户端已断开' :")
+    && asrJs.includes("new Error(clientGone ? '客户端已断开' :")
     && aiRoute.includes("signal: clientAbort.signal });"), '');
   ok('关闭前给在途小结 4 秒收尾（进程在「已占位、已发出」之间被杀时这一期会永久停在 sending）',
     runnerJs.includes('async function waitIdle(timeoutMs = 4000) {')
@@ -4135,6 +4135,23 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     openapi.includes('rel_path: saved.rel,') && openapi.includes('if (r && r.replayed && r.rel_path) {')
     && openapi.includes('att.signedUrl(r.rel_path,'), '');
   ok('过期幂等键进每天的清理任务', sch.includes("step('过期幂等键'"), '');
+}
+
+// 第一百三十四批：语音识别的错误带 code / retryable、流式语音上游断开留墓碑、README 写明幂等窗口
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const aiErr = read('src/lib/ai-error.js');
+  const asr = read('src/lib/asr.js');
+  const asrStream = read('src/lib/asr-stream.js');
+  const readme = read('README.md');
+  ok('语音识别的上游错误带机器可读的 code 与 retryable（限流 429 / 超时 504 / 上游 5xx 502，原来全是 400）',
+    aiErr.includes("asrCode === 'asr_rate_limited'") && aiErr.includes('status: 504') && aiErr.includes('retryable: true')
+    && asr.includes("err.code = res.status === 429 ? 'asr_rate_limited'")
+    && asr.includes("err.code = clientGone ? 'asr_client_gone' : 'asr_timeout';")
+    && aiErr.includes('retryable: r.retryable'), '');
+  ok('流式语音上游中途断开时把已识别的文本存进墓碑（原来 finish 只会拿到「会话已结束」，这一轮说话全丢）',
+    asrStream.includes('if (!s.closing && !s.why) rememberFinished(s.id, s);'), '');
+  ok('README 写明幂等键的 24 小时窗口', readme.includes('幂等键的窗口是 **24 小时**'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

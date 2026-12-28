@@ -127,7 +127,14 @@ async function start({ userId }) {
       s.lastAt = Date.now();
     } catch (e) { /* 不是 JSON 的帧不管 */ }
   });
-  ws.addEventListener('close', () => { s.closed = true; sessions.delete(s.id); });
+  ws.addEventListener('close', () => {
+    s.closed = true;
+    sessions.delete(s.id);
+    // 上游中途断开（服务重启 / 网络抖动）：把已经识别出的文本存进墓碑，否则随后的 finish 只会拿到
+    // 「流式会话已结束」—— 这一轮说话彻底丢失（音频是流式送出的，浏览器里已经没有留存）。
+    // 自己主动关的不留墓碑：finish 走 closing，cancel / 超时 / 被替换走 closeSession（写了 why）。
+    if (!s.closing && !s.why) rememberFinished(s.id, s);
+  });
 
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('连接流式识别服务超时')), CONNECT_TIMEOUT_MS);

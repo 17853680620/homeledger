@@ -11,7 +11,8 @@
  *   · 请求校验：不是音频 dataURL、格式不支持、空音频 → 400
  *   · 正常链路：multipart 里的 model / response_format / file（字节与上传一致）、
  *     Authorization 与 language 请求头都对；返回的文本原样给调用方
- *   · 服务端错误映射：401 / 402 / 429 / 500 → 中文提示；响应里不带 Key
+ *   · 服务端错误映射：401 / 402 → 400（配置或账户问题，不可重试）；429 限流 → 429、上游 5xx → 502（都可重试）；
+ *     响应带 code 与 retryable；文案是中文，且不带 Key
  *   · 静音检测：整段几乎无声 → 返回空文本且不请求上游
  *   · 设置页能保存语音转文字的开关与模型名
  */
@@ -168,10 +169,18 @@ function startStubAsr() {
   check('空音频 → 400', empty.status === 400 && /空的/.test(empty.json.error || ''), JSON.stringify(empty.json));
 
   /* ------------------------------ 错误映射 ------------------------------ */
-  for (const [mode, expect] of [['401', /API Key 无效/], ['402', /余额不足/], ['429', /限流/], ['500', /返回 500/]]) {
+  // 401 / 402 是「配置或账户问题」：400 + 不可重试；限流与上游 5xx 是瞬态的：各自的状态码 + 可重试
+  for (const [mode, status, code, retryable, expect] of [
+    ['401', 400, 'asr_rejected', false, /API Key 无效/],
+    ['402', 400, 'asr_rejected', false, /余额不足/],
+    ['429', 429, 'asr_rate_limited', true, /限流/],
+    ['500', 502, 'asr_upstream_error', true, /返回 500/],
+  ]) {
     stub.setMode(mode);
     const r = await admin.postJson('/api/ai/asr', { audio: wav.dataUrl });
-    check(`服务端 ${mode} → 中文提示`, r.status === 400 && expect.test(r.json.error || ''), JSON.stringify(r.json).slice(0, 120));
+    check(`服务端 ${mode} → 中文提示 + ${status} ${code}（retryable=${retryable}）`,
+      r.status === status && r.json.code === code && r.json.retryable === retryable && expect.test(r.json.error || ''),
+      JSON.stringify(r.json).slice(0, 160));
   }
   stub.setMode('ok');
   check('错误响应里不带 Key', !JSON.stringify(await admin.postJson('/api/ai/asr', { audio: 'data:audio/wav;base64,' })).includes('stub-key-123'));
