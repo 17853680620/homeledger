@@ -36,6 +36,8 @@
           <a class="btn btn-sm" href="/ledgers?edit=<%= l.id %>#edit-<%= l.id %>">编辑</a>
           <form method="post" action="/ledgers/<%= l.id %>/archive" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <%# 意图显式表达（幂等）：两个管理员各点一次「归档」不该把账本恢复回去 %>
+            <input type="hidden" name="to" value="<%= l.is_archived ? '0' : '1' %>">
             <button class="btn btn-sm btn-ghost"><%= l.is_archived ? '取消归档' : '归档' %></button>
           </form>
         <% } %>

@@ -746,7 +746,10 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) { res.flash('error', '账本不存在'); return res.redirect('/ledgers'); }
-  const newName = String(req.body.name || l.name).slice(0, 30);
+  // 与创建同一口径：去首尾空白 + 判空。清空名称原来会静默回落到原名却提示「已更新」；
+  // 填纯空格会存成空名，而删除账本要求逐字输入名称 —— 那个账本从此在界面上删不掉
+  const newName = String(req.body.name ?? '').trim().slice(0, 30);
+  if (!newName) { res.flash('error', '账本名称不能为空'); return res.redirect('/ledgers'); }
   let newCurrency;
   try { newCurrency = parseCurrency(req.body.currency, l.currency); }
   catch (e) { failFlash(req, res, '更新账本', e); return res.redirect('/ledgers'); }
@@ -773,9 +776,13 @@ router.post('/ledgers/:id/archive', auth.requireLogin, auth.requireTargetLedgerM
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ?', id);
   if (!l) return res.redirect('/ledgers');
-  run('UPDATE ledgers SET is_archived = ? WHERE id = ?', l.is_archived ? 0 : 1, id);
-  auth.audit(req, 'ledger.archive', { ledgerId: id, entity: 'ledger', entityId: id, detail: l.is_archived ? '恢复' : '归档' });
-  res.flash('success', l.is_archived ? '账本已恢复' : '账本已归档');
+  // 按表单表达的意图执行（幂等）：两个管理员各点一次「归档」原来会把账本**恢复**回去，
+  // 而归档会冻结该账本的订阅与周期账单 —— 结果与意图相反
+  // 同账户停用：显式 to 才幂等，没传保持旧的翻转语义
+  const want = req.body.to === undefined ? (l.is_archived ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);
+  run('UPDATE ledgers SET is_archived = ? WHERE id = ?', want, id);
+  auth.audit(req, 'ledger.archive', { ledgerId: id, entity: 'ledger', entityId: id, detail: want ? '归档' : '恢复' });
+  res.flash('success', want ? '账本已归档' : '账本已恢复');
   res.redirect('/ledgers');
 });
 
@@ -841,7 +848,7 @@ router.post('/ledgers/:id/delete', auth.requireLogin, (req, res) => {
   const id = Number(req.params.id);
   const l = get('SELECT * FROM ledgers WHERE id = ? AND owner_id = ?', id, req.session.userId);
   if (!l) { res.flash('error', '只有账本拥有者可以删除账本'); return res.redirect('/ledgers'); }
-  if (String(req.body.confirm || '') !== l.name) {
+  if (String(req.body.confirm || '').trim() !== String(l.name || '').trim()) {
     res.flash('error', '请准确输入账本名称以确认删除');
     return res.redirect('/ledgers');
   }
@@ -884,7 +891,7 @@ router.post('/members/invite', auth.requireLogin, auth.requireLedgerManage, (req
     'INSERT INTO ledger_invites (ledger_id, code, role, created_by, expires_at, created_at) VALUES (?,?,?,?,?,?)',
     ledgerId, code, role, req.session.userId, expires, nowStr()
   );
-  auth.audit(req, 'member.invite', { ledgerId, detail: `${role} 有效期至 ${expires}` });
+  auth.audit(req, 'member.invite', { ledgerId, entity: 'invite', detail: `${auth.ROLE_LABEL[role] || role}，有效期至 ${expires}` });
   res.flash('success', `邀请链接已生成（${days} 天内有效）：${req.protocol}://${req.get('host')}/join/${code}`);
   res.redirect('/members');
 });
@@ -918,9 +925,13 @@ router.post('/members/:id', auth.requireLogin, auth.requireLedgerManage, (req, r
   const revoked = !auth.canWrite(role);
   if (revoked) auth.revokeUserTokens(m.user_id, { ledgerId });
   // 权限变更要留痕（移除成员有审计、改角色原来没有）：降权会顺带吊销令牌，更要说清
+  // 权限变更最需要追责：原来只留一个裸 user_id 和英文角色 key（viewer / member / admin），
+  // 审计页上既看不出是谁、也和界面上的「只读 / 成员 / 管理员」对不上
+  const target = get('SELECT display_name, username FROM users WHERE id = ?', m.user_id);
+  const who = (target && (target.display_name || target.username)) || `#${m.user_id}`;
   auth.audit(req, 'member.update', {
-    ledgerId,
-    detail: `${m.user_id} 角色 ${m.role} → ${role}${revoked ? '（已吊销其开放 API 令牌）' : ''}`,
+    ledgerId, entity: 'user', entityId: m.user_id,
+    detail: `「${who}」${auth.ROLE_LABEL[m.role] || m.role} → ${auth.ROLE_LABEL[role] || role}${revoked ? '（已吊销其开放 API 令牌）' : ''}`,
   });
   res.flash('success', '成员权限已更新');
   res.redirect('/members');
@@ -939,7 +950,9 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
   // （通知中心按 user_id 查，不校验当前是否还是该账本成员）
   run('DELETE FROM notifications WHERE user_id = ? AND ledger_id = ?', m.user_id, ledgerId);
   auth.revokeUserTokens(m.user_id, { ledgerId });
-  auth.audit(req, 'member.remove', { ledgerId, detail: String(m.user_id) });
+  const gone = get('SELECT display_name, username FROM users WHERE id = ?', m.user_id);
+  const goneName = (gone && (gone.display_name || gone.username)) || `#${m.user_id}`;
+  auth.audit(req, 'member.remove', { ledgerId, entity: 'user', entityId: m.user_id, detail: `把「${goneName}」移出账本` });
   res.flash('success', '成员已移出账本');
   res.redirect('/members');
 });
@@ -1785,6 +1798,8 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
 
 /** 立即执行一次后台任务（周期账单/预警检查） */
 router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, res) => {
+  // 它会补扣订阅 / 周期账单并重算余额：原来没有任何审计，事后无法回答「这三笔是什么时候被补扣的」
+  auth.audit(req, 'scheduler.manual', { detail: '手动执行后台任务（补扣、余额重算、清理）' });
   // 用 runDailyAsync：整轮任务（补扣、余额重算、清理）都在主线程，同步跑会把事件循环堵在这个请求里，
   // 期间所有请求（含 /healthz）都被挂住；异步版把任务推到下一个宏任务，响应先返回
   const fail = (e) => {

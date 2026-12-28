@@ -96,6 +96,8 @@
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline"
                     data-confirm="停用账户「<%= a.name %>」？停用后它的余额 <%= helpers.money(a.balance_cents, baseCurrency) %> 不再计入账户总览与净资产，也不能再给它记新流水；历史流水保留，随时可以恢复。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
+                <%# 意图显式表达（幂等）：两个标签页都点「停用」时，第二个请求不该把账户恢复 %>
+                <input type="hidden" name="to" value="1">
                 <button class="btn btn-sm btn-ghost btn-xs">停用</button>
               </form>
               <form method="post" action="/accounts/<%= a.id %>/delete" style="display:inline" data-confirm="确定删除账户「<%= a.name %>」？">
@@ -109,6 +111,8 @@
             <div class="acc-edit-form hidden mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
+                <%# 打开页面时的内容签名：整表覆盖的表单必须带它，否则过期提交会把别人刚改的初始余额静默回滚 %>
+                <input type="hidden" name="expect_sig" value="<%= a.sig %>">
                 <div class="row wrap" style="gap:10px">
                   <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= a.id %>">名称</label><input type="text" name="name" value="<%= a.name %>" maxlength="30" id="f-name-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:100px"><label for="f-icon-<%= a.id %>">图标</label><input type="text" name="icon" value="<%= a.icon %>" id="f-icon-<%= a.id %>"></div>
@@ -162,6 +166,7 @@
           <% if (canWrite(ledger && ledger.role)) { %>
           <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <input type="hidden" name="to" value="0">
             <button class="btn btn-sm btn-ghost btn-xs">恢复</button>
           </form>
           <%# 停用账户原来只能「恢复」：想看明细只能手输地址、想删必须先恢复。删除路由本身有守卫（无流水、无引用才允许） %>

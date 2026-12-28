@@ -289,7 +289,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   // 权限变更要留痕（原来只有邀请与移除有审计）：降权会顺带吊销令牌，审计里要写清
   const memberAudit = one(db, "SELECT detail AS d FROM audit_logs WHERE action = 'member.update' ORDER BY id DESC LIMIT 1");
   check('改成员角色写审计（member.update，含降权吊销令牌）',
-    !!memberAudit && String(memberAudit.d).includes('viewer') && String(memberAudit.d).includes('吊销'), JSON.stringify(memberAudit));
+    !!memberAudit && /只读|viewer/.test(String(memberAudit.d)) && String(memberAudit.d).includes('吊销'), JSON.stringify(memberAudit));
   // 降权时令牌被直接吊销（比只拒绝写入更彻底），所以是 401
   const afterDemote = await api.get('/api/open/ping', auth(bobToken));
   check('降为只读后令牌立即失效（401）', afterDemote.status === 401, `HTTP ${afterDemote.status}`);

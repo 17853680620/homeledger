@@ -486,6 +486,7 @@ const AUDIT_ACTIONS = {
   'ledger.delete': '删除账本',
   'ledger.join': '加入账本',
   'member.invite': '邀请成员',
+  'scheduler.manual': '手动执行后台任务',
   'member.invite_revoke': '作废邀请链接',
   'member.update': '修改成员权限',
   'member.remove': '移除成员',
@@ -521,6 +522,8 @@ const AUDIT_ACTIONS = {
 };
 const AUDIT_ENTITIES = {
   user: '用户',
+  tag: '标签',
+  invite: '邀请链接',
   api_token: 'API 令牌',
   account: '账户',
   category: '分类',

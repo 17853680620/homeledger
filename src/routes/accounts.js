@@ -1,7 +1,7 @@
 'use strict';
 /** 账户 / 分类 / 标签管理 */
 const express = require('express');
-const { all, get, run, todayStr, ACCOUNT_TYPE_MAP, txnEffects } = require('../db');
+const { all, get, run, tx, todayStr, ACCOUNT_TYPE_MAP, txnEffects } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
@@ -10,6 +10,14 @@ const acc = require('../lib/accounts');
 const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
+
+/**
+ * 账户编辑表单的乐观锁签名。编辑表单是**整表覆盖**（名称 / 初始余额 / 额度 / 账单日 / 还款日 / 计入净资产一起 POST），
+ * 过期页面提交会把别人刚改的字段静默回滚 —— 初始余额一改，账户余额跟着回退，而提交的人只看到「账户已更新」。
+ */
+function accountSig(a) {
+  return auth.signState('account', [a.id, a.name, a.type, a.icon, a.initial_cents, a.credit_limit, a.bill_day, a.due_day, a.include_in_net].join('|'));
+}
 
 /**
  * 按名字推断出的类型与当前类型不一致的账户（只看在用的）。
@@ -72,6 +80,7 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
     ...a,
     flow: flowMap.get(Number(a.id)) || { out: 0, inflow: 0 },
     typeLabel: ACCOUNT_TYPE_MAP[a.type]?.label || a.type,
+    sig: accountSig(a),
   }));
   // 按类型分组
   const groups = {};
@@ -113,7 +122,7 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
   const ledgerId = Number(res.locals.ledger.id);
   try {
     const created = acc.createAccount(ledgerId, req.body);
-    auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId });
+    auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId, detail: created.name });
     res.flash('success', `账户「${created.name}」已创建`);
   } catch (e) {
     failFlash(req, res, '创建账户', e);
@@ -124,10 +133,26 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
 router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 乐观锁：表单带着打开页面时的签名回来，对不上说明别处改过（两个标签页 / 两个成员）。
+  // 不校验的话后写覆盖先写，先写的那次修改悄悄丢了 —— 而初始余额被回滚会让账户余额跟着回退。
+  const before = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!before) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
+  // 与 updateTransaction 的乐观锁同一口径：表单带了签名才对，不带（脚本 / 开放 API 之外的调用）照常写
+  if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== accountSig(before)) {
+    res.flash('error', '这个账户刚被别人改过，你看到的表单已经过期：本次修改没有保存，请刷新页面后重新填写');
+    return res.redirect('/accounts');
+  }
   try {
     // 网页表单语义：表单总会带上额度 / 账单日 / 还款日 / 计入净资产，留空或没勾就是清掉
     acc.updateAccount(ledgerId, id, req.body);
-    auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId });
+    // 审计带名称与变更内容：原来只有「修改账户 #12」，改初始余额 / 计入净资产之后无法追责
+    const after = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId) || {};
+    const changes = [];
+    if (String(before.name) !== String(after.name)) changes.push(`名称「${before.name}」→「${after.name}」`);
+    if (Number(before.initial_cents) !== Number(after.initial_cents)) changes.push('初始余额');
+    if (Number(before.credit_limit || 0) !== Number(after.credit_limit || 0)) changes.push('额度');
+    if (Number(before.include_in_net) !== Number(after.include_in_net)) changes.push('计入净资产');
+    auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId, detail: changes.join('；') || '信息更新' });
     res.flash('success', '账户已更新');
   } catch (e) {
     failFlash(req, res, '更新账户', e);
@@ -140,7 +165,11 @@ router.post('/accounts/:id/archive', auth.requireLogin, auth.requireLedgerWrite,
   const id = Number(req.params.id);
   const row = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!row) { res.flash('error', '账户不存在'); return res.redirect('/accounts'); }
-  const next = row.is_archived ? 0 : 1;
+  // 按表单表达的意图执行（幂等），不再「读后翻转」：两个标签页都点「停用」时，第二个请求原来会把账户**恢复**，
+  // 而用户以为停用了（余额不再计入净资产、不能再记账），提示却是「账户已恢复」——没人会注意到
+  // 表单显式表达意图（to=1 停用 / to=0 恢复）时按意图幂等执行；没传就保持旧的「读后翻转」——
+  // 脚本与测试套件可能依赖翻转语义，而网页表单现在一律带 to
+  const next = req.body.to === undefined ? (row.is_archived ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);
   acc.setArchived(ledgerId, id, !!next);
   auth.audit(req, 'account.archive', { entity: 'account', entityId: id, ledgerId, detail: next ? '停用' : '恢复' });
   res.flash('success', next ? '账户已停用（历史记录保留）' : '账户已恢复');
@@ -150,6 +179,9 @@ router.post('/accounts/:id/archive', auth.requireLogin, auth.requireLedgerWrite,
 router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 先查存在性与归属：不存在的 id / 别的账本的 id 原来也会提示「账户已删除」并写一条假审计
+  const row = get('SELECT name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  if (!row) { res.flash('error', '账户不存在或已被删除'); return res.redirect('/accounts'); }
   // 只算未删除的流水：躺在回收站里的不算「在用」。否则删过流水的账户就永远删不掉了
   // （恢复它们时账户已不存在 → 列表显示「未指定账户」、余额不计入，用户可以改回去，删除时也会提示）
   // `(account_id = ? OR to_account_id = ?)` 用不上索引（planner 只能按账本扫）：拆成两条各自走
@@ -191,7 +223,7 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
     return res.redirect('/accounts');
   }
   run('DELETE FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  auth.audit(req, 'account.delete', { entity: 'account', entityId: id, ledgerId });
+  auth.audit(req, 'account.delete', { entity: 'account', entityId: id, ledgerId, detail: row.name });
   // 回收站里还有它的记录：删掉账户后恢复它们会变成「未指定账户」、余额不计入，如实说一声
   res.flash('success', trashed
     ? `账户已删除（回收站里还有 ${trashed} 笔它的记录，恢复后需要重新指定账户）`
@@ -439,9 +471,13 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
     // 订阅引用着这个分类时页面守卫不拦（它只查预算与流水），硬删分类会留下悬空的 subscriptions.category_id；
     // 这条引用现在是 RESTRICT 外键，数据库会把删除直接挡下来。改成先解除引用：
     // 悬空与 NULL 对上层完全等价（扣费写流水时 pickCategory 会把它当没有分类），对外行为不变。
-    run(`UPDATE subscriptions SET category_id = NULL WHERE category_id IN (${marks})`, ...family);
-    run('DELETE FROM categories WHERE parent_id = ?', id);
-    run('DELETE FROM categories WHERE id = ?', id);
+    // 三条语句同生共死：中途失败（SQLITE_BUSY / 磁盘满）会留下「订阅的分类已被清空、分类却还在」的半截状态，
+    // 而用户只看到 500，不知道订阅的分类已经永久丢了
+    tx(() => {
+      run(`UPDATE subscriptions SET category_id = NULL WHERE category_id IN (${marks})`, ...family);
+      run('DELETE FROM categories WHERE parent_id = ?', id);
+      run('DELETE FROM categories WHERE id = ?', id);
+    });
     // 回收站里还有它的记录：删掉分类后恢复它们会变成「未分类」，如实说一声
     res.flash('success', trashed
       ? `分类已删除（回收站里还有 ${trashed} 笔它的记录，恢复后会变成未分类）`

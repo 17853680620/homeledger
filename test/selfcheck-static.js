@@ -4309,6 +4309,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('只改排序时也有「清空」入口', txnView.includes("(f.sort && f.sort !== 'date_desc')"), '');
 }
 
+// 第一百四十一批：管理页的守卫一致性与留痕（第十三轮审计的 P2）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const accRoute = read('src/routes/accounts.js');
+  const accView = read('src/views/accounts.ejs');
+  const adminRoute = read('src/routes/admin.js');
+  const ledgerView = read('src/views/ledgers.ejs');
+  const membersView = read('src/views/members.ejs');
+  const util = read('src/lib/util.js');
+  ok('账户编辑带乐观锁签名（整表覆盖的表单：过期提交会静默回滚别人刚改的初始余额）',
+    accRoute.includes('function accountSig(a) {')
+    && accRoute.includes("if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== accountSig(before)) {")
+    && accView.includes('name="expect_sig" value="<%= a.sig %>"'), '');
+  ok('账户的创建 / 修改 / 删除审计带名称与变更内容',
+    accRoute.includes('detail: created.name') && accRoute.includes("detail: changes.join('；') || '信息更新'")
+    && accRoute.includes('detail: row.name'), '');
+  ok('停用 / 归档按表单表达的意图执行（幂等），不再读后翻转',
+    accRoute.includes("const next = req.body.to === undefined ? (row.is_archived ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);")
+    && adminRoute.includes("const want = req.body.to === undefined ? (l.is_archived ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);")
+    && accView.includes('name="to" value="1"') && accView.includes('name="to" value="0"')
+    && ledgerView.includes("name=\"to\" value=\"<%= l.is_archived ? '0' : '1' %>\""), '');
+  ok('删除账户前先查存在性与归属（不存在的 id 不再提示「已删除」并写假审计）',
+    accRoute.includes("if (!row) { res.flash('error', '账户不存在或已被删除'); return res.redirect('/accounts'); }"), '');
+  ok('分类硬删除的三条语句放进事务（中途失败不再留下半截状态）',
+    accRoute.includes('// 三条语句同生共死') && accRoute.includes('tx(() => {'), '');
+  ok('账本改名去空白 + 判空；删除确认两边都去空白',
+    adminRoute.includes("const newName = String(req.body.name ?? '').trim().slice(0, 30);")
+    && adminRoute.includes("if (!newName) { res.flash('error', '账本名称不能为空'); return res.redirect('/ledgers'); }")
+    && adminRoute.includes("String(req.body.confirm || '').trim() !== String(l.name || '').trim()"), '');
+  ok('成员相关审计带姓名与中文角色；手动触发后台任务有审计',
+    adminRoute.includes('auth.ROLE_LABEL[m.role] || m.role') && adminRoute.includes("auth.audit(req, 'scheduler.manual'")
+    && util.includes("'scheduler.manual': '手动执行后台任务'") && util.includes("invite: '邀请链接'"), '');
+  ok('成员页的只读角色说明与实际能力对齐', membersView.includes('创建<b>只读</b>令牌'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
