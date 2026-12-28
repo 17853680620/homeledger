@@ -2705,6 +2705,19 @@ console.log(out.join('\n'));
     read('test/run-all.js').includes("'verify-ai-error.js',"), '');
 }
 
+// 第八十七批：列表的总数与合计合并成一次扫描（口径不变）
+{
+  const txnJs = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  ok('listTransactions 的总数与合计在同一条聚合 SQL 里（带关键词时原来要过两遍全表 LIKE）',
+    (txnJs.match(/COUNT\(\*\) AS c,\s*\n\s*COALESCE\(SUM/g) || []).length === 1
+    && txnJs.includes('const total = Number(agg?.c || 0);')
+    && txnJs.includes('sum: { income: Number(agg?.income || 0), expense: Number(agg?.expense || 0) },')
+    && !txnJs.includes('const sum = get('), '');
+  ok('合计仍只算收支、且是全量口径（不随分页变）',
+    txnJs.includes('COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => \'?\').join(\',\')}) THEN t.amount_base_cents ELSE 0 END),0) AS income')
+    && txnJs.includes('...INCOME_TYPES, ...EXPENSE_TYPES, ...params'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

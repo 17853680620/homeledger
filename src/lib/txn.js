@@ -220,7 +220,17 @@ function listTransactions(ledgerId, f = {}) {
   const pageSize = Math.min(Math.max(Number(f.pageSize) || 30, 1), 200);
   // 取整并夹上限：page=1e308 / 1.5 会让 OFFSET 变成非整数，SQLite 直接 datatype mismatch（500）
   const page = Math.min(Math.max(Math.trunc(Number(f.page)) || 1, 1), 1e6);
-  const total = Number(get(`SELECT COUNT(*) AS c FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id WHERE ${sql}`, ...params)?.c || 0);
+  // 总数与合计一次扫出来：带关键词时这两条 SQL 各要过一遍全表 LIKE（备注 / 商家 / 分类 / 父分类 / 账户五个列），
+  // 合并后少扫一遍；顺带保证 total 与 sum 出自同一次扫描（并发写入时不会一个看到新行、一个没看到）
+  const agg = get(
+    `SELECT
+       COUNT(*) AS c,
+       COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS income,
+       COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS expense
+     FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id WHERE ${sql}`,
+    ...INCOME_TYPES, ...EXPENSE_TYPES, ...params
+  );
+  const total = Number(agg?.c || 0);
 
   const sortMap = {
     date_desc: 't.txn_date DESC, t.id DESC',
@@ -240,17 +250,10 @@ function listTransactions(ledgerId, f = {}) {
     ...params, pageSize, (page - 1) * pageSize
   ).map(decorate));
 
-  const sum = get(
-    `SELECT
-       COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS income,
-       COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS expense
-     FROM transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id WHERE ${sql}`,
-    ...INCOME_TYPES, ...EXPENSE_TYPES, ...params
-  );
   return {
     rows, total, page, pageSize,
     pages: Math.max(1, Math.ceil(total / pageSize)),
-    sum: { income: Number(sum?.income || 0), expense: Number(sum?.expense || 0) },
+    sum: { income: Number(agg?.income || 0), expense: Number(agg?.expense || 0) },
   };
 }
 
