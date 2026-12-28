@@ -2355,9 +2355,12 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('头像只有本人或共享账本的人能看（原来任何登录用户按 id 枚举就能读）',
     attLib.includes("norm.match(/^avatars\\/user-(\\d+)\\./)")
     && attLib.includes('FROM ledger_members a JOIN ledger_members b ON a.ledger_id = b.ledger_id'), '');
-  ok('只读成员在设置页看不到签发令牌的表单',
-    (settingsView.match(/<% if \(ledger && canWrite\(ledger\.role\)\) { %>\s*\n\s*<form method="post" action="\/settings\/api-tokens"/g) || []).length === 2
-    && settingsView.includes('你在当前账本只有只读权限，不能签发令牌'), '');
+  ok('只读成员在设置页只能签发只读令牌（表单里没有可读写选项，接口也只放行只读）',
+    settingsView.includes('<% const readOnlyIssuer = !!ledger && !canWrite(ledger.role); %>')
+    && settingsView.includes('<% const mcpReadOnlyIssuer = !!ledger && !canWrite(ledger.role); %>')
+    && settingsView.includes('<% if (!readOnlyIssuer) { %><option value="write">可读写</option><% } %>')
+    && settingsView.includes('<% if (!mcpReadOnlyIssuer) { %><option value="write">可读写</option><% } %>')
+    && adminJs.includes("const wantRead = String(req.body.scope || 'write') === 'read';"), '');
 }
 
 // 第六十八批：并发与一致性（订阅余额、小结占位、备份清理、头像顺序、导出说明、代付上限、AI 配置原子性）
@@ -3651,6 +3654,50 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     drill.includes('B18="$(head -c 19 "$BACKUP"') && drill.includes('这份备份是 WAL 模式')
     && drill.includes('PRAGMA integrity_check') && drill.includes('PRAGMA foreign_key_check')
     && drill.includes('PRAGMA user_version'), '');
+}
+
+// 第一百二十批：令牌与会话生命周期（第八轮审计：鉴权面留痕、一次性明文、只读令牌、吊销与重置的边角）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const adm = read('src/routes/admin.js');
+  const oa = read('src/routes/openapi.js');
+  const authRoutes = read('src/routes/auth.js');
+  const setView = read('src/views/settings.ejs');
+  ok('设置页不缓存（它渲染一次性明文：新令牌 / 管理员重置的口令）',
+    adm.includes("res.set('Cache-Control', 'private, no-store');"), '');
+  ok('一次性明文绑定签发人：换人登录后看不到上一个人的令牌 / 口令',
+    adm.includes('const uid = Number(req?.session?.userId || 0) || null;')
+    && adm.includes('sealOnce(key, { ...payload, uid })')
+    && adm.includes('if (payload.uid && uid && Number(payload.uid) !== uid) {'), '');
+  ok('只读成员可以签发只读令牌（签发闸门按 scope 放行，表单里没有可读写选项）',
+    adm.includes("const wantRead = String(req.body.scope || 'write') === 'read';")
+    && adm.includes('(!wantRead && !auth.canWrite(res.locals.ledger.role))')
+    && setView.includes('这里只能签发<b>只读</b>令牌'), '');
+  ok('有效期非法值直接拒（原来静默变成永不过期）',
+    adm.includes('有效期只接受 0（永不过期）或 1–3650 的整数天数')
+    && !adm.includes('Math.min(Math.max(Number(req.body.expires_in_days) || 0, 0), 3650)'), '');
+  ok('吊销查不到行时给提示并留痕；删账本时吊销成员的未绑定老令牌',
+    adm.includes("res.flash('error', '这个令牌不存在或已经被吊销')")
+    && adm.includes("auth.audit(req, 'api.token.revoke.miss'")
+    && adm.includes('WHERE ledger_id IS NULL AND revoked_at IS NULL'), '');
+  ok('管理员重置自己口令时也换 sid 与 CSRF（与改密码同一口径）',
+    adm.includes('req.session.regenerate((err) => {')
+    && adm.includes("res.flash('success', '已重置你自己的密码"), '');
+  ok('审计日志可翻页；全站令牌被截断时页面说出来',
+    adm.includes('ORDER BY a.id DESC LIMIT 60 OFFSET ?')
+    && adm.includes('allTokensTotal:')
+    && setView.includes('未吊销的令牌超过 100 个'), '');
+  ok('开放 API 鉴权失败留痕并按 IP 限失败预算；只读越权写也留痕',
+    oa.includes('function authFail(req, res, status, body, info = null) {')
+    && oa.includes("auth.audit(req, 'api.auth.failed'")
+    && oa.includes('open-fail:')
+    && oa.includes('只读令牌尝试写请求'), '');
+  ok('带令牌取截图不再缓存 24 小时（与 /uploads 签名链接同口径）',
+    oa.includes("res.setHeader('Cache-Control', 'private, no-store');")
+    && !oa.includes("'private, max-age=86400'"), '');
+  ok('登出销毁失败要留痕，审计写在销毁成功之后',
+    authRoutes.includes("auth.audit(req, 'logout.failed'")
+    && authRoutes.includes('req.session.destroy((err) => {'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

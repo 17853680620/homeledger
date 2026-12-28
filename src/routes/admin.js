@@ -74,7 +74,9 @@ function openOnce(key, raw) {
 
 /** 写下一次性明文（只进浏览器里的加密 Cookie，不进 sessions 表） */
 function setOnce(req, res, key, payload) {
-  res.cookie(ONCE_COOKIE, sealOnce(key, payload), { ...onceCookieOpts(req), maxAge: ONCE_TTL_MS });
+  // 绑定签发人：同一浏览器 profile 上换人登录后，不该看到上一个人刚签发的令牌 / 口令明文
+  const uid = Number(req?.session?.userId || 0) || null;
+  res.cookie(ONCE_COOKIE, sealOnce(key, { ...payload, uid }), { ...onceCookieOpts(req), maxAge: ONCE_TTL_MS });
 }
 
 // cookie 读取统一走 auth.readCookie：一次性口令 cookie 是编码过的，要传 { decode: true }
@@ -86,7 +88,15 @@ function takeOnce(req, res) {
   const key = onceKey();
   if (!key) return null;
   try {
-    return openOnce(key, raw);
+    const payload = openOnce(key, raw);
+    if (!payload) return null;
+    // 用户对不上（换人登录 / 会话被换掉）就当没有；老 Cookie 没有 uid 字段，照旧放行
+    const uid = Number(req?.session?.userId || 0) || null;
+    if (payload.uid && uid && Number(payload.uid) !== uid) {
+      console.warn('[warn] 一次性明文通道的用户与当前会话不一致，本次不展示明文');
+      return null;
+    }
+    return payload;
   } catch {
     console.warn('[warn] 一次性明文通道解密失败（密钥已变更或数据损坏），本次不展示明文');
     return null;
@@ -96,6 +106,8 @@ function takeOnce(req, res) {
 /* ---------------------------------- 设置 ---------------------------------- */
 
 router.get('/settings', auth.requireLogin, (req, res) => {
+  // 这一页会渲染一次性明文（新令牌 / 管理员重置的口令）：不能进浏览器磁盘缓存与后退栈（bfcache）
+  res.set('Cache-Control', 'private, no-store');
   const cfg = ai.getAiConfig();
   // 新令牌 / 重置口令的明文只展示一次：走一次性加密 Cookie（不落 sessions 表），取走即删，刷新/重进后不再出现
   const oneShot = takeOnce(req, res);
@@ -127,6 +139,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       all('SELECT user_id, COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL GROUP BY user_id')
         .map((r) => [Number(r.user_id), Number(r.c)])
     );
+    // 审计日志分页：原来只有「最近 60 条」，想查上周谁改了什么，只要期间有 60 条新记录就查不到
+    const auditPage = Math.min(Math.max(Number.parseInt(String(req.query.audit_page || '1'), 10) || 1, 1), 10000);
     adminData = {
       // 只取页面要用的列，不把 password_hash 一起查出来
       users: all(
@@ -152,13 +166,16 @@ router.get('/settings', auth.requireLogin, (req, res) => {
         oldestNotification: get('SELECT MIN(created_at) AS t FROM notifications')?.t || null,
         oldestAudit: get('SELECT MIN(created_at) AS t FROM audit_logs')?.t || null,
       },
-      audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60'),
+      audits: all('SELECT a.*, u.display_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 60 OFFSET ?', (auditPage - 1) * 60),
+      auditPage,
       // 全站令牌（管理员可见 + 可吊销）：原来设置页只列自己的令牌，别人的令牌泄露后管理员没有止损手段
       allTokens: all(
         `SELECT t.id, t.name, t.token_tail, t.scope, t.created_at, t.expires_at, t.last_used_at, u.username AS owner
          FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.revoked_at IS NULL ORDER BY t.id DESC LIMIT 100`
       ),
+      // 超过 100 个未吊销令牌时列表只是最新 100 个：最旧的（最可能泄露、最需要止损的）看不到，页面要说出来
+      allTokensTotal: Number(get('SELECT COUNT(*) AS c FROM api_tokens WHERE revoked_at IS NULL')?.c || 0),
     };
   }
   // 白名单与工具目录的差异：新增工具不会自动进已保存的白名单、下线的名字会被静默忽略，页面要说出来
@@ -272,9 +289,12 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
   // 来自「MCP 接入」页的签发（via=mcp）：明文提示框渲染在那张卡片里，创建后也回到那一页
   const viaMcp = String(req.body.via || '') === 'mcp';
   const back = viaMcp ? '/settings#mcp' : '/settings#api';
-  // 令牌等价于该账本的写权限：只读成员不能签发
-  if (!res.locals.ledger || !auth.canWrite(res.locals.ledger.role)) {
-    res.flash('error', '你在当前账本没有写入权限，无法创建开放 API 令牌');
+  // 令牌等价于该账本的写权限：可读写令牌只给能写的人。
+  // 只读令牌本来就只校验成员关系（见 openapi.js 的 requireToken），只读成员也该签得出来 ——
+  // 原来一刀切按写权限拦，只读 scope 对真正的只读成员完全不可用。
+  const wantRead = String(req.body.scope || 'write') === 'read';
+  if (!res.locals.ledger || (!wantRead && !auth.canWrite(res.locals.ledger.role))) {
+    res.flash('error', wantRead ? '你在当前账本没有访问权限，无法创建令牌' : '你在当前账本没有写入权限，只能创建只读令牌');
     return res.redirect(back);
   }
   const name = String(req.body.name || '').trim().slice(0, 30) || 'API 令牌';
@@ -288,7 +308,18 @@ router.post('/settings/api-tokens', auth.requireLogin, (req, res) => {
   }
   const plain = 'hl_' + crypto.randomBytes(24).toString('base64url');
   // 有效期（天）：0 / 空 = 永不过期（与历史行为一致）；给了就写 expires_at，到期后 requireToken 直接拒
-  const days = Math.min(Math.max(Number(req.body.expires_in_days) || 0, 0), 3650);
+  // 非法值（负数 / 非数字 / 超过 10 年）原来被 Math.max(…, 0) 静默夹成 0 = 永不过期：
+  // 调用方以为设了有效期，实际拿到最宽松的一档，只有翻审计 detail 才发现。直接拒。
+  const rawDays = String(req.body.expires_in_days ?? '').trim();
+  let days = 0;
+  if (rawDays !== '' && rawDays !== '0') {
+    const n = Number(rawDays);
+    if (!Number.isInteger(n) || n < 0 || n > 3650) {
+      res.flash('error', '有效期只接受 0（永不过期）或 1–3650 的整数天数');
+      return res.redirect(back);
+    }
+    days = n;
+  }
   const expiresAt = days > 0 ? nowStr(new Date(Date.now() + days * 86400000)) : null;
   run(
     `INSERT INTO api_tokens (user_id, ledger_id, name, token_hash, token_tail, scope, expires_at, created_at)
@@ -318,6 +349,10 @@ router.post('/settings/api-tokens/:id/revoke', auth.requireLogin, (req, res) => 
     run('UPDATE api_tokens SET revoked_at = ? WHERE id = ?', nowStr(), id);
     auth.audit(req, 'api.token.revoke', { entity: 'api_token', entityId: id, detail: `吊销令牌「${row.name}」` });
     req.session.flash = { type: 'success', message: `令牌「${row.name}」已吊销` };
+  } else {
+    // 查不到行（已吊销 / 不存在 / 不是自己的）：原来什么都不做，管理员以为吊销成功了，试探也不留痕
+    res.flash('error', '这个令牌不存在或已经被吊销');
+    auth.audit(req, 'api.token.revoke.miss', { entity: 'api_token', entityId: id });
   }
   // 从「MCP 接入」/「系统管理」卡片点的吊销回到那一页，否则回「开放 API」
   const via = String(req.body.via || '');
@@ -771,6 +806,13 @@ function deleteLedgerCascade(id) {
     run('DELETE FROM categories WHERE ledger_id = ?', id);
     // 令牌、通知同理：不删的话删除账本后它们还指着已不存在的账本
     run('DELETE FROM api_tokens WHERE ledger_id = ?', id);
+    // 未绑定账本的老令牌（ledger_id IS NULL）会落到「用户名下唯一可写账本」上：账本删掉后它可能静默改写另一个账本。
+    // 当前签发路径一定绑账本，只影响老数据 —— 删账本时把该账本成员的这类令牌一并吊销（要在删成员行之前跑）。
+    run(
+      `UPDATE api_tokens SET revoked_at = ? WHERE ledger_id IS NULL AND revoked_at IS NULL
+         AND user_id IN (SELECT user_id FROM ledger_members WHERE ledger_id = ?)`,
+      nowStr(), id
+    );
     run('DELETE FROM notifications WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_members WHERE ledger_id = ?', id);
     run('DELETE FROM ledger_invites WHERE ledger_id = ?', id);
@@ -1581,12 +1623,31 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
       // 新口令只经一次性加密 Cookie 交给下一次渲染（不写 session：明文不能落进 sessions 表）
       const isSelfReset = Number(req.session.userId) === Number(id);
       setOnce(req, res, key, { kind: 'pw', name: user.display_name, pw, self: isSelfReset });
-      // 另存一条不含口令的提示：改写 session 才会触发保存——重置自己时本会话已被上面的 DELETE 删掉，
-      // 不保存的话下一次请求就是未登录，新口令的明文永远没人看得到
-      // （也正因为这条 flash 改写了 session，重置自己时当前浏览器会话会重新落库、仍保持登录）
-      res.flash('success', isSelfReset
-        ? '已重置你自己的密码（你的 API 令牌已清除；当前这个浏览器会话保持登录）'
-        : `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
+      if (isSelfReset) {
+        // 与「改密码」同一口径：当前会话换一个新的 sid 与 CSRF。
+        // 原来只删 sessions 行、再靠 flash 把同一个 sid 重新落库 —— 之前被拷走的这个会话的副本在重置口令后仍然有效，
+        // 「重置口令」这个止损动作就白做了。
+        const uid = Number(req.session.userId);
+        const ledgerId = req.session.ledgerId ?? null;
+        req.auditUserId = uid;
+        req.session.regenerate((err) => {
+          if (err) {
+            console.error('[error] 重置口令后会话重建失败:', err && err.message);
+            return res.redirect('/login');
+          }
+          req.session.userId = uid;
+          req.session.ledgerId = ledgerId;
+          req.session.csrf = u.uid(40);
+          res.flash('success', '已重置你自己的密码（你的 API 令牌已清除；当前这个浏览器会话保持登录）');
+          req.session.save(() => {
+            auth.audit(req, 'admin.user_action', { entity: 'user', entityId: id, detail: 'reset' });
+            res.redirect('/settings#admin');
+          });
+        });
+        return;
+      }
+      // 重置别人：当前会话不受影响，提示照旧
+      res.flash('success', `已重置 ${user.display_name} 的密码（登录会话与 API 令牌已清除，请转告本人后尽快修改）`);
       break;
     }
     case 'delete': {

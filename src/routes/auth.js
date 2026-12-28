@@ -103,9 +103,20 @@ async function loginHandler(req, res) {
 }
 
 router.post('/logout', auth.requireLogin, (req, res) => {
-  auth.audit(req, 'logout');
-  req.session.destroy(() => {
+  const uid = Number(req.session?.userId || 0) || null;
+  req.session.destroy((err) => {
     res.clearCookie('hl.sid');
+    if (err) {
+      // 服务端会话没销毁（库忙 / 磁盘满）：只清 Cookie 会让人以为已登出，而拿着 sid 的人还能继续访问。
+      // 原来回调忽略 err、审计还先写了「已登出」—— 事后无从发现。失败要留痕。
+      console.error('[error] 登出时会话销毁失败：', err && err.message);
+      req.auditUserId = uid;
+      auth.audit(req, 'logout.failed', { detail: String((err && err.message) || '').slice(0, 120) });
+      return res.redirect('/login');
+    }
+    // 审计写在销毁成功之后：先写「已登出」再销毁失败的话，审计与事实相反
+    req.auditUserId = uid;
+    auth.audit(req, 'logout');
     res.redirect('/login');
   });
 });

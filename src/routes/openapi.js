@@ -74,21 +74,54 @@ function markDraftUsed(id, result) {
 
 /* ------------------------------- 鉴权中间件 ------------------------------- */
 
+/**
+ * 开放 API 鉴权失败：留痕 + 按来源 IP 的失败预算。
+ * 原来这一面完全不在审计里（事后无法回答「这个令牌有没有被人试过」「只读助手有没有尝试写账」），
+ * 也没有任何限流 —— 限流挂在鉴权之后，无效令牌永远走不到它。
+ */
+function authFail(req, res, status, body, info = null) {
+  if (info) {
+    // 审计失败本身不会抛（auth.audit 内部兜住），这里只保证不拦响应
+    req.auditUserId = info.userId ?? req.auditUserId ?? null;
+    auth.audit(req, 'api.auth.failed', {
+      entity: 'api_token',
+      entityId: info.tokenId ?? null,
+      detail: info.detail,
+    });
+  }
+  // 失败预算：30 次 / 分钟 / IP。试探泄露的令牌、脚本配错一直打无效令牌，都不该无限打下去
+  if (!rateLimit.hit(`open-fail:${req.ip || 'unknown'}`, 30, 60 * 1000)) {
+    console.warn(`[limit] 429 开放 API 鉴权失败过多 ip=${req.ip}`);
+    return res.status(429).json({ ok: false, code: 'rate_limited', retryable: true, error: '鉴权失败次数过多，请稍后重试' });
+  }
+  return res.status(status).json(body);
+}
+
 function requireToken(req, res, next) {
   const m = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
   const plain = m ? m[1].trim() : '';
-  if (!plain) return res.status(401).json({ ok: false, error: '缺少 Bearer 令牌（Authorization: Bearer <令牌>）' });
+  if (!plain) return authFail(req, res, 401, { ok: false, error: '缺少 Bearer 令牌（Authorization: Bearer <令牌>）' });
 
+  // 已吊销的也查出来：只有这样才知道「这个令牌被人试过」（吊销后的试探原来完全不留痕）。
+  // 真正的未知令牌仍然不审计 —— 那种请求只有失败预算，避免被暴力试探撑爆审计表。
   const row = get(
     `SELECT t.*, u.username, u.status AS user_status FROM api_tokens t JOIN users u ON u.id = t.user_id
-     WHERE t.token_hash = ? AND t.revoked_at IS NULL`,
+     WHERE t.token_hash = ?`,
     auth.hashToken(plain)
   );
   // 令牌不随登录会话失效：用户被禁用 / 删除后，令牌必须一并作废
-  if (!row || row.user_status !== 'active') return res.status(401).json({ ok: false, error: '令牌无效或已吊销' });
+  if (!row || row.revoked_at || row.user_status !== 'active') {
+    return authFail(req, res, 401, { ok: false, error: '令牌无效或已吊销' },
+      row ? {
+        userId: Number(row.user_id),
+        tokenId: Number(row.id),
+        detail: row.revoked_at ? `令牌已吊销（${row.revoked_at}）` : '令牌所属账号已被禁用',
+      } : null);
+  }
   // 带有效期的令牌到期就拒（expires_at 为空 = 永不过期）
   if (row.expires_at && String(row.expires_at) < nowStr()) {
-    return res.status(401).json({ ok: false, error: '令牌已过期：请到「设置 → 开放 API」重新签发一个' });
+    return authFail(req, res, 401, { ok: false, error: '令牌已过期：请到「设置 → 开放 API」重新签发一个' },
+      { userId: Number(row.user_id), tokenId: Number(row.id), detail: `令牌已过期（${row.expires_at}）` });
   }
 
   // 令牌绑定账本时，写入权限按「该账本的成员角色」实时判定：
@@ -100,11 +133,15 @@ function requireToken(req, res, next) {
   if (bound) {
     const member = get('SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?', bound, row.user_id);
     if (!member || (!readOnly && !auth.canWrite(member.role))) {
-      return res.status(403).json({
+      return authFail(req, res, 403, {
         ok: false,
         error: readOnly
           ? '令牌绑定的账本已无权访问（成员已移出）'
           : '令牌绑定的账本已无权写入（成员已移出或权限已变更）',
+      }, {
+        userId: Number(row.user_id),
+        tokenId: Number(row.id),
+        detail: readOnly ? '只读令牌已无权访问绑定账本（成员已移出）' : '令牌已无权写入绑定账本（成员已移出或权限已变更）',
       });
     }
     ledgerId = bound;
@@ -119,20 +156,20 @@ function requireToken(req, res, next) {
       row.user_id
     );
     if (members.length > 1) {
-      return res.status(403).json({
+      return authFail(req, res, 403, {
         ok: false,
         code: 'ledger_not_bound',
         retryable: false,
         error: '该令牌没有绑定账本，而用户名下有多个账本：为避免记错账本，请重新签发一个绑定账本的令牌（设置 → 开放 API）',
-      });
+      }, { userId: Number(row.user_id), tokenId: Number(row.id), detail: '未绑定账本的令牌遇到多个账本' });
     }
     ledgerId = Number(members[0]?.ledger_id) || 0;
   }
   if (!ledgerId) {
-    return res.status(403).json({
+    return authFail(req, res, 403, {
       ok: false,
       error: readOnly ? '该令牌未绑定账本，且用户名下没有可访问的账本' : '该令牌未绑定账本，且用户名下没有可写的账本',
-    });
+    }, { userId: Number(row.user_id), tokenId: Number(row.id), detail: '未绑定账本的令牌名下没有可用账本' });
   }
 
   req.openAuth = {
@@ -154,8 +191,12 @@ router.use(requireToken);
 router.use((req, res, next) => {
   if (req.openAuth.scope === 'read' && !req.path.startsWith('/mcp')
     && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
-    return res.status(403).json({
+    return authFail(req, res, 403, {
       ok: false, error: '这是只读令牌，不能写入：需要记账请用可读写令牌', code: 'forbidden', retryable: false,
+    }, {
+      userId: req.openAuth.userId,
+      tokenId: req.openAuth.tokenId,
+      detail: `只读令牌尝试写请求 ${req.method} ${req.path}`,
     });
   }
   next();
@@ -2008,7 +2049,9 @@ router.get('/attachments/:id', (req, res) => {
   if (!found) return res.status(404).json({ ok: false, error: '截图不存在' });
   res.type(MIME_EXT[found.row.mime] ? found.row.mime : 'application/octet-stream');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, max-age=86400');
+  // 与 /uploads 的签名链接同一口径（private, no-store）：带令牌取到的截图不该在令牌吊销 / 成员移出之后
+  // 还留在本地缓存里 24 小时
+  res.setHeader('Cache-Control', 'private, no-store');
   res.sendFile(found.abs);
 });
 
