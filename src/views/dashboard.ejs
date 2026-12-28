@@ -32,7 +32,7 @@
     <div class="label">本月结余</div>
     <div class="value amount <%= cur.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(cur.net) %></div>
     <%# 每段各自 nowrap：窄屏只在「·」处折行，不会把「负债 ¥16.91万」拆成两行 %>
-    <div class="delta"><span class="nowrap">共 <%= cur.count %> 笔</span> · <span class="nowrap">日均 <%= helpers.fmtAmount(Math.round(cur.expense / daysForAvg)) %></span></div>
+    <div class="delta"><span class="nowrap">收支 <%= cur.count %> 笔</span> · <span class="nowrap">日均 <%= helpers.fmtAmount(Math.round(cur.expense / daysForAvg)) %></span></div>
   </div>
   <div class="stat">
     <div class="label">净资产</div>

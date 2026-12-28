@@ -429,6 +429,11 @@ function insertTxnRow(ledgerId, userId, row) {
     throw new Error(`未知的交易类型「${String(row.type)}」`);
   }
   const amount = Number(row.amount_cents);
+  // 金额必须是安全整数且不超内核上限：导入路径的解析上限（2^53）比 parseAmount 的 MAX_AMOUNT_CENTS 宽，
+  // 超限值落库后，某账户的 SUM 一旦超过 2^53 就会在 JS 侧被舍入 —— 余额与流水合计从此差 1 分且不再自愈。
+  if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_AMOUNT_CENTS) {
+    throw new Error('金额无效');
+  }
   const rate = row.rate === undefined || row.rate === null ? 1 : Number(row.rate);
   const now = nowStr();
   const info = run(
@@ -1065,19 +1070,24 @@ function syncDebts(ledgerId) {
 
 /* --------------------------------- 统计聚合 -------------------------------- */
 
-/** 区间收支合计 */
+/** 区间收支合计。count 是收支笔数（转账 / 借贷 / 投资 / 余额调整不算），expenseCount 只算支出 */
 function summary(ledgerId, start, end) {
   const row = get(
     `SELECT
       COALESCE(SUM(CASE WHEN type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN amount_base_cents ELSE 0 END),0) AS income,
       COALESCE(SUM(CASE WHEN type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN amount_base_cents ELSE 0 END),0) AS expense,
-      COUNT(*) AS count
+      COALESCE(SUM(CASE WHEN type IN (${INCOME_TYPES.map(() => '?').join(',')}) OR type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN 1 ELSE 0 END),0) AS count,
+      COALESCE(SUM(CASE WHEN type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN 1 ELSE 0 END),0) AS expense_count
      FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date BETWEEN ? AND ?`,
-    ...INCOME_TYPES, ...EXPENSE_TYPES, ledgerId, start, end
+    ...INCOME_TYPES, ...EXPENSE_TYPES, ...INCOME_TYPES, ...EXPENSE_TYPES, ...EXPENSE_TYPES, ledgerId, start, end
   );
   const income = Number(row?.income || 0);
   const expense = Number(row?.expense || 0);
-  return { income, expense, net: income - expense, count: Number(row?.count || 0) };
+  return {
+    income, expense, net: income - expense,
+    count: Number(row?.count || 0),
+    expenseCount: Number(row?.expense_count || 0),
+  };
 }
 
 /**

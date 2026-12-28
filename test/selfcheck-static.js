@@ -2744,6 +2744,23 @@ console.log(out.join('\n'));
     openJs.includes('splits: txn.splitsOf(id),'), '');
 }
 
+// 第八十九批：合计笔数只算收支 + 落库金额上限
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const sumAt = txnJs.indexOf('function summary(');
+  const sumSrc = txnJs.slice(sumAt, sumAt + 1200);
+
+  ok('summary 的笔数按收支类型统计（转账 / 借贷 / 投资 / 余额调整不算），并给出支出笔数',
+    sumSrc.includes('AS expense_count') && sumSrc.includes('expenseCount: Number(row?.expense_count || 0),')
+    && !sumSrc.includes('COUNT(*)'), '');
+  ok('首页写「收支 N 笔」、预算页写支出笔数（原来两处都写全部流水笔数，与收支两栏对不上）',
+    read('src/views/dashboard.ejs').includes('收支 <%= cur.count %> 笔')
+    && read('src/views/budgets.ejs').includes('共 <%= overall.expenseCount %> 笔'), '');
+  ok('落库入口校验金额上限与安全整数（导入路径的解析上限比内核宽，超限值会让 SUM 超过 2^53 被舍入）',
+    txnJs.includes('if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_AMOUNT_CENTS) {'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);
