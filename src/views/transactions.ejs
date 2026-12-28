@@ -114,6 +114,10 @@
   <% if (ignoredFilters && ignoredFilters.length) { %>
     <div class="flash warn mt12"><span><%= ignoredFilters.join('、') %>这一项不是合法的筛选值，已忽略。</span></div>
   <% } %>
+  <%# 本页不支持的参数（搜索页才有）：原来静默丢掉，页面照样显示「共 N 笔」 %>
+  <% if (unsupported && unsupported.length) { %>
+    <div class="flash warn mt12"><span>本页不支持按<%= unsupported.join('、') %>筛选，这一项已忽略（要用请到「搜索筛选」页）。</span></div>
+  <% } %>
 </div>
 
 <div class="row between mb12">

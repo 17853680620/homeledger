@@ -168,8 +168,11 @@ function buildWhere(ledgerId, f = {}) {
     const parts = [
       "t.note LIKE ? ESCAPE '\\'", "t.merchant LIKE ? ESCAPE '\\'", "c.name LIKE ? ESCAPE '\\'",
       "pc.name LIKE ? ESCAPE '\\'", "a.name LIKE ? ESCAPE '\\'",
+      // 转入账户也要能搜到：按账户**筛选**是两侧都算（下面 f.accountId 那段），搜「招商银行」却只搜付款侧 ——
+      // 转进招商银行的转账就搜不到，用户会以为这笔丢了
+      "ta.name LIKE ? ESCAPE '\\'",
     ];
-    const ps = [kw, kw, kw, kw, kw];
+    const ps = [kw, kw, kw, kw, kw, kw];
     // 金额按「元」精确匹配。原先是 CAST(amount_base_cents AS TEXT) LIKE —— 拿「分」的十进制串做子串匹配：
     // 搜 100 会命中 1.00 / 10.00 / 100.00 / 110.00 一整屏，搜 35.20 反而一条都搜不到（库里是 3520）。
     // 关键词本身是合法金额写法时才参与金额匹配，否则只搜文本。
@@ -238,14 +241,14 @@ function listTransactions(ledgerId, f = {}) {
   const { sql, params } = buildWhere(ledgerId, f);
   const pageSize = Math.min(Math.max(Number(f.pageSize) || 30, 1), 200);
   // 取整并夹上限：page=1e308 / 1.5 会让 OFFSET 变成非整数，SQLite 直接 datatype mismatch（500）
-  const page = Math.min(Math.max(Math.trunc(Number(f.page)) || 1, 1), 1e6);
+  const pageRaw = Math.min(Math.max(Math.trunc(Number(f.page)) || 1, 1), 1e6);
   // 总数与合计一次扫出来：带关键词时这两条 SQL 各要过一遍全表 LIKE（备注 / 商家 / 分类 / 父分类 / 账户五个列），
   // 合并后少扫一遍；顺带保证 total 与 sum 出自同一次扫描（并发写入时不会一个看到新行、一个没看到）。
   // 没有关键词时聚合根本用不到分类 / 账户表：去掉这三个 LEFT JOIN 才能走覆盖索引
   // transactions(ledger_id, deleted_at, type, amount_base_cents) —— 带 JOIN 时覆盖索引失效
   //（实测 20 万行：带 JOIN 240ms，去掉 JOIN 且有覆盖索引 51ms；只去掉 JOIN 不加索引不提速）。
   const aggFrom = f.keyword
-    ? 'transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id'
+    ? 'transactions t LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN categories pc ON pc.id = c.parent_id LEFT JOIN accounts ta ON ta.id = t.to_account_id'
     : 'transactions t';
   const aggTypes = [...INCOME_TYPES, ...EXPENSE_TYPES];
   const aggSelect = (where) => `SELECT
@@ -274,6 +277,10 @@ function listTransactions(ledgerId, f = {}) {
     agg = get(aggSelect(sql), ...aggTypes, ...params);
   }
   const total = Number(agg?.c || 0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  // 页码夹到实际页数：越界的页码原来会落到空页，而空态文案写的是「还没有记录」（total 明明 > 0），
+  // 翻页器在只有一页时又不渲染，用户除了改 URL 没有出路
+  const page = Math.min(pageRaw, pages);
 
   const sortMap = {
     date_desc: 't.txn_date DESC, t.id DESC',
@@ -295,7 +302,7 @@ function listTransactions(ledgerId, f = {}) {
 
   return {
     rows, total, page, pageSize,
-    pages: Math.max(1, Math.ceil(total / pageSize)),
+    pages,
     sum: { income: Number(agg?.income || 0), expense: Number(agg?.expense || 0) },
   };
 }

@@ -219,14 +219,24 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const acc = get('SELECT * FROM accounts WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!acc) return res.status(404).render('error', { title: '账户不存在', message: '该账户可能已被删除。' });
+  // 重复的查询参数会被解析成数组、原样传下去 node:sqlite 绑定直接抛错（整页 500）；日期也要校验
+  const first = (v) => (Array.isArray(v) ? v[0] : v);
+  const badDates = [];
+  const dateParam = (v, label) => {
+    const s = String(first(v) ?? '').trim();
+    if (!s) return '';
+    if (!txn.isValidDate(s)) { badDates.push(label); return ''; }
+    return s;
+  };
   const f = {
     accountId: Number(acc.id),
-    from: req.query.from || '',
-    to: req.query.to || '',
-    page: Number(req.query.page) || 1,
+    from: dateParam(req.query.from, '起始日期'),
+    to: dateParam(req.query.to, '结束日期'),
+    page: Number(first(req.query.page)) || 1,
     pageSize: 40,
     sort: 'date_desc',
   };
+  if (f.from && f.to && f.from > f.to) { badDates.push('日期区间（起始日晚于结束日）'); f.from = ''; f.to = ''; }
   const result = txn.listTransactions(ledgerId, f);
   const form = fd.txFormData(ledgerId);
   // 筛选区间内这个账户的「流入 / 流出」：listTransactions 的 sum 只算收支（不含转账 / 借贷 / 投资 / 余额调整），
@@ -261,7 +271,7 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
     }
   }
   res.render('account-detail', {
-    title: `账户 · ${acc.name}`, activeNav: 'accounts', acc, f, result, flow: { inflow, outflow },
+    title: `账户 · ${acc.name}`, activeNav: 'accounts', acc, f, result, flow: { inflow, outflow }, badDates,
     groups: txn.groupByDate(result.rows), form,
     typeLabel: ACCOUNT_TYPE_MAP[acc.type]?.label || acc.type,
   });

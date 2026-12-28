@@ -182,8 +182,17 @@ router.get('/search', auth.requireLogin, (req, res) => {
     !dateOk(toRaw) ? `结束日「${toRaw}」` : null,
     dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw ? '起始日晚于结束日' : null,
   ].filter(Boolean);
+  // 逐项判定：只有一项非法时只丢那一项。整段丢掉的话，横幅只点名非法那一项、另一项却也被静默丢了 ——
+  // 用户以为起始日还在生效，实际是全时间范围（「找到 N 笔 / 支出 / 收入」全部偏大）。区间倒置时两项都丢。
+  const rangeInverted = dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw;
+  const fromOk = dateOk(fromRaw) && !rangeInverted;
+  const toOk = dateOk(toRaw) && !rangeInverted;
   // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
   const ignoredFilters = [];
+  // 本页不支持的参数（明细页才有）：原来静默丢掉，页面照样显示「找到 N 笔」
+  const unsupported = [];
+  if (req.query.month) unsupported.push('月份');
+  if (req.query.kind) unsupported.push('收支方向');
   const f = {
     keyword,
     type: first(req.query.type) || '',
@@ -194,8 +203,8 @@ router.get('/search', auth.requireLogin, (req, res) => {
     source: first(req.query.source) || '',
     // 报销筛选原来只在明细页有：搜索页传了也被忽略（f 里没这个键），页面照样显示「找到 N 笔」
     reimbursable: first(req.query.reimbursable) || '',
-    from: invalidDates.length ? '' : fromRaw,
-    to: invalidDates.length ? '' : toRaw,
+    from: fromOk ? fromRaw : '',
+    to: toOk ? toRaw : '',
     minCents,
     maxCents,
     sort: req.query.sort || 'date_desc',
@@ -213,7 +222,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
-    title: '搜索筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters,
+    title: '搜索筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters, unsupported,
     invalidDates, keywordTruncated: kwRaw.length > keyword.length,
     form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),

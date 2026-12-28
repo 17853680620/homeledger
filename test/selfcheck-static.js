@@ -1738,8 +1738,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && ['周报发送日', '月报发送日', '季报发送日', '年报发送月', '年报发送日'].every((l) => cfgJs.includes(`'${l}'`)), '');
 
   const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
-  ok('批量删除 / 彻底删除 / 恢复后跳回时去掉页码（否则落在空页还提示「还没有记录」）',
-    txnRoute.includes("['delete', 'purge', 'restore'].includes(action)") && txnRoute.includes("u.searchParams.delete('page')"), '');
+  ok('批量删除 / 彻底删除 / 恢复 / 改分类 / 报销入账 / 标记可报销后跳回时去掉页码（否则落在空页还提示「还没有记录」）',
+    txnRoute.includes("['delete', 'purge', 'restore', 'category', 'reimburse', 'reimbursable'].includes(action)")
+    && txnRoute.includes("u.searchParams.delete('page')"), '');
 
   const accRoute = fs.readFileSync(path.join(ROOT, 'src/routes/accounts.js'), 'utf8');
   const accDetail = fs.readFileSync(path.join(ROOT, 'src/views/account-detail.ejs'), 'utf8');
@@ -3899,6 +3900,40 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('AI 面板：确认记入在途时不清空；会话过期跳转前把内容存下来、打开时恢复',
     asJs.includes("if (msgs.querySelector('.ai-confirm-btn:disabled')) return;")
     && asJs.includes("sessionStorage.setItem('hl-ai-pending'") && asJs.includes("sessionStorage.getItem('hl-ai-pending')"), '');
+}
+
+// 第一百二十六批：搜索 / 筛选 / 排序 / 分页（第十轮审计：参数校验、跨入口一致性、页码越界、排序分组）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const dash = read('src/routes/dashboard.js');
+  const txnRoute = read('src/routes/transactions.js');
+  const txnLib = read('src/lib/txn.js');
+  const accRoute = read('src/routes/accounts.js');
+  const listView = read('src/views/partials/txn-list.ejs');
+  ok('搜索页起止日期逐项判定（只有一项非法时只丢那一项）',
+    dash.includes('const fromOk = dateOk(fromRaw) && !rangeInverted;')
+    && dash.includes('from: fromOk ? fromRaw : \'\',') && dash.includes('to: toOk ? toRaw : \'\','), '');
+  ok('明细页：重复参数取第一个、日期与枚举非法值点名、关键词 trim + 限长',
+    txnRoute.includes('const first = (v) => (Array.isArray(v) ? v[0] : v);')
+    && txnRoute.includes('function dateParam(v, label, ignored) {')
+    && txnRoute.includes('function enumParam(v, label, allowed, ignored) {')
+    && txnRoute.includes("keyword: String(first(req.query.q) || '').trim().slice(0, 100),"), '');
+  ok('页码越界自动夹到最后一页（不再落到「还没有记录」的空页）',
+    txnLib.includes('const page = Math.min(pageRaw, pages);') && txnLib.includes('const pageRaw = Math.min('), '');
+  ok('按金额排序时不按日分组，列表对没有日期的分组不渲染日期头',
+    txnRoute.includes("String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }]")
+    && listView.includes('<% if (g.date) { %><div class="txn-day-head">'), '');
+  ok('本页不支持的筛选参数会说明已忽略（明细页的金额区间、搜索页的月份与收支方向）',
+    txnRoute.includes("if (req.query.min || req.query.max) unsupported.push('金额区间');")
+    && dash.includes("if (req.query.month) unsupported.push('月份');")
+    && read('src/views/transactions.ejs').includes('本页不支持按')
+    && read('src/views/search.ejs').includes('本页不支持按'), '');
+  ok('关键词搜索覆盖转入账户名（聚合与列表都 join 了 ta）',
+    txnLib.includes("ta.name LIKE ? ESCAPE '\\\\'")
+    && txnLib.includes('LEFT JOIN accounts ta ON ta.id = t.to_account_id'), '');
+  ok('账户明细页：重复参数取第一个、日期校验、翻页链接对日期做 URL 编码',
+    accRoute.includes('const badDates = [];') && accRoute.includes('const dateParam = (v, label) => {')
+    && read('src/views/account-detail.ejs').includes('from=<%= encodeURIComponent(f.from) %>'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

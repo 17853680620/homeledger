@@ -107,28 +107,57 @@ router.get('/', auth.requireLogin, (req, res) => {
   }
   // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
   const ignoredFilters = [];
+  // 重复的查询参数（?type=a&type=b）Express 会解析成数组，原样传下去 node:sqlite 绑定直接抛错（整页 500）；
+  // 字符串型筛选一律取第一个值（与搜索页、导出 CSV 同一口径）
+  const first = (v) => (Array.isArray(v) ? v[0] : v);
+  /** 起止日期要校验：2026-02-30 会静默把那一天排除、区间倒置会静默返回空 —— 与搜索页同一口径，非法就点名 */
+  function dateParam(v, label, ignored) {
+    const s = String(first(v) ?? '').trim();
+    if (!s) return '';
+    if (!txn.isValidDate(s)) { ignored.push(label); return ''; }
+    return s;
+  }
+  /** 枚举型筛选：非法值点名提示（?type=foo 原来静默返回 0 笔、?kind=foo 静默当成不筛、?sort=foo 静默退回默认） */
+  function enumParam(v, label, allowed, ignored) {
+    const s = String(first(v) ?? '').trim();
+    if (!s) return '';
+    if (!allowed.includes(s)) { ignored.push(label); return ''; }
+    return s;
+  }
+  let from = dateParam(req.query.from, '起始日期', ignoredFilters);
+  let to = dateParam(req.query.to, '结束日期', ignoredFilters);
+  if (from && to && from > to) { ignoredFilters.push('日期区间（起始日晚于结束日）'); from = ''; to = ''; }
+  // 本页不支持的参数（搜索页才有）：原来静默丢掉，页面照样显示「共 N 笔」
+  const unsupported = [];
+  if (req.query.min || req.query.max) unsupported.push('金额区间');
   const f = {
-    type: req.query.type || '',
-    kind: req.query.kind || '',
+    type: enumParam(req.query.type, '类型', Object.keys(TXN_TYPE_MAP), ignoredFilters),
+    kind: enumParam(req.query.kind, '收支方向', ['expense', 'income'], ignoredFilters),
     categoryId: u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
     accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
     memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
     tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
-    source: req.query.source || '',
+    // 来源不做枚举校验：取值比下拉里的多，拦错会误伤
+    source: first(req.query.source) || '',
     month: monthParam(req.query.month, ignoredFilters),
-    from: req.query.from || '',
-    to: req.query.to || '',
-    keyword: req.query.q || '',
-    reimbursable: req.query.reimbursable || '',
-    sort: req.query.sort || 'date_desc',
-    page: Number(req.query.page) || 1,
+    from,
+    to,
+    // 关键词与搜索页同一口径：trim + 限长 100（不限的话长关键词会被回显进每一个翻页链接）
+    keyword: String(first(req.query.q) || '').trim().slice(0, 100),
+    reimbursable: enumParam(req.query.reimbursable, '报销状态', ['yes', 'done'], ignoredFilters),
+    sort: enumParam(req.query.sort, '排序', ['date_desc', 'date_asc', 'amount_desc', 'amount_asc', 'deleted_desc'], ignoredFilters) || 'date_desc',
+    page: Number(first(req.query.page)) || 1,
     pageSize: 40,
   };
   const result = txn.listTransactions(ledgerId, f);
   const form = fd.txFormData(ledgerId);
   res.render('transactions', {
     title: '账单明细', activeNav: 'transactions',
-    f, result, groups: txn.groupByDate(result.rows), form, ignoredFilters,
+    f, result,
+    // 按金额排序时同一天的行会散开，按日分组会出现多个「同一天」的小计头（各带一个不同的本页合计，看着像重复入账）。
+    // 这时不分组：整页一组（txn-list 对没有日期的分组不渲染日期头）。
+    groups: String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }] : txn.groupByDate(result.rows),
+    form, ignoredFilters, unsupported,
   });
 });
 
@@ -427,7 +456,9 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   }
   // 删除 / 彻底删除 / 恢复之后列表变短：带着原页码回去可能落在空页上（还提示「还没有记录」），所以去掉页码
   let backTo = auth.safeNext(req.body.back) || '/transactions';
-  if (['delete', 'purge', 'restore'].includes(action)) {
+  // 改分类 / 报销入账 / 标记可报销同样会让被改的行离开当前筛选结果集（?category_id=X 下改分类、
+  // ?reimbursable=yes 下报销入账），带着原页码回去一样会落在空页上
+  if (['delete', 'purge', 'restore', 'category', 'reimburse', 'reimbursable'].includes(action)) {
     try {
       const u = new URL(backTo, 'http://localhost');
       u.searchParams.delete('page');

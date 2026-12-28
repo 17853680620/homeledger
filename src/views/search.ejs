@@ -99,6 +99,10 @@
   <% if (keywordTruncated) { %>
     <div class="flash warn mt12"><span>关键词太长，只按前 100 个字符搜索。</span></div>
   <% } %>
+  <%# 本页不支持的参数（明细页才有）：原来静默丢掉，页面照样显示「找到 N 笔」 %>
+  <% if (unsupported && unsupported.length) { %>
+    <div class="flash warn mt12"><span>本页不支持按<%= unsupported.join('、') %>筛选，这一项已忽略（要用请到「账单明细」页）。</span></div>
+  <% } %>
 </div>
 
 <% if (hasQuery) { %>
@@ -120,7 +124,7 @@
     <div class="empty">
       
       输入关键词或选择条件开始搜索
-      <div class="small mt8">支持按备注、商家、分类名、金额搜索，也可以组合日期与金额区间</div>
+      <div class="small mt8">支持按备注、商家、分类名、账户名（含转入账户）、金额搜索，也可以组合日期与金额区间</div>
     </div>
   </div>
 <% } %>
