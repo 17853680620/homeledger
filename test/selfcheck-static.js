@@ -1114,7 +1114,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('导入逐行套事务（失败的行不留孤儿账户）',
     imp.includes('if (e === ROW_SKIPPED) continue;') && imp.includes('throw ROW_SKIPPED;'), '');
   ok('没有订单号的行按「文件内第几次出现」编号（否则同日同额同商家的第二笔会被当重复吞掉）',
-    imp.includes('const seenCounts = new Map()') && imp.includes('fp = `${base}#${n}`'), '');
+    imp.includes('const seenCounts = new Map()') && imp.includes('return `${base}#${n}`;')
+    && imp.includes('if (rec.order_no) return base;'), '');
   ok('导出 CSV 时含单独回车符的单元格也加引号（否则 Excel 会把这一行拆成两行）',
     imp.includes('/[",\\n\\r]/.test(out)'), '');
 }
@@ -1984,8 +1985,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('AI 自动入库有在途占位（查指纹与写指纹之间隔着整个模型调用，并发相同请求会各记一遍）',
     ai.includes('const inflightFingerprints = new Set();') && ai.includes('inflightFingerprints.add(fingerprint);')
     && ai.includes('inflightFingerprints.delete(inflightFp);'), '');
-  ok('导入去重的指纹只预载本次记录覆盖的日期区间（原来全量预载本账本所有导入流水）',
-    importers.split('AND txn_date BETWEEN ? AND ?').length - 1 >= 2, '');
+  ok('导入去重的指纹只预载本次记录覆盖的日期区间（原来全量预载本账本所有导入流水；预览与提交现在共用同一处）',
+    importers.split('AND txn_date BETWEEN ? AND ?').length - 1 >= 1
+    && importers.includes('function buildDupSet(ledgerId, list) {'), '');
   ok('库文件权限收紧到 600，并定期再收紧（-wal / -shm 会被 SQLite 重建）',
     dbJs.includes('const tightenDbPerms') && dbJs.includes('fs.chmodSync(f, 0o600)')
     && dbJs.includes('setInterval(tightenDbPerms'), '');
@@ -2655,6 +2657,28 @@ console.log(out.join('\n'));
   ok('查看全部页是表格（日期 / 金额 / 商家 / 订单号 / 原因）并有返回链接',
     failuresView.includes('<th>原因</th>') && failuresView.includes('返回账单导入')
     && failuresView.includes('r.reason ||'), '');
+}
+
+// 第八十五批：导入预览的「已经在账本里」与提交阶段共用同一份去重口径
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const imp = read('src/lib/importers.js');
+  const appJs = read('public/js/app.js');
+
+  ok('指纹与预载集合抽成共用函数（预览与提交原来各算各的，口径差两档）',
+    imp.includes('const fingerprint = (date, cents, merchant, orderNo, type) =>')
+    && imp.includes('function rowFingerprint(rec, seenCounts)')
+    && imp.includes('function buildDupSet(ledgerId, list)'), '');
+  ok('预览复用提交阶段的同一份集合与同一个行指纹（预览说几笔，提交就跳几笔）',
+    imp.includes('const dupSet = buildDupSet(ledgerId, list);')
+    && imp.includes('for (const r of list) if (dupSet.has(rowFingerprint(r, seenCounts))) dup++;')
+    && imp.includes('const fp = rowFingerprint(rec, seenCounts);')
+    && !imp.includes('fp = `${base}#${n}`'), '');
+  ok('预载集合仍认「导入时存下的原始指纹」（用户改过金额 / 商家的行不会被再导一遍）',
+    imp.includes('if (meta && meta.import_fp) set.add(String(meta.import_fp));')
+    && imp.includes("if (!(meta && meta.order_no)) set.add(`${base}#0`);"), '');
+  ok('预览文案补上「收支方向」这个判重维度（指纹里本来就比方向）',
+    appJs.includes('日期、金额、商家、订单号、收支方向都对得上'), '');
 }
 
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

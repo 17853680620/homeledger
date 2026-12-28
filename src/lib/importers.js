@@ -489,16 +489,35 @@ function reactivateArchived(ledgerId, name, reactivated) {
 }
 
 /**
- * 预览用：这份记录里有多少条已经在库里（重复导入同一份文件时用）。
- * 提交阶段的去重更严（没有订单号的行还按「文件内第几次出现」编号），这里只做粗估 ——
- * 预览原来完全不去重，重复导入时显示「N 笔 / 合计 X」，提交却全部跳过，用户核对完才发现。
+ * 去重指纹：日期 + 金额 + 商家 + 订单号 + 收支方向。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔；
+ * 不带方向的话，没有订单号的通用 CSV 里同一天的同额支出和同额收入也会互相顶掉
  */
-function estimateDuplicates(ledgerId, records) {
+const fingerprint = (date, cents, merchant, orderNo, type) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}|${type || ''}`;
+
+/**
+ * 一行记录的指纹。没有订单号的行按「同一份文件里第几次出现」编号（seenCounts 跨行累积）：
+ * 否则「同日同额同商家」的第二笔真实交易会被当重复吞掉。序号按文件内容算，同一份文件重复导入时稳定，幂等仍成立。
+ */
+function rowFingerprint(rec, seenCounts) {
+  const base = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no, rec.type);
+  if (rec.order_no) return base;
+  const n = seenCounts.get(base) || 0;
+  seenCounts.set(base, n + 1);
+  return `${base}#${n}`;
+}
+
+/**
+ * 预载账本里已有导入行的指纹集合。预览与提交共用这一份口径：两边各算各的，
+ * 就会出现「预览说 0 笔重复，提交却跳过了几笔」（或反过来），用户核对完才发现数字对不上。
+ * 已软删的导入行也要算进来：用户删过某笔导入行后重导同一份文件，不带上它们就会把已删的行原样再入库一遍
+ * （等于复活用户删掉的东西）。
+ * 只取本次记录覆盖的日期区间：指纹里带日期，区间外的行不可能命中；全量预载在十万行时
+ * 内存峰值上百 MB、耗时数秒，而且全程同步阻塞事件循环（/healthz 跟着卡）。
+ */
+function buildDupSet(ledgerId, list) {
   const set = new Set();
-  // 同样只取本次记录覆盖的日期区间（指纹里带日期，区间外的行不可能命中）
-  const dates = (records || []).map((r) => r.txn_date).filter(Boolean).sort();
-  const minDate = dates.length ? dates[0] : null;
-  const maxDate = dates.length ? dates[dates.length - 1] : null;
+  const dates = list.map((r) => r.txn_date).filter(Boolean).sort();
+  const [minDate, maxDate] = dates.length ? [dates[0], dates[dates.length - 1]] : [null, null];
   for (const t of all(
     'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?'
     + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
@@ -506,12 +525,27 @@ function estimateDuplicates(ledgerId, records) {
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    set.add(`${t.txn_date}|${t.amount_base_cents}|${t.merchant || ''}|${(meta && meta.order_no) || ''}|${t.type || ''}`);
+    const base = fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type);
+    set.add(base);
+    // 没有订单号的行：导入时指纹带「文件内第几次出现」（见 rowFingerprint），老记录按第一次出现算
+    if (!(meta && meta.order_no)) set.add(`${base}#0`);
+    // 导入时把原始指纹存进了 ai_json：用户事后改过金额 / 商家 / 日期也能对上，不会把同一行再导一遍
+    if (meta && meta.import_fp) set.add(String(meta.import_fp));
   }
+  return set;
+}
+
+/**
+ * 预览用：这份记录里有多少条已经在库里（重复导入同一份文件时用）。
+ * 指纹口径与 importRecords 逐字一致（同一份 buildDupSet + rowFingerprint）：预览说几笔，提交就跳几笔。
+ * 只按 records 算：「不计收支」行是否入库用户还没选，页面上的「实际新增约 N 笔」也是拿 records 的条数减的。
+ */
+function estimateDuplicates(ledgerId, records) {
+  const list = records || [];
+  const dupSet = buildDupSet(ledgerId, list);
+  const seenCounts = new Map();
   let dup = 0;
-  for (const r of records || []) {
-    if (set.has(`${r.txn_date}|${r.amount_cents}|${r.merchant || ''}|${r.order_no || ''}|${r.type || ''}`)) dup++;
-  }
+  for (const r of list) if (dupSet.has(rowFingerprint(r, seenCounts))) dup++;
   return dup;
 }
 
@@ -672,30 +706,8 @@ function importRecords({
   const currency = txn.baseCurrency();
   // 默认账户必须属于本账本：传进来的 id 可能是别的账本的账户
   const fallbackAccountId = txn.pickAccount(ledgerId, defaultAccountId);
-  // 去重指纹：日期 + 金额 + 商家 + 订单号 + 收支方向。只用前三项会把「同日同额同商家」的两笔真实交易吞掉一笔；
-  // 不带方向的话，没有订单号的通用 CSV 里同一天的同额支出和同额收入也会互相顶掉
-  const fingerprint = (date, cents, merchant, orderNo, type) => `${date}|${cents}|${merchant || ''}|${orderNo || ''}|${type || ''}`;
-  const dupSet = new Set();
-  // 预载已有记录指纹，避免重复导入。已软删的导入行也要算进来：用户删过某笔导入行后重导同一份文件，
-  // 不带上它们就会把已删的行原样再入库一遍（等于复活用户删掉的东西）。
-  // 只取本次记录覆盖的日期区间：指纹里带日期，区间外的行不可能命中；全量预载在十万行时
-  // 内存峰值上百 MB、耗时数秒，而且全程同步阻塞事件循环（/healthz 跟着卡）
-  const dateRange = list.map((r) => r.txn_date).filter(Boolean).sort();
-  const [minDate, maxDate] = dateRange.length ? [dateRange[0], dateRange[dateRange.length - 1]] : [null, null];
-  for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?'
-    + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
-    ledgerId, 'import', ...(minDate ? [minDate, maxDate] : [])
-  )) {
-    let meta = null;
-    try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
-    const base = fingerprint(t.txn_date, t.amount_base_cents, t.merchant, meta && meta.order_no, t.type);
-    dupSet.add(base);
-    // 没有订单号的行：导入时指纹带「文件内第几次出现」（见下面 processRow 的说明），老记录按第一次出现算
-    if (!(meta && meta.order_no)) dupSet.add(`${base}#0`);
-    // 导入时把原始指纹存进了 ai_json：用户事后改过金额 / 商家 / 日期也能对上，不会把同一行再导一遍
-    if (meta && meta.import_fp) dupSet.add(String(meta.import_fp));
-  }
+  // 预载已有记录指纹，避免重复导入（与预览的「已经在账本里」同一份口径，见 buildDupSet）
+  const dupSet = buildDupSet(ledgerId, list);
   // 没有订单号的行按「同一份文件里第几次出现」编号：否则「同日同额同商家」的第二笔真实交易会被当重复吞掉
   const seenCounts = new Map();
 
@@ -723,14 +735,7 @@ function importRecords({
         // 逐行套一层事务（内层是 SAVEPOINT）：这一行自动建的账户与写入的流水同生共死 ——
         // 失败的行不留孤儿账户（原来一侧建了户、另一侧解析不出来，这一行失败却把账户留在账本里）
         tx(() => {
-        const base = fingerprint(rec.txn_date, rec.amount_cents, rec.merchant, rec.order_no, rec.type);
-        // 没有订单号的行按「同一份文件里第几次出现」编号：序号按文件内容算，同一份文件重复导入时稳定，幂等仍成立
-        let fp = base;
-        if (!rec.order_no) {
-          const n = seenCounts.get(base) || 0;
-          seenCounts.set(base, n + 1);
-          fp = `${base}#${n}`;
-        }
+        const fp = rowFingerprint(rec, seenCounts);
         if (dupSet.has(fp)) { skipped++; return; }
 
         let categoryId = null;

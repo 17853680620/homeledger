@@ -1251,8 +1251,9 @@
       html += '<div class="card">';
       html += '<div class="card-head"><h2>将导入的明细</h2></div>';
       // 重复导入同一份文件时，原来的预览显示「N 笔」而提交全部跳过（去重只在提交阶段做）
+      // 条数与提交阶段同一份去重口径（见 importers.js 的 buildDupSet）：预览说几笔，提交就跳几笔
       if (res.estimatedDup) {
-        html += '<div class="flash warn">其中 <b>' + res.estimatedDup + '</b> 笔已经在账本里了（日期、金额、商家、订单号都对得上），' +
+        html += '<div class="flash warn">其中 <b>' + res.estimatedDup + '</b> 笔已经在账本里了（日期、金额、商家、订单号、收支方向都对得上），' +
           '导入时会自动跳过，实际新增约 ' + Math.max(0, res.count - res.estimatedDup) + ' 笔。</div>';
       }
       if (res.guessedAccountCount) {
