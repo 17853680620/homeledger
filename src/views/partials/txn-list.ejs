@@ -23,7 +23,7 @@
   <% groups.forEach(function(g){ %>
     <div class="txn-day">
       <div class="txn-day-head">
-        <% if (showCheckbox) { %><input type="checkbox" class="bulk-all-day" style="margin-right:2px" aria-label="全选本日"><% } %>
+        <% if (showCheckbox) { %><label class="check-hit" style="margin-right:2px"><input type="checkbox" class="bulk-all-day" aria-label="全选本日"></label><% } %>
         <span class="bold" style="color:var(--text-2)"><%= helpers.relDate(g.date) %></span>
         <span class="muted tiny"><%= helpers.weekdayOf(g.date) %></span>
         <span class="day-sum">
@@ -38,7 +38,7 @@
         <div class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
           <%# 只读成员不显示勾选框：批量条里的操作全是写操作，点了只会跳 403 整页错误 %>
           <% if (showCheckbox && canWrite(ledger && ledger.role)) { %>
-            <input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>">
+            <label class="check-hit"><input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"></label>
           <% } %>
           <div class="txn-ico" style="background:<%= t.category_color ? t.category_color + '18' : 'var(--card-2)' %>"><%= t.category_icon || t.type_icon %></div>
           <div class="txn-main">

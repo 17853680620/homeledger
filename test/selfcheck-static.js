@@ -2453,6 +2453,23 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     !css.includes('.txn-save-bar { order: -1; }') && formView.includes('initTxnSaveOrder'), '');
 }
 
+// 第七十三批：裸勾选框的触摸热区
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const css = read('public/css/app.css');
+  const listPartial = read('src/views/partials/txn-list.ejs');
+  const trashView = read('src/views/trash.ejs');
+
+  ok('有 .check-hit 热区：padding 把可点区域撑到 40px，负 margin 抵消布局影响',
+    css.includes('.check-hit { display: inline-flex; align-items: center; justify-content: center; padding: 8px; margin: -8px; cursor: pointer; }'), '');
+  ok('明细页的全选与单笔勾选、回收站的单笔勾选都包在热区里',
+    listPartial.includes('<label class="check-hit" style="margin-right:2px"><input type="checkbox" class="bulk-all-day"')
+    && listPartial.includes('<label class="check-hit"><input type="checkbox" class="bulk-item"')
+    && trashView.includes('<label class="check-hit"><input type="checkbox" class="trash-item"'), '');
+  ok('label 只包住勾选框本身（不包文字），避免把整行文字也变成点击区',
+    !/<label class="check-hit">[^<]*[一-龥]/.test(listPartial), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
