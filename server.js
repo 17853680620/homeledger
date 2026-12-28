@@ -60,36 +60,49 @@ bootstrapAdmin();
  * 还原后库里 attachments 回到备份时间点，备份之后上传的截图在库里没有行、mtime 又是上传时刻
  * （可能是一年前）—— 启动 3 秒后的第一轮孤儿清理会把它们删光。上传备份时会写 7 天宽限标记，
  * 但标记锚在「上传时刻」：隔了 7 天才真正完成还原、或者直接手工换库，标记就没有了。
- * 这里用「库里的实例 id」与「数据目录里记的上次实例 id」比对，变了就重新给 7 天宽限。
- * 整个目录一起还原（data/ 连同这个文件）时两边同源，不会误判。
+ *
+ * 两个身份各管一段，任一变化都重新给 7 天宽限：
+ *   · db.instance_id —— 这台机器上的这个库实例，换机器 / 换源还原时变；
+ *   · db.file_id     —— 这一份库文件，**任何**替换都会变（还原自己昨天的备份、手工拷 homeledger.db）。
+ * 只靠 instance_id 不够：同一台机器的所有备份里它是同一个值，还原自己的旧备份不会触发宽限，
+ * 而那恰恰是最常见的还原方式（原来的注释声称覆盖了「隔了 7 天才完成还原 / 手工换库」，实际只覆盖跨源）。
+ * 整个目录一起还原（data/ 连同这两个文件）时两边同源，不会误判。
  */
 function ensureDbIdentity() {
   try {
-    const idFile = path.join(db.DATA_DIR, 'db-instance-id');
-    const inDb = String(db.getSetting('db.instance_id', '') || '');
-    let onDisk = '';
-    try { onDisk = fs.readFileSync(idFile, 'utf8').trim(); } catch { /* 第一次启动没有这个文件 */ }
-    const write = (id) => { try { fs.writeFileSync(idFile, id); } catch { /* 写不进去就下次再说 */ } };
-    if (!inDb) {
-      // 老库 / 新库：补一个实例 id（写库 + 写文件）
-      const fresh = crypto.randomUUID();
-      db.setSetting('db.instance_id', fresh);
-      write(fresh);
-      return;
-    }
-    if (!onDisk) { write(inDb); return; }
-    if (onDisk === inDb) return;
-    write(inDb);
-    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    try {
-      fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());
-      console.warn(`[restore] 检测到数据库被替换（实例 id ${onDisk.slice(0, 8)} → ${inDb.slice(0, 8)}）：孤儿截图清理宽限到 ${until.toISOString()}`);
-    } catch (e) {
-      console.error('[restore] 检测到数据库被替换，但写宽限标记失败：', e && e.message);
-    }
+    const giveGrace = (why) => {
+      const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      try {
+        fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());
+        console.warn(`[restore] 检测到数据库被替换（${why}）：孤儿截图清理宽限到 ${until.toISOString()}`);
+      } catch (e) {
+        console.error('[restore] 检测到数据库被替换，但写宽限标记失败：', e && e.message);
+      }
+    };
+    // 一段身份：key 存在设置表里、file 存在数据目录里；两边对不上就说明库被换过
+    const check = (key, file, label) => {
+      const idFile = path.join(db.DATA_DIR, file);
+      const inDb = String(db.getSetting(key, '') || '');
+      let onDisk = '';
+      try { onDisk = fs.readFileSync(idFile, 'utf8').trim(); } catch { /* 第一次启动没有这个文件 */ }
+      const write = (id) => { try { fs.writeFileSync(idFile, id); } catch { /* 写不进去就下次再说 */ } };
+      if (!inDb) {
+        // 老库 / 新库：补一个 id（写库 + 写文件）。第一次见到它不算「被换过」，不给宽限。
+        const fresh = crypto.randomUUID();
+        db.setSetting(key, fresh);
+        write(fresh);
+        return;
+      }
+      if (!onDisk) { write(inDb); return; }
+      if (onDisk === inDb) return;
+      write(inDb);
+      giveGrace(`${label} ${onDisk.slice(0, 8)} → ${inDb.slice(0, 8)}`);
+    };
+    check('db.instance_id', 'db-instance-id', '实例 id');
+    check('db.file_id', 'db-file-id', '库文件 id');
   } catch (e) {
     // 校验本身失败（库读不了 / 没有 settings 表）绝不能挡住启动
-    console.error('[restore] 库实例 id 校验失败（不影响启动）：', e && e.message);
+    console.error('[restore] 库身份校验失败（不影响启动）：', e && e.message);
   }
 }
 

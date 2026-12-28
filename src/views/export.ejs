@@ -69,6 +69,10 @@
         安全提示：备份文件里带着<b>会话签名密钥、全部用户的密码哈希、站点密钥（AI Key、通知渠道密钥）</b> ——
         拿到这个文件的人可以在还原出的那份库上伪造会话、离线爆破口令。登录会话行已剔除，但密钥还在。请只存放在你自己控制的地方。
       </div>
+      <%# 下载时记下大小与 SHA-256：文件在 NAS 上损坏 / 被截断 / 被误覆盖时，只有还原那一刻才会发现 %>
+      <% if (lastBackup && lastBackup.sha256) { %>
+        <div class="tiny muted mt8">最近一次下载：<%= lastBackup.at %> · <%= (lastBackup.bytes / 1048576).toFixed(1) %> MB · SHA-256 <span class="mono"><%= lastBackup.sha256 %></span>（可用 <span class="mono">sha256sum</span> 核对文件是否完好）</div>
+      <% } %>
     <% } else { %>
       <div class="notice small">仅管理员可下载数据库文件。</div>
     <% } %>
@@ -83,6 +87,12 @@
     你需要按说明手动替换文件并重启容器。恢复前请务必先下载一份当前数据。
     <br>恢复只替换数据库文件，<b>账单截图（<span class="mono">data/uploads/</span>）不跟着走</b>：备份时间点之后上传的截图会失去关联、7 天后被自动清理，
     备份之后删掉的截图还原后会变成死链。需要连截图一起还原，就把 <span class="mono">data/uploads</span> 也换成备份时间点的版本。
+    <br>上传的库会先被<b>清空登录会话并作废全部开放 API 令牌</b>（与「下载 .db」同一口径），还原后需要重新登录、重新签发。
+    <br>还原后：备份时间点之后到期的<b>周期账单与订阅会按期补扣回来</b>（最多补最近 90 天内的期数，单期补扣不发通知）；
+    已经发过的<b>账单小结与提醒可能再发一次</b>（邮件 / 飞书 / Webhook 也会重复投递）；头像（<span class="mono">data/uploads/avatars</span>）同样不跟着数据库走。
+    <% if (typeof dbSizeBytes === 'number' && dbSizeBytes > 0) { %>
+      <br>当前数据库 <%= (dbSizeBytes / 1048576).toFixed(1) %> MB；通过页面上传还原的上限约 <%= (restoreMaxDbBytes / 1048576).toFixed(0) %> MB，超出请停掉容器后按说明手工替换 <span class="mono">homeledger.db</span>。
+    <% } %>
     <br>只能上传「下载 .db 数据库」得到的备份，或停掉容器后整个 <span class="mono">data</span> 目录拷出来的数据库文件：
     服务运行时直接拷主库文件会漏掉已提交但还没落盘的流水，这种文件会被直接拒绝。
   </div>

@@ -238,29 +238,64 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
     // 还原校验现在还要求核心表存在（别的应用的 SQLite 文件也能过魔数 + quick_check），
     // 所以夹具用「带 users / ledgers / transactions 三张表的小库」，不直接读运行中的主库文件 ——
     // WAL 模式下主文件可能还没 checkpoint，schema 还在 -wal 里
-    const mkDb = (tables) => {
+    // 夹具：直接给一串 SQL 语句（建表 + 塞数据）。中和那一步要真表结构：api_tokens 得有 revoked_at，
+    // 而且要各塞一行，断言「会话清空 / 令牌全吊销」才有意义（空表的话不做中和也是 0）
+    const mkDb = (stmts) => {
       const p = path.join(dataDir, `restore-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
       const w = new DatabaseSync(p);
-      try { w.exec(tables.map((t) => `CREATE TABLE ${t} (id INTEGER PRIMARY KEY)`).join(';')); } finally { w.close(); }
+      try { w.exec(stmts.join(';')); } finally { w.close(); }
       const buf = fs.readFileSync(p);
       try { fs.unlinkSync(p); } catch { /* 删不掉不影响结论 */ }
       return buf;
     };
     const foreign = await req('POST', '/backup/restore', {
       cookie, headers: restoreHeaders,
-      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + mkDb(['something_else']).toString('base64') },
+      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + mkDb(['CREATE TABLE something_else (id INTEGER PRIMARY KEY)']).toString('base64') },
     });
     check('健康的 SQLite 但不是本应用的库被拒（缺核心表）',
       foreign.status === 400 && foreign.text.includes('缺核心表'), foreign.text.slice(0, 120));
     const ok = await req('POST', '/backup/restore', {
       cookie, headers: restoreHeaders,
-      json: { _csrf: csrf3, dataUrl: 'data:application/octet-stream;base64,' + mkDb(['users', 'ledgers', 'transactions']).toString('base64') },
+      json: {
+        _csrf: csrf3,
+        dataUrl: 'data:application/octet-stream;base64,' + mkDb([
+          'CREATE TABLE users (id INTEGER PRIMARY KEY)',
+          'CREATE TABLE ledgers (id INTEGER PRIMARY KEY)',
+          'CREATE TABLE transactions (id INTEGER PRIMARY KEY)',
+          'CREATE TABLE sessions (sid TEXT PRIMARY KEY, user_id INTEGER)',
+          "INSERT INTO sessions (sid, user_id) VALUES ('fixture-sid', 1)",
+          'CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, revoked_at TEXT)',
+          'INSERT INTO api_tokens (id, revoked_at) VALUES (1, NULL)',
+        ]).toString('base64'),
+      },
     });
     check('合法备份被接收', ok.status === 200 && ok.text.includes('"ok":true'), ok.text.slice(0, 120));
     check('已落出待恢复文件', fs.existsSync(path.join(dataDir, 'restore-pending.db')) && fs.existsSync(path.join(dataDir, 'RESTORE-PENDING.txt')));
     const safetyFiles = fs.readdirSync(dataDir).filter((f) => f.startsWith('pre-restore-'));
     check('当前库已做安全备份', safetyFiles.length >= 1, safetyFiles.join(','));
     check('完整性检查的临时副本已清掉', !fs.readdirSync(dataDir).some((f) => f.startsWith('restore-check-')));
+    // 上传的库会被中和（与「下载 .db」同一口径）：登录会话清空、全部令牌标记吊销 ——
+    // 不做的话还原是整库覆盖，备份时间点之后吊销的令牌会复活、已删账号的会话也会回来
+    {
+      const chk = new DatabaseSync(path.join(dataDir, 'restore-pending.db'), { readOnly: true });
+      try {
+        const s = Number(chk.prepare('SELECT COUNT(*) AS c FROM sessions').get().c);
+        const t = Number(chk.prepare('SELECT COUNT(*) AS c FROM api_tokens WHERE revoked_at IS NULL').get().c);
+        check('上传的待恢复库已清空登录会话', s === 0, `sessions=${s}`);
+        check('上传的待恢复库已作废全部开放 API 令牌', t === 0, `未吊销=${t}`);
+      } finally { chk.close(); }
+    }
+    // 说明文件是原子写的（先临时名再 rename）：临时名不该留在数据目录里
+    check('说明文件没有留下临时名', !fs.readdirSync(dataDir).some((f) => /^RESTORE-PENDING-.*\.tmp$/.test(f)));
+    // 放弃还原时把宽限标记一起清掉（否则孤儿清理白停最多 7 天）
+    {
+      const grace = path.join(dataDir, 'orphan-grace-until');
+      const hadGrace = fs.existsSync(grace);
+      const pg = await req('GET', '/settings', { cookie });
+      const ab = await req('POST', '/backup/restore/abandon', { cookie, form: { _csrf: csrfOf(pg.text) } });
+      check('放弃还原成功', ab.status === 302 || ab.status === 200, `HTTP ${ab.status}`);
+      check('放弃后宽限标记已清掉', hadGrace && !fs.existsSync(grace), `之前有=${hadGrace} 现在有=${fs.existsSync(grace)}`);
+    }
   }
 
   /* --- 后台任务手动触发：回跳 + 结果如实报出来 --- */

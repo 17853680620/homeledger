@@ -1,7 +1,13 @@
 <% if (restorePending) { %>
 <div class="notice warn mb12">
   <b>有未完成的还原。</b>备份文件已经上传，但数据库还没替换：现在跑的还是原来的数据。
-  按数据目录里 <span class="mono">RESTORE-PENDING.txt</span> 的说明替换数据库文件并重启容器后才会生效。
+  <% if (restorePendingHasTxt) { %>
+    按数据目录里 <span class="mono">RESTORE-PENDING.txt</span> 的说明替换数据库文件并重启容器后才会生效。
+  <% } else { %>
+    <%# 说明文件是 rename 之后才写的：进程在两步之间被杀 / 磁盘满，横幅就会指向一份不存在的说明 %>
+    说明文件 <span class="mono">RESTORE-PENDING.txt</span> 不在了（可能没写完或被删）：停掉容器，把 <span class="mono">data/restore-pending.db</span> 改名为 <span class="mono">homeledger.db</span> 覆盖原文件（同时删掉 <span class="mono">homeledger.db-wal</span> 与 <span class="mono">-shm</span>），再启动容器。
+  <% } %>
+  <div class="tiny muted mt8">还原后：备份时间点之后到期的周期账单与订阅会按期补扣回来；已经发过的账单小结与提醒可能再发一次；账单截图与头像不跟着数据库走。</div>
   <%# 改变主意了要有路可走：原来挂起的那份与说明文件会一直留着、横幅一直显示，只能进 NAS 手工删 %>
   <form method="post" action="/backup/restore/abandon" class="mt8" data-confirm="放弃这次还原？会删掉已上传的待恢复文件与说明，正式数据不受影响。">
     <input type="hidden" name="_csrf" value="<%= csrf %>">

@@ -21,6 +21,16 @@ BACKUP="${1:-}"
 MAGIC="$(head -c 15 "$BACKUP" | tr -d '\0')"
 [ "$MAGIC" = "SQLite format 3" ] || { echo "不是 SQLite 数据库：$BACKUP" >&2; exit 1; }
 
+# 库头第 18/19 字节是文件格式版本，2 = WAL 模式：还原入口（src/routes/admin.js 的 inspectDb）会直接拒收这种备份。
+# 演练必须与它同口径 —— 否则「演练通过」而真还原时被拒，演练就白做了。
+B18="$(head -c 19 "$BACKUP" | tail -c 1 | od -An -tu1 | tr -d ' \n')"
+B19="$(head -c 20 "$BACKUP" | tail -c 1 | od -An -tu1 | tr -d ' \n')"
+if [ "$B18" = "2" ] || [ "$B19" = "2" ]; then
+  echo "✗ 这份备份是 WAL 模式（库头第 18/19 字节 = 2）：还原入口会直接拒收（可能漏掉已提交但还没落盘的流水）。" >&2
+  echo "  请改用「导出备份 → 下载 .db 数据库」得到的备份，或停掉容器后把整个 data 目录拷出来的数据库文件。" >&2
+  exit 1
+fi
+
 # 精确匹配容器名：`name=homeledger` 是子串匹配，会把 homeledger-drill-* 之类的容器也算进去
 IMAGE="${2:-$(docker ps --filter 'name=^/homeledger$' --format '{{.Image}}' 2>/dev/null | head -1)}"
 [ -n "$IMAGE" ] || { echo "拿不到镜像（线上没有在跑的 homeledger 容器？）：请显式传第二个参数" >&2; exit 1; }
@@ -47,6 +57,24 @@ if [ -f "${BACKUP}-wal" ] || [ -f "${BACKUP}-shm" ]; then
   echo "⚠️  备份旁边有 -wal / -shm 旁路文件：这份备份可能漏了 WAL 里还没 checkpoint 的数据。"
   echo "    演练只放主库 —— 通过了也不代表这份备份完整，请重新从「导出备份」下载一份。"
 fi
+
+# 起容器之前先按还原入口的口径验一遍（完整性 / 外键 / 核心表 / 结构版本）：
+# 演练以前只查魔数与几张表的行数，坏库、外键悬空的库也能「演练通过」，真还原时却被拒收。
+echo "按还原入口的口径预检（完整性 / 外键 / 核心表 / 结构版本）…"
+docker run --rm --entrypoint node -v "${WORK}/data:/data:ro" "$IMAGE" -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync("/data/homeledger.db", { readOnly: true });
+const ic = db.prepare("PRAGMA integrity_check").all();
+if (!(ic.length === 1 && String(Object.values(ic[0])[0] ?? "").toLowerCase() === "ok")) {
+  console.error("✗ 完整性检查未通过：这份备份损坏或索引不一致，还原入口会拒收"); process.exit(1);
+}
+const fk = db.prepare("PRAGMA foreign_key_check").all();
+if (fk.length) { console.error(`✗ 有 ${fk.length} 处外键不一致（表 ${fk[0].table}），还原入口会拒收`); process.exit(1); }
+const core = db.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = ? AND name IN (?,?,?)").get("table", "users", "ledgers", "transactions");
+if (Number(core.c) !== 3) { console.error("✗ 缺核心表：这不是家账簿的备份"); process.exit(1); }
+const ver = Number(db.prepare("PRAGMA user_version").get()?.user_version || 0);
+console.log(`✓ 预检通过（结构版本 user_version=${ver}）`);
+'
 
 echo "镜像：$IMAGE"
 echo "备份：$BACKUP（$(du -h "$BACKUP" | cut -f1)）"

@@ -3002,8 +3002,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('安全备份改成回滚日志模式（还原入口不再拒收自己刚发的备份）+ 落盘 fsync + 权限 600',
     admJs.includes('PRAGMA journal_mode = DELETE') && admJs.includes('fs.fsyncSync(fd)')
     && admJs.includes('fs.chmodSync(target, 0o600)'), '');
-  ok('还原临时文件失败时清掉 + 备份清扫认它；临时名带随机后缀',
-    admJs.includes('try { fs.unlinkSync(pendingTmp); }') && sweepJs.includes('RESTORE_TMP_RE')
+  ok('还原临时文件失败时清掉（含中和可能留下的 -journal）+ 备份清扫认它；临时名带随机后缀',
+    admJs.includes('for (const p of [pendingTmp,') && admJs.includes('fs.unlinkSync(p);') && sweepJs.includes('RESTORE_TMP_RE')
     && admJs.includes('restore-pending-${Date.now()}-${crypto.randomBytes(4).toString'), '');
   ok('还原校验的结构版本上限取代码版本（迁移中止期间不再把所有较新的备份都拒掉）',
     admJs.includes('Number(SCHEMA_VERSION || 0),') && dbJs.includes('  SCHEMA_VERSION,'), '');
@@ -3406,7 +3406,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && server.includes('const drain = notifyRunner.waitIdle(4000).catch(() => {});'), '');
   ok('库被换过（还原 / 手工覆盖）时启动重新给孤儿清理 7 天宽限',
     server.includes('function ensureDbIdentity() {')
-    && server.includes("db.setSetting('db.instance_id', fresh);")
+    && server.includes('db.setSetting(key, fresh);')
     && server.includes("fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());")
     && server.includes('ensureDbIdentity();'), '');
 }
@@ -3599,6 +3599,58 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     txnRoute.includes("merchant: String(req.query.merchant || '').slice(0, 60)"), '');
   ok('借贷台账页写明按本位币聚合、外币汇率差可能留下零头',
     debts.includes('台账按本位币聚合') && debts.includes('汇率不同可能留下零头'), '');
+}
+
+// 第一百一十九批：备份 / 还原加固（第八轮审计：还原之后的运行时状态、备份可验证性、异常路径与告知）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const adm = read('src/routes/admin.js');
+  const srv = read('server.js');
+  const drill = read('scripts/restore-drill.sh');
+  const exportView = read('src/views/export.ejs');
+  const setView = read('src/views/settings.ejs');
+  const appJs = read('public/js/app.js');
+  ok('换库检测多一层「库文件身份」：还原自己的旧备份 / 手工拷库也会重新给 7 天宽限',
+    srv.includes("check('db.instance_id', 'db-instance-id', '实例 id')")
+    && srv.includes("check('db.file_id', 'db-file-id', '库文件 id')")
+    && srv.includes('同一台机器的所有备份里它是同一个值'), '');
+  ok('待恢复库收紧到 600 并做中和（清会话 + 吊销全部令牌），表不存在才跳过',
+    adm.includes('fs.chmodSync(pendingTmp, 0o600)')
+    && adm.includes("if (has('sessions')) w.exec('DELETE FROM sessions')")
+    && adm.includes("if (has('api_tokens')) w.exec(\"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))\")"), '');
+  ok('说明文件原子写（先临时名再 rename），内容补上头像 / 调度器补扣 / 小结重发三条后果与令牌中和的真实范围',
+    adm.includes('const txtTmp = path.join(DATA_DIR, `RESTORE-PENDING-${Date.now()}')
+    && adm.includes("fs.renameSync(txtTmp, path.join(DATA_DIR, 'RESTORE-PENDING.txt'))")
+    && adm.includes('头像（data/uploads/avatars）同样不随数据库还原')
+    && adm.includes('调度器会把备份时间点之后到期的周期账单与订阅按期补扣回来')
+    && adm.includes('账单小结与站内提醒的去重记录也回到备份时间点')
+    && adm.includes('上传时刻的数据已备份为（之后写入的数据不在其中）')
+    && read('src/lib/backup-sweep.js').includes('RESTORE-PENDING-.*'), '');
+  ok('还原失败按原因分类（磁盘满 / 权限 / 库被占用），不再一律「请稍后重试」',
+    adm.includes('function restoreErrText(e)')
+    && adm.includes("code === 'ENOSPC'") && adm.includes("code === 'EACCES'") && adm.includes("code === 'SQLITE_BUSY'")
+    && adm.includes('return fail(restoreErrText(e))'), '');
+  ok('客户端已断开就不再落待恢复文件；前端给还原调用单独的长超时',
+    adm.includes('if (req.destroyed || req.aborted) return;')
+    && appJs.includes("postJson('/backup/restore', { dataUrl }, 600000)"), '');
+  ok('放弃还原时把宽限标记一起清掉（只在真的删掉了待恢复文件时）',
+    adm.includes('let pendingRemoved = false;')
+    && adm.includes("if (pendingRemoved) {")
+    && adm.includes("fs.unlinkSync(path.join(DATA_DIR, 'orphan-grace-until'))"), '');
+  ok('备份下载用自己的在途闸门（不再占大包体共用池）并记下大小与 SHA-256',
+    adm.includes("const backupInflight = inflight(1,")
+    && adm.includes("router.post('/backup/db', auth.requireLogin, auth.requireAdmin, backupInflight,")
+    && adm.includes('function sha256OfFile(file)')
+    && adm.includes("setSetting('backup.last_sha256', sha256)"), '');
+  ok('导出页与设置页横幅说清还原后果、库大小上限与说明文件缺失的兜底',
+    exportView.includes('周期账单与订阅会按期补扣回来')
+    && exportView.includes('当前数据库') && exportView.includes('restoreMaxDbBytes')
+    && exportView.includes('最近一次下载：')
+    && setView.includes('restorePendingHasTxt') && setView.includes('说明文件 <span class="mono">RESTORE-PENDING.txt</span> 不在了'), '');
+  ok('还原演练与还原入口同口径：WAL 头拒收 + integrity_check + foreign_key_check + 核心表 + 结构版本',
+    drill.includes('B18="$(head -c 19 "$BACKUP"') && drill.includes('这份备份是 WAL 模式')
+    && drill.includes('PRAGMA integrity_check') && drill.includes('PRAGMA foreign_key_check')
+    && drill.includes('PRAGMA user_version'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

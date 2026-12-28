@@ -1472,7 +1472,9 @@
           toast('读取备份文件失败：' + ((e && e.message) || '文件读不出来'), 'error');
           return;
         }
-        const res = await postJson('/backup/restore', { dataUrl });
+        // 还原要读整份文件 + 上传 + 校验 + 落盘，大库或慢链路会超过 postJson 默认的 90 秒：
+        // 超时后服务端照样把待恢复文件落好了，用户只看到「请求超时」再去点一次（覆盖掉刚才那份）。
+        const res = await postJson('/backup/restore', { dataUrl }, 600000);
         restoreInput.value = '';
         restoreInput.disabled = false;
         // 服务端成功时返回 { ok: true, message }，里面带着安全备份文件名与 RESTORE-PENDING.txt 的位置：

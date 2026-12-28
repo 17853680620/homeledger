@@ -16,7 +16,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const attachments = require('../lib/attachments');
 const { parseCurrency } = require('../lib/accounts');
-const { aiLimit, bigInflight } = require('../lib/ratelimit');
+const { aiLimit, bigInflight, inflight } = require('../lib/ratelimit');
 const { MCP_TOOLS, ALL_TOOL_NAMES, NO_TOOLS, describeAllowedTools } = require('../lib/mcp-tools');
 const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
@@ -177,6 +177,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     hasTxns: !!get('SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL) AS x')?.x,
     // 备份已上传但还没替换数据库文件：页面顶部要一直提醒，否则用户以为已经还原了
     restorePending: isAdmin && hasPendingRestore(),
+    // 说明文件是 rename 之后才写的：进程在两步之间被杀 / 磁盘满时它可能不存在，横幅要有兜底文案
+    restorePendingHasTxt: isAdmin && hasPendingRestore() && fs.existsSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt')),
     isAdmin,
     newToken,
     admin: adminData,
@@ -1006,7 +1008,19 @@ router.get('/export', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const form = fd.txFormData(ledgerId);
-  res.render('export', { title: '导出备份', activeNav: 'export', form, isAdmin: !!res.locals.user.is_admin });
+  // 当前库大小与界面还原上限：超出只能停容器手工换库，页面要说清楚，而不是等上传时只回一句「请求体过大」
+  let dbSizeBytes = 0;
+  try { dbSizeBytes = fs.statSync(DB_FILE).size; } catch { /* 读不到就不显示 */ }
+  res.render('export', {
+    title: '导出备份', activeNav: 'export', form, isAdmin: !!res.locals.user.is_admin,
+    dbSizeBytes,
+    restoreMaxDbBytes: restoreMaxDbBytes(),
+    lastBackup: {
+      at: String(getSetting('backup.last_at', '') || ''),
+      bytes: Number(getSetting('backup.last_bytes', '0')) || 0,
+      sha256: String(getSetting('backup.last_sha256', '') || ''),
+    },
+  });
 });
 
 /** 导出分批大小：每批查这么多行、拼成一块写出，十万级流水也不会把整表读进内存 */
@@ -1222,10 +1236,32 @@ if (hasPendingRestore()) {
   console.warn('[warn] 有未完成的还原：data/restore-pending.db 还在，按 data/RESTORE-PENDING.txt 替换数据库并重启后才会生效');
 }
 
+/**
+ * 备份下载自己的在途闸门（1 个名额）：下载不读请求体，不该占「大包体」那个共用池 ——
+ * 共用池只有 2 个名额，一份下载卡住（客户端停止读取但不关连接）就会把还原 / 导入预览 / MCP / 附件上传
+ * 全部 503 到重启。单独一个名额仍然挡住「两个管理员同时各拷一份整库」。
+ */
+const backupInflight = inflight(1, '已有一份数据库备份正在下载，请稍后重试');
+
+/** 整份文件的 SHA-256（分块读，不把整份库读进内存） */
+function sha256OfFile(file) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      h.update(buf.subarray(0, n));
+    }
+  } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+}
+
 /** 备份：下载 SQLite 数据库文件 */
 // 下载整库是「读数据 + 落临时文件 + 写审计」的有副作用动作，必须走 POST + CSRF：
 // 挂在 GET 上的话，别的站点一个 <img src="/backup/db"> 就能让管理员的浏览器反复触发
-router.post('/backup/db', auth.requireLogin, auth.requireAdmin, bigInflight, (req, res, next) => {
+router.post('/backup/db', auth.requireLogin, auth.requireAdmin, backupInflight, (req, res, next) => {
   const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);
@@ -1250,7 +1286,22 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, bigInflight, (re
       // 令牌泄露后的止损动作（吊销 / 禁用账号 / 重置密码）被静默撤销。下载时就全部标记吊销，还原后需要重新签发。
       w.exec("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))");
     } finally { w.close(); }
-    auth.audit(req, 'backup.download');
+    // 记下大小与 SHA-256：备份文件在 NAS 上损坏 / 被截断 / 被误覆盖时，只有还原那一刻才会发现，
+    // 而那时往往没得选。审计与导出页都留一份，管理员可以离线核对（sha256sum）。
+    let bytes = 0;
+    let sha256 = '';
+    try {
+      bytes = fs.statSync(target).size;
+      sha256 = sha256OfFile(target);
+      setSetting('backup.last_at', nowStr());
+      setSetting('backup.last_bytes', String(bytes));
+      setSetting('backup.last_sha256', sha256);
+    } catch (e) {
+      console.warn('[backup] 记录备份校验信息失败（不影响下载）：', e && e.message);
+    }
+    auth.audit(req, 'backup.download', { detail: `${bytes} 字节 sha256=${sha256 || '未算出'}` });
+    // 客户端停止读取但不关连接时，别让这个名额与临时副本被长期占着
+    res.setTimeout(10 * 60 * 1000, () => { try { res.destroy(); } catch { /* 已结束 */ } });
     res.download(target, `homeledger-${todayStr()}.db`, (err) => {
       try { fs.unlinkSync(target); } catch { /* ignore */ }
       if (err && !res.headersSent) next(err);
@@ -1332,9 +1383,21 @@ function inspectDb(buf) {
 /** 放弃挂起的还原：只删「待恢复的那份」与说明文件，正式库一个字节都没动过（还原要用户手工改名覆盖才生效） */
 router.post('/backup/restore/abandon', auth.requireLogin, auth.requireAdmin, (req, res) => {
   let removed = 0;
+  let pendingRemoved = false;
   for (const name of ['restore-pending.db', 'RESTORE-PENDING.txt']) {
     const f = path.join(DATA_DIR, name);
-    try { if (fs.existsSync(f)) { fs.unlinkSync(f); removed += 1; } } catch { /* 删不掉就留着，下次再试 */ }
+    try {
+      if (fs.existsSync(f)) {
+        fs.unlinkSync(f);
+        removed += 1;
+        if (name === 'restore-pending.db') pendingRemoved = true;
+      }
+    } catch { /* 删不掉就留着，下次再试 */ }
+  }
+  // 宽限标记是上传时为这次还原写的：待恢复文件都删了，留着它只会让孤儿清理白停最多 7 天。
+  // 只在真的删掉了待恢复文件时才清 —— 只剩说明文件（用户可能已经手工换过库）时不能动。
+  if (pendingRemoved) {
+    try { fs.unlinkSync(path.join(DATA_DIR, 'orphan-grace-until')); } catch { /* 没有或删不掉都无妨 */ }
   }
   auth.audit(req, 'backup.restore_abandon', { detail: `清掉 ${removed} 个挂起文件` });
   res.flash(removed ? 'success' : 'error', removed ? '已放弃这次还原（正式数据没有变动）' : '没有挂起的还原');
@@ -1348,6 +1411,30 @@ router.post('/backup/restore/abandon', auth.requireLogin, auth.requireAdmin, (re
  * 靠 next() 落到这条上；那种「两处注册」很容易在改动后变成静默 404，现在只留这一处。
  */
 const RESTORE_BODY_LIMIT = '64mb';
+
+/** 还原失败的对外文案：按原因分类（磁盘满 / 权限 / 库被占用 / 其它），别一律「请稍后重试」 */
+function restoreErrText(e) {
+  const code = String((e && (e.code || e.errcode)) || '');
+  const msg = String((e && e.message) || '');
+  if (code === 'ENOSPC' || code === 'SQLITE_FULL' || /disk is full|磁盘已满/i.test(msg)) {
+    return '恢复失败：磁盘空间不够。还原要在数据目录里放两份整库（上传的待恢复库 + 当前库的安全备份），请先腾出空间再试。';
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || /readonly|只读/i.test(msg)) {
+    return '恢复失败：数据目录写不进去（权限不足或挂载为只读）。请检查 data 目录的属主与挂载选项。';
+  }
+  if (code === 'SQLITE_BUSY' || /数据库正忙/.test(msg)) {
+    return '恢复失败：数据库正忙（有别的操作正在写库，比如批量导入）。请等它结束再试。';
+  }
+  return '恢复失败：服务器处理备份文件时出错，请稍后重试（详情已记入日志）';
+}
+
+/** 界面还原能吃下的库大小上限：请求体上限按原始字节算，base64 比原文件大三成 */
+function restoreMaxDbBytes() {
+  const m = /^(\d+)\s*(kb|mb|gb)$/i.exec(String(RESTORE_BODY_LIMIT || ''));
+  if (!m) return 48 * 1024 * 1024;
+  const unit = { kb: 1024, mb: 1024 * 1024, gb: 1024 * 1024 * 1024 }[m[2].toLowerCase()];
+  return Math.floor(Number(m[1]) * unit * 3 / 4);
+}
 const restoreBody = [
   express.json({ limit: RESTORE_BODY_LIMIT }),
   express.urlencoded({ extended: false, limit: RESTORE_BODY_LIMIT }),
@@ -1371,6 +1458,10 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     // 别的应用的 SQLite 文件也能过魔数与 quick_check，所以还要看核心表在不在
     const health = inspectDb(buf);
     if (!health.ok) return fail(health.reason);
+    // 客户端已经断开（前端超时 / 用户关了页面）：不要再落待恢复文件 —— 用户不知道有这份文件，
+    // 而说明文件与安全备份都指向它。安全备份由 sweepPreRestoreBackups 按保留策略清掉。
+    if (req.destroyed || req.aborted) return;
+    const hadPending = hasPendingRestore();
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
     // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，
@@ -1379,6 +1470,17 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     const pendingTmp = path.join(DATA_DIR, `restore-pending-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.tmp`);
     try {
       fs.writeFileSync(pendingTmp, buf);
+      // 这份文件含全部密码哈希、会话签名密钥、AI Key、通知渠道密钥：主库与备份副本都是 600，它不能更松
+      try { fs.chmodSync(pendingTmp, 0o600); } catch { /* 权限改不了不影响内容 */ }
+      // 与「下载 .db」同一口径的中和：清掉登录会话、把全部开放 API 令牌标记吊销。
+      // 还原是整库覆盖，不做的话备份时间点之后吊销的令牌会复活、备份之后删掉的账号的会话也会回来。
+      // 表不存在（很老的备份）就跳过 —— 没有会话与令牌可中和。
+      const w = new DatabaseSync(pendingTmp);
+      try {
+        const has = (name) => !!w.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+        if (has('sessions')) w.exec('DELETE FROM sessions');
+        if (has('api_tokens')) w.exec("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))");
+      } finally { w.close(); }
       // rename 是原子的，但数据块可能还没落盘：掉电后 restore-pending.db 会是 0 字节，
       // 而说明恰恰让用户把它改名覆盖正式库。先 fsync 再 rename。
       const fd = fs.openSync(pendingTmp, 'r+');
@@ -1386,11 +1488,16 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
       fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
     } catch (e) {
       // 失败（磁盘满 / rename 失败 / 中途被杀）时别把最大 64MB 的截断副本留在 data 里
-      try { fs.unlinkSync(pendingTmp); } catch { /* 删不掉留给 sweepBackupTemps */ }
+      for (const p of [pendingTmp, `${pendingTmp}-journal`]) {
+        try { fs.unlinkSync(p); } catch { /* 删不掉留给 sweepBackupTemps */ }
+      }
       throw e;
     }
-    fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
-      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，会被当作孤儿文件自动清理 —— 已写 7 天宽限标记（data/orphan-grace-until），宽限期内后台不会删它们；宽限期过后按「7 天前修改且没有关联」的规则清理。要留着的请在这之前拷走。备份之后删掉的截图还原后会变成死链。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+    const txtTmp = path.join(DATA_DIR, `RESTORE-PENDING-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+    fs.writeFileSync(txtTmp,
+      `已上传待恢复数据库，时间 ${nowStr()}\n上传时刻的数据已备份为（之后写入的数据不在其中）：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  通过「下载 .db 数据库」得到的备份、以及本次上传的这份库，都已清空登录会话并把全部开放 API 令牌标记为吊销（还原后需要重新登录、重新签发）；手工拷来的库（NAS 快照等）没有这一步，请自行核对令牌与账号状态。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，会被当作孤儿文件自动清理 —— 已写 7 天宽限标记（data/orphan-grace-until），宽限期内后台不会删它们；宽限期过后按「7 天前修改且没有关联」的规则清理。要留着的请在这之前拷走。备份之后删掉的截图还原后会变成死链。\n· 头像（data/uploads/avatars）同样不随数据库还原：备份之后换过的头像会变成死链。\n· 调度器会把备份时间点之后到期的周期账单与订阅按期补扣回来（最多补最近 90 天内的期数；单期补扣不发通知）。\n· 账单小结与站内提醒的去重记录也回到备份时间点：备份之后已经发过的那一期可能会再发一次（邮件 / 飞书 / Webhook 也会重复投递）。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+    // 说明文件先写临时名再 rename：进程在两步之间被杀 / 磁盘满时，横幅会指向一份不存在的说明
+    fs.renameSync(txtTmp, path.join(DATA_DIR, 'RESTORE-PENDING.txt'));
     // 孤儿截图清理的宽限标记：还原后库里 attachments 回到备份时间点，之后上传的截图在库里没有行，
     // 而它们的 mtime 是上传时刻（可能是一年前）—— 不给宽限的话启动 3 秒后的第一轮清理就把它们删光，
     // 而说明里写着「7 天后」。写一个「到什么时候为止不清理孤儿文件」的标记，调度器的孤儿步骤在该时间前跳过。
@@ -1399,14 +1506,15 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
       fs.writeFileSync(path.join(DATA_DIR, 'orphan-grace-until'), graceUntil.toISOString());
     } catch { /* 写不进去就照旧：说明里已经写明要先把截图拷走 */ }
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });
-    const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`;
+    const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`
+      + (hadPending ? '这次上传覆盖了之前那份待恢复文件。' : '');
     if (wantsJson) return res.json({ ok: true, message });
     res.flash('success', message);
     res.redirect('/export');
   } catch (e) {
-    // 文件系统 / 解析的原始错误只进服务端日志：对外给通用提示
-    console.error('[error] 备份还原上传失败:', e.message);
-    return fail('恢复失败：服务器处理备份文件时出错，请稍后重试');
+    // 原始错误只进服务端日志；对外按原因分类（磁盘满 / 权限 / 库被占用），别一律「请稍后重试」
+    console.error('[error] 备份还原上传失败:', e && e.message);
+    return fail(restoreErrText(e));
   }
 });
 

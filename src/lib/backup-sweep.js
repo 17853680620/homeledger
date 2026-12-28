@@ -16,8 +16,9 @@ const { DATA_DIR, todayStr } = require('../db');
 const backupTempName = () => `backup-${todayStr()}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`;
 const BACKUP_TEMP_RE = /^backup-\d{4}-\d{2}-\d{2}-\d+(?:-[0-9a-f]{8})?\.db$/;
 // 还原上传的临时副本：进程在写文件与 rename 之间被杀、或磁盘满时留下（最大 64MB 的截断库）。
+// RESTORE-PENDING-*.tmp 是说明文件的临时名（先写临时名再 rename，避免横幅指向一份不存在的说明）。
 // restore-pending.db 本身仍然不碰 —— 那是等用户手工替换的正式文件。
-const RESTORE_TMP_RE = /^restore-pending-.*\.tmp$/;
+const RESTORE_TMP_RE = /^(?:restore-pending-.*|RESTORE-PENDING-.*)\.tmp$/;
 
 
 /**
