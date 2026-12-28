@@ -609,7 +609,9 @@ function notifyAdminIds(ledgerId) {
  */
 function revokeUserTokens(userId, { ledgerId = null } = {}) {
   if (ledgerId) {
-    return run('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND ledger_id = ? AND revoked_at IS NULL',
+    // 未绑定账本的老令牌（ledger_id IS NULL）会静默落到用户名下唯一可写的账本上：
+    // 移出 / 降级时必须一并吊销，否则等于没吊销（当前签发路径一定绑定账本，只影响老数据）
+    return run('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND (ledger_id = ? OR ledger_id IS NULL) AND revoked_at IS NULL',
       nowStr(), Number(userId), Number(ledgerId)).changes;
   }
   return run('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',

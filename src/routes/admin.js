@@ -803,7 +803,8 @@ router.post('/members/invites/:id/revoke', auth.requireLogin, auth.requireLedger
   const id = Number(req.params.id);
   const inv = get('SELECT id, used_by FROM ledger_invites WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!inv) { res.flash('error', '邀请不存在'); return res.redirect('/members'); }
-  if (Number(inv.used_by)) { res.flash('error', '这条邀请已经被使用，无法作废'); return res.redirect('/members'); }
+  // 已使用的邀请也允许作废：它虽然不能再被第二个人用，但被移出的成员原本能拿它重新入组（已修），
+  // 管理员需要一条明确的止损手段
   run('UPDATE ledger_invites SET expires_at = ? WHERE id = ? AND ledger_id = ?', u.addDays(todayStr(), -1), id, ledgerId);
   auth.audit(req, 'member.invite_revoke', { ledgerId, entity: 'invite', entityId: id });
   res.flash('success', '邀请链接已作废');
@@ -837,6 +838,8 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
   if (!m) return res.redirect('/members');
   if (m.role === 'owner') { res.flash('error', '不能移除账本拥有者'); return res.redirect('/members'); }
   run('DELETE FROM ledger_members WHERE id = ?', id);
+  // 他手里那条「已使用」的邀请也不能再用来重新入组：直接作废
+  run('UPDATE ledger_invites SET expires_at = ? WHERE ledger_id = ? AND used_by = ?', u.addDays(todayStr(), -1), ledgerId, m.user_id);
   // 移出后他不该再看到这个账本的历史通知：正文带金额 / 账户名 / 预算名，属于隐私残留
   // （通知中心按 user_id 查，不校验当前是否还是该账本成员）
   run('DELETE FROM notifications WHERE user_id = ? AND ledger_id = ?', m.user_id, ledgerId);

@@ -187,6 +187,17 @@ function serveUploads(req, res) {
       if (!row) return res.status(404).end();
       const member = get('SELECT 1 AS ok FROM ledger_members WHERE ledger_id = ? AND user_id = ?', row.ledger_id, userId);
       if (!member) return res.status(403).end();
+    } else {
+      // 头像按 user-<id>.<ext> 命名：只有本人或与他共享至少一个账本的人能看。
+      // 原来只要求登录，任何注册用户按 id 枚举就能拉到别人的头像（唯一一条「无需任何关系即可读文件」的路径）
+      const owner = Number((norm.match(/^avatars\/user-(\d+)\./) || [])[1] || 0);
+      if (owner && owner !== Number(userId)) {
+        const shared = get(
+          `SELECT 1 AS ok FROM ledger_members a JOIN ledger_members b ON a.ledger_id = b.ledger_id
+           WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`, userId, owner,
+        );
+        if (!shared) return res.status(403).end();
+      }
     }
   }
   // 鉴权通过后才 stat：原来先 stat 再鉴权，匿名者能用 404 / 401 的差别探测某个文件存不存在

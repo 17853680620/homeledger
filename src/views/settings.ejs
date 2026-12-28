@@ -177,6 +177,8 @@
     <span class="mono">Authorization: Bearer &lt;令牌&gt;</span>。令牌明文只在创建时展示一次，库中仅存摘要，请妥善保管。
   </div>
 
+  <%# 只读成员不能签发令牌（接口会拦）：页面给入口只会让人点了才被拒，与全站「只读不显示写入口」不一致 %>
+  <% if (ledger && canWrite(ledger.role)) { %>
   <form method="post" action="/settings/api-tokens" class="row mb12" style="gap:12px">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="field" style="flex:1;min-width:180px;margin:0">
@@ -201,6 +203,9 @@
     </div>
     <button class="btn btn-primary" type="submit">生成新令牌</button>
   </form>
+  <% } else { %>
+  <div class="notice small">你在当前账本只有只读权限，不能签发令牌。</div>
+  <% } %>
 
   <% if (apiTokens.length) { %>
     <div class="scroll-x">
@@ -300,6 +305,7 @@
 
   <div class="field">
     <label>为助手签发令牌</label>
+    <% if (ledger && canWrite(ledger.role)) { %>
     <form method="post" action="/settings/api-tokens" class="row wrap" style="gap:12px">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="via" value="mcp">
@@ -322,6 +328,9 @@
       <button class="btn btn-primary" type="submit">为助手签发令牌</button>
     </form>
     <div class="help">明文只在创建后展示一次；名称以「MCP ·」开头的令牌列在下方。只读令牌只能查账，助手看不到记一笔 / 改 / 删这些工具。</div>
+    <% } else { %>
+    <div class="notice small">你在当前账本只有只读权限，不能签发令牌。</div>
+    <% } %>
   </div>
 
   <% if (mcpTokens.length) { %>

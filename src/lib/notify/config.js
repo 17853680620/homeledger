@@ -92,8 +92,9 @@ function resolveLedgerId(cfg = getNotifyConfig()) {
     const row = get('SELECT id FROM ledgers WHERE id = ? AND is_archived = 0', cfg.ledgerId);
     return row ? cfg.ledgerId : 0;
   }
-  const first = get('SELECT id FROM ledgers WHERE is_archived = 0 ORDER BY id LIMIT 1');
-  return first ? Number(first.id) : 0;
+  // 没配账本就不发：原来兜底到「全站第一个账本」，会把别人家账本的收支 / 净资产 / 账户余额
+  // 发给配置里的邮箱 / 飞书 / Webhook，而设置页与日志都没有任何提示
+  return 0;
 }
 
 function validate(body) {

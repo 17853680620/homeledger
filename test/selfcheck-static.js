@@ -1003,8 +1003,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     runner.includes('dedupeKey = `digest:${freq}:${data.key}:${uid}`') && runner.includes('auth.alreadyNotified(dedupeKey)'), '');
 
   const cfg = fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8');
-  ok('已归档的账本不再汇总（与调度其它步骤口径一致）',
-    cfg.includes('WHERE id = ? AND is_archived = 0') && cfg.includes('WHERE is_archived = 0 ORDER BY id'), '');
+  ok('已归档的账本不再汇总；没配账本时也不兜底（原来兜底到全站第一个账本，会把别人家账本的数据外发）',
+    cfg.includes('WHERE id = ? AND is_archived = 0') && !cfg.includes('WHERE is_archived = 0 ORDER BY id'), '');
 
   const planning = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
   ok('「立即记一笔」遇到积压规则按最早一期补记（原来会把积压的几期静默丢掉）',
@@ -2304,6 +2304,34 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && budgetsView.includes('class="budget-edit" data-id="<%= b.id %>" aria-expanded="false"')
     && accountsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))")
     && budgetsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))"), '');
+}
+
+// 第六十七批：邀请码与权限边界
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const authRoutes = read('src/routes/auth.js');
+  const adminJs = read('src/routes/admin.js');
+  const authLib = read('src/lib/auth.js');
+  const attLib = read('src/lib/attachments.js');
+  const settingsView = read('src/views/settings.ejs');
+
+  ok('已使用的邀请只对「使用者本人且仍是成员」放行（被移出的人不能拿旧链接重新入组）',
+    authRoutes.includes("if (!auth.membership(userId, invite.ledger_id)) {")
+    && authRoutes.includes('该邀请链接已被使用，请让账本管理员重新生成。'), '');
+  ok('新增成员走事务 + 条件占位（两个账号同时用同一条邀请时只有一个成功）',
+    authRoutes.includes("const claimed = run('UPDATE ledger_invites SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL'")
+    && authRoutes.includes('if (!claimed.changes) return false;'), '');
+  ok('移出成员时作废他用过的邀请；已使用的邀请也允许作废',
+    adminJs.includes("run('UPDATE ledger_invites SET expires_at = ? WHERE ledger_id = ? AND used_by = ?'")
+    && !adminJs.includes('这条邀请已经被使用，无法作废'), '');
+  ok('吊销令牌时带上未绑定账本的老令牌（否则会静默落到用户名下唯一可写的账本）',
+    authLib.includes('(ledger_id = ? OR ledger_id IS NULL)'), '');
+  ok('头像只有本人或共享账本的人能看（原来任何登录用户按 id 枚举就能读）',
+    attLib.includes("norm.match(/^avatars\\/user-(\\d+)\\./)")
+    && attLib.includes('FROM ledger_members a JOIN ledger_members b ON a.ledger_id = b.ledger_id'), '');
+  ok('只读成员在设置页看不到签发令牌的表单',
+    (settingsView.match(/<% if \(ledger && canWrite\(ledger\.role\)\) { %>\s*\n\s*<form method="post" action="\/settings\/api-tokens"/g) || []).length === 2
+    && settingsView.includes('你在当前账本只有只读权限，不能签发令牌'), '');
 }
 
 console.log(out.join('\n'));

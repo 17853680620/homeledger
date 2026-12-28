@@ -330,8 +330,15 @@ function checkInvite(code, userId) {
   if (invite.expires_at && invite.expires_at < require('../db').todayStr()) {
     return { ok: false, status: 410, title: '邀请已过期', message: '请让账本管理员重新生成邀请链接。' };
   }
-  if (Number(invite.used_by) && Number(invite.used_by) !== Number(userId)) {
-    return { ok: false, status: 410, title: '邀请已使用', message: '该邀请链接已被其他成员使用。' };
+  if (Number(invite.used_by)) {
+    // 已被使用：只有「使用者本人且仍是成员」才放行（那种情况只是切换账本）。
+    // 原来自己用过的邀请一律放行：被移出账本的人拿旧链接就能重新入组，角色还按邀请码回退（邀请码可能是 admin）
+    if (Number(invite.used_by) !== Number(userId)) {
+      return { ok: false, status: 410, title: '邀请已使用', message: '该邀请链接已被其他成员使用。' };
+    }
+    if (!auth.membership(userId, invite.ledger_id)) {
+      return { ok: false, status: 410, title: '邀请已使用', message: '该邀请链接已被使用，请让账本管理员重新生成。' };
+    }
   }
   const ledger = get('SELECT * FROM ledgers WHERE id = ?', invite.ledger_id);
   if (!ledger) return { ok: false, status: 404, title: '账本不存在', message: '该账本已被删除。' };
@@ -368,13 +375,21 @@ router.post('/join/:code', auth.requireLogin, (req, res) => {
   const existing = auth.membership(userId, invite.ledger_id);
 
   if (!existing) {
-    run(
-      'INSERT INTO ledger_members (ledger_id, user_id, role, nickname, joined_at) VALUES (?,?,?,?,?)',
-      invite.ledger_id, userId, invite.role || 'member', null, nowStr()
-    );
-  }
-  if (Number(invite.used_by) !== Number(userId)) {
-    run('UPDATE ledger_invites SET used_by = ?, used_at = ? WHERE id = ?', userId, nowStr(), invite.id);
+    // 新增成员：只有「还没被任何人用过」的邀请才算数（见 checkInvite）。
+    // 占位 + 插成员放进同一个事务，并先做条件占位（used_by IS NULL）：
+    // 两个账号同时用同一条邀请时只有一个成功 —— 原来先查后写，单次使用的承诺在并发下会失效。
+    const joined = tx(() => {
+      const claimed = run('UPDATE ledger_invites SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL', userId, nowStr(), invite.id);
+      if (!claimed.changes) return false;
+      run(
+        'INSERT INTO ledger_members (ledger_id, user_id, role, nickname, joined_at) VALUES (?,?,?,?,?)',
+        invite.ledger_id, userId, invite.role || 'member', null, nowStr()
+      );
+      return true;
+    });
+    if (!joined) {
+      return inviteError(res, { ok: false, status: 410, title: '邀请已使用', message: '该邀请链接已被使用，请让账本管理员重新生成。' });
+    }
   }
   req.session.ledgerId = Number(invite.ledger_id);
   auth.audit(req, 'ledger.join', { ledgerId: Number(invite.ledger_id), detail: `邀请码 ${invite.code}` });
