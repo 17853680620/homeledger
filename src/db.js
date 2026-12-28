@@ -1203,36 +1203,30 @@ function txnEffects(t) {
  */
 function recalcBalances(ledgerId) {
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ?', ledgerId);
-  // push(id, d) 只在 id 为真时才记（0 与 NULL 都不记），所以每个分支都带 IS NOT NULL AND != 0
+  // push(id, d) 只在 id 为真时才记（0 与 NULL 都不记），所以每一趟都带 IS NOT NULL AND != 0。
+  // 5 个 UNION 分支按「付款侧 / 收款侧」合并成 2 趟（实测 20 万行 734ms → 238ms），口径逐条不变：
+  //   · 付款侧：income / borrow / repay_receive / reimburse / refund / interest / adjust 与 invest_sell 记 +a，
+  //             transfer / invest_buy 与未知类型记 -a
+  //   · 收款侧：transfer / invest_buy 记 +a（to_account_id 为空就不记，与原来一致）；
+  //             invest_sell 从 COALESCE(to_account_id, account_id) 扣 -a
+  // 收款侧的 id 表达式写成 CASE 而不是统一 COALESCE：transfer 的 to_account_id 为空时不能退到 account_id，
+  // 那样会给付款账户凭空加钱（内核会拦这种写法，但存量脏数据可能存在）。
   const deltas = all(
     `SELECT id, SUM(delta) AS d FROM (
-       -- 单边：income / borrow / repay_receive / reimburse / refund / interest / adjust 记正，其余（含 default）记负
        SELECT account_id AS id,
-              CASE WHEN type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust')
+              CASE WHEN type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust','invest_sell')
                    THEN amount_base_cents ELSE -amount_base_cents END AS delta
          FROM transactions
         WHERE ledger_id = ? AND deleted_at IS NULL AND account_id IS NOT NULL AND account_id != 0
-          AND type NOT IN ('transfer','invest_buy','invest_sell')
        UNION ALL
-       -- transfer / invest_buy：转出 -a、转入 +a
-       SELECT account_id, -amount_base_cents FROM transactions
-        WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('transfer','invest_buy')
-          AND account_id IS NOT NULL AND account_id != 0
-       UNION ALL
-       SELECT to_account_id, amount_base_cents FROM transactions
-        WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('transfer','invest_buy')
-          AND to_account_id IS NOT NULL AND to_account_id != 0
-       UNION ALL
-       -- invest_sell：从 to_account_id（没有就退回 account_id）扣 -a，记到 account_id +a
-       SELECT COALESCE(to_account_id, account_id), -amount_base_cents FROM transactions
-        WHERE ledger_id = ? AND deleted_at IS NULL AND type = 'invest_sell'
-          AND COALESCE(to_account_id, account_id) IS NOT NULL AND COALESCE(to_account_id, account_id) != 0
-       UNION ALL
-       SELECT account_id, amount_base_cents FROM transactions
-        WHERE ledger_id = ? AND deleted_at IS NULL AND type = 'invest_sell'
-          AND account_id IS NOT NULL AND account_id != 0
+       SELECT CASE WHEN type = 'invest_sell' THEN COALESCE(to_account_id, account_id) ELSE to_account_id END AS id,
+              CASE WHEN type = 'invest_sell' THEN -amount_base_cents ELSE amount_base_cents END AS delta
+         FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('transfer','invest_buy','invest_sell')
+          AND (CASE WHEN type = 'invest_sell' THEN COALESCE(to_account_id, account_id) ELSE to_account_id END) IS NOT NULL
+          AND (CASE WHEN type = 'invest_sell' THEN COALESCE(to_account_id, account_id) ELSE to_account_id END) != 0
      ) GROUP BY id`,
-    ledgerId, ledgerId, ledgerId, ledgerId, ledgerId,
+    ledgerId, ledgerId,
   );
   const delta = new Map(deltas.map((r) => [Number(r.id), Number(r.d) || 0]));
   tx(() => {

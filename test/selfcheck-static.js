@@ -2570,7 +2570,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !adminJs.includes('AND (t.txn_date > ? OR (t.txn_date = ? AND t.id > ?))'), '');
   ok('recalcBalances 聚合下推到 SQL，不再物化整本流水（口径与 txnEffects 逐条对应）',
     dbJs.includes('SELECT id, SUM(delta) AS d FROM (')
-    && dbJs.includes("type NOT IN ('transfer','invest_buy','invest_sell')")
+    && dbJs.includes("type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust','invest_sell')")
     && dbJs.includes('const delta = new Map(deltas.map((r) => [Number(r.id), Number(r.d) || 0]));')
     && !dbJs.includes("const rows = all(\n    'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL',"), '');
   ok('transactions 补了 account_id / to_account_id 索引（账户维度原来全是全表扫）',
@@ -2838,6 +2838,17 @@ console.log(out.join('\n'));
   ok('删除守卫的两条 COUNT 也拆成走索引的子查询之和',
     accJs.includes('const countRef = (alive) => Number(get(')
     && accJs.includes('const used = countRef(true);') && accJs.includes('const trashed = countRef(false);'), '');
+}
+
+// 第九十四批：recalcBalances 的 5 个 UNION 分支合并成 2 趟
+{
+  const dbJs = fs.readFileSync(path.join(ROOT, 'src/db.js'), 'utf8');
+  ok('余额重算合并成付款侧 + 收款侧两趟（口径逐条不变）',
+    dbJs.includes("type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust','invest_sell')")
+    && dbJs.includes("CASE WHEN type = 'invest_sell' THEN COALESCE(to_account_id, account_id) ELSE to_account_id END AS id")
+    && !dbJs.includes("AND type NOT IN ('transfer','invest_buy','invest_sell')"), '');
+  ok('收款侧的 id 用 CASE 而不是统一 COALESCE（transfer 缺收款账户时不能退到付款账户，否则凭空加钱）',
+    dbJs.includes('收款侧的 id 表达式写成 CASE 而不是统一 COALESCE'), '');
 }
 
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
