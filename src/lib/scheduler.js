@@ -666,6 +666,9 @@ function cleanup() {
     if (!fs.existsSync(root)) return;
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let removed = 0;
+    // 一次取全量 rel_path 在内存里比对：原来逐个文件查一次库，1 万张截图就是 1 万次同步查询
+    // （本机 1–3 秒、NAS 上更慢，全部在主线程；5 万张时单轮可能逼近 /healthz 的 15 秒超时）
+    const known = new Set(all('SELECT rel_path FROM attachments').map((r) => String(r.rel_path)));
     const walk = (dir, prefix) => {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
@@ -680,7 +683,7 @@ function cleanup() {
         let st;
         try { st = fs.statSync(abs); } catch { continue; }
         if (st.mtimeMs >= cutoff) continue;
-        if (get('SELECT 1 AS ok FROM attachments WHERE rel_path = ?', rel)) continue;
+        if (known.has(rel)) continue;
         try { fs.unlinkSync(abs); removed++; } catch { /* 删不掉就先留着，下一轮再试 */ }
       }
     };

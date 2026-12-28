@@ -2049,8 +2049,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && planningJs.includes('请刷新页面后再操作'), '');
   ok('「立即记一笔」表单带一次性签名隐藏域',
     recurringView.includes('name="run_sig" value="<%= r.runSig %>"'), '');
-  ok('已入账笔数的口径只有一段 SQL（页面展示与校验共用，不会各算各的）',
-    (planningJs.match(/t\.source = 'recurring'/g) || []).length === 1, '');
+  ok('已入账笔数的口径只有一处实现（postedCounts / postedOf），页面展示与防重放校验共用',
+    planningJs.includes('function postedCounts(ledgerId)') && planningJs.includes('function postedOf(counts, rule)')
+    && planningJs.includes('posted: postedOf(counts, r),') && planningJs.includes('const posted = postedOf(postedCounts(ledgerId), r);')
+    && !planningJs.includes('POSTED_SQL'), '');
 }
 
 // 第五十九批：备份还原链路（漏 WAL 的备份、schema 版本、还原挂起提示、导出文案）
@@ -2551,6 +2553,34 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && importersJs.includes("(splitMap.get(Number(t.id)) || []).join('；'), attachMap.get(Number(t.id)) || 0,"), '');
   ok('导出页说明了新增的列',
     exportView.includes('流水号、汇率、是否可报销、报销时间、AA 分摊、附件数'), '');
+}
+
+// 第七十九批：性能 —— 导出游标、余额重算下推 SQL、账户索引、已入账聚合、孤儿清理内存比对
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const adminJs = read('src/routes/admin.js');
+  const dbJs = read('src/db.js');
+  const planningJs = read('src/routes/planning.js');
+  const schedulerJs = read('src/lib/scheduler.js');
+
+  ok('CSV 导出游标用行值比较（原来的 OR 条件无法变成索引范围，40 万行全量导出实测 21–32 秒）',
+    adminJs.includes('AND (t.txn_date, t.id) > (?, ?)')
+    && !adminJs.includes('AND (t.txn_date > ? OR (t.txn_date = ? AND t.id > ?))'), '');
+  ok('recalcBalances 聚合下推到 SQL，不再物化整本流水（口径与 txnEffects 逐条对应）',
+    dbJs.includes('SELECT id, SUM(delta) AS d FROM (')
+    && dbJs.includes("type NOT IN ('transfer','invest_buy','invest_sell')")
+    && dbJs.includes('const delta = new Map(deltas.map((r) => [Number(r.id), Number(r.d) || 0]));')
+    && !dbJs.includes("const rows = all(\n    'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL',"), '');
+  ok('transactions 补了 account_id / to_account_id 索引（账户维度原来全是全表扫）',
+    dbJs.includes('CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(ledger_id, account_id);')
+    && dbJs.includes('CREATE INDEX IF NOT EXISTS idx_txn_to_account ON transactions(ledger_id, to_account_id);'), '');
+  ok('周期账单「已入账 N 笔」改成两次聚合（原来是相关子查询：规则数 × recurring 流水数）',
+    planningJs.includes('function postedCounts(ledgerId)') && planningJs.includes('GROUP BY rid')
+    && planningJs.includes('GROUP BY t.note') && !planningJs.includes('POSTED_SQL'), '');
+  ok('孤儿清理一次取全量 rel_path 在内存比对（原来逐文件查库，1 万张截图就是 1 万次同步查询）',
+    schedulerJs.includes("const known = new Set(all('SELECT rel_path FROM attachments')")
+    && schedulerJs.includes('if (known.has(rel)) continue;')
+    && !schedulerJs.includes("if (get('SELECT 1 AS ok FROM attachments WHERE rel_path = ?', rel)) continue;"), '');
 }
 
 console.log(out.join('\n'));

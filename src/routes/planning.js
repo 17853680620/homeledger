@@ -198,15 +198,35 @@ const RECURRING_PRESETS = [
 ];
 
 /**
- * 规则「已入账 N 笔」的口径：按规则 id 精确统计，页面展示与防重放校验共用同一段 SQL。
+ * 规则「已入账 N 笔」的口径，页面展示与防重放校验共用这一处。
  * scheduler.js 入账时在 ai_json 里写了 {"recurring_rule_id": id}。
  * 早先按 note LIKE '%规则名%' 统计，规则名互相包含（「房租」与「房租2」）会串号，软删的流水也会被计入。
  * 老流水没有标记，只能按 note 精确等于规则名兜底（明细自带备注的老流水无法归属，会少算）。
+ *
+ * 按规则 id 与「老流水按 note」各聚合一次，再在 JS 里拼回每条规则：原来用相关子查询，
+ * 每条规则都把本账本全部 source='recurring' 的行扫一遍 —— 20 条规则 × 2 万条流水实测约 377ms，
+ * 50 条规则 × 5 万条按线性外推约 2.4 秒。
  */
-const POSTED_SQL = `(SELECT COUNT(*) FROM transactions t WHERE t.ledger_id = r.ledger_id AND t.source = 'recurring'
-   AND t.deleted_at IS NULL
-   AND ((CASE WHEN json_valid(t.ai_json) THEN json_extract(t.ai_json, '$.recurring_rule_id') END) = r.id
-        OR (t.ai_json IS NULL AND t.note = r.name)))`;
+function postedCounts(ledgerId) {
+  const byRule = new Map();
+  const byNote = new Map();
+  for (const row of all(
+    `SELECT CASE WHEN json_valid(t.ai_json) THEN json_extract(t.ai_json, '$.recurring_rule_id') END AS rid, COUNT(*) AS c
+       FROM transactions t
+      WHERE t.ledger_id = ? AND t.source = 'recurring' AND t.deleted_at IS NULL
+      GROUP BY rid`, ledgerId,
+  )) if (row.rid !== null && row.rid !== undefined) byRule.set(Number(row.rid), Number(row.c));
+  for (const row of all(
+    `SELECT t.note AS name, COUNT(*) AS c FROM transactions t
+      WHERE t.ledger_id = ? AND t.source = 'recurring' AND t.deleted_at IS NULL AND t.ai_json IS NULL
+      GROUP BY t.note`, ledgerId,
+  )) if (row.name !== null && row.name !== undefined) byNote.set(String(row.name), Number(row.c));
+  return { byRule, byNote };
+}
+
+function postedOf(counts, rule) {
+  return (counts.byRule.get(Number(rule.id)) || 0) + (counts.byNote.get(String(rule.name)) || 0);
+}
 
 /**
  * 「立即记一笔」的一次性签名：覆盖规则 id、执行日、上次执行时间与已入账笔数。
@@ -226,9 +246,9 @@ function renderRecurringPage(req, res, edit = null) {
   // 分类与账户在循环外各取一次：逐条规则重查一遍 flatCategories 会把约 250 条系统分类物化 N 次
   const cats = fd.flatCategories(ledgerId);
   const accs = fd.accounts(ledgerId);
+  const counts = postedCounts(ledgerId);
   const rules = all(
-    `SELECT r.*, ${POSTED_SQL} AS posted
-     FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
+    `SELECT r.* FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
   ).map((r) => {
     let payload;
@@ -237,7 +257,8 @@ function renderRecurringPage(req, res, edit = null) {
     const total = items.reduce((s, i) => s + Number(i.amount_cents || 0), 0);
     return {
       ...r, items, total,
-      runSig: runSignature(r),
+      posted: postedOf(counts, r),
+      runSig: runSignature({ ...r, posted: postedOf(counts, r) }),
       freqLabel: { daily: '每天', weekly: '每周', monthly: '每月', yearly: '每年' }[r.frequency] || '每月',
       itemLabels: items.map((i) => ({
         ...i,
@@ -365,8 +386,7 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
   // 没带签名的请求（脚本 / 老页面）照常放行。
   const runSig = String(req.body.run_sig || '').trim();
   if (runSig) {
-    const posted = Number(get(`SELECT ${POSTED_SQL} AS posted FROM recurring_rules r WHERE r.id = ? AND r.ledger_id = ?`,
-      r.id, ledgerId)?.posted || 0);
+    const posted = postedOf(postedCounts(ledgerId), r);
     if (!auth.sameToken(runSig, runSignature({ ...r, posted }))) {
       res.flash('error', '这条周期账单刚刚已经执行过（可能是重复提交），请刷新页面后再操作');
       return res.redirect('/recurring');

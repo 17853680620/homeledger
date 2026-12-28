@@ -265,6 +265,10 @@ CREATE INDEX IF NOT EXISTS idx_txn_ledger_source ON transactions(ledger_id, sour
 CREATE INDEX IF NOT EXISTS idx_txn_type ON transactions(type);
 CREATE INDEX IF NOT EXISTS idx_txn_cat ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_txn_group ON transactions(group_id);
+-- 按账户筛（账户明细页的 4 条 SQL、明细 / 搜索页的账户筛选、按账户口径的预算、删除账户前的引用守卫）
+-- 原来没有这两个索引，全是全表扫：10 万行时账户明细页约 74ms，40 万行约 300ms
+CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(ledger_id, account_id);
+CREATE INDEX IF NOT EXISTS idx_txn_to_account ON transactions(ledger_id, to_account_id);
 
 CREATE TABLE IF NOT EXISTS transaction_tags (
   transaction_id INTEGER NOT NULL,
@@ -1185,20 +1189,46 @@ function txnEffects(t) {
 
 /**
  * 重算某账本全部账户余额（幂等，写入后调用）
- * shortcut: 每次写入都整本账重扫一遍，十万级流水时单次写入会到几十毫秒；到那时再改成「余额列 + 增量 delta」
+ *
+ * 聚合下推到 SQL：下面每个 UNION 分支都对应 txnEffects 的一个 case（口径必须逐条一致，
+ * 改这里就要同步改 txnEffects，反之亦然）。原来把整本账的流水物化成 JS 数组再逐行累加 ——
+ * 实测 40 万行时单次写入约 1.2 秒、堆峰值约 130MB，而且全程同步阻塞事件循环（/healthz 也被挂住）。
+ * 更彻底的方案是「余额列 + 增量 delta」，那样每次写入只动一行；这里先解决物化与逐行累加的开销。
  */
 function recalcBalances(ledgerId) {
   const accounts = all('SELECT id, initial_cents FROM accounts WHERE ledger_id = ?', ledgerId);
-  const rows = all(
-    'SELECT type, amount_base_cents, account_id, to_account_id FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL',
-    ledgerId
+  // push(id, d) 只在 id 为真时才记（0 与 NULL 都不记），所以每个分支都带 IS NOT NULL AND != 0
+  const deltas = all(
+    `SELECT id, SUM(delta) AS d FROM (
+       -- 单边：income / borrow / repay_receive / reimburse / refund / interest / adjust 记正，其余（含 default）记负
+       SELECT account_id AS id,
+              CASE WHEN type IN ('income','borrow','repay_receive','reimburse','refund','interest','adjust')
+                   THEN amount_base_cents ELSE -amount_base_cents END AS delta
+         FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND account_id IS NOT NULL AND account_id != 0
+          AND type NOT IN ('transfer','invest_buy','invest_sell')
+       UNION ALL
+       -- transfer / invest_buy：转出 -a、转入 +a
+       SELECT account_id, -amount_base_cents FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('transfer','invest_buy')
+          AND account_id IS NOT NULL AND account_id != 0
+       UNION ALL
+       SELECT to_account_id, amount_base_cents FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type IN ('transfer','invest_buy')
+          AND to_account_id IS NOT NULL AND to_account_id != 0
+       UNION ALL
+       -- invest_sell：从 to_account_id（没有就退回 account_id）扣 -a，记到 account_id +a
+       SELECT COALESCE(to_account_id, account_id), -amount_base_cents FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type = 'invest_sell'
+          AND COALESCE(to_account_id, account_id) IS NOT NULL AND COALESCE(to_account_id, account_id) != 0
+       UNION ALL
+       SELECT account_id, amount_base_cents FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type = 'invest_sell'
+          AND account_id IS NOT NULL AND account_id != 0
+     ) GROUP BY id`,
+    ledgerId, ledgerId, ledgerId, ledgerId, ledgerId,
   );
-  const delta = new Map();
-  for (const t of rows) {
-    for (const e of txnEffects(t)) {
-      delta.set(e.accountId, (delta.get(e.accountId) || 0) + e.delta);
-    }
-  }
+  const delta = new Map(deltas.map((r) => [Number(r.id), Number(r.d) || 0]));
   tx(() => {
     for (const acc of accounts) {
       const v = Number(acc.initial_cents) + (delta.get(Number(acc.id)) || 0);
