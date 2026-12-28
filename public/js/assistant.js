@@ -676,7 +676,14 @@
         okBtn.textContent = '确认记入';
         const warn = document.createElement('div');
         warn.className = 'ai-warn';
-        warn.textContent = '⚠ ' + e.message;
+        // 网络 / 超时属于「结果未知」：服务端可能已经记进去了，直接让用户重试会重复记账。
+        // 浏览器给的原文还是英文（「Failed to fetch」「The user aborted a request.」），用户看不懂。
+        // 服务端明确返回的错误（out.error）本来就是中文，照原样给。
+        const msg = String((e && e.message) || '');
+        const unknown = (e && e.name === 'AbortError') || /fetch|network/i.test(msg);
+        warn.textContent = unknown
+          ? `⚠ ${e && e.name === 'AbortError' ? '请求超时' : '网络异常'}：这几笔是否已入账不确定，请先到「账单明细」核对，再决定要不要重试`
+          : '⚠ ' + msg;
         // 同一句失败原因不重复堆叠：用户重试几次就会看到几行一模一样的
         const dup = Array.from(bubble.querySelectorAll('.ai-warn'))
           .some((w) => w.textContent === warn.textContent);

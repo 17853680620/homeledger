@@ -6,8 +6,12 @@
 
 <div class="row between mb12">
   <div class="muted small">共 <b><%= result.total %></b> 笔已删除的记录 · 恢复后会重新计入余额、报表与借贷台账 · 彻底删除与清空回收站不可恢复
-    <%# 硬删的行不会进变更流（开放 API /changes 按 updated_at 轮询），智能体要靠全量重新同步才能发现它们没了 %>
-    <br>彻底删除后，正在轮询变更的智能体需要重新全量同步一次（<code>list_transactions</code>）才能看到这些记录已不存在。
+    <%# 硬删的行不会进变更流（开放 API /changes 按 updated_at 轮询），智能体要靠全量重新同步才能发现它们没了。
+        这句原来直接摆在最上面，对家庭用户是无意义的术语噪音：收进默认折起的说明里 %>
+    <details class="mt4">
+      <summary class="tiny" style="cursor:pointer">用开放 API / 智能体同步账本时</summary>
+      <div class="tiny">彻底删除的记录不会出现在变更流里，同步方需要重新全量拉取一次（<code>list_transactions</code>）才能看到它们已不存在。</div>
+    </details>
   </div>
   <a class="btn btn-sm" href="/transactions">← 返回账单明细</a>
 </div>

@@ -15,9 +15,11 @@ const router = express.Router();
  * 用户看着自己填的「1.2.3」不知道问题在哪。
  */
 function assertAmountWritable(data) {
-  if (data.amount_invalid) throw new Error('金额写法不对：请填数字（可带千分位，如 1,234.56）');
+  // 不提「千分位」也不举例：网页的金额框会把非数字字符直接剥掉，用户根本填不进逗号，
+  // 看到「可带千分位」只会更困惑（后端解析器本身支持，但那是给脚本 / 开放 API 用的）
+  if (data.amount_invalid) throw new Error('金额写法不对：请填纯数字（不要带货币符号或单位）');
   if (data.split_invalid && data.split_invalid.length) {
-    throw new Error(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填数字（可带千分位）`);
+    throw new Error(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填纯数字（不要带货币符号或单位）`);
   }
 }
 

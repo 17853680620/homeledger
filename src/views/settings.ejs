@@ -180,7 +180,9 @@
   <form method="post" action="/settings/api-tokens" class="row mb12" style="gap:12px">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <div class="field" style="flex:1;min-width:180px;margin:0">
-      <input type="text" name="name" aria-label="令牌名称" maxlength="30" required>
+      <%# 原来只有 aria-label：界面上不举示例、不写占位提示，这个框就完全空白 %>
+      <label class="tiny muted" for="f-token-name">令牌名称</label>
+      <input type="text" name="name" id="f-token-name" aria-label="令牌名称" maxlength="30" required>
     </div>
     <div class="field" style="flex:0 0 150px;margin:0">
       <select name="scope" aria-label="令牌权限">

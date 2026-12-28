@@ -10,9 +10,13 @@
     
     <% if (emptyHint) { %>
       <%= emptyHint %>
-    <% } else { %>
+    <% } else if (canWrite(ledger && ledger.role)) { %>
       还没有记录
       <div class="small mt8">点右上角「＋ 记一笔」开始，或上传账单截图让 AI 帮你记</div>
+    <% } else { %>
+      <%# 只读成员看不到「记一笔」与 AI 入口：再指过去用户会以为页面坏了 %>
+      还没有记录
+      <div class="small mt8">你在这个账本只能浏览，不能记账</div>
     <% } %>
   </div>
 <% } else { %>

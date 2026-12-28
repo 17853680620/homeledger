@@ -64,7 +64,9 @@
       <div class="field"><a class="chip primary" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选"><%= tagFilterName %> ✕</a></div>
     <% } %>
     <div class="field" style="flex:1;min-width:150px">
-      <input type="search" name="q" value="<%= f.keyword %>" aria-label="搜索备注、商家、分类或金额">
+      <%# 原来只有 aria-label：界面上不举示例、不写占位提示，这个框就完全空白，用户不知道能搜什么 %>
+      <label class="tiny muted" for="f-q">搜索备注、商家、分类或金额</label>
+      <input type="search" name="q" id="f-q" value="<%= f.keyword %>" aria-label="搜索备注、商家、分类或金额">
     </div>
     <div class="field"><select name="type" aria-label="按类型筛选">
       <option value="">全部类型</option>
@@ -119,7 +121,8 @@
   </div>
   <div class="row" style="gap:8px">
     <a class="btn btn-sm btn-ghost" href="/transactions/trash">回收站</a>
-    <a class="btn btn-sm" href="/export">导出</a>
+    <%# 只读成员点进去是一页什么都做不了（导出页两个入口都按权限藏了）：侧栏的「导出备份」本来就按权限隐藏，这里漏了 %>
+    <% if (canWrite(ledger && ledger.role)) { %><a class="btn btn-sm" href="/export">导出</a><% } %>
   </div>
 </div>
 
@@ -165,7 +168,9 @@
         <% form.incomeCats.forEach(function(c){ %><option value="<%= c.id %>"><%= c.parent_id ? c.path : '📁 ' + c.name %></option><% }); %>
       </select>
       <button class="btn btn-sm" name="action" value="category" type="submit">应用</button>
-      <input type="text" name="tag" aria-label="标签名" style="width:110px">
+      <%# 原来只有 aria-label：批量条上这个框完全空白，用户不知道要填什么 %>
+      <label class="tiny muted" for="f-bulk-tag">标签名</label>
+      <input type="text" name="tag" id="f-bulk-tag" aria-label="标签名" style="width:110px">
       <button class="btn btn-sm" name="action" value="tag" type="submit">加标签</button>
       <button class="btn btn-sm" name="action" value="reimbursable" type="submit">标记待报销</button>
       <select name="account_id" style="width:auto" aria-label="报销入账到哪个账户">

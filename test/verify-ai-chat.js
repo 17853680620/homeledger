@@ -94,7 +94,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('已取得页面 CSRF 令牌', !!csrf);
   check('总览页渲染助手 FAB', r.text.includes('id="aiFab"'));
   check('总览页渲染助手面板', r.text.includes('id="aiPanel"') && r.text.includes('id="aiMsgs"'));
-  check('面板带状态提示（已连接或规则解析）', r.text.includes('规则解析') || r.text.includes('AI 模型已连接'));
+  check('面板带状态提示（已配置或规则解析）', r.text.includes('规则解析') || r.text.includes('已配置模型'));
   check('layout 引入 assistant.js', r.text.includes('/static/js/assistant.js'));
   r = await req('GET', '/static/js/assistant.js');
   check('assistant.js 可访问', r.status === 200 && r.text.includes('/api/ai/chat'), `HTTP ${r.status}`);

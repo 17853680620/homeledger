@@ -472,7 +472,7 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   // 非法币种会原样拼进金额前缀。与内核同一口径：日期过 isValidDate，币种只认 3–5 位字母。
   const dueDate = req.body.due_date ? String(req.body.due_date).trim() : null;
   if (dueDate && !txn.isValidDate(dueDate)) {
-    res.flash('error', '到期日不是有效日期，请填 2026-01-31 这样的格式');
+    res.flash('error', '到期日不是有效日期，请按「年-月-日」的格式填写');
     return res.redirect('/debts');
   }
   const debtCurrency = String(req.body.currency || txn.baseCurrency()).trim().toUpperCase();

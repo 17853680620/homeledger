@@ -891,8 +891,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   });
   check('分摊含负数 / 合计超额都被拒',
     negSplit.status === 400 && overSplit.status === 400
-    && /AA 分摊金额必须为正数/.test((negSplit.json && negSplit.json.error) || '')
-    && /AA 分摊金额必须为正数/.test((overSplit.json && overSplit.json.error) || ''),
+    && /AA 分摊第 \d+ 行的金额必须是大于 0 的数字/.test((negSplit.json && negSplit.json.error) || '')
+    && /合计超过了这一笔的金额/.test((overSplit.json && overSplit.json.error) || ''),
     `HTTP ${negSplit.status} / ${overSplit.status}`);
   check('被拒的分摊不产生任何流水', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', ledgerId) === txnCountBefore);
 

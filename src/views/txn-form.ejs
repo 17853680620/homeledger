@@ -85,6 +85,8 @@
             <select name="member_id" disabled style="opacity:.6" id="f-member_id">
               <option><%= t.member_name || user.display_name %>（当前记录人）</option>
             </select>
+            <%# 原来是个灰掉的控件、没有任何说明：看着像可选但点不动 %>
+            <div class="help">网页端只能记在自己名下</div>
           </div>
         </div>
 

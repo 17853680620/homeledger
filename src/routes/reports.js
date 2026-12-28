@@ -48,9 +48,15 @@ function parseRange(q, ledgerId) {
     return { start, end, label: '全部时间', preset, key: 'all' };
   }
   // 月份必须真实存在：2026-13 会被 \d{2} 放行，然后标签写「2026年13月」、区间查不到任何数据
-  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(q.month || '')) ? q.month : curMonth;
+  const rawMonth = String(q.month || '');
+  const monthOk = /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth);
+  const month = monthOk ? rawMonth : curMonth;
   // 月末不能写死 -31（2/4/6/9/11 月没有 31 号），与季度同一口径
-  return { start: `${month}-01`, end: u.monthEnd(month), label: u.monthLabel(month), preset: 'month', key: month, month };
+  // 写法不对时要说出来：原来静默退回本月，用户以为看到的是自己选的那个月（合计全错）
+  return {
+    start: `${month}-01`, end: u.monthEnd(month), label: u.monthLabel(month), preset: 'month', key: month, month,
+    monthInvalid: !!rawMonth && !monthOk,
+  };
 }
 
 router.get('/reports', auth.requireLogin, (req, res) => {

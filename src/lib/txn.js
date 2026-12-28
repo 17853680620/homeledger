@@ -386,14 +386,16 @@ function assertRepayHasPrincipal(ledgerId, type, merchant, relatedId) {
 function assertSplits(amountCents, splits) {
   if (!Array.isArray(splits) || !splits.length) return;
   let total = 0;
-  for (const s of splits) {
+  splits.forEach((s, i) => {
     const share = Number(s && s.share_cents);
-    if (!Number.isInteger(share) || share <= 0) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');
     // 只填了金额没填成员：原来会静默存成「成员」，界面上看不出这笔是谁的
-    if (!String((s && s.member_name) || '').trim()) throw new Error('AA 分摊需要填写成员名称');
+    if (!String((s && s.member_name) || '').trim()) throw new Error(`AA 分摊第 ${i + 1} 行没填成员名称`);
+    // 报错要点名是哪一行、错在哪：原来单行与合计超额共用一句「金额必须为正数，且合计不能超过…」，
+    // 用户每行都是正数时看到这句话完全不知道问题在合计
+    if (!Number.isInteger(share) || share <= 0) throw new Error(`AA 分摊第 ${i + 1} 行的金额必须是大于 0 的数字`);
     total += share;
-  }
-  if (total > amountCents) throw new Error('AA 分摊金额必须为正数，且合计不能超过这笔的金额');
+  });
+  if (total > amountCents) throw new Error('AA 分摊的合计超过了这一笔的金额');
 }
 
 /** 收支类型与分类 kind 必须匹配；转账 / 借贷 / 投资 / 余额调整不限制分类 */

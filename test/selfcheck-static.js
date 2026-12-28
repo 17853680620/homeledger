@@ -2075,6 +2075,60 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && importView.includes('导入不是还原'), '');
 }
 
+// 第六十批：只读成员入口与界面文案
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const budgetsView = read('src/views/budgets.ejs');
+  const listPartial = read('src/views/partials/txn-list.ejs');
+  const txView = read('src/views/transactions.ejs');
+  const assistantJs = read('public/js/assistant.js');
+  const reportsJs = read('src/routes/reports.js');
+  const reportsView = read('src/views/reports.ejs');
+  const txnJs = read('src/lib/txn.js');
+  const loginView = read('src/views/login.ejs');
+  const accountsJs = read('src/routes/accounts.js');
+  const accountsView = read('src/views/accounts.ejs');
+  const subsView = read('src/views/subscriptions.ejs');
+  const formView = read('src/views/txn-form.ejs');
+  const routesTx = read('src/routes/transactions.js');
+  const planningJs = read('src/routes/planning.js');
+  const layoutView = read('src/views/layout.ejs');
+  const trashView = read('src/views/trash.ejs');
+  const settingsView = read('src/views/settings.ejs');
+
+  ok('预算「修改」按只读隐藏（只读成员点了没反应：JS 只去掉外层 hidden，form 被只读 CSS 压着）',
+    budgetsView.includes('<% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit"'), '');
+  ok('空状态按只读分文案（只读成员看不到「记一笔」与 AI 入口）',
+    listPartial.includes('你在这个账本只能浏览，不能记账'), '');
+  ok('明细页「导出」按只读隐藏',
+    txView.includes('<% if (canWrite(ledger && ledger.role)) { %><a class="btn btn-sm" href="/export">导出</a>'), '');
+  ok('AI 确认记入失败不甩英文原文，并说明结果未知',
+    assistantJs.includes('这几笔是否已入账不确定') && assistantJs.includes("e.name === 'AbortError'"), '');
+  ok('报表月份写法不对时给出提示（原来静默退回本月）',
+    reportsJs.includes('monthInvalid') && reportsView.includes('月份写法不对'), '');
+  ok('AA 分摊报错点名行号、区分单行与合计',
+    txnJs.includes('AA 分摊第 ${i + 1} 行') && txnJs.includes('AA 分摊的合计超过了这一笔的金额'), '');
+  ok('登录页给出重置脚本（单人自部署时管理员就是本人，否则是死循环）',
+    loginView.includes('scripts/reset-password.js'), '');
+  ok('全新账本提示先填实际余额（否则第一笔支出净资产就是负数）',
+    accountsJs.includes('allZero') && accountsView.includes('先给账户填上现在的实际余额'), '');
+  ok('订阅空状态不再说「上方」（快选就在右侧卡片里）',
+    !subsView.includes('或点上方常用服务快选') && subsView.includes('或点那里的常用服务快选'), '');
+  ok('成员下拉说明了为什么不能选',
+    formView.includes('网页端只能记在自己名下'), '');
+  ok('金额报错不举示例、不提千分位（网页金额框会把非数字字符剥掉）',
+    routesTx.includes('请填纯数字（不要带货币符号或单位）') && !routesTx.includes('如 1,234.56')
+    && !routesTx.includes('金额写法不对：请填数字（可带千分位'), '');
+  ok('到期日报错不写死年份',
+    !planningJs.includes('2026-01-31'), '');
+  ok('AI 面板头不再写「已连接」（只校验了配置）',
+    layoutView.includes('已配置模型') && !layoutView.includes('AI 模型已连接'), '');
+  ok('回收站里给智能体的说明默认折起',
+    trashView.includes('<details') && trashView.includes('重新全量拉取一次'), '');
+  ok('令牌名称 / 搜索 / 批量标签名有可见标签（不写占位提示，空白框用户不知道填什么）',
+    settingsView.includes('for="f-token-name"') && txView.includes('for="f-q"') && txView.includes('for="f-bulk-tag"'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

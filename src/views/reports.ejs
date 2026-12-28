@@ -49,6 +49,10 @@
     <a class="chip <%= kind === 'expense' ? 'primary' : '' %>" href="/reports<%= rangeQs({ kind: 'expense' }) %>">支出视角</a>
     <a class="chip <%= kind === 'income' ? 'primary' : '' %>" href="/reports<%= rangeQs({ kind: 'income' }) %>">收入视角</a>
   </div>
+  <%# 月份写法不对时原来静默退回本月：用户以为看到的是自己选的那个月，合计全错 %>
+  <% if (range.monthInvalid) { %>
+    <div class="notice warn small mt8">月份写法不对（要「年-月」这样的格式），这一页显示的是本月的数据。</div>
+  <% } %>
 </div>
 
 <div class="grid grid-4 mb16">
