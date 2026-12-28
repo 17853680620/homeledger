@@ -1023,7 +1023,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 {
   const op = fs.readFileSync(path.join(ROOT, 'src/routes/openapi.js'), 'utf8');
   ok('幂等键哈希带操作名（不同操作撞同一个键 + 同一份请求体必须 409，不能静默回放上一个操作的结果）',
-    op.includes('.update(JSON.stringify({ op, ledger: req.openAuth.ledgerId, body: body || {} }))'), '');
+    op.includes('.update(stableStringify({ op, ledger: req.openAuth.ledgerId, body: body || {} }))'), '');
   const idemCalls = (op.match(/idempotent\(/g) || []).length - 1; // 减去函数定义那一处
   const idemNamed = [...op.matchAll(/idempotent\(req,[\s\S]{0,60}?=>\s*(\w+Once)\(/g)].length;
   ok('幂等包装的每个调用点都取得到操作名（`() => xxxOnce(...)` 形状）',
@@ -1922,7 +1922,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('MCP 的识别草稿带把握度与「账户是暂填的」标记（原来被剥掉，低把握条目照样确认入库）',
     mcp.includes('confidence: d.confidence ?? null,') && mcp.includes('low_confidence: !!d.low_confidence,'), '');
   ok('开放 API 的未知异常归 500 internal_error + 可重试（原来统一 400，智能体当成「参数错了」放弃）',
-    openapi.includes('function classifyApiError') && openapi.includes("code: dbDown ? 'db_unavailable' : (internal ? 'internal_error'")
+    fs.readFileSync(path.join(ROOT, 'src/lib/api-error.js'), 'utf8').includes('function classifyApiError')
+    && openapi.includes("code: dbDown ? 'db_unavailable' : (internal ? 'internal_error'") === false
+    && openapi.includes("const { classifyApiError } = require('../lib/api-error');")
     && openapi.includes('module.exports.classifyApiError = classifyApiError;'), '');
   ok('自动入库被跳过的条目逐笔返回并在界面上点名',
     ai.includes('skipped: autoSave') && assistant.includes('function skippedHtml'), '');
@@ -4049,6 +4051,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('语音浮层：转写中也能按 Escape 取消、Tab 钉在浮层里、进浮层栈（安卓返回键先关浮层）',
     asrJs.includes("if (voiceUi.state === 'idle') return;") && asrJs.includes("if (e.key === 'Tab') e.preventDefault();")
     && asrJs.includes('this.unregisterOverlay = window.hlPushOverlay('), '');
+}
+
+// 第一百三十一批：开放 API / MCP 的幂等指纹、错误分类、分类字段口径、账户改名重名、自动记账开关
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const openapi = read('src/routes/openapi.js');
+  const mcp = read('src/routes/mcp.js');
+  const accLib = read('src/lib/accounts.js');
+  const apiErr = read('src/lib/api-error.js');
+  ok('幂等指纹用稳定序列化（键序不同不再算出另一个哈希 → 同键重试不会被判 409）',
+    openapi.includes('function stableStringify(v) {')
+    && openapi.includes('.update(stableStringify({ op, ledger: req.openAuth.ledgerId, body: body || {} }))')
+    && openapi.includes('不要换新键重发'), '');
+  ok('REST 与 MCP 共用同一份错误归类（MCP 原来少了「内部错误」这一档）',
+    apiErr.includes('function classifyApiError(e) {') && apiErr.includes('sysCode(e.dbCause)')
+    && openapi.includes("const { classifyApiError } = require('../lib/api-error');")
+    && mcp.includes("const { classifyApiError } = require('../lib/api-error');")
+    && mcp.includes('const c = classifyApiError(e);'), '');
+  ok('被包成 400 的文件系统故障按内部错误处理（原文带服务器路径，不能回给调用方）',
+    apiErr.includes('(!e.status || sysCode(e.dbCause))')
+    && apiErr.includes("message: dbDown ? '数据库暂时不可用，请稍后重试' : (internal ? '服务器内部错误，请稍后重试'"), '');
+  ok('分类字段在四个读接口同一口径（完整路径，没有分类就是 null）',
+    openapi.includes('const categoryPathOf = (t) =>') && openapi.includes('category: categoryPathOf(t),')
+    && openapi.includes('pc.name AS category_parent') && mcp.includes('category: t.category_path,'), '');
+  ok('账户改名也拦同名（新建早就拦了）',
+    accLib.includes("const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);"), '');
+  ok('到期自动记账 / 自动扣费只能在网页端开启（REST 侧显式拒绝，与 MCP 契约对齐）',
+    openapi.includes("throw apiErr('forbidden', 403, '到期自动记账只能在网页端开启")
+    && openapi.includes("throw apiErr('forbidden', 403, '自动扣费只能在网页端开启"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

@@ -15,6 +15,7 @@ const z = require('zod/v4');
 const { get, getSetting, todayStr } = require('../db');
 const fd = require('../lib/formdata');
 const { parseAllowedTools } = require('../lib/mcp-tools');
+const { classifyApiError } = require('../lib/api-error');
 
 const APP_VERSION = require('../../package.json').version;
 
@@ -36,15 +37,11 @@ const rpcReject = (res, message) => res.status(400).json({ jsonrpc: '2.0', id: n
  * 也能看到 retryable —— 只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
  */
 function failResult(e) {
-  // 同 sendApiError：数据库故障是瞬态的，映射成 400 + retryable:false 会让模型放弃重试
-  const dbDown = !!e && (e.code === 'ERR_SQLITE_ERROR' || (e.dbCause && e.dbCause.code === 'ERR_SQLITE_ERROR'));
-  const status = dbDown ? 503 : (e && e.status ? e.status : 400);
-  return toolError({
-    ok: false,
-    error: dbDown ? '数据库暂时不可用，请稍后重试' : ((e && e.message) || '操作失败'),
-    code: dbDown ? 'db_unavailable' : ((e && e.code) || 'invalid_request'),
-    retryable: status === 429 || status >= 500,
-  });
+  // 与 REST 的 sendApiError 共用同一份归类（src/lib/api-error.js）：原来这里自己写了一份简化版，
+  // 少了「内部错误」这一档 —— 编程错误 / 系统错误（ENOSPC、EACCES…）在 REST 侧是 500 + 可重试 + 通用文案，
+  // 在 MCP 侧却成了 400 + retryable:false + 带服务器路径的原文，模型会当成「参数错了」直接放弃。
+  const c = classifyApiError(e);
+  return toolError({ ok: false, error: c.message, code: c.code, retryable: c.retryable });
 }
 // await fn()：账单导入工具要排重活队列（import-flow.js 的 runExclusive），返回的是 Promise；
 // 其余工具是同步的，await 一个普通值没有副作用。注册时的处理器本来就是 async。
@@ -712,7 +709,7 @@ module.exports = ({
       currency: t.currency,
       merchant: t.merchant,
       note: t.note,
-      category: t.category_name,
+      category: t.category_path,
       account: t.account_name,
     }))));
 

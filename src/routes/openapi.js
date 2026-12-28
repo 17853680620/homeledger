@@ -18,6 +18,7 @@ const sch = require('../lib/scheduler');
 const planningLib = require('../lib/planning');
 const subsLib = require('../lib/subscriptions');
 const rateLimit = require('../lib/ratelimit');
+const { classifyApiError } = require('../lib/api-error');
 const { isNotFound } = require('../lib/errors');
 const u = require('../lib/util');
 const { MIME_EXT } = att;
@@ -353,35 +354,6 @@ function badRequest(message) {
   return apiErr('invalid_request', 400, message);
 }
 
-/**
- * 把异常归类成对外的结构化错误（纯函数，导出供测试）。
- * code 让调用方按类型分支（invalid_request / not_found / conflict / rate_limited），
- * retryable 说明重试有没有意义——只有限流与 5xx 值得原样重试，参数错误重试多少次都一样。
- * @returns {{status:number, code:string, retryable:boolean, message:string, internal:boolean}}
- */
-function classifyApiError(e) {
-  // 数据库故障是瞬态的（外部进程持锁、磁盘 IO 抖动），不是参数错误：映射成 400 + retryable:false
-  // 会让调用方判定「重试没意义」而放弃，而带幂等键重试本来是安全的。
-  // 内核的校验错误同样没有 status，所以只能按错误来源区分（node:sqlite 的 code 固定是 ERR_SQLITE_ERROR）。
-  // 不少 catch 会把数据库故障重新包成 400 invalid_request（apiErr 的 dbCause 挂着原始异常）：
-  // 只看 e.code 的话这里认不出来，智能体照样当成「参数错了、别重试」而放弃
-  const dbDown = !!e && (e.code === 'ERR_SQLITE_ERROR' || (e.dbCause && e.dbCause.code === 'ERR_SQLITE_ERROR'));
-  // 未知异常（编程错误 / 第三方库抛错 / 系统错误）不是「参数错了」：映射成 400 + retryable:false
-  // 会让智能体判定「重试没意义」而放弃，瞬态故障被伪装成客户端错误，监控也看不到真实的 5xx。
-  // 领域错误（errors.js 的 NOT_FOUND / INVALID）与带 e.status 的显式错误仍按原口径。
-  const internal = !!e && !dbDown && !e.status
-    && (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError
-      || (typeof e.code === 'string' && /^(ERR_|E[A-Z]+$)/.test(e.code) && e.code !== 'ERR_SQLITE_ERROR'));
-  const status = dbDown ? 503 : ((e && e.status) || (internal ? 500 : 400));
-  return {
-    status,
-    code: dbDown ? 'db_unavailable' : (internal ? 'internal_error' : ((e && e.code) || (status === 404 ? 'not_found' : 'invalid_request'))),
-    retryable: status === 429 || status >= 500,
-    // 内部错误的原文只进日志：可能带路径与内部结构
-    message: dbDown ? '数据库暂时不可用，请稍后重试' : (internal ? '服务器内部错误，请稍后重试' : ((e && e.message) || '请求失败')),
-    internal,
-  };
-}
 
 function sendApiError(res, e) {
   const c = classifyApiError(e);
@@ -411,6 +383,19 @@ const IDEMPOTENCY_MAX_PER_TOKEN = 20000;
  * 同一个键配了另一份请求体 → 409：键被复用是调用方的 bug，不能悄悄按新请求执行。
  * produce 必须同步（db.js 的 tx() 只合并同步回调）：目前所有调用方都是同步的。
  */
+/**
+ * 稳定序列化：对象按键名排序（数组保持原序）。
+ * 幂等指纹原来直接用 JSON.stringify —— 键序不同（LLM 重发不保证键序、脚本用别的插入序重建对象）会算出
+ * 不同的哈希，同键重试于是拿到 409，而 409 的文案第一句就是「换一个新键」，智能体照做就把同一笔再记一遍。
+ */
+function stableStringify(v) {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
 function withIdempotency(req, key, body, produce, op = 'op') {
   const tokenId = req.openAuth.tokenId;
   // 哈希带上账本：未绑定账本的令牌在成员关系变化后会解析到另一个账本，
@@ -419,11 +404,11 @@ function withIdempotency(req, key, body, produce, op = 'op') {
   // settle_debt{id:7} 与 delete_goal{id:7}）时必须报 409，不能悄悄回放上一个操作的结果 ——
   // 那样第二次写操作根本没执行（核销 / 删除被静默吞掉），调用方只看到 replayed:true
   const hash = crypto.createHash('sha256')
-    .update(JSON.stringify({ op, ledger: req.openAuth.ledgerId, body: body || {} })).digest('hex');
+    .update(stableStringify({ op, ledger: req.openAuth.ledgerId, body: body || {} })).digest('hex');
   const hit = get('SELECT request_hash, response FROM api_idempotency WHERE token_id = ? AND key = ?', tokenId, key);
   if (hit) {
     if (hit.request_hash !== hash) {
-      throw apiErr('idempotency_conflict', 409, '这个幂等键已经用于另一份请求：换一个新键，或用原样的请求体重试');
+      throw apiErr('idempotency_conflict', 409, '这个幂等键已经用于另一份请求：如果上一次其实已经成功，请用原样的请求体重试取回结果；不要换新键重发（那会把同一笔再记一遍）');
     }
     return { ...JSON.parse(hit.response), replayed: true };
   }
@@ -1025,9 +1010,10 @@ function recentOpenTransactions(ledgerId, limit, userId) {
   const n = Math.min(50, Math.max(1, Math.trunc(Number(limit)) || 10));
   const rows = all(
     `SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source, t.created_at,
-            c.name AS category_name, a.name AS account_name
+            c.name AS category_name, pc.name AS category_parent, a.name AS account_name
      FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
+     LEFT JOIN categories pc ON pc.id = c.parent_id
      LEFT JOIN accounts a ON a.id = t.account_id
      WHERE t.ledger_id = ? AND t.deleted_at IS NULL
      ORDER BY t.txn_date DESC, t.id DESC LIMIT ?`,
@@ -1036,6 +1022,7 @@ function recentOpenTransactions(ledgerId, limit, userId) {
   const imgMap = att.listByTxnIds(rows.map((r) => r.id));
   return rows.map((r) => ({
     ...r,
+    category_path: categoryPathOf(r),
     images: (imgMap.get(Number(r.id)) || []).map((i) => ({ id: i.id, path: att.signedUrl(i.rel_path, { ledgerId, userId }), size: i.size })),
   }));
 }
@@ -1047,6 +1034,13 @@ router.get('/transactions/recent', (req, res) => {
 
 /* --------------------------- 查 / 改 / 删单笔 --------------------------- */
 
+/**
+ * 分类给外部工具的口径：完整路径（父/子），没有分类就是 null。四个读接口必须一致 ——
+ * 只给叶子名的话，智能体把它写回去时 resolveCategory 会命中同名的另一个分类
+ * （默认种子里就有「交通/车险」与「保险/车险」、「娱乐/玩具」与「育儿/玩具」），流水被静默改到别的分类。
+ */
+const categoryPathOf = (t) => (t.category_parent ? `${t.category_parent}/${t.category_name}` : (t.category_name || null));
+
 /** 给外部工具看的流水形状：金额用元，带分类路径与账户名 */
 function openTxnShape(t) {
   return {
@@ -1057,7 +1051,7 @@ function openTxnShape(t) {
     currency: t.currency,
     merchant: t.merchant || null,
     note: t.note || null,
-    category: t.category_path || t.category_name || null,
+    category: categoryPathOf(t),
     account: t.account_name || null,
     to_account: t.to_account_name || null,
     source: t.source,
@@ -1524,6 +1518,11 @@ function createOpenRecurringOnce(req, body) {
   const catIdOf = (i) => { const id = i.category ? idOfCategory(ledgerId, i.category) : i.category_id; assertActiveCategory(ledgerId, id); return id ?? ''; };
   const accIdOf = (i) => { const id = i.account ? idOfAccount(ledgerId, i.account) : i.account_id; assertActiveAccount(ledgerId, id); return id ?? ''; };
   const toAccIdOf = (i) => { const id = i.to_account ? idOfAccount(ledgerId, i.to_account) : i.to_account_id; assertActiveAccount(ledgerId, id); return id ?? ''; };
+  // 到期自动记账只能在网页端开启（建错一条会每月自动记错账，智能体撤不回来）：MCP 的工具 schema 里
+  // 没有这个字段（zod 会剥掉），REST 原来照收 —— 两条入口对同一能力口径不同。
+  if (body.auto_post === true || body.auto_post === 'true' || body.auto_post === 1 || body.auto_post === '1') {
+    throw apiErr('forbidden', 403, '到期自动记账只能在网页端开启：请到「周期账单」页面勾选');
+  }
   const built = {
     ...body,
     auto_post: body.auto_post === true || body.auto_post === 'true',
@@ -1573,6 +1572,10 @@ function createOpenSubscriptionOnce(req, body) {
   const categoryId = body.category ? idOfCategory(ledgerId, body.category) : body.category_id;
   assertActiveAccount(ledgerId, accountId);
   assertActiveCategory(ledgerId, categoryId);
+  // 自动扣费同样只能在网页端开启（与周期账单的 auto_post 同一口径）
+  if (body.auto_renew === true || body.auto_renew === 'true' || body.auto_renew === 1 || body.auto_renew === '1') {
+    throw apiErr('forbidden', 403, '自动扣费只能在网页端开启：请到「订阅」页面勾选');
+  }
   const built = {
     ...body,
     account_id: accountId ?? '',
@@ -1902,9 +1905,10 @@ function attachOpenImageOnce(req, body) {
 const CHANGE_COLUMNS = `
   SELECT t.id, t.type, t.amount_cents, t.currency, t.txn_date, t.merchant, t.note, t.source,
          t.created_at, t.updated_at, t.deleted_at,
-         c.name AS category_name, a.name AS account_name, ta.name AS to_account_name
+         c.name AS category_name, pc.name AS category_parent, a.name AS account_name, ta.name AS to_account_name
   FROM transactions t
   LEFT JOIN categories c ON c.id = t.category_id
+  LEFT JOIN categories pc ON pc.id = c.parent_id
   LEFT JOIN accounts a ON a.id = t.account_id
   LEFT JOIN accounts ta ON ta.id = t.to_account_id`;
 
@@ -1950,7 +1954,7 @@ function listOpenChanges(ledgerId, cursor) {
     date: t.txn_date,
     merchant: t.merchant || null,
     note: t.note || null,
-    category: t.category_name || null,
+    category: categoryPathOf(t),
     account: t.account_name || null,
     to_account: t.to_account_name || null,
     updated_at: t.updated_at,

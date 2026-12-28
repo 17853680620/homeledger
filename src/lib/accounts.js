@@ -146,6 +146,16 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   // 也会把「清空名称」静默变成「保持原名」——用户以为改了，实际没改
   const name = String(body.name ?? acc.name).trim().slice(0, 30);
   if (!name) throw new Error('请填写账户名称');
+  // 与新建同一口径：改名不能造出同名账户。开放 API / MCP / 导入都按名字解析账户，同名时静默取第一个，
+  // 钱会记到用户没点名的那个账户上（createAccount 早就拦了，改名这条路原来没拦）。
+  if (name !== acc.name) {
+    const dup = get('SELECT id, is_archived FROM accounts WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);
+    if (dup) {
+      throw new Error(dup.is_archived
+        ? `已经有一个叫「${name}」的停用账户：请到账户管理恢复它，或换一个名字`
+        : `已经有一个叫「${name}」的账户了：请换一个名字，或直接用那个账户`);
+    }
+  }
   const currency = parseCurrency(body.currency, acc.currency);
   tx(() => {
     run(
