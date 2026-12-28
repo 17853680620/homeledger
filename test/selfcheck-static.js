@@ -2900,8 +2900,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('预算按分类时校验分类的收支方向；下拉里也有收入分类',
     planJs.includes("throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');")
     && budgetsView.includes('收入 · '), '');
-  ok('周报发送日是周日时也能补发（原来 ((day+6)%7)+1 > 7 恒为 false）',
-    periodJs.includes('return f.weekday === 7 ? today !== 7 : today > f.weekday;'), '');
+  ok('周报发送日是周日时也能补发（现在按「最近一个已过的发送日」算，不再需要周日特判）',
+    periodJs.includes('function lastSendDate(freq, now, cfg) {')
+    && periodJs.includes('return new Date(y, m, d - ((todayDow - f.weekday + 7) % 7));')
+    && periodJs.includes('return send.getTime() < today;'), '');
   ok('positiveCents 带上限（与记账内核的 MAX_AMOUNT_CENTS 一致，录入时就拒超限值）',
     utilJs.includes('n <= MAX_PLAN_AMOUNT_CENTS'), '');
   ok('年付月份校验为 1–12 的整数（NaN 会被 node:sqlite 绑成 NULL）',
@@ -3454,6 +3456,28 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('src/routes/planning.js').includes("failFlash(req, res, '周期账单立即记账', e, '立即记账失败，请刷新页面后重试');")
     && read('src/routes/admin.js').includes("failFlash(req, res, '创建账本', e);")
     && read('src/routes/notify.js').includes("failFlash(req, res, '手动发送账单小结', e, '发送失败，请稍后重试');"), '');
+}
+
+// 第一百一十三批：账单小结的补发窗口（第七轮定界项里不依赖拍板与青账同步的一条）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const periodJs = read('src/lib/notify/period.js');
+  const digestJs = read('src/lib/notify/digest.js');
+  const runnerJs = read('src/lib/notify/runner.js');
+
+  ok('补发按「最近一个已过的发送日」算期号（原来用今天，窗口刚过就换成了下一期）',
+    periodJs.includes('function lastSendDate(freq, now, cfg) {')
+    && periodJs.includes('module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue, isOverdue, lastSendDate };')
+    && runnerJs.includes('const sendDate = due ? now : (lastSendDate(freq, now, cfg) || now);')
+    && runnerJs.includes('const { key } = periodRange(freq, sendDate);')
+    && runnerJs.includes('ref: sendDate, cfg, only, prevResults: state.results, late }'), '');
+  ok('汇总的期号与「今天」解耦（补发时传 periodRef，「今天 / 未来 14 天」仍按 now）',
+    digestJs.includes('function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {')
+    && digestJs.includes('const range = periodRange(freq, periodRef);')
+    && runnerJs.includes('const data = buildDigest(ledgerId, freq, now, ref || now);'), '');
+  ok('补发判据有独立单测并登记进 run-all',
+    read('test/verify-notify-period.js').includes("const TITLE = '账单小结的补发判据与期号';")
+    && read('test/run-all.js').includes("'verify-notify-period.js',"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

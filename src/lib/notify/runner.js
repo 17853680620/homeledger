@@ -7,7 +7,7 @@ const { get, run, nowStr } = require('../../db');
 const auth = require('../auth');
 const cfgLib = require('./config');
 const { dispatch } = require('./index');
-const { buildDigest, isDue, isOverdue, periodRange } = require('./digest');
+const { buildDigest, isDue, isOverdue, periodRange, lastSendDate } = require('./digest');
 const { renderDigest, polish } = require('./render');
 
 /** 同一期没发成功时最多重试 3 次（调度每 30 分钟一次），避免一天里刷几十条失败提醒 */
@@ -122,8 +122,8 @@ function mergeResults(prev, fresh) {
  * @param {{only?:string[]|null, prevResults?:Array, late?:boolean}} [o] only=只重发这几个渠道（配合 prevResults 合并结果）；
  *   late=这一期是发送日过了之后补发的，写进 digest_runs 的 detail
  */
-async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNotifyConfig(), only = null, prevResults = [], late = false }) {
-  const data = buildDigest(ledgerId, freq, now);
+async function sendDigest({ freq, ledgerId, now = new Date(), ref = null, cfg = cfgLib.getNotifyConfig(), only = null, prevResults = [], late = false }) {
+  const data = buildDigest(ledgerId, freq, now, ref || now);
   const llm = await polish(data, cfg);
   const msg = renderDigest(data, llm);
   try { markSending(freq, data.key, ledgerId); } catch (e) {
@@ -190,7 +190,10 @@ async function runDueDigests(now = new Date()) {
       // 发送日已过但这一期没发过（进程那天没起来）→ 补发，只补本期，历史各期不翻旧账
       const late = !due && isOverdue(freq, now, cfg);
       if (!due && !late) continue;
-      const { key } = periodRange(freq, now);
+      // 补发的期号按「最近一个已过的发送日」算：periodRange(freq, now) 在窗口刚过就换成了下一期
+      //（2 月 28 日发的 1 月小结，3 月 1 日回来时已经是 2 月 → 1 月那一期永久丢）
+      const sendDate = due ? now : (lastSendDate(freq, now, cfg) || now);
+      const { key } = periodRange(freq, sendDate);
       const state = runState(freq, key, ledgerId);
       if (state.done) continue;
       if (state.attempts >= MAX_ATTEMPTS) {
@@ -208,7 +211,7 @@ async function runDueDigests(now = new Date()) {
         // 记录里看不出哪几个渠道失败：宁可这一轮不发，也不能给已成功的渠道发第二封
         if (!only.length) continue;
       }
-      sent.push(await sendDigest({ freq, ledgerId, now, cfg, only, prevResults: state.results, late }));
+      sent.push(await sendDigest({ freq, ledgerId, now, ref: sendDate, cfg, only, prevResults: state.results, late }));
     }
     return sent;
   } finally {

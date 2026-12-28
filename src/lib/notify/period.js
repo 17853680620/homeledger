@@ -5,6 +5,8 @@
  */
 const pad = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** 某年某月有多少天（本文件保持零依赖，不引 util） */
+const daysIn = (y, m) => new Date(y, m + 1, 0).getDate();
 
 /** ISO-8601 周序号：周一为一周开始，跨年周算进含周四的那一年 */
 function isoWeekKey(d) {
@@ -80,25 +82,56 @@ function isDue(freq, now, cfg) {
 }
 
 /**
- * 发送日已经过了吗（补发用）：进程在发送日那天没起来，这一期就永久漏发了，digest_runs 里也没有记录。
- * 只补「本期」——periodRange(freq, now) 永远是上一期，历史各期不翻旧账：
- *   周报补到本周日为止，月报补到月底为止，季报补到发送月（1/4/7/10 月）月底为止，年报补到今年年底为止。
- * 已过设定时间才补：发送日当天还没到点不算漏。
+ * 最近一个已经过去的发送日（含今天）：补发时用它算「这一期覆盖哪段时间」。
+ *
+ * 为什么不能直接用今天：periodRange(freq, now) 永远是「上一期」，发送窗口刚过就换成了下一期 ——
+ * 月报设在 28 号时发的 1 月小结，3 月 1 日回来时 periodRange 已经是 2 月，1 月那一期就永久丢了；
+ * 非闰年 2 月更是连「28 号之后」的日子都没有，补发窗口是空的。
+ * @param {'weekly'|'monthly'|'quarterly'|'yearly'} freq
+ * @param {Date} now
+ * @param {object} cfg getNotifyConfig() 的结果
+ * @returns {Date|null} 该周期没启用时返回 null
+ */
+function lastSendDate(freq, now, cfg) {
+  const f = cfg.freq[freq];
+  if (!f || !f.enabled) return null;
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const today = new Date(y, m, d).getTime();
+  // 发送日超过当月天数时夹到月末（与周期账单的 nextDayOfMonth 同一口径）
+  const at = (year, month, day) => new Date(year, month, Math.min(day, daysIn(year, month)));
+  if (freq === 'weekly') {
+    const todayDow = ((now.getDay() + 6) % 7) + 1; // 周一 = 1 … 周日 = 7
+    return new Date(y, m, d - ((todayDow - f.weekday + 7) % 7)); // 0 = 今天就是发送日
+  }
+  if (freq === 'monthly') {
+    const thisMonth = at(y, m, f.day);
+    return thisMonth.getTime() <= today ? thisMonth : at(y, m - 1, f.day);
+  }
+  if (freq === 'quarterly') {
+    const q = Math.floor(m / 3) * 3; // 本季度首月（1 / 4 / 7 / 10 月）
+    const thisQ = at(y, q, f.day);
+    return thisQ.getTime() <= today ? thisQ : at(y, q - 3, f.day);
+  }
+  const thisY = at(y, f.month - 1, f.day);
+  return thisY.getTime() <= today ? thisY : at(y - 1, f.month - 1, f.day);
+}
+
+/**
+ * 该补发吗：最近一个发送日已经过去（今天就是发送日的不算漏，isDue 会发）且已过设定时间。
+ *
+ * 补发窗口因此是「上一个发送日之后、下一个发送日之前」，不再受「发送月 / 发送周」约束 ——
+ * 原来月报设在 28 号时，非闰年 2 月没有 29 号，窗口是空的：进程在 28 号那天没起来，这一期就永久丢了。
+ * 仍然只补「最近这一期」（历史各期不翻旧账）：停机两个月回来只补最近一个发送日对应的那一期。
  */
 function isOverdue(freq, now, cfg) {
   const [hh, mm] = String(cfg.time || '08:00').split(':').map(Number);
   if (now.getHours() < hh || (now.getHours() === hh && now.getMinutes() < mm)) return false;
-  const f = cfg.freq[freq];
-  if (!f || !f.enabled) return false;
-  if (freq === 'weekly') {
-    const today = ((now.getDay() + 6) % 7) + 1; // 周一 = 1 … 周日 = 7
-    // 发送日是周日（7）时，本周内没有「发送日之后」的补发窗口：周一到周六都还没到周日，
-    // 等到下周 periodRange 已经换成新的一期，上一期就永久漏发了。所以周日单独判「今天不是周日」。
-    return f.weekday === 7 ? today !== 7 : today > f.weekday;
-  }
-  if (freq === 'monthly') return now.getDate() > f.day;
-  if (freq === 'quarterly') return [0, 3, 6, 9].includes(now.getMonth()) && now.getDate() > f.day;
-  return now.getMonth() + 1 > f.month || (now.getMonth() + 1 === f.month && now.getDate() > f.day);
+  const send = lastSendDate(freq, now, cfg);
+  if (!send) return false;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return send.getTime() < today;
 }
 
-module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue, isOverdue };
+module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue, isOverdue, lastSendDate };

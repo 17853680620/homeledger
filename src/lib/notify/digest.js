@@ -6,7 +6,7 @@
 const { all, get } = require('../../db');
 const txn = require('../txn');
 const sch = require('../scheduler');
-const { fmtDate, periodRange, prevRange, periodLabel, isDue, isOverdue } = require('./period');
+const { fmtDate, periodRange, prevRange, periodLabel, isDue, isOverdue, lastSendDate } = require('./period');
 
 /** 小结频率与预算周期一致时才比额度，否则拿月度额度去比一个季度就是误导 */
 const BUDGET_PERIOD = { weekly: 'weekly', monthly: 'monthly', yearly: 'yearly' };
@@ -38,12 +38,13 @@ function biggestExpense(ledgerId, range) {
  * 汇总一期账单。
  * @param {number} ledgerId
  * @param {'weekly'|'monthly'|'quarterly'|'yearly'} freq
- * @param {Date} [ref] 以哪天为「现在」
+ * @param {Date} [ref] 以哪天为「现在」（算「今天」「未来 14 天」用）
+ * @param {Date} [periodRef] 算期号用哪天；补发时传「最近一个已过的发送日」，缺省同 ref
  */
-function buildDigest(ledgerId, freq, ref = new Date()) {
+function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {
   const ledger = get('SELECT id, name FROM ledgers WHERE id = ?', ledgerId);
   if (!ledger) throw new Error('账本不存在');
-  const range = periodRange(freq, ref);
+  const range = periodRange(freq, periodRef);
   const prev = prevRange(freq, range);
   const today = fmtDate(ref);
   const horizon = fmtDate(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 14));
@@ -85,4 +86,4 @@ function buildDigest(ledgerId, freq, ref = new Date()) {
   };
 }
 
-module.exports = { buildDigest, periodRange, prevRange, periodLabel, isDue, isOverdue, fmtDate };
+module.exports = { buildDigest, periodRange, prevRange, periodLabel, isDue, isOverdue, lastSendDate, fmtDate };
