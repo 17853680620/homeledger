@@ -303,7 +303,7 @@ svg { vertical-align: middle; }
 /* 网格里卡片自己的 margin-bottom 会和 gap 叠成 32px（横向只有 16px）：间距统一交给 gap，
    网格与下方内容的 16px 由网格自己负责（已有 mb16 的网格值相同，不会叠加） */
 .grid-2, .grid-3, .grid-4, .grid-5 { margin-bottom: 16px; }
-.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card, .txn-side > .card { margin-bottom: 0; }
+.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card { margin-bottom: 0; }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -809,6 +809,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
      只用 CSS order 的话视觉对了、读屏仍要滑过整个栅格。
      试过 sticky 吸底：元素被右列这个包含块限制，填表单时它还在视口下方，吸不住 */
   .txn-side { display: flex; flex-direction: column; gap: 16px; }
+  /* 这一列只在窄屏是 flex（带 gap）：卡片自己的 margin 要去掉，否则与 gap 叠成 32px。
+     宽屏下它是普通块，卡片仍靠自己的 margin-bottom 排开 —— 所以这条只能写在窄屏块里 */
+  .txn-side > .card { margin-bottom: 0; }
 }
 
 /* 窄屏专用控件：桌面端不显示 */

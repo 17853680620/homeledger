@@ -4261,7 +4261,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     notif.includes('改成在时间后面标「已读」') && !notif.includes("n.is_read ? 'opacity:.62' : ''")
     && css.includes('.txn.pending .txn-title, .txn.pending .txn-amt { opacity: .7; }'), '');
   ok('网格里的卡片间距交给 gap（原来 margin 与 gap 叠成 32px）',
-    css.includes('.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card, .txn-side > .card { margin-bottom: 0; }')
+    css.includes('.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card { margin-bottom: 0; }')
+    && css.includes('.txn-side > .card { margin-bottom: 0; }')
     && css.includes('.grid-2, .grid-3, .grid-4, .grid-5 { margin-bottom: 16px; }'), '');
   ok('断点：grid-3 在 ≤820px 变两列、≤520px 回单列；grid-4/5 不用裸 1fr',
     css.includes('.grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }')
