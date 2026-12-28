@@ -542,7 +542,7 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
   try {
     const r = planning.settleDebt(ledgerId, id, req.body, req.session.userId);
     auth.audit(req, 'debt.settle', { entity: 'debt', entityId: id, ledgerId, detail: String(r.amount) });
-    res.flash('success', `已${r.direction === 'receivable' ? '收款' : '还款'} ${u.money(r.amount)}`);
+    res.flash('success', `已${r.direction === 'receivable' ? '收款' : '还款'} ${u.money(r.amount, txn.baseCurrency())}`);
   } catch (e) {
     // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
     res.flash('error', e.message);

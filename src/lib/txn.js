@@ -28,7 +28,9 @@ function parseRate(value) {
 /** 折算本位币金额，越界视为非法 */
 function baseAmount(amount, rate) {
   const base = toBase(amount, rate);
-  if (!Number.isSafeInteger(base)) throw new Error('折算金额无效');
+  // 上限与入账金额同一个（MAX_AMOUNT_CENTS）：只判安全整数的话，1e15 分 × 汇率 9 = 9e15 仍然「安全」，
+  // 两行相加就超 2^53、JS 侧读回来丢精度，余额与流水合计差 1 分且不自愈
+  if (!Number.isSafeInteger(base) || Math.abs(base) > MAX_AMOUNT_CENTS) throw new Error('折算金额无效');
   // 汇率极小（如 0.0000001）会把非零金额四舍五入成 0，而 0 是安全整数、校验放行：
   // 库里留着金额不为 0 的一行，报表与账户余额却都按 0 算，这笔钱就凭空消失了
   if (amount !== 0 && base === 0) throw new Error('汇率过小：折算成本位币后金额为 0，请核对汇率');

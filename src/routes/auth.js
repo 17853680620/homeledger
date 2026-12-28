@@ -285,12 +285,14 @@ router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
         'INSERT INTO users (username, password_hash, display_name, avatar_color, is_admin, created_at) VALUES (?,?,?,?,1,?)',
         username, hash, displayName.slice(0, 30), util.colorFor(username), nowStr()
       );
+      // 本位币要在建默认账本**之前**落库：createDefaultLedger 读 site.currency（缺省 CNY）写账本行与
+      // 5 个默认账户的 currency。原来的顺序是建完账本才设本位币 —— 选了 USD 的话，站点本位币是 USD
+      // 而默认账本与账户全标着 CNY，账户页在「$1,000.00」旁边显示 CNY 标签、还款提醒写「（CNY）」
+      setSetting('site.currency', currency);
       const ledgerId = createDefaultLedger(info.lastInsertRowid, displayName);
       // 站点名也放进同一个事务：原来它在事务外，写失败会留下「管理员建好了但站点名没设」，
       // 而用户看到的是 500 错误页 —— 再访问 /setup 已被「已有用户」挡回登录页，只能靠猜
       if (siteName) setSetting('site.name', siteName.slice(0, 20));
-      // 本位币同理：向导里选了就要落库，不能等用户记完第一笔才发现设置页已经置灰
-      setSetting('site.currency', currency);
       return { userId: Number(info.lastInsertRowid), ledgerId };
     });
     auth.audit(req, 'setup.done', { entity: 'user', entityId: userId });

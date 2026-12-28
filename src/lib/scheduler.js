@@ -513,15 +513,17 @@ function daysBetween(from, to) {
 const whenText = (days) => (days === 0 ? '今天' : days === 1 ? '明天' : `${days} 天后`);
 
 /**
- * 提醒文案里的金额。统一走 util.fmtAmount（不手写 toFixed），并带上账户币种，非本位币账户也读得懂。
+ * 提醒文案里的金额。统一走 util.fmtAmount（不手写 toFixed）。
+ * 币种用**站点本位币**而不是账户自己的 currency：账户余额与额度一律是本位币（内核按 amount_base_cents
+ * 累加，accounts.currency 只是账户的标签），用账户币种会把「欠 ¥715」写成「欠 715.00（USD）」。
  */
-const amountText = (cents, currency) => `${fmtAmount(cents)}（${currency}）`;
+const amountText = (cents) => `${fmtAmount(cents)}（${txn.baseCurrency()}）`;
 
 /** 账户当前欠款（信用卡 / 消费信贷余额为负）与额度，凑成一句金额说明 */
 function balanceParts(a) {
   const debt = Math.max(0, -Number(a.balance_cents || 0));
-  const parts = [debt > 0 ? `当前欠款 ${amountText(debt, a.currency)}` : '当前没有欠款'];
-  if (Number(a.credit_limit) > 0) parts.push(`额度 ${amountText(a.credit_limit, a.currency)}`);
+  const parts = [debt > 0 ? `当前欠款 ${amountText(debt)}` : '当前没有欠款'];
+  if (Number(a.credit_limit) > 0) parts.push(`额度 ${amountText(a.credit_limit)}`);
   return parts.join('，');
 }
 

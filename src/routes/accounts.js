@@ -204,7 +204,7 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
     const r = acc.adjustBalance(ledgerId, id, req.body, req.session.userId);
     if (r.delta === 0) { res.flash('info', '余额一致，无需调整'); return res.redirect('/accounts'); }
     auth.audit(req, 'account.adjust', { entity: 'account', entityId: id, ledgerId, detail: String(r.delta) });
-    res.flash('success', `已调整 ${u.signedMoney(r.delta)}，账面余额已对齐`);
+    res.flash('success', `已调整 ${u.signedMoney(r.delta, txn.baseCurrency())}，账面余额已对齐`);
   } catch (e) {
     // 内核会先校验再写入（金额越界、日期无效）：把原因说给用户听，不要让页面 500
     res.flash('error', e.message);

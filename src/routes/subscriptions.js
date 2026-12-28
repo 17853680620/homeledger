@@ -202,7 +202,8 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
     res.flash('success', `已补记 ${date} 这一期（${u.money(sub.amount_cents, sub.currency)}）`
       + (left ? `，还剩 ${left} 期未处理` : '，积压已清空'));
   } else {
-    res.flash('success', `已记一笔订阅扣费 ${u.money(sub.amount_cents)}，下次扣费日已顺延`);
+    // 自动扣费只对本位币订阅生效（外币订阅不自动扣），所以这里的金额就是本位币
+    res.flash('success', `已记一笔订阅扣费 ${u.money(sub.amount_cents, txn.baseCurrency())}，下次扣费日已顺延`);
   }
   res.redirect('/subscriptions');
 });

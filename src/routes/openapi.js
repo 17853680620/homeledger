@@ -510,7 +510,8 @@ function createOpenTransactionOnce(req, body) {
 
   auth.audit(req, 'api.txn.create', {
     ledgerId, entity: 'transaction', entityId: txnId,
-    detail: `开放API·${req.openAuth.tokenName} 记 ${data.type} ¥${(data.amount_cents / 100).toFixed(2)}`,
+    // 币种跟着这一笔走：写死 ¥ 的话，本位币不是 CNY 的站点会把 $35 记成「¥35.00」
+    detail: `开放API·${req.openAuth.tokenName} 记 ${data.type} ${u.money(data.amount_cents, data.currency || txn.baseCurrency())}`,
   });
   return {
     id: txnId,

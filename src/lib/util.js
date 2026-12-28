@@ -402,9 +402,11 @@ function jsonForScript(value) {
     .replace(/\u2029/g, '\\u2029');
 }
 
-/** 汇率换算 */
+/** 汇率换算。负数（余额调整）要对称舍入：Math.round(-2.5) = -2 而 Math.round(2.5) = 3，
+ *  同一笔金额的调增与调减会差 1 分、账面永远对不齐（+5 分与 −5 分按 0.5 折算原来是 +3 与 −2，合计 +1） */
 function toBase(amountCents, rate) {
-  return Math.round(amountCents * (Number(rate) || 1));
+  const v = amountCents * (Number(rate) || 1);
+  return v < 0 ? -Math.round(-v) : Math.round(v);
 }
 
 /* ---------------- 审计日志中文化 ---------------- */

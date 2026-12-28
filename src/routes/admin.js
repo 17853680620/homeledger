@@ -572,13 +572,25 @@ router.post('/settings/site', auth.requireLogin, auth.requireAdmin, (req, res) =
       res.flash('error', '本位币只能是 3–5 位字母的币种代码');
       return res.redirect('/settings#site');
     }
-    // 本位币一旦有「未删除的」流水就不能改：历史 amount_base_cents 是按当时的本位币折算的，
+    // 本位币一旦有存量金额就不能改：历史 amount_base_cents 是按当时的本位币折算的，
     // 改设置不会重算，报表与净资产会整体错一个汇率，而且没有任何提示。
     // 回收站里的不算在用（否则删光流水也改不了本位币），但改完要提醒那些记录是按旧本位币记的
     const curCur = String(getSetting('site.currency', 'CNY')).toUpperCase();
     if (nextCur !== curCur) {
-      if (Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')?.c || 0) > 0) {
-        res.flash('error', `已有流水，不能再改本位币（当前 ${curCur}）：历史金额是按当时的本位币折算的，改了报表会整体错一个汇率`);
+      // 除了流水还有几类存量金额同样按本位币存：账户的初始余额 / 账面余额、订阅、预算、储蓄目标、
+      // 借贷台账、周期账单。原来只数流水 —— 全新站点先建账户填了初始余额再改本位币，净资产会整体错
+      // 一个汇率且零提示；已建的本位币订阅会立刻变成「外币」从此不再自动扣费
+      const blockers = [];
+      const has = (sql) => Number(get(sql)?.c || 0) > 0;
+      if (has('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NULL')) blockers.push('流水');
+      if (has('SELECT COUNT(*) AS c FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0')) blockers.push('账户余额');
+      if (has('SELECT COUNT(*) AS c FROM subscriptions')) blockers.push('订阅');
+      if (has('SELECT COUNT(*) AS c FROM budgets')) blockers.push('预算');
+      if (has('SELECT COUNT(*) AS c FROM goals')) blockers.push('储蓄目标');
+      if (has('SELECT COUNT(*) AS c FROM debts')) blockers.push('借贷台账');
+      if (has('SELECT COUNT(*) AS c FROM recurring_rules')) blockers.push('周期账单');
+      if (blockers.length) {
+        res.flash('error', `已有${blockers.join('、')}，不能再改本位币（当前 ${curCur}）：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率`);
         return res.redirect('/settings#site');
       }
       const trashed = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE deleted_at IS NOT NULL')?.c || 0);

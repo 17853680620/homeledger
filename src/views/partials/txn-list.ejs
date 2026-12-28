@@ -89,8 +89,10 @@
           %>
           <div class="txn-amt amount <%= amtClass %>">
             <%= amtSign %><%= helpers.fmtAmount(amtValue) %>
-            <%# 只给外币行挂币种标签：写死 CNY 的话，本位币不是 CNY 的站点会给每一笔都挂一个 %>
-            <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %></div><% } %>
+            <%# 外币行：原币金额 + 币种 + 折合本位币。列表按本位币排序 / 筛选、页头合计也是本位币，
+                只显示原币的话「100.00 USD」会排在「700.00」前面（看着像排序错乱），明细也加不出页头的合计。
+                取绝对值：符号已经由上面的 amtSign 给了（余额调整的金额本身带负号） %>
+            <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %> · 折合 <%= helpers.money(Math.abs(Number(t.amount_base_cents || 0)), baseCurrency) %></div><% } %>
           </div>
           <%# 只读成员不显示编辑 / 删除：点了只会跳 403 整页错误（邀请流程把只读当正式角色给，进去却处处撞墙） %>
           <% if (canWrite(ledger && ledger.role)) { %>

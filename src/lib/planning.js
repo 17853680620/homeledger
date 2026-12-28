@@ -321,7 +321,7 @@ function settleDebt(ledgerId, id, body = {}, userId) {
   const balance = Number(d.balance_cents);
   // 超额不能静默截断：原来 Math.min(input, balance) 会把多收的钱直接吞掉，账实不符且无处可查
   if (input !== null && input > balance) {
-    throw new Error(`金额超过未结余额 ${u.money(balance)}，请核对后再核销；多收的部分请另记一笔流水`);
+    throw new Error(`金额超过未结余额 ${u.money(balance, txn.baseCurrency())}，请核对后再核销；多收的部分请另记一笔流水`);
   }
   // 双击 / 后退重提：表单带上打开页面时的未结余额，与库里不一致就说明已经核销过（或被别的操作改过）。
   // 不拦的话两次都读到同一个余额、各记一笔流水，台账却只减一次 —— 账户多收一笔、台账却显示已结清。
@@ -454,7 +454,7 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   // 取出不能超过已存：原来直接 Math.max(0, …) 夹住，超出的部分被静默吞掉，
   // 勾了「生成流水」时还会按全额记一笔支出，进度和流水就对不上了
   if (delta < 0 && -delta > current) {
-    throw new Error(`取出金额不能超过已存金额（当前已存 ${u.money(current)}）`);
+    throw new Error(`取出金额不能超过已存金额（当前已存 ${u.money(current, txn.baseCurrency())}）`);
   }
   // 双击 / 后退重提：表单带上打开页面时的已存金额，与库里不一致就说明已经存过一次。
   // 不拦的话两次都读到同一个已存金额、各记一笔流水，进度却只加一次 —— 账户多出一笔、进度不对。

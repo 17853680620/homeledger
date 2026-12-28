@@ -122,7 +122,8 @@
             <div class="right">
               <%# 金额按币种显示符号：不带币种的话外币订阅会被当成人民币读 %>
               <div class="amount expense" style="font-size:18px"><%= helpers.money(it.amount_cents, it.currency) %></div>
-              <div class="tiny muted"><%= it.cycleLabel %> · 月均 <%= helpers.fmtAmount(it.monthly_cents) %></div>
+              <%# 月均 / 全年与订阅金额同一个币种：原来用 fmtAmount（没有符号），外币订阅的月均会被读成本位币 %>
+              <div class="tiny muted"><%= it.cycleLabel %> · 月均 <%= helpers.money(it.monthly_cents, it.currency) %></div>
             </div>
           </div>
 
@@ -133,7 +134,7 @@
             <% if (it.account_name) { %><span>账户：<%= it.account_name %></span><% } %>
             <% if (it.category_name) { %><span>分类：<%= it.category_icon || '' %> <%= it.category_name %></span><% } %>
             <% if (it.charge_count) { %><span>已自动记账 <%= it.charge_count %> 笔</span><% } %>
-            <% if (it.annual_cents && it.cycle !== 'monthly') { %><span>全年 <%= helpers.fmtAmount(it.annual_cents) %></span><% } %>
+            <% if (it.annual_cents && it.cycle !== 'monthly') { %><span>全年 <%= helpers.money(it.annual_cents, it.currency) %></span><% } %>
           </div>
 
           <% if (it.note) { %><div class="tiny muted mt8"><%= it.note %></div><% } %>

@@ -3324,6 +3324,51 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('test/run-all.js').includes("'verify-log.js',"), '');
 }
 
+// 第一百零九批：多币种与汇率口径（第七轮审计里复核成立的部分）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const utilJs = read('src/lib/util.js');
+  const txnJs = read('src/lib/txn.js');
+  const authJs = read('src/routes/auth.js');
+  const adminJs = read('src/routes/admin.js');
+  const schedJs = read('src/lib/scheduler.js');
+  const txnList = read('src/views/partials/txn-list.ejs');
+  const accView = read('src/views/accounts.ejs');
+  const subView = read('src/views/subscriptions.ejs');
+  const openJs = read('src/routes/openapi.js');
+  const planLib = read('src/lib/planning.js');
+
+  ok('折算对正负对称舍入（余额调整的调增 / 调减不再差 1 分）',
+    utilJs.includes('return v < 0 ? -Math.round(-v) : Math.round(v);')
+    && utilJs.includes('const v = amountCents * (Number(rate) || 1);'), '');
+  ok('折算金额与入账金额共用同一个上限（1e15 分 × 汇率 9 不再能落库）',
+    txnJs.includes("if (!Number.isSafeInteger(base) || Math.abs(base) > MAX_AMOUNT_CENTS) throw new Error('折算金额无效');"), '');
+  ok('初始化向导先落本位币再建默认账本（默认账本与账户的币种跟着走）',
+    authJs.indexOf("setSetting('site.currency', currency);") > 0
+    && authJs.indexOf("setSetting('site.currency', currency);") < authJs.indexOf('const ledgerId = createDefaultLedger('), '');
+  ok('改本位币的闸门扩到账户余额 / 订阅 / 预算 / 目标 / 台账 / 周期账单',
+    adminJs.includes("blockers.push('账户余额')") && adminJs.includes("blockers.push('订阅')")
+    && adminJs.includes("blockers.push('预算')") && adminJs.includes("blockers.push('储蓄目标')")
+    && adminJs.includes("blockers.push('借贷台账')") && adminJs.includes("blockers.push('周期账单')")
+    && adminJs.includes('SELECT COUNT(*) AS c FROM accounts WHERE initial_cents <> 0 OR balance_cents <> 0'), '');
+  ok('还款 / 账单日提醒里的金额用站点本位币（账户 currency 只是标签）',
+    schedJs.includes('const amountText = (cents) => `${fmtAmount(cents)}（${txn.baseCurrency()}）`;')
+    && !schedJs.includes('amountText(debt, a.currency)'), '');
+  ok('外币行补「折合本位币」；账户币种标明只是标签；订阅月均 / 全年带币种',
+    txnList.includes('折合 <%= helpers.money(Math.abs(Number(t.amount_base_cents || 0)), baseCurrency) %>')
+    && accView.includes('只是标签：余额与额度一律按站点本位币')
+    && accView.includes('<%= a.currency %>（仅标签）')
+    && subView.includes('月均 <%= helpers.money(it.monthly_cents, it.currency) %>')
+    && subView.includes('全年 <%= helpers.money(it.annual_cents, it.currency) %>'), '');
+  ok('6 处写死 ¥ 的提示 / 审计文案改用本位币或该笔的币种',
+    read('src/routes/accounts.js').includes('u.signedMoney(r.delta, txn.baseCurrency())')
+    && read('src/routes/subscriptions.js').includes('u.money(sub.amount_cents, txn.baseCurrency())')
+    && read('src/routes/planning.js').includes('u.money(r.amount, txn.baseCurrency())')
+    && planLib.includes('u.money(balance, txn.baseCurrency())') && planLib.includes('u.money(current, txn.baseCurrency())')
+    && openJs.includes('u.money(data.amount_cents, data.currency || txn.baseCurrency())')
+    && !openJs.includes('¥${(data.amount_cents / 100).toFixed(2)}'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
