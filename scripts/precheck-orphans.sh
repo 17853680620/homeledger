@@ -186,6 +186,13 @@ DB_JS="${REPO_ROOT}/src/db.js"
 PENDING_TRIPLES="$(sed -n '/^const FOREIGN_KEYS = \[/,/^\];/p' "$DB_JS" \
   | grep -oE "\['[a-z_]+', '[a-z_]+', '[a-z_]+'" || true)"
 PENDING_FK_COUNT="$(printf '%s' "$PENDING_TRIPLES" | grep -c . || true)"
+# 交叉校验：同一区间里以 [ 开头的条目行数必须等于解析条数 —— 条目写法变了（带数字 / 大写 / 换行）时
+# 会少解析几条而不报错，本次要补的外键就漏检了，闸门等于半开
+ENTRY_LINES="$(sed -n '/^const FOREIGN_KEYS = \[/,/^\];/p' "$DB_JS" | grep -cE '^[[:space:]]*\[' || true)"
+if [ "${ENTRY_LINES:-0}" != "${PENDING_FK_COUNT:-0}" ]; then
+  err "FOREIGN_KEYS 有 ${ENTRY_LINES} 行条目、只解析出 ${PENDING_FK_COUNT} 条：判据没生效（写法变了？）→ 中止发布（确认无误可设 PRECHECK_ALLOW_NO_PENDING=1 放行）"
+  [ "${PRECHECK_ALLOW_NO_PENDING:-0}" = "1" ] || exit 2
+fi
 if [ "${PENDING_FK_COUNT:-0}" = "0" ]; then
   if [ "${PRECHECK_ALLOW_NO_PENDING:-0}" = "1" ]; then
     log "⚠ 从 ${DB_JS} 解析出 0 条待补外键（PRECHECK_ALLOW_NO_PENDING=1）→ 本次只查库里现有的外键"

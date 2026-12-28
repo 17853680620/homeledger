@@ -336,7 +336,7 @@
         var cap = document.createElement('figcaption');
         var line = document.createElement('div');
         line.className = 'tiny';
-        line.textContent = String(img.created_at || '') + ' · ' + Math.round((img.size || 0) / 1024) + ' KB';
+        line.textContent = String(img.created_text || img.created_at || '') + ' · ' + Math.round((img.size || 0) / 1024) + ' KB';
         cap.appendChild(line); fig.appendChild(im); fig.appendChild(cap);
         gallery.appendChild(fig);
       });

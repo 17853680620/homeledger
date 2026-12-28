@@ -216,7 +216,8 @@ if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PR
     #   下次部署失败就会「回滚」到一个从未跑过的镜像（Harbor 里拉得到，但线上从没验证过它）。
     #   版本一致性与冒烟都按 sha 比对（scripts/verify_deploy_state.sh / scripts/smoke.sh），
     #   同一个提交只差构建号算通过，所以不写状态文件也不会假红。
-    docker compose ps | sed 's/^/    /'
+    # set -euo pipefail 下这行失败会把「成功跳过」报成部署失败
+    docker compose ps | sed 's/^/    /' || true
     exit 0
   fi
   log "同一版本已部署（sha=${NEW_SHA}，现 tag=${PREV_TAG}）但服务不健康 → 照常重新部署"
@@ -356,7 +357,8 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       # （见 verify_deploy_state.sh）；为它 exit 1 反而会触发一次不必要的回滚
       write_state "$STATE_FILE" "$TAG" || err "写 ${STATE_FILE} 失败（部署本身已成功，版本一致性会以容器实际镜像为准）"
       log "部署成功 ✓ 版本=${TAG}"
-      docker compose ps | sed 's/^/    /'
+      # 容器已健康、状态文件已写新 tag 之后失败，流水线会判部署失败并回滚掉这个健康的新版
+      docker compose ps | sed 's/^/    /' || true
       exit 0
     fi
   fi

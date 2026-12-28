@@ -212,6 +212,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const unsupported = [];
   if (req.query.month) unsupported.push('月份');
   if (req.query.kind) unsupported.push('收支方向');
+  if (req.query.status) unsupported.push('状态');
   const f = {
     keyword,
     type: first(req.query.type) || '',

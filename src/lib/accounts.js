@@ -233,4 +233,4 @@ function setArchived(ledgerId, id, archived) {
   return { id: Number(id), is_archived: archived ? 1 : 0 };
 }
 
-module.exports = { clampDay, createAccount, updateAccount, adjustBalance, setArchived, parseCurrency };
+module.exports = { clampDay, createAccount, updateAccount, adjustBalance, setArchived, parseCurrency, normAccountName, findDupAccount };

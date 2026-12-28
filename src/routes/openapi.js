@@ -288,18 +288,21 @@ function resolveCategory(ledgerId, name, kind) {
 }
 
 function resolveAccount(ledgerId, name, { autoCreate = true, mustExist = false, created = null } = {}) {
-  const s = String(name || '').trim();
-  if (!s) return null;
+  const raw = String(name || '').trim();
+  if (!raw) return null;
+  // 与 createAccount / 按名字解析同一口径：先截断到 30，再按「去掉全部空白」判重 ——
+  // 原来这里是精确匹配、落库时才截断：智能体传「招商 银行」而库里有「招商银行」时会静默新建一个近名账户
+  // （之后按名字解析两者归一化后完全相同、只取先查到的那个，钱可能记到用户没点名的账户上）；
+  // 名字超过 30 字符时第二次调用还会建出两个完全同名的账户。
+  const s = raw.slice(0, 30);
   const accounts = fd.accounts(ledgerId);
-  const acc = accounts.find((a) => a.name === s);
-  if (acc) return Number(acc.id);
-  // 在用账户里没有：先看是不是「已停用的同名账户」。fd.accounts 只返回在用的（is_archived = 0），
-  // 原来这里直接往下走自动新建 —— 用户把「招商银行信用卡」停用后，智能体用同名记账会悄悄新建一个
-  // 同名账户并把钱记上去，而 list_accounts 只返回在用账户，智能体无从发现，钱就记到了用户明确
-  // 停用的账户之外的新账户上。宁可报错让调用方决定，也不要静默建重复账户。
-  const archived = get('SELECT id FROM accounts WHERE ledger_id = ? AND name = ? AND is_archived = 1', ledgerId, s);
-  if (archived) {
-    throw apiErr('account_archived', 409, `账户「${s}」已停用：请先在「账户管理」里恢复它，或换一个账户名（可用账户：${accounts.map((a) => a.name).join('、') || '（无）'}）`);
+  const dup = acc.findDupAccount(ledgerId, s);
+  if (dup && !Number(dup.is_archived)) return Number(dup.id);
+  // 在用账户里没有：看是不是「已停用的同名账户」。fd.accounts 只返回在用的（is_archived = 0），
+  // 直接往下走自动新建的话，用户把「招商银行信用卡」停用后智能体用同名记账会悄悄新建一个同名账户
+  // 并把钱记上去，而 list_accounts 只返回在用账户，智能体无从发现。宁可报错让调用方决定。
+  if (dup && Number(dup.is_archived)) {
+    throw apiErr('account_archived', 409, `账户「${dup.name}」已停用：请先在「账户管理」里恢复它，或换一个账户名（可用账户：${accounts.map((a) => a.name).join('、') || '（无）'}）`);
   }
   if (!autoCreate) {
     // mustExist：调用方明确要求不自动建账户（auto_create_account=false），直接报错并列出可用账户
@@ -312,9 +315,9 @@ function resolveAccount(ledgerId, name, { autoCreate = true, mustExist = false, 
   const type = u.inferAccountType(s);
   const info = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, created_at) VALUES (?,?,?,?,?,?)`,
-    ledgerId, s.slice(0, 30), type, ACCOUNT_TYPE_MAP[type]?.icon || '🏦', txn.baseCurrency(), nowStr()
+    ledgerId, s, type, ACCOUNT_TYPE_MAP[type]?.icon || '🏦', txn.baseCurrency(), nowStr()
   );
-  if (created) created.push(s.slice(0, 30));
+  if (created) created.push(s);
   return Number(info.lastInsertRowid);
 }
 

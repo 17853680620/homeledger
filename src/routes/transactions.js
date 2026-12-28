@@ -358,11 +358,19 @@ router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite
     if (!pairs.length) {
       return res.status(409).json({ ok: false, error: '没有挂上：这笔记录可能刚被删除，请刷新后重试' });
     }
+    // 列表与审计放在最后：先写审计再取列表的话，取列表抛错会留下「补挂了 N 张」的假记录
+    const images = att.listByTxn(id).map((img) => ({ ...img, created_text: u.fmtDateTime(img.created_at) }));
     auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: `补挂 ${pairs.length} 张账单截图` });
-    return res.json({ ok: true, attached: pairs.length, images: att.listByTxn(id) });
+    return res.json({ ok: true, attached: pairs.length, images });
   } catch (e) {
-    // 失败时把这次刚落盘的图摘掉（不留没有 attachments 行的孤儿文件）
-    for (const s of saved) { try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 同上 */ } }
+    // 失败时只把**还没挂上**的图摘掉：已经挂到这笔流水上的不能删（否则审计说补挂了 N 张、库里一张不剩）——
+    // 与 ai.js 的 rollbackImages 同一道守卫（只删 txn_id 为空的）
+    for (const s of saved) {
+      try {
+        const row = att.getById(ledgerId, s.id);
+        if (row && row.txn_id == null) att.removeById(ledgerId, s.id, { trash: false });
+      } catch { /* 删不掉也不能盖掉原始错误 */ }
+    }
     return res.status(400).json({ ok: false, error: u.userMessage(e, '上传失败，请稍后重试') });
   }
 });

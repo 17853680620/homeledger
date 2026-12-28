@@ -6,13 +6,14 @@
  *   ③ 登出：服务端会话真的销毁 + Clear-Site-Data + 审计
  *   ④ 调度互斥：已有一轮在跑时再触发报错，且这一轮不会重复入账
  *   ⑤ 调度失败要有人知道：整条规则入账失败时事务回滚、执行日不推进，但手动执行要点名「有 N 步失败」并写站内通知
+ *   ⑥ 补挂截图的写路径：一次多张都挂上（这条端点本会话里先后以「多图必然 409 并删光文件」「3 张原图 413」坏过两轮）
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
 const path = require('node:path');
 const { requireAdminPassword, check, summary, makeClient, openDb, one, many, localDate } = require('./lib/harness');
 
-const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥 / 调度失败通知）';
+const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥 / 调度失败通知 / 补挂截图）';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null;
@@ -228,6 +229,33 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     check('调度失败：手动执行的结果里点名失败（「有 N 步失败」）', /有\s*\d+\s*步失败/.test(r.text), `HTTP ${r.status}`);
     check('调度失败：写了带 recurring:failed: 键的站内通知（不只是容器日志）', after === before + 1, `通知 ${before} → ${after}`);
     check('调度失败：执行日不推进（下一轮还会重试，不会静默跳过这一期）', nextRun === today, `next_run_at=${nextRun}`);
+  }
+
+  /* ------------------------------ ⑥ 补挂截图的写路径 ------------------------------ */
+  {
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const dataUrl = 'data:image/png;base64,' + PNG.toString('base64');
+    await admin.post('/transactions', {
+      type: 'expense', amount: '8.00', txn_date: today, account_id: String(accId), category_id: String(catId),
+      merchant: '补图守卫', note: '',
+    });
+    const tid = Number(one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND merchant = '补图守卫' ORDER BY id DESC LIMIT 1", ledgerId).id);
+    const multi = await admin.postJson(`/transactions/${tid}/attachments`, {
+      images: [{ name: 'a.png', dataUrl }, { name: 'b.png', dataUrl }],
+    });
+    const rows = many(db, 'SELECT id, txn_id FROM attachments WHERE txn_id = ?', tid);
+    check('补挂截图：一次传 2 张都挂上（多图逐张关联）',
+      multi.status === 200 && multi.json && multi.json.attached === 2 && rows.length === 2,
+      `HTTP ${multi.status} attached=${multi.json && multi.json.attached} 库里 ${rows.length} 张`);
+    check('补挂截图：响应带格式化好的时间（页面原地重画用）',
+      !!(multi.json && Array.isArray(multi.json.images) && multi.json.images.length === 2 && multi.json.images.every((i) => i.created_text)),
+      JSON.stringify((multi.json && multi.json.images && multi.json.images[0] && multi.json.images[0].created_text) || ''));
+    // 记录进回收站后再补挂：404（getTransaction 不含已软删的行），且不会新落一张图
+    await admin.post(`/transactions/${tid}/delete`, {});
+    const after = await admin.postJson(`/transactions/${tid}/attachments`, { images: [{ name: 'c.png', dataUrl }] });
+    const rowsAfter = many(db, 'SELECT id FROM attachments WHERE txn_id = ?', tid);
+    check('补挂截图：记录进了回收站后补挂返回 404，且不会新落一张图',
+      after.status === 404 && rowsAfter.length === 2, `HTTP ${after.status} 库里仍 ${rowsAfter.length} 张`);
   }
 
   db.close();

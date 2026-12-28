@@ -4677,6 +4677,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     subs.includes('function canAutoCharge(sub) {') && subs.includes('live.filter((s) => canAutoCharge(s))'), '');
 }
 
+// 第一百五十二批：开放 API 按名建户判重 + 补挂失败回滚 + 部署脚本兜底 + 预检交叉校验 + 搜索页 status
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const accLib = read('src/lib/accounts.js');
+  const openapi = read('src/routes/openapi.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const dash = read('src/routes/dashboard.js');
+  const rd = read('scripts/remote-deploy.sh');
+  const pre = read('scripts/precheck-orphans.sh');
+  const guards = read('test/verify-guards.js');
+  ok('账户库导出判重工具；开放 API 的按名建户与网页端同一份判据',
+    accLib.includes('normAccountName, findDupAccount };') && openapi.includes('const dup = acc.findDupAccount(ledgerId, s);')
+    && openapi.includes('const s = raw.slice(0, 30);'), '');
+  ok('补挂截图：失败只删还没挂上的图、审计写在最后、响应带格式化时间',
+    txnRoutes.includes('const row = att.getById(ledgerId, s.id);') && txnRoutes.includes('if (row && row.txn_id == null) att.removeById')
+    && txnRoutes.includes('created_text: u.fmtDateTime(img.created_at)'), '');
+  ok('部署脚本两处 docker compose ps 补兜底（成功分支失败会被判成部署失败并回滚掉健康的新版）',
+    rd.includes('容器已健康、状态文件已写新 tag 之后失败') && rd.includes('这行失败会把「成功跳过」报成部署失败'), '');
+  ok('部署前预检：条目行数与解析条数交叉校验',
+    pre.includes('ENTRY_LINES=') && pre.includes('只解析出'), '');
+  ok('搜索页点名不支持的 status',
+    dash.includes("if (req.query.status) unsupported.push('状态');"), '');
+  ok('verify-guards 补了补挂截图端点的功能用例',
+    guards.includes('补挂截图：一次传 2 张都挂上') && guards.includes('补挂截图：记录进了回收站后补挂返回 404'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
