@@ -44,8 +44,12 @@ function sanitizeSecret(v) {
 function getAiConfig() {
   const rawKey = String(getSetting('ai.api_key', '') || '').trim();
   const apiKey = sanitizeSecret(rawKey);
-  // 自愈：清掉历史上被掩码串或非法字符污染的 Key，否则每次请求都会炸
-  if (rawKey && !apiKey) setSetting('ai.api_key', '');
+  // 自愈：清掉历史上被掩码串或非法字符污染的 Key，否则每次请求都会炸。
+  // 但这是**读路径**（全局中间件每个 HTML 请求都会调它）：写库失败（长事务占着写锁、数据卷只读）时不能把整站带崩，
+  // 更不能变成自维持的故障 —— 失败就跳过，下次请求再试。
+  if (rawKey && !apiKey) {
+    try { setSetting('ai.api_key', ''); } catch (e) { console.warn('[ai] 清理被污染的 ai.api_key 失败（本次跳过）：', e && e.message); }
+  }
   return {
     enabled: String(getSetting('ai.enabled', 'false')) === 'true',
     baseUrl: (getSetting('ai.base_url', '') || '').replace(/\/+$/, ''),
@@ -53,7 +57,9 @@ function getAiConfig() {
     model: String(getSetting('ai.model', '') || '').trim(),
     vision: String(getSetting('ai.vision', 'true')) === 'true',
     autoSave: String(getSetting('ai.auto_save', 'false')) === 'true',
-    timeoutMs: Number(getSetting('ai.timeout_ms', '90000')) || 90000,
+    // 读取端也夹范围：保存路径夹 5000–120000，但手工改库 / 旧版本遗留的越界值（0 会回落 90000、负数与超大值原样使用）
+    // 原来会被 requestModel 直接采用
+    timeoutMs: Math.min(120000, Math.max(5000, Number(getSetting('ai.timeout_ms', '90000')) || 90000)),
   };
 }
 

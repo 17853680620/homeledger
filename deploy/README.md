@@ -8,7 +8,7 @@
 |---|---|
 | `docker-compose.yaml` | **由流水线同步**过来。别手改——下次发版会被覆盖；确实要改的放 `docker-compose.override.yaml`（流水线不动它，`docker compose` 会自动合并） |
 | `README.md` | 本文件。**同样由流水线同步**过来（`scripts/deploy.sh` 把仓库里的 `deploy/README.md` 拷进部署目录），别手改 |
-| `.env` | 运行时环境变量（含凭据，600 权限，不进 git）：`SESSION_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD` 等；可选 `TRUST_PROXY`（反代跳数，不配 = 不信任 XFF，登录限流按直连 IP 算） |
+| `.env` | 运行时环境变量（含凭据，600 权限，不进 git）：`SESSION_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD` 等；可选 `TRUST_PROXY`（反代跳数，不配 = 不信任 XFF，登录限流按直连 IP 算）、`TZ`（不写就沿用镜像的 Asia/Shanghai）、`RUN_AS_USER`（见下文「容器运行身份」）。⚠️ compose 用 `env_file` 注入**整份** .env：只给脚本用的口令（如 `SEED_ADMIN_PASSWORD` / `RESET_PASSWORD`）不要放进来 |
 | `data/` | **唯一的数据卷**（容器挂载到 `/data`）：`homeledger.db` 与 `uploads/` 账单截图。**备份就是拷这个目录** |
 | `.deploy-state` | 当前部署版本（`<构建号>-<sha7>`）。**只有部署成功才写**（`scripts/remote-deploy.sh` 健康检查通过后写入）；手动回滚时既要读它、也要改它（见下） |
 | `.deploy-state.prev` | **上一版**（本次部署成功时把原来的 `.deploy-state` 挪到这里）。冒烟 / 版本一致性是在部署成功**之后**才失败的，那时 `.deploy-state` 已经是坏版本 —— `scripts/rollback.sh` 靠这个文件知道该退回哪一版 |

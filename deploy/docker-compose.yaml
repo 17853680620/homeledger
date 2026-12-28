@@ -5,7 +5,7 @@ services:
     image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
     container_name: homeledger
     restart: unless-stopped
-    # 运行用户。默认 0:0（root）—— 现网 data 目录属主是 root，这样最稳。
+    # 运行用户。默认 0:0（root）—— 新机器上不改也能起得来；现网已在部署目录的 .env 里写 RUN_AS_USER=1000:1000 切成非 root。
     # 想改成非 root：在部署目录的 .env 里写 RUN_AS_USER=1000:1000，**并且必须先把 ./data chown 到 1000:1000**
     # （两者必须同时做：只改这里会让容器写不进数据目录直接崩；只 chown 不改这里则毫无意义）。
     # 完整迁移步骤见 deploy/README.md 的「可选加固：让容器不以 root 运行」。
@@ -13,7 +13,9 @@ services:
     env_file:
       - .env
     environment:
-      - TZ=Asia/Shanghai
+      # TZ 刻意不写死：写在这里会覆盖 .env（env_file）里的值 —— 非上海时区的部署会静默按上海时间记账，
+      # 时区自检也看不出问题（它看到的是这里写死的合法值）。不写这一行时容器用镜像的 ENV TZ=Asia/Shanghai，
+      # .env 里写了就以 .env 为准。
       # 反代跳数交给部署目录的 .env 决定；不配（默认）= 不信任 XFF，登录限流按直连 IP 算。
       # 想让限流与审计拿到真实客户端 IP，就在 .env 里写 TRUST_PROXY=1（只信任最近一层代理追加的那段 XFF）；
       # 但前提是 5111 不能被客户端直连——直连方自己就能伪造 XFF 把登录限流（10 次锁定 / 匿名洪水闸门）

@@ -186,7 +186,7 @@ router.get('/settings', auth.requireLogin, (req, res) => {
     cfg: { ...cfg, apiKey: '' },
     hasApiKey: !!cfg.apiKey,
     aiReady: ai.isAiReady(),
-    // 只传设置页用到的那几项：allSettings() 里含明文 ai.api_key，不该进任何用户的模板
+    // 只传设置页用到的那几项（白名单）：库里 settings 表存着明文 ai.api_key（getSetting('ai.api_key')），不该进任何用户的模板
     settings: Object.fromEntries(['ai.auto_save', 'site.name', 'site.currency', 'site.allow_register', 'security.login_max_fail']
       .map((k) => [k, getSetting(k, '')])),
     // 有未删除的流水后本位币不可改（见 /settings/site 的守卫），页面据此把下拉置灰。

@@ -12,7 +12,8 @@ WORKDIR /app
 
 # 先装依赖，利用镜像层缓存；按锁文件装（npm ci），保证每次构建的依赖版本一致
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+# --ignore-scripts：锁里现在没有任何安装脚本，纯加固；将来引入带脚本的依赖时脚本不会在构建里以 root 执行
+RUN npm ci --omit=dev --no-audit --no-fund --ignore-scripts
 
 # 再拷贝源码
 COPY . .

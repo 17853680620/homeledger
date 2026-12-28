@@ -3789,6 +3789,52 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && sch.includes('label: hasRange ? `${inverted ? e : s} ~ ${inverted ? s : e}` : month,'), '');
 }
 
+// 第一百二十三批：依赖 / 供应链与配置 / 环境变量（第九轮审计：锁文件源、忽略规则、镜像构建、会话 Cookie、TZ、编码损坏）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const pkg = JSON.parse(read('package.json'));
+  const lock = JSON.parse(read('package-lock.json'));
+  const server = read('server.js');
+  const imp = read('src/lib/importers.js');
+  const aiJs = read('src/lib/ai.js');
+  const compose = read('deploy/docker-compose.yaml');
+  const envExample = read('.env.example');
+  const repoCompose = read('docker-compose.yml');
+  const dockerfile = read('Dockerfile');
+  const hosts = new Set();
+  for (const [k, v] of Object.entries(lock.packages || {})) {
+    if (!k || !v.resolved) continue;
+    const m = String(v.resolved).match(/^https?:\/\/([^/]+)/);
+    if (m) hosts.add(m[1]);
+  }
+  ok('锁文件只用一个 registry 源（原来混了 npmmirror 与 npmjs），根版本与 package.json 一致',
+    hosts.size === 1 && hosts.has('registry.npmjs.org') && lock.version === pkg.version && lock.packages[''].version === pkg.version,
+    `hosts=${[...hosts].join(',')} lock=${lock.version} pkg=${pkg.version}`);
+  ok('.gitignore / .dockerignore 覆盖 .env* 且放行 .env.example',
+    read('.gitignore').includes('.env*') && read('.gitignore').includes('!.env.example')
+    && read('.dockerignore').includes('.env*') && read('.dockerignore').includes('!.env.example'), '');
+  ok('镜像构建的 npm ci 带 --ignore-scripts（当前锁里没有安装脚本，纯加固）',
+    dockerfile.includes('npm ci --omit=dev --no-audit --no-fund --ignore-scripts'), '');
+  ok('部署 compose 不再写死 TZ（否则 .env 的 TZ 被静默覆盖、时区自检失效）；运行身份注释与现状一致',
+    !compose.includes('- TZ=Asia/Shanghai') && compose.includes('TZ 刻意不写死')
+    && compose.includes('现网已在部署目录的 .env 里写 RUN_AS_USER=1000:1000 切成非 root'), '');
+  ok('server.js：PORT 启动校验、auto 模式按每个请求重算 Secure、ALLOW_REGISTER 不一致告警',
+    server.includes('PORT 必须是 1–65535 的整数')
+    && server.includes('if (COOKIE_SECURE === ') && server.includes('req.session.cookie.secure = want')
+    && server.includes('ALLOW_REGISTER=${envRaw} 不生效'), '');
+  ok('导入：编码损坏（有大量替换字符）直接报错中止，不再把乱码写进库',
+    imp.includes('function isBrokenText(text) {') && imp.includes('broken: isBrokenText(text)')
+    && imp.includes('这份文件的编码看起来坏了'), '');
+  ok('AI 配置读取：自愈写库失败不再把整站带崩；超时读取端也夹范围',
+    aiJs.includes("try { setSetting('ai.api_key', ''); } catch (e)")
+    && aiJs.includes('timeoutMs: Math.min(120000, Math.max(5000, Number(getSetting('), '');
+  ok('模板与文档：COOKIE_SECURE 不再显式写 false、脚本口令不留在 .env、.nvmrc 钉住 Node 22',
+    !envExample.includes('\nCOOKIE_SECURE=false') && envExample.includes('# COOKIE_SECURE=')
+    && envExample.includes('# SEED_ADMIN_PASSWORD=')
+    && repoCompose.includes('COOKIE_SECURE: "${COOKIE_SECURE:-}"')
+    && read('.nvmrc').trim() === '22', '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

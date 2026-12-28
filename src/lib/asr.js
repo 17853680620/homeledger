@@ -43,6 +43,7 @@ function getAsrConfig() {
     url: cfg.baseUrl ? `${cfg.baseUrl}/speech_to_text` : '',
     apiKey: cfg.apiKey,
     model: model || DEFAULT_MODEL,
+    // ai.asr_timeout_ms 没有界面入口、也不在默认值里：只是留一个手工改库的逃生口，缺省 60 秒
     timeoutMs: Math.min(120000, Math.max(5000, Number(getSetting('ai.asr_timeout_ms', '60000')) || 60000)),
   };
 }

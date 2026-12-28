@@ -105,6 +105,10 @@ async function start({ userId }) {
   const mine = [...sessions.values()].filter((s) => s.userId === userId);
   if (mine.length >= MAX_PER_USER) closeSession(mine[0].id, 'replaced');
 
+  if (!globalThis.__hlAsrWsWarned) {
+    globalThis.__hlAsrWsWarned = true;
+    console.warn('[asr] 流式语音用的是 Node 内置的实验性 WebSocket 客户端（undici）：升级 Node 之后请跑一次语音冒烟');
+  }
   const ws = new WebSocket(cfg.url);
   const s = {
     id: randomUUID(), userId, ws,

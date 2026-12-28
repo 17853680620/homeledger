@@ -62,7 +62,9 @@ const webUrl = (rel) => `/uploads/${String(rel).split(path.sep).join('/')}`;
 const SIGNED_URL_TTL_SEC = 7 * 24 * 60 * 60;
 
 /**
- * 签名密钥：优先用 SESSION_SECRET，否则生成一段随机密钥存进设置表（重启后链接不失效）
+ * 签名密钥：SESSION_SECRET **够长（≥32 位）** 时用它，否则生成一段随机密钥存进设置表（重启后链接不失效）。
+ * 注意与别处不同口径：会话签名与一次性明文通道只要 SESSION_SECRET 非空就用（短密钥只告警），这里要求 ≥32 ——
+ * 所以短密钥的部署上，会话与附件签名用的其实是两把钥匙，轮换其中一把不会让另一边的凭证失效。
  */
 function signSecret() {
   const fromEnv = String(process.env.SESSION_SECRET || '').trim();

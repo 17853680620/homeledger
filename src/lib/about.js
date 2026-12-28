@@ -44,9 +44,22 @@ const FEATURES = [
  */
 const CHANGELOG = [
   {
-    version: '1.5.123',
+    version: '1.5.124',
     date: '2026-12-29',
     tag: '当前版本',
+    items: [
+      'COOKIE_SECURE 留空（auto）时按每个请求重算 Secure：原来只在新建会话时解析，先在 http 直连登录过的会话之后走 HTTPS 也一直拿不到 Secure',
+      '部署 compose 不再写死 TZ：.env 里的 TZ 原来会被静默覆盖（非上海时区的部署按上海时间记账，时区自检也看不出问题）',
+      '.env.example 与仓库自带 compose 不再把 COOKIE_SECURE 显式写成 false（那会把 auto 默认关掉）；SEED_ADMIN_PASSWORD / RESET_PASSWORD 标注不要放进部署目录的 .env（env_file 会注入容器）',
+      '启动时校验 PORT，ALLOW_REGISTER 与库里的值不一致时告警（它只在首次初始化时播种，之后以「设置 → 站点设置」为准）',
+      '锁文件统一到 registry.npmjs.org（原来混了 npmmirror 与 npmjs 两个源）并与 package.json 的版本对齐；.gitignore / .dockerignore 覆盖 .env*（只放行 .env.example）；镜像构建的 npm ci 加 --ignore-scripts',
+      '导入时编码损坏（大量无法识别的字符）会报错中止，不再把乱码商家 / 备注静默写进库；AI 配置读取不再在读路径上写库',
+    ],
+  },
+  {
+    version: '1.5.123',
+    date: '2026-12-29',
+    tag: '',
     items: [
       '预算的「剩余每天可用」在 2 月与 30 天月份不再被系统性算少（原来把占位的 31 号直接当日期解析，2 月会进位到 3 月初）',
       '新建订阅不再在当天就被自动扣一期：首次扣费日按「扣费日」推算（表单不再预填今天）',

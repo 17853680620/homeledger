@@ -25,8 +25,18 @@ const scheduler = require('./src/lib/scheduler');
 const notifyRunner = require('./src/lib/notify/runner');
 const attachments = require('./src/lib/attachments');
 
-const PORT = Number(process.env.PORT || 5111);
-const HOST = process.env.HOST || '0.0.0.0';
+// PORT 启动时就校验：非法值原来会在 app.listen 同步抛 ERR_SOCKET_BAD_PORT，落进 uncaughtException 只打印裸堆栈，
+// 拿不到下面 server.on('error') 那句「端口已被占用 / 没权限」的可操作提示。
+const PORT = (() => {
+  const raw = String(process.env.PORT || '5111').trim();
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    console.error(`[error] PORT 必须是 1–65535 的整数（收到「${raw}」），进程退出`);
+    process.exit(1);
+  }
+  return n;
+})();
+const HOST = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 const ROOT = __dirname;
 const APP_VERSION = require('./package.json').version;
 
@@ -51,6 +61,19 @@ function assetStamp(rel) {
 /* ---------------------------------- 初始化 --------------------------------- */
 
 db.init();
+// ALLOW_REGISTER 只在首次初始化时播种进库（src/db.js 的 seedSettings 只在该键不存在时写），
+// 之后以「设置 → 站点设置」为准：运维在 .env 里改它不会有任何效果，这里把不一致说出来。
+{
+  const envRaw = String(process.env.ALLOW_REGISTER ?? '').trim();
+  if (envRaw) {
+    const want = envBool('ALLOW_REGISTER');
+    const inDb = String(db.getSetting('site.allow_register', '')) === 'true';
+    if (want !== inDb) {
+      console.warn(`[warn] 环境变量 ALLOW_REGISTER=${envRaw} 不生效：它只在首次初始化时播种，现在以「设置 → 站点设置」里的「允许自助注册」为准（当前${inDb ? '允许' : '不允许'}）`);
+    }
+  }
+}
+
 ensureDbIdentity();
 
 // 时区自检：TZ 写错（POSIX 风格如 CST-8、大小写错）时 Node 会静默当成 UTC，日界整体偏移且没有任何提示 ——
@@ -332,6 +355,18 @@ app.use(
     },
   })
 );
+
+// 'auto' 时按**每个请求**重算 Secure：express-session 只在新建会话时解析 'auto'（store.generate），
+// 已存在的会话会把库里持久化的 cookie.secure 原样带回来（Store.createSession）—— 先在
+// http://<设备IP>:5111 直连登录过的人，之后走 HTTPS 也一直拿不到 Secure（rolling 每次响应都重发 Cookie，
+// 用的就是那个旧值）。只在值不一致时才改，避免每次请求都把会话标记成「已修改」多写一次库。
+if (COOKIE_SECURE === 'auto') {
+  app.use((req, res, next) => {
+    const want = !!req.secure;
+    if (req.session && req.session.cookie && req.session.cookie.secure !== want) req.session.cookie.secure = want;
+    next();
+  });
+}
 
 // 访问日志：一次请求一行，够排查「哪个请求慢 / 哪个失败 / 客户端是不是中途断了」。
 // 放在 session 之后：健康探针、静态资源、截图在前面就返回了，不会进来刷屏。

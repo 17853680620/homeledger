@@ -82,7 +82,7 @@ ADMIN_PASSWORD=你的强密码
 - **直接运行（本地开发 / 已有 Node ≥ 22.13 环境）**：
   ```bash
   cd homeledger
-  npm install          # 7 个纯 JS 直接依赖：生产 88 个包（npm ci --omit=dev），另装 86 个开发依赖（eslint / playwright），无原生编译
+  npm ci               # 按锁文件装（要改依赖才用 npm install，且锁文件要单独提交）；7 个纯 JS 直接依赖：生产 88 个包（npm ci --omit=dev），另装 86 个开发依赖（eslint / playwright），无原生编译
   npm start            # 打开 http://localhost:5111
   ```
 - **飞牛 fnOS 原生应用**：无需 Docker，自行打包成 `.fpk` 后一键安装，见[第五节](#五飞牛-fnos-应用包fpk)
@@ -181,7 +181,7 @@ ADMIN_PASSWORD=你的强密码
 - 通知中心
 - **关于页**（`/about`）：产品介绍、功能亮点、版本日志、隐私声明、运行环境展示；
   「提功能需求」一键跳转 GitHub Issues。**内置默认值指向本仓库**（`src/lib/about.js` 的 `GITHUB_REPO` = `https://github.com/17853680620/homeledger`），
-  要换成别的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖；**留空会回退到内置地址，按钮不会置灰**，只有地址非法（如 `javascript:`）时按钮才置灰
+  要换成别的仓库，设环境变量 `HOMELEDGER_GITHUB_REPO` 即可覆盖（只接受 `https://github.com/<owner>/<repo>` 这一种形状：自建 GitLab、带子路径、`.git` 后缀都会被判非法）；**留空会回退到内置地址，按钮不会置灰**，只有地址非法（如 `javascript:`）时按钮才置灰
 - PWA：手机可「添加到主屏幕」，像 App 一样用
 - 浅色 / 深色主题手动切换（默认浅色）
 - 移动端适配：底部导航栏 + 悬浮记账按钮

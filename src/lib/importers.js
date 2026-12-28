@@ -15,6 +15,13 @@ const xlsx = require('./xlsx');
 /* ------------------------------- 编码与 CSV ------------------------------- */
 
 /** 支付宝导出为 GBK，微信为 UTF-8：先按 UTF-8 解，出现替换字符则按 GBK 重解 */
+/** 解码结果里替换字符多到一定程度就当文件损坏（一个两个可能只是备注里的脏字符） */
+function isBrokenText(text) {
+  const s = String(text);
+  const bad = (s.match(/\uFFFD/g) || []).length;
+  return bad > Math.max(2, Math.floor(s.length / 2000));
+}
+
 function decodeBuffer(buf) {
   const tryDecode = (enc) => {
     try { return new TextDecoder(enc, { fatal: false }).decode(buf); } catch { return null; }
@@ -26,12 +33,18 @@ function decodeBuffer(buf) {
   if (utf8) {
     const bad = (utf8.match(/\uFFFD/g) || []).length;
     if (bad === 0 || bad <= Math.max(2, Math.floor(utf8.length / 2000))) {
-      return { text: utf8.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
+      return { text: utf8.replace(/^\uFEFF/, ''), encoding: 'utf-8', hasReplacement: /\uFFFD/.test(utf8) };
     }
   }
   const gbk = tryDecode('gbk') || tryDecode('gb18030');
-  if (gbk) return { text: gbk.replace(/^\uFEFF/, ''), encoding: 'gbk' };
-  return { text: utf8 || '', encoding: 'utf-8' };
+  if (gbk) {
+    const text = gbk.replace(/^\uFEFF/, '');
+    // GBK 解码本身不报错（fatal:false），坏字节直接变成替换字符：数量一多就是文件损坏，
+    // 静默入库会把乱码商家 / 备注写进账。交给 parseBill 报错中止，而不是当正常文件处理。
+    return { text, encoding: 'gbk', broken: isBrokenText(text), hasReplacement: /\uFFFD/.test(text) };
+  }
+  const fallback = utf8 || '';
+  return { text: fallback, encoding: 'utf-8', broken: isBrokenText(fallback), hasReplacement: /\uFFFD/.test(fallback) };
 }
 
 /**
@@ -251,12 +264,26 @@ function parseBill(buffer) {
     }
   } else {
     const decoded = decodeBuffer(buffer);
+    if (decoded.broken) {
+      return {
+        source: 'unknown', encoding: decoded.encoding, header: [], records: [], totalLines: 0,
+        error: '这份文件的编码看起来坏了（出现大量无法识别的字符）：请确认是支付宝 / 微信导出的原始文件，或用 Excel 另存为「UTF-8 CSV」后再导入',
+      };
+    }
     encoding = decoded.encoding;
     text = decoded.text;
     rows = parseCsv(text);
   }
   const headerIdx = rows.findIndex(isHeaderRow);
   if (headerIdx < 0) {
+    // 表头认不出来时先看解码结果里有没有替换字符：有就说明文件编码坏了（GBK 解码不报错，坏字节会变成乱码或替换字符）——
+    // 这时给「编码坏了」的提示比「未找到有效表头」准确得多，后者会让用户以为是文件格式不对。
+    if (/\uFFFD/.test(String(text || ''))) {
+      return {
+        source: 'unknown', encoding, header: [], records: [], totalLines: rows.length,
+        error: '这份文件的编码看起来坏了（出现无法识别的字符）：请确认是支付宝 / 微信导出的原始文件，或用 Excel 另存为「UTF-8 CSV」后再导入',
+      };
+    }
     return { source: 'unknown', encoding, header: [], records: [], totalLines: rows.length, error: '未找到有效表头，请确认为支付宝/微信导出的 CSV 或 Excel（.xlsx）账单' };
   }
   const header = rows[headerIdx];

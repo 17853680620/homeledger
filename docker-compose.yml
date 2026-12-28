@@ -22,8 +22,8 @@ services:
       ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"
       # 前面有 Nginx / Traefik 等反向代理时填 1（跳数），直连部署留空
       TRUST_PROXY: "${TRUST_PROXY:-}"
-      # 通过 HTTPS 对外提供时设为 true
-      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      # 留空 = auto（只在 HTTPS 请求上加 Secure）；显式 true / false 才照写的来
+      COOKIE_SECURE: "${COOKIE_SECURE:-}"
     volumes:
       # 飞牛 NAS：把左侧换成你自己的共享文件夹路径，例如
       #   /vol1/1000/docker/homeledger/data
