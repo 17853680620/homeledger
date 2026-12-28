@@ -1245,18 +1245,24 @@ function monthlyTrend(ledgerId, months = 6, ref = new Date()) {
   });
 }
 
-/** 按成员聚合 */
+/**
+ * 按成员聚合。两个笔数口径不同，别混用：
+ *   · expense_cnt 只算支出 —— 报表「N 笔 · 支出 X」那一行要与金额同一集合（否则转账 / 借贷 / 投资 / 余额调整
+ *     也被算进「笔数」，用户拿 N 去核对明细怎么也对不上）；
+ *   · cnt 是全部未删除流水 —— 成员页「本月 N 笔」说的是这个人这个月记了多少笔，含转账与借贷。
+ */
 function memberBreakdown(ledgerId, start, end) {
   return all(
     `SELECT u.id, COALESCE(u.display_name, '已注销用户') AS name, COALESCE(u.avatar_color, '#9aa0a6') AS color,
        COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS expense,
        COALESCE(SUM(CASE WHEN t.type IN (${INCOME_TYPES.map(() => '?').join(',')}) THEN t.amount_base_cents ELSE 0 END),0) AS income,
-       COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN 1 ELSE 0 END),0) AS cnt
+       COALESCE(SUM(CASE WHEN t.type IN (${EXPENSE_TYPES.map(() => '?').join(',')}) THEN 1 ELSE 0 END),0) AS expense_cnt,
+       COUNT(*) AS cnt
      FROM transactions t LEFT JOIN users u ON u.id = t.user_id
      WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date BETWEEN ? AND ?
      GROUP BY u.id ORDER BY expense DESC`,
     ...EXPENSE_TYPES, ...INCOME_TYPES, ...EXPENSE_TYPES, ledgerId, start, end
-  ).map((r) => ({ ...r, expense: Number(r.expense), income: Number(r.income), cnt: Number(r.cnt) }));
+  ).map((r) => ({ ...r, expense: Number(r.expense), income: Number(r.income), cnt: Number(r.cnt), expense_cnt: Number(r.expense_cnt) }));
 }
 
 /** 每日聚合（日历/趋势） */

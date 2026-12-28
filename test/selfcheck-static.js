@@ -4004,8 +4004,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('残月时环比 / 同期对比收窄到同一天号，并在界面上写明',
     repJs.includes('const sliceEnd = (m) => (partial') && dashJs.includes('const prevPartial = month === today.slice(0, 7)')
     && repView.includes('本月还没过完：上月与去年同月的对比区间收窄到') && dashView.includes("var prevWord = prevPartial ? '环比上月同期（1~'"), '');
-  ok('成员消费对比的笔数与支出同集合（原来把转账 / 借贷 / 投资 / 余额调整也算进去）',
-    txnLib.includes('THEN 1 ELSE 0 END),0) AS cnt') && txnLib.includes('...EXPENSE_TYPES, ...INCOME_TYPES, ...EXPENSE_TYPES, ledgerId, start, end'), '');
+  ok('成员消费对比的笔数与支出同集合（原来把转账 / 借贷 / 投资 / 余额调整也算进去）；成员页「本月 N 笔」仍是全部流水',
+    txnLib.includes('THEN 1 ELSE 0 END),0) AS expense_cnt') && txnLib.includes('COUNT(*) AS cnt')
+    && repView.includes('<%= m.expense_cnt %> 笔 · 支出') && read('src/views/members.ejs').includes('本月 <b><%= m.stat.cnt %></b> 笔'), '');
   ok('账户「近 30 天」与分类「近一年」有上界（未来日期的流水不再算进去）',
     accJs.includes("txn_date >= date(?, '-29 day') AND txn_date <= ?")
     && accJs.includes("txn_date >= date(?, '-365 day') AND txn_date <= ?") && !accJs.includes("date(?, '-30 day')"), '');

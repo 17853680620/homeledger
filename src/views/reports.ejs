@@ -250,7 +250,7 @@
         <div class="mb12">
           <div class="row between small">
             <span><span class="avatar" style="<%= helpers.avatarStyle(m.color) %>;width:20px;height:20px;font-size:10px;display:inline-grid;vertical-align:-5px"><%= helpers.initials(m.name) %></span> <%= m.name %></span>
-            <span class="muted"><%= m.cnt %> 笔 · 支出 <b class="amount expense"><%= helpers.fmtAmount(m.expense) %></b></span>
+            <span class="muted"><%= m.expense_cnt %> 笔 · 支出 <b class="amount expense"><%= helpers.fmtAmount(m.expense) %></b></span>
           </div>
           <div class="mt8"><%- charts.progressBar(m.expense, maxMemberExpense, { color: m.color }) %></div>
         </div>
