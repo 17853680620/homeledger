@@ -4574,6 +4574,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && guards.includes('调度互斥：已有一轮在跑时再触发报错'), '');
 }
 
+// 第一百四十九批：给已有流水补挂账单截图 + AI 面板的补录入口与取消说明
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const srv = read('server.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const txnForm = read('src/views/txn-form.ejs');
+  const asJs = read('public/js/assistant.js');
+  const attView = read('src/views/attachments.ejs');
+  ok('补挂截图的路由：在途闸门 + 自己的 24MB 解析器 + 落盘后关联 + 失败回滚 + 审计',
+    txnRoutes.includes("/attachments', auth.requireLogin, auth.requireLedgerWrite, bigInflight, attachJson")
+    && txnRoutes.includes("const attachJson = express.json({ limit: '24mb' });")
+    && txnRoutes.includes('att.saveDataUrlImage') && txnRoutes.includes('att.linkImagesToTxns')
+    && txnRoutes.includes("auth.audit(req, 'txn.attach'") && txnRoutes.includes('没有收到图片'), '');
+  ok('大包体端点加进 SKIP_GLOBAL_BODY（否则全局 4MB 解析器直接 413）',
+    srv.includes('transactions\\/\\d+\\/attachments'), '');
+  ok('编辑页的截图卡片常驻并带上传控件（没有截图时也能补）',
+    txnForm.includes('id="f-attach"') && txnForm.includes('data-txn-id=') && txnForm.includes('这笔还没有账单截图')
+    && txnForm.includes("fetch('/transactions/' + txnId + '/attachments'"), '');
+  ok('AI 面板：取消后说清截图去向；外币 / 被跳过的条目给带预填的补录链接',
+    asJs.includes('data.sentImages = sentImages') && asJs.includes('截图还留在「账单截图」里')
+    && asJs.includes('function manualHref(it) {') && asJs.includes('到「记一笔」补录')
+    && asJs.includes('点条目可以带预填到「记一笔」补录'), '');
+  ok('截图库：未关联截图写明怎么留着用',
+    attView.includes('用「上传截图」重新选一次'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

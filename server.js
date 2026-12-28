@@ -258,7 +258,8 @@ app.use((req, res, next) => {
 // 而 /api/open 下除四个大包体端点外的路由只需要 1MB（批量记账最多 200 笔）。
 // /backup/restore 同理：恢复的库 base64 后可达数十 MB，全局 4MB 会直接 413（能备份不能恢复）。
 // （早先还有 ai/scan 分支，全站没有这个路由，已删。）
-const SKIP_GLOBAL_BODY = /^\/(?:api\/ai\/chat|api\/ai\/asr(?:\/.*)?|api\/open(?:\/.*)?|backup\/restore|api\/import\/preview)\/?$/i;
+// transactions/<id>/attachments：给已有流水补挂截图（单张 8MB、base64 后约 11MB），全局 4MB 会直接 413
+const SKIP_GLOBAL_BODY = /^\/(?:api\/ai\/chat|api\/ai\/asr(?:\/.*)?|api\/open(?:\/.*)?|backup\/restore|api\/import\/preview|transactions\/\d+\/attachments)\/?$/i;
 const skipGlobalBody = (req) => SKIP_GLOBAL_BODY.test(req.path);
 const urlencodedParser = express.urlencoded({ extended: false, limit: '4mb' });
 const jsonParser = express.json({ limit: '4mb' });

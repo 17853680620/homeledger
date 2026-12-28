@@ -468,6 +468,7 @@ const AUDIT_ACTIONS = {
   'category.delete': '删除分类',
   'txn.create': '记一笔账',
   'txn.update': '修改账目',
+  'txn.attach': '补挂账单截图',
   'txn.delete': '删除账目',
   'txn.bulk_category': '批量改分类',
   'txn.bulk_tag': '批量加标签',

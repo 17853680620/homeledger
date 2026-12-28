@@ -8,6 +8,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const att = require('../lib/attachments');
 const { failFlash } = require('../lib/route-fail');
+const { bigInflight } = require('../lib/ratelimit');
 
 const router = express.Router();
 
@@ -311,6 +312,46 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       sig: String(req.body.expect_sig || '').trim() || txn.contentSignature(id, ledgerId),
       back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
+  }
+});
+
+/**
+ * 给已有流水补挂账单截图。
+ * 网页端原来没有任何入口（只有开放 API / MCP 的 attach_image）：AI 取消掉的草稿截图会一直挂在「未关联」里，
+ * 30 天后被调度器连文件一起清掉；用户想给一笔已记的账补张小票也做不到。
+ * 在途闸门 + 自己的 24MB 解析器：与 /api/ai/chat 同一套（大包体不能进全局 4MB 解析器）。
+ */
+const attachJson = express.json({ limit: '24mb' });
+router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite, bigInflight, attachJson, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const t = txn.getTransaction(id, ledgerId);
+  if (!t) return res.status(404).json({ ok: false, error: '记录不存在或已被删除' });
+  const list = (Array.isArray(req.body.images) ? req.body.images : []).slice(0, 6);
+  if (!list.length) return res.status(400).json({ ok: false, error: '没有收到图片' });
+  const saved = [];
+  try {
+    const ids = [];
+    for (const img of list) {
+      const dataUrl = typeof img === 'string' ? img : String((img && img.dataUrl) || '');
+      const name = (img && typeof img === 'object' && img.name) ? String(img.name) : '';
+      // 大小 / 类型 / 账本配额都在 saveDataUrlImage 里校验（魔数嗅探、8MB、账本总量上限）
+      const r = att.saveDataUrlImage({ dataUrl, ledgerId, userId: Number(res.locals.user.id), name, kind: 'screenshot', aiStatus: 'pending' });
+      saved.push(r);
+      ids.push(r.id);
+    }
+    const pairs = att.linkImagesToTxns({ ledgerId, imageIds: ids, txnIds: [id] });
+    // 一张都没挂上（行不见了 / 已被挂到别的流水）：把刚落盘的图删掉，别留「未关联」的孤儿等 30 天后被清理
+    if (!pairs.length) {
+      for (const s of saved) { try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 删不掉也不能盖掉原始错误 */ } }
+      return res.status(409).json({ ok: false, error: '没有挂上：这笔记录可能刚被删除，请刷新后重试' });
+    }
+    auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: `补挂 ${pairs.length} 张账单截图` });
+    return res.json({ ok: true, attached: pairs.length, images: att.listByTxn(id) });
+  } catch (e) {
+    // 失败时把这次刚落盘的图摘掉（不留没有 attachments 行的孤儿文件）
+    for (const s of saved) { try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 同上 */ } }
+    return res.status(400).json({ ok: false, error: u.userMessage(e, '上传失败，请稍后重试') });
   }
 });
 

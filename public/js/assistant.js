@@ -524,6 +524,18 @@
     return `<select data-guessed="${index}" aria-label="选择付款账户">${opts}</select>`;
   }
 
+  /** 「到记一笔补录」的预填链接（/transactions/new 支持 type / amount / date / merchant / note / currency 预填） */
+  function manualHref(it) {
+    const qs = new URLSearchParams();
+    qs.set('type', String((it && it.type) || 'expense'));
+    if (it && it.amount_cents != null) qs.set('amount', (Number(it.amount_cents) / 100).toFixed(2));
+    if (it && it.txn_date) qs.set('date', String(it.txn_date).slice(0, 10));
+    if (it && it.merchant) qs.set('merchant', String(it.merchant));
+    if (it && it.note) qs.set('note', String(it.note));
+    if (it && it.currency) qs.set('currency', String(it.currency));
+    return '/transactions/new?' + qs.toString();
+  }
+
   /**
    * 自动入库时被跳过的条目逐笔点名：服务端原来只给一句计数（「有 N 笔没认出付款账户」），
    * 用户不知道是哪几笔没进账，只能自己对着原图找。
@@ -531,8 +543,8 @@
   function skippedHtml(data) {
     const list = (data && data.skipped) || [];
     if (!list.length) return '';
-    return '<div class="tiny muted mt4">这 ' + list.length + ' 笔没有自动入账，请手动补录：'
-      + list.map((it) => `${esc(it.merchant || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}`
+    return '<div class="tiny muted mt4">这 ' + list.length + ' 笔没有自动入账，点条目可以带预填到「记一笔」补录：'
+      + list.map((it) => `<a href="${esc(manualHref(it))}">${esc(it.merchant || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}</a>`
         + (it.reason === 'account_unresolved' ? '（没认出付款账户）' : '（把握不足）')).join('、')
       + '</div>';
   }
@@ -562,7 +574,7 @@
         // 外币条目：AI 入口没有汇率输入框，内核又要求外币必须给真实汇率 → 提交必然失败。
         // 草稿上先说清楚，别让用户点「确认记入」撞一堵墙、报错还让他去填一个界面上不存在的字段
         const foreign = it.currency && String(it.currency).toUpperCase() !== String(baseCurrency()).toUpperCase()
-          ? `<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 外币（${esc(it.currency)}）：AI 入口不填汇率，这笔不会入库，请到「记一笔」页手动录入</span>`
+          ? `<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 外币（${esc(it.currency)}）：AI 入口不填汇率，这笔不会入库 → <a href="${esc(manualHref(it))}">到「记一笔」补录</a></span>`
           : '';
         // 下拉单独占一行：塞进上面那个 span 会被 white-space:nowrap + overflow:hidden 裁掉后面的日期
         const picker = guessed ? guessedAccountSelect(accounts, it, i) : '';
@@ -675,7 +687,14 @@
         // 确认请求在途时点「取消」不能生效：请求返回后会把这个气泡重写成「已记 N 笔」，
         // 用户点了「不要记这笔」却看到账已经记进去了（窄屏两个按钮紧挨着，误触很常见）。
         if (okBtn && okBtn.disabled) return;
-        bubble.innerHTML = esc('好的，没有记账。');
+        // 截图在识别前就已经落盘了（txn_id 为空）：取消后它会一直挂在「未关联」里，30 天后被调度器连文件一起清掉 ——
+        // 用户以为「取消」就什么都没留下。说清楚它在哪、怎么用。
+        const shots = Number(data && data.sentImages) || 0;
+        bubble.innerHTML = esc('好的，没有记账。')
+          + (shots > 0
+            ? '<div class="tiny muted mt4">你发的 ' + shots + ' 张截图还留在「账单截图」里（未关联，30 天后自动清理）。'
+              + '要挂到某笔流水上：打开那笔的「编辑」页，用「上传截图」重新选一次；不想要就到「账单截图」页删掉。</div>'
+            : '');
       });
     }
     if (!okBtn) return;
@@ -797,6 +816,7 @@
     textEl.value = '';
     textEl.style.height = 'auto';
     const images = pendingImages.splice(0);
+    const sentImages = images.length;
     renderThumbs();
     showTyping();
 
@@ -835,8 +855,8 @@
         if (data.warnings && data.warnings.length) extra += `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>`;
         const shaky = data.low_confidence || [];
         if (shaky.length) {
-          extra += `<div class="tiny muted mt4">这 ${shaky.length} 笔把握不足，没有自动入账，请手动补录：`
-            + shaky.map((it) => `${esc(it.merchant || it.note || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}`).join('、')
+          extra += `<div class="tiny muted mt4">这 ${shaky.length} 笔把握不足，没有自动入账，点条目可以带预填到「记一笔」补录：`
+            + shaky.map((it) => `<a href="${esc(manualHref(it))}">${esc(it.merchant || it.note || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}</a>`).join('、')
             + '</div>';
         }
         extra += skippedHtml(data);
@@ -844,7 +864,7 @@
       } else {
         const bubble = addBubble('bot', resultHtml(data) + skippedHtml(data));
         bindAccountSelects(bubble, data);
-        if (data.needs_confirm) bindConfirm(bubble, data);
+        if (data.needs_confirm) { data.sentImages = sentImages; bindConfirm(bubble, data); }
       }
     } catch (e) {
       hideTyping();
