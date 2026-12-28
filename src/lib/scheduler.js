@@ -17,6 +17,18 @@ const txn = require('./txn');
 const attach = require('./attachments');
 const backupSweep = require('./backup-sweep');
 
+/**
+ * 让出事件循环一轮。整轮任务原来一口气跑完：积压多时（几十条规则 × 每条整本账重算，
+ * 20 万行约 240ms/条）能连着堵几秒，期间 /healthz 与所有请求都挂着；步骤之间让一次，HTTP 就能插进来响应。
+ */
+const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * 整轮是否正在跑。加了让出之后两轮可能交错（定时轮撞上手动触发、或上一轮跨过了下一个 30 分钟），
+ * 必须互斥：同一批规则被两轮同时处理会重复入账。
+ */
+let roundRunning = false;
+
 /** 周期账单积压时一次最多补几期：停机两年回来不能一次性补出几十笔把余额改乱 */
 const CATCH_UP_MAX = 12;
 /**
@@ -167,16 +179,28 @@ function duePeriods(rule, today) {
   return dates;
 }
 
-function runDueRecurring(today = todayStr(), errors = null) {
-  // 已归档的账本不再自动记账
-  const rules = all(
-    `SELECT r.*, l.owner_id AS ledger_owner_id FROM recurring_rules r
+async function runDueRecurring(today = todayStr(), errors = null) {
+  // 已归档的账本不再自动记账；这里只取 id，循环里逐条重读（见下）
+  const ids = all(
+    `SELECT r.id FROM recurring_rules r
      JOIN ledgers l ON l.id = r.ledger_id
      WHERE r.is_active = 1 AND l.is_archived = 0 AND r.next_run_at <= ?`,
     today
-  );
+  ).map((r) => Number(r.id));
   let created = 0;
-  for (const rule of rules) {
+  for (const id of ids) {
+    // 每条规则之间让出事件循环：单条要入账 + 整本账重算（20 万行约 240ms），
+    // 几十条同时到期时一口气跑完会把 /healthz 挂住
+    await yieldToLoop();
+    // 让出之后这条规则可能被停用 / 删除 / 改期、账本可能被归档：重读一次再处理
+    //（事务内本来就会重读并在中途停下，这里只是别拿一条已经作废的规则去开事务）
+    const rule = get(
+      `SELECT r.*, l.owner_id AS ledger_owner_id FROM recurring_rules r
+       JOIN ledgers l ON l.id = r.ledger_id
+       WHERE r.id = ? AND r.is_active = 1 AND l.is_archived = 0 AND r.next_run_at <= ?`,
+      id, today
+    );
+    if (!rule) continue;
     let payload;
     try { payload = JSON.parse(rule.payload); } catch { payload = null; }
     const items = ruleItems(payload);
@@ -577,12 +601,16 @@ function checkBillDays(today = todayStr()) {
  * 订阅扣费（到期自动记账）与提醒
  * 逻辑都在 lib/subscriptions.js，这里只做调度兜底与日志
  */
-function runSubscriptions(today = todayStr()) {
+async function runSubscriptions(today = todayStr()) {
   const subs = require('./subscriptions');
   // 先提醒再扣费：扣费会把 next_charge_at 推到下期，reminder_days=0（「当天提醒」）的自动续费订阅
   // 就会因为 days 已经变成 30 而永远收不到提醒。提醒失败不能挡住扣费，所以各自兜底。
   let reminded = 0;
   try { reminded = subs.checkReminders(today); } catch (e) { console.error('[scheduler] 订阅提醒失败：', e.message); }
+  await yieldToLoop();
+  // runDue / checkReminders 内部仍是同步的（verify-subscriptions 直接同步调用它们，改成异步要动整套测试）：
+  // 订阅扣费这一步内部还会一口气跑完，极端情况（20 万行 + 几十条同时到期）仍可能堵几秒，
+  // 但已经小于 Docker HEALTHCHECK 的 15 秒超时，且不再与其它步骤连成一段
   const r = subs.runDue(today);
   return { charged: r.charged, renewed: r.renewed, notified: r.notified + reminded };
 }
@@ -716,32 +744,53 @@ let orphanScanCursor = 0;
  */
 let extraJobs = [];
 
-function runDaily() {
-  const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, dueDays: 0, billDays: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 }, errors: [] };
-  // 每一步失败都记进 r.errors：只 console.error 的话，管理员点「立即执行」看到「周期账单 0 笔」，
-  // 与「本来就没有到期的」完全无法区分（runDaily 每步都 catch、永不 reject，路由里的 fail 是死代码）
-  const note = (step, e) => {
-    console.error(`[scheduler] ${step}失败:`, e && e.message);
-    r.errors.push({ step, message: String((e && e.message) || e).slice(0, 120) });
-  };
-  // 传 r.errors：单条规则入账失败要能点名（否则「立即执行」只显示「周期账单 0 笔」，与「本来就没有到期的」无法区分）
-  try { r.recurring = runDueRecurring(todayStr(), r.errors); } catch (e) { note('周期账单', e); }
-  try { r.subscriptions = runSubscriptions(); } catch (e) { note('订阅扣费', e); }
-  try { r.budgets = checkBudgets(); } catch (e) { note('预算检查', e); }
-  try { r.debts = checkDebts(); } catch (e) { note('借贷检查', e); }
-  try { r.goals = checkGoals(); } catch (e) { note('目标检查', e); }
-  // 账单日 / 还款日各占一步：某一步挂了（比如老库缺列）不影响另一条提醒
-  try { r.dueDays = checkDueDays(); } catch (e) { note('还款日提醒', e); }
-  try { r.billDays = checkBillDays(); } catch (e) { note('账单日提醒', e); }
-  try { cleanup(); } catch (e) { note('清理', e); }
-  // 附加任务是异步的（要发网络请求）：不 await，失败只记日志，不拖住主调度
-  for (const job of extraJobs) {
-    try {
-      const out = job();
-      if (out && typeof out.then === 'function') out.catch((e) => console.error('[scheduler] 附加任务失败:', e.message));
-    } catch (e) { console.error('[scheduler] 附加任务失败:', e.message); }
+/**
+ * 跑一整轮。步骤之间会让出事件循环（见 yieldToLoop），所以整轮是异步的。
+ * @param {{skipIfRunning?: boolean}} [opts] skipIfRunning：上一轮还没跑完时直接返回 null（定时路径用，
+ *   积压多时一轮可能跨过下一个 30 分钟）；否则抛错（手动触发要让人知道「已经在跑了」）
+ */
+async function runDaily({ skipIfRunning = false } = {}) {
+  if (roundRunning) {
+    if (skipIfRunning) return null;
+    throw new Error('已有一轮后台任务在跑，请稍后再试');
   }
-  return r;
+  roundRunning = true;
+  try {
+    const r = { recurring: 0, budgets: 0, debts: 0, goals: 0, dueDays: 0, billDays: 0, subscriptions: { charged: 0, renewed: 0, notified: 0 }, errors: [] };
+    // 每一步失败都记进 r.errors：只 console.error 的话，管理员点「立即执行」看到「周期账单 0 笔」，
+    // 与「本来就没有到期的」完全无法区分（runDaily 每步都 catch、永不 reject，路由里的 fail 是死代码）
+    const note = (step, e) => {
+      console.error(`[scheduler] ${step}失败:`, e && e.message);
+      r.errors.push({ step, message: String((e && e.message) || e).slice(0, 120) });
+    };
+    // 传 r.errors：单条规则入账失败要能点名（否则「立即执行」只显示「周期账单 0 笔」，与「本来就没有到期的」无法区分）
+    try { r.recurring = await runDueRecurring(todayStr(), r.errors); } catch (e) { note('周期账单', e); }
+    await yieldToLoop();
+    try { r.subscriptions = await runSubscriptions(); } catch (e) { note('订阅扣费', e); }
+    await yieldToLoop();
+    try { r.budgets = checkBudgets(); } catch (e) { note('预算检查', e); }
+    await yieldToLoop();
+    try { r.debts = checkDebts(); } catch (e) { note('借贷检查', e); }
+    await yieldToLoop();
+    try { r.goals = checkGoals(); } catch (e) { note('目标检查', e); }
+    await yieldToLoop();
+    // 账单日 / 还款日各占一步：某一步挂了（比如老库缺列）不影响另一条提醒
+    try { r.dueDays = checkDueDays(); } catch (e) { note('还款日提醒', e); }
+    await yieldToLoop();
+    try { r.billDays = checkBillDays(); } catch (e) { note('账单日提醒', e); }
+    await yieldToLoop();
+    try { cleanup(); } catch (e) { note('清理', e); }
+    // 附加任务是异步的（要发网络请求）：不 await，失败只记日志，不拖住主调度
+    for (const job of extraJobs) {
+      try {
+        const out = job();
+        if (out && typeof out.then === 'function') out.catch((e) => console.error('[scheduler] 附加任务失败:', e.message));
+      } catch (e) { console.error('[scheduler] 附加任务失败:', e.message); }
+    }
+    return r;
+  } finally {
+    roundRunning = false;
+  }
 }
 
 /**
@@ -767,13 +816,14 @@ function notifySchedulerFailure(errors) {
 
 /**
  * 手动触发用：把整轮任务推到下一个宏任务再跑，让响应先返回，不在请求里把事件循环堵住。
- * node:sqlite 是同步 API，整轮任务（补扣、余额重算、清理）全在主线程；
+ * node:sqlite 是同步 API，每一步内部都在主线程；整轮在步骤之间让出事件循环（见 yieldToLoop）。
  * 定时触发本来就不在请求里，只有 /admin/run-scheduler 是在请求内调用的。
- * @returns {Promise<object>} 与 runDaily() 相同的执行结果
+ * @param {{skipIfRunning?: boolean}} [opts] 透传给 runDaily
+ * @returns {Promise<object|null>} 与 runDaily() 相同的执行结果；skipIfRunning 且上一轮还在跑时为 null
  */
-function runDailyAsync() {
+function runDailyAsync(opts) {
   return new Promise((resolve, reject) => setImmediate(() => {
-    try { resolve(runDaily()); } catch (e) { reject(e); }
+    runDaily(opts).then(resolve, reject);
   }));
 }
 
@@ -784,7 +834,8 @@ function initScheduler(opts = {}) {
   extraJobs = Array.isArray(opts.extra) ? opts.extra : [];
   // 启动时先跑一次（补上次停机期间漏掉的周期账单与订阅扣费）
   setTimeout(() => {
-    runDailyAsync().then((r) => {
+    runDailyAsync({ skipIfRunning: true }).then((r) => {
+      if (!r) return null; // 上一轮还在跑（启动时不该发生，保险起见）
       const sub = r.subscriptions || {};
       if (r.recurring || r.budgets || r.debts || r.goals || r.dueDays || r.billDays || sub.charged || sub.notified) {
         console.log(
@@ -793,6 +844,7 @@ function initScheduler(opts = {}) {
           `还款日提醒 ${r.dueDays} / 账单日提醒 ${r.billDays}`
         );
       }
+      return r;
     }).then((r) => {
       // 启动这一轮恰恰是积压最多、最容易失败的一轮（补扣多、清理量大）：步骤级失败也要通知管理员，
       // 原来只有定时轮调 notifySchedulerFailure，启动轮失败只进容器日志
@@ -804,7 +856,8 @@ function initScheduler(opts = {}) {
   }, 3000).unref?.();
 
   const timer = setInterval(() => {
-    runDailyAsync()
+    // skipIfRunning：上一轮还没跑完（积压多时一轮可能跨过下一个 30 分钟）就跳过这一轮，不叠着跑
+    runDailyAsync({ skipIfRunning: true })
       .then((r) => { if (r && r.errors && r.errors.length) notifySchedulerFailure(r.errors); })
       .catch((e) => {
         console.error('[scheduler] 定时任务失败:', e.message);

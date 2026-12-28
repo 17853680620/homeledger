@@ -996,7 +996,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('储蓄目标已存够就不再提醒「还差 0.00」',
     /const left = [\s\S]{0,120}?if \(left <= 0\) continue;/.test(sch), '');
   ok('订阅先提醒再扣费（reminder_days=0 的自动续费订阅否则永远收不到提醒）',
-    /checkReminders\(today\)[\s\S]{0,160}?runDue\(today\)/.test(sch), '');
+    /checkReminders\(today\)[\s\S]{0,400}?runDue\(today\)/.test(sch), '');
 
   const runner = fs.readFileSync(path.join(ROOT, 'src/lib/notify/runner.js'), 'utf8');
   // 手动「立即发送」必须全渠道发：改成只补失败渠道的话，用户点了发送、已成功的渠道反而收不到
@@ -3503,6 +3503,30 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('放弃一期的通知也按人查重；小结的站内通知本来就把 uid 写进键里，保持不变',
     runnerJs.includes('auth.notifyAll(auth.notifyAdminIds(ledgerId), {')
     && runnerJs.includes('const dedupeKey = `digest:${freq}:${data.key}:${uid}`;'), '');
+}
+
+// 第一百一十五批：整轮调度的运行锁与让出事件循环（第七轮定界项里不依赖拍板与青账同步的一条）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const sched = read('src/lib/scheduler.js');
+
+  ok('整轮有运行锁：定时路径跳过、手动触发报错（不让两轮交错重复入账）',
+    sched.includes('let roundRunning = false;')
+    && sched.includes("throw new Error('已有一轮后台任务在跑，请稍后再试');")
+    && sched.includes('if (skipIfRunning) return null;')
+    && sched.includes('runDailyAsync({ skipIfRunning: true })')
+    && sched.includes('roundRunning = false;'), '');
+  ok('步骤之间让出事件循环；周期账单逐条让出并在让出后重读规则（防停用 / 改期 / 归档的脏读）',
+    sched.includes('const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));')
+    && sched.includes('async function runDaily({ skipIfRunning = false } = {}) {')
+    && sched.includes('r.recurring = await runDueRecurring(todayStr(), r.errors);')
+    && sched.includes('r.subscriptions = await runSubscriptions();')
+    && (sched.match(/await yieldToLoop\(\);/g) || []).length >= 8
+    && sched.includes('async function runDueRecurring(today = todayStr(), errors = null) {')
+    && sched.includes('WHERE r.id = ? AND r.is_active = 1 AND l.is_archived = 0 AND r.next_run_at <= ?'), '');
+  ok('余额重算仍在每条规则自己的事务里（第 68 批的教训：移出事务会留下「流水已入库、余额停在旧值」）',
+    sched.includes('if (periods) recalcBalances(rule.ledger_id);')
+    && sched.includes('posted = tx(() => {'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
