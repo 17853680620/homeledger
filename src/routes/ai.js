@@ -174,6 +174,10 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
       ok: ids.length > 0, created: ids.length, ids, linked: l, errors: errs,
       failed_indexes: b.errors.map((e) => e.index),
       redirect: errs.length ? null : '/transactions',
+      // 图比流水多时一张都不挂（linkImagesToTxns 的守卫）：说出来，别让用户以为小票都挂上了
+      warnings: imageIds.length > l.length
+        ? [`有 ${imageIds.length - l.length} 张截图没能挂到流水上（保持未关联，30 天后自动清理）：可到「账单截图」页处理，或在那笔的「编辑」页用「上传截图」重传。`]
+        : [],
     };
     // 指纹与流水同生共死：只记住真写进库的（一笔都没成的批次要留着让用户改了重试）
     if (ids.length) saveConfirm(fingerprint, ledgerId, userId, resBody);
@@ -281,7 +285,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     const result = await ai.analyzeBill({ images: kept, text, ledgerId, signal: clientAbort.signal });
     // 笔数上限：analyzeBill 内部已经在归一之前截断到 MAX+1 笔（见 lib/ai.js 的 MAX_AI_ITEMS），
     // 这里只是把超限如实拒掉；total 是截断前的真实笔数，报给用户要报真的
-    const total = result.total ?? result.items.length;
+    // 按归一后的条数判：result.total 是模型返回的原始数组长度（含 null 与没解析出金额的条目），
+    // 51 条里 15 条无效、实际只有 36 笔草稿时，原来会把整批拒掉并回滚截图
+    const total = result.items.length;
     if (total > MAX_AI_ITEMS) {
       // 早退也要把这次存下的截图回滚掉：它们没挂到任何流水上，留在库里就是等 30 天后清理的孤儿
       // （这个函数只在 catch 里回滚，正常 return 的分支都漏了）
@@ -341,7 +347,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
      * 响应体抽成函数：自动入库分支要在事务里就把它构造好（防重指纹与流水同生共死），
      * 出草稿分支不进事务、传空数组即可。
      */
-    const buildBody = (ids, errs, linkedList) => ({
+    const buildBody = (ids, errs, linkedList, triedLink = false) => ({
       ok: usable.length === 0 || errs.length < usable.length,
       engine: result.engine,
       model: result.model || null,
@@ -352,7 +358,12 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       ids,
       linked: linkedList,
       errors: errs,
-      warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings],
+      // 图比流水多（模型合并成一笔、或自动入库跳过了几笔）时一张都不挂：这些截图会一直挂在「未关联」里，
+      // 30 天后被调度器连文件一起清掉 —— 页面原来只显示「已记 N 笔」，用户以为小票挂上了
+      warnings: [...(result.warnings || []), ...saveWarnings, ...extraWarnings,
+        ...(triedLink && saved.length > (linkedList || []).length
+          ? [`有 ${saved.length - (linkedList || []).length} 张截图没能挂到流水上（保持未关联，30 天后自动清理）：可到「账单截图」页处理，或在那笔的「编辑」页用「上传截图」重传。`]
+          : [])],
       // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过
       low_confidence: result.low_confidence || [],
       // 自动入库时被跳过的条目要逐笔点名：光给计数的话，用户不知道是哪几笔没进账，只能自己对着原图找
@@ -362,6 +373,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
           amount_cents: it.amount_cents,
           currency: it.currency || null,
           txn_date: it.txn_date || null,
+          // 类型与备注要带上：前端的「到记一笔补录」按 type 预填，缺了会把一笔收入预填成支出
+          type: it.type || 'expense',
+          note: it.note || null,
           reason: it.low_confidence ? 'low_confidence' : 'account_unresolved',
         }))
         : [],
@@ -408,7 +422,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
           const it = usable[e.index] || {};
           return `${it.merchant || it.note || '一笔'}：${e.message}`;
         });
-        const resBody = buildBody(b.ids, errs, l);
+        const resBody = buildBody(b.ids, errs, l, true);
         // 只在真的写进库时记：一笔都没入库（全部跳过或失败）时重发是期望行为，不能被当成「已处理」
         if (fingerprint && b.ids.length) saveConfirm(fingerprint, ledgerId, req.session.userId, resBody);
         return resBody;

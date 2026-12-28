@@ -461,7 +461,9 @@ app.use((req, res, next) => {
   res.locals.siteName = db.getSetting('site.name', '家账簿');
   res.locals.baseCurrency = db.getSetting('site.currency', 'CNY');
   // 前端的 AI 请求超时跟着它走：写死 90 秒的话，设置页调到 120 秒后服务端还没超时前端就先放弃了
-  res.locals.aiTimeoutMs = Number(db.getSetting('ai.timeout_ms', 90000)) || 90000;
+  // 与 src/lib/ai.js 的 [5000, 120000] 夹取同一套：手工改库把 ai.timeout_ms 设成负数时，
+  // 前端超时会变成「负数 × 2 + 15 秒」，必然比服务端先 abort
+  res.locals.aiTimeoutMs = Math.min(120000, Math.max(5000, Number(db.getSetting('ai.timeout_ms', 90000)) || 90000));
   res.locals.today = db.todayStr();
   res.locals.activeNav = '';
   const aiLib = require('./src/lib/ai');

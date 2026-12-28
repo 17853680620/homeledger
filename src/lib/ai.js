@@ -629,6 +629,18 @@ function noteModelFailure() {
   }
 }
 
+/**
+ * 半开探测以「非瞬态」错误收场（400 / 401 / 解析失败）时把熔断状态机收尾：重新合上、等下一个冷却。
+ * 原来这类失败既不走 noteModelFailure 也不走成功分支的复位，breakerHalfOpen 会永久为真 ——
+ * 之后每个请求都被当成「探测」串行化（只放一个在途），/healthz 也永远报 halfOpen。
+ */
+function closeHalfOpenOnNonTransient(bypassBreaker) {
+  if (!breakerHalfOpen || bypassBreaker) return;
+  breakerHalfOpen = false;
+  breakerUntil = Date.now() + BREAKER_COOLDOWN_MS;
+  console.error('[ai] 半开探测以非瞬态错误结束：熔断重新合上，冷却后重试');
+}
+
 /** 熔断器当前状态（给 /healthz 用）：运维要知道「现在是不是熔断中、还剩几秒、几个在途」 */
 function breakerState() {
   const cooling = Date.now() < breakerUntil;
@@ -690,7 +702,18 @@ async function requestModel(messages, cfg, { signal } = {}) {
       // 客户端断开不重试（transient=false），也不该把熔断计数推高
       throw modelError(reason, `${reason}：${(e && e.message) || e}`, !clientGone);
     }
-    const raw = await res.text();
+    // 读正文也要按同一套分类：超时常常发生在「响应头已到、正文迟迟不来」的阶段（视觉模型很常见），
+    // 落在 try 外面的话这个 AbortError 不带 transient —— 不重试、不计入熔断，日志还打成 outcome=ok http=200
+    let raw;
+    try {
+      raw = await res.text();
+    } catch (e) {
+      const aborted = !!e && e.name === 'AbortError';
+      const clientGone = aborted && !!signal && signal.aborted;
+      const reason = clientGone ? '客户端已断开' : (aborted ? '模型调用超时' : '模型接口无法连接');
+      outcome = clientGone ? 'client-gone' : (aborted ? 'timeout' : 'unreachable');
+      throw modelError(reason, `${reason}：${(e && e.message) || e}`, !clientGone);
+    }
     if (!res.ok) {
       let msg = raw.slice(0, 400);
       try { msg = JSON.parse(raw).error?.message || msg; } catch { /* ignore */ }
@@ -757,7 +780,10 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false,
       out = await requestModel(messages, cfg, { signal });
     } catch (e) {
       // 确定性错误（400 / 401 / 解析失败）不算「上游已经不行」：一个用户的坏输入不该让全员停 60 秒
-      if (!e.transient) throw e;
+      if (!e.transient) {
+        closeHalfOpenOnNonTransient(bypassBreaker);
+        throw e;
+      }
       // 模型调用不写库，重试不会造成重复写入；最终抛出的仍是同一条错误
       await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
       try {
@@ -767,6 +793,7 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false,
         // bypassBreaker 是管理员「测试连接」用的（没保存的备选地址）：它失败不代表线上模型有问题，
         // 原来照样计数 —— 连点 5 次就把全局熔断打开 60 秒，所有人的识别都降级为规则解析
         if (e2.transient && !bypassBreaker) noteModelFailure();
+        else closeHalfOpenOnNonTransient(bypassBreaker);
         throw e2;
       }
     }
@@ -984,12 +1011,17 @@ function resolveAccountId(ledgerId, nameHint) {
 }
 
 /** 规范化单条草稿 */
+/** 模型可能回的中文类型别名（按「自己的键」查：普通对象查表时 constructor / toString / __proto__ 会取到原型上的值） */
+const TYPE_ALIAS = { 支出: 'expense', 收入: 'income', 转账: 'transfer' };
+
 function normalizeItem(raw, ledgerId) {
   // 中文别名要收（MCP 的 record_transaction 就把「支出/收入/转账」列进枚举，说明这是模型的常见输出）；
   // 传了但不认识的类型不能**静默**落成支出（内核自己明令禁止这种回落：方向记反、借贷台账对不上）——
   // 这里仍按支出暂填，但打上 type_guessed 让调用方提示用户核对。
   const rawType = String(raw.type ?? '').trim().toLowerCase();
-  const aliased = { 支出: 'expense', 收入: 'income', 转账: 'transfer' }[rawType];
+  // openapi.js 与 txn.js 早就改成了 Object.hasOwn，这里原来漏了：type=constructor 会取到原型上的函数，
+  // type 变成函数却不打 type_guessed 标记，一路走到入库才抛「未知的交易类型「function Object()…」」
+  const aliased = Object.hasOwn(TYPE_ALIAS, rawType) ? TYPE_ALIAS[rawType] : undefined;
   let type = aliased || (['expense', 'income', 'transfer'].includes(rawType) ? rawType : 'expense');
   const typeGuessed = !aliased && !['expense', 'income', 'transfer'].includes(rawType) && String(raw.type ?? '').trim() !== '';
   let kind = type === 'income' ? 'income' : 'expense';
@@ -1028,7 +1060,8 @@ function normalizeItem(raw, ledgerId) {
       : txn.baseCurrency(),
     // 宽容解析（见 normalizeDateStr）；模型给了日期但没认出来时打上 date_fallback，调用方据此提示核对
     txn_date: normalizeDateStr(raw.txn_date) || todayStr(),
-    date_fallback: !normalizeDateStr(raw.txn_date) && String(raw.txn_date ?? '').trim() !== '',
+    // 模型漏给日期也算：原来只标「给了但认不出」，漏给 / null 时 txn_date 被静默换成今天而界面没有任何提示
+    date_fallback: !normalizeDateStr(raw.txn_date),
     merchant: strField(raw.merchant, 60),
     note: strField(raw.note, 200),
     category_id: categoryId,
@@ -1134,7 +1167,7 @@ async function analyzeBill({ images = [], text = '', ledgerId, signal }) {
           warnings.push('有记录含「退款 / 报销」等收入关键词，但被模型识别为支出，已按收入归类，请核对类型。');
         }
         if (drafts.some((d) => d.date_fallback)) {
-          warnings.push('有记录的日期格式无法识别，已暂填为今天，请对照原图核对日期。');
+          warnings.push('有记录没给日期或日期格式无法识别，已暂填为今天，请对照原图核对日期。');
         }
         if (drafts.some((d) => d.type_guessed)) {
           warnings.push('有记录的交易类型无法识别，已暂按支出处理，请核对类型。');

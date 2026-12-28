@@ -824,6 +824,11 @@
     textEl.style.height = 'auto';
     const images = pendingImages.splice(0);
     const sentImages = images.length;
+    // 失败（服务端拒 / 网络异常）时把文字与截图放回输入区：发之前清空是为了「发送中」界面干净
+    const restoreInputs = () => {
+      if (images.length) { pendingImages.push(...images); renderThumbs(); }
+      if (text && !textEl.value) { textEl.value = text; textEl.style.height = 'auto'; }
+    };
     renderThumbs();
     showTyping();
 
@@ -855,6 +860,9 @@
         const msg = data.error || (data.errors && data.errors.join('；')) || (res.ok ? '识别失败，请稍后重试' : httpErrorText(res.status));
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);
         addBubble('bot error', esc(msg) + (isCfg ? ' <a href="/settings">去配置 →</a>' : ''));
+        // 服务端明确拒了（429 / 503 繁忙 / 400 / 500）：结果已知没记上，把文字与截图放回输入区，
+        // 否则用户打的整段文字和最多 6 张 8MB 截图直接丢了，只能重新选图重新打字
+        restoreInputs();
       } else if (!data.items || !data.items.length) {
         // 空结果也要把 warnings / low_confidence / skipped 带出来：模型 401、没开视觉、有几笔被跳过 ——
         // 只说「没识别到」的话用户只会反复重发、反复花钱
@@ -867,9 +875,16 @@
             + '</div>';
         }
         extra += skippedHtml(data);
-        addBubble('bot', '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。' + extra);
+        // 用户刚发过截图时别再让他「发一张账单截图」：下面的 warnings 会说清为什么没识别出来（熔断 / 没配模型 / 没开视觉）
+        const lead = (data.images || []).length
+          ? '截图里没有识别出可记账的内容。'
+          : '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。';
+        addBubble('bot', lead + extra);
       } else {
-        const bubble = addBubble('bot', resultHtml(data) + skippedHtml(data));
+        // 成功分支原来不渲染 warnings：截图没挂上、部分图片保存失败这类提示全被吞掉
+        const warns = (data.warnings && data.warnings.length)
+          ? `<div class="ai-warn mt4">⚠ ${esc(data.warnings.join('；'))}</div>` : '';
+        const bubble = addBubble('bot', resultHtml(data) + warns + skippedHtml(data));
         bindAccountSelects(bubble, data);
         if (data.needs_confirm) { data.sentImages = sentImages; bindConfirm(bubble, data); }
       }
@@ -877,8 +892,7 @@
       hideTyping();
       // 失败时把文字与截图放回输入区：发之前清空是为了「发送中」界面干净，但失败后用户只能重新
       // 选图重新打字（最多 6 张 8MB 的截图已经不在待发列表里，气泡里看得见却拿不回来）。
-      if (images.length) { pendingImages.push(...images); renderThumbs(); }
-      if (text && !textEl.value) { textEl.value = text; textEl.style.height = 'auto'; }
+      restoreInputs();
       // fetchWithTimeout 主动 abort 时 e.name 是 AbortError，message 是浏览器给的英文原文
       // （「The user aborted a request.」）—— 直接甩给用户看不懂
       const msg = e && e.name === 'AbortError' ? '请求超时，请稍后重试' : '网络异常：' + esc(e.message);

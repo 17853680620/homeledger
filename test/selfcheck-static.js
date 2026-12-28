@@ -2421,7 +2421,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('自动入库也写指纹，且与流水同事务（原来 chat 分支只查不写、后来又在事务外写，进程被杀会重复记账）',
     aiJs.includes('if (fingerprint && b.ids.length) saveConfirm(fingerprint, ledgerId, req.session.userId, resBody);')
     && aiJs.includes('const hitBody = fingerprint ? findConfirm(fingerprint) : null;')
-    && aiJs.includes('const resBody = buildBody(b.ids, errs, l);'), '');
+    && aiJs.includes('const resBody = buildBody(b.ids, errs, l, true);'), '');
   ok('调度器清掉 7 天前的指纹',
     schedulerJs.includes("step('AI 防重指纹'"), '');
   ok('周期账单补扣通知用真正入账的首末计划日（有跳期时不再把被跳过的期数说成已补入）',
@@ -4161,9 +4161,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const ai = fs.readFileSync(path.join(ROOT, 'src/lib/ai.js'), 'utf8');
   ok('模型给的日期宽容解析（2026-9-5 / 2026/09/15 / 带时间），认不出来时打 date_fallback 并提示核对',
     ai.includes('function normalizeDateStr(v) {') && ai.includes('date_fallback: !normalizeDateStr(raw.txn_date)')
-    && ai.includes('有记录的日期格式无法识别，已暂填为今天'), '');
+    && ai.includes('有记录没给日期或日期格式无法识别，已暂填为今天'), '');
   ok('交易类型收中文别名；不认识的类型不再静默落成支出（打 type_guessed 并提示）',
-    ai.includes("const aliased = { 支出: 'expense', 收入: 'income', 转账: 'transfer' }[rawType];")
+    ai.includes('const TYPE_ALIAS = { 支出: \'expense\', 收入: \'income\', 转账: \'transfer\' };')
+    && ai.includes('const aliased = Object.hasOwn(TYPE_ALIAS, rawType) ? TYPE_ALIAS[rawType] : undefined;')
     && ai.includes('type_guessed: typeGuessed') && ai.includes('有记录的交易类型无法识别'), '');
   ok('把握度夹到 [0,1]（模型按 0–100 输出时换算），不再整批绕过自动入库闸门',
     ai.includes('function clampConfidence(v) {') && ai.includes('confidence: clampConfidence(raw.confidence)'), '');
@@ -4701,6 +4702,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dash.includes("if (req.query.status) unsupported.push('状态');"), '');
   ok('verify-guards 补了补挂截图端点的功能用例',
     guards.includes('补挂截图：一次传 2 张都挂上') && guards.includes('补挂截图：记录进了回收站后补挂返回 404'), '');
+}
+
+// 第一百五十三批：AI 链路（第十六轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const aiJs = read('src/lib/ai.js');
+  const aiRoutes = read('src/routes/ai.js');
+  const asJs = read('public/js/assistant.js');
+  const mcp = read('src/routes/mcp.js');
+  const srv = read('server.js');
+  const openapi = read('src/routes/openapi.js');
+  ok('读正文阶段的超时 / 断连按瞬态分类（原来不重试、不计入熔断、日志打成 outcome=ok）',
+    aiJs.includes('// 读正文也要按同一套分类') && aiJs.includes('let raw;') && aiJs.includes('raw = await res.text();'), '');
+  ok('熔断半开探测以非瞬态错误收场时把状态机收尾',
+    aiJs.includes('function closeHalfOpenOnNonTransient(bypassBreaker) {')
+    && (aiJs.match(/closeHalfOpenOnNonTransient\(bypassBreaker\);/g) || []).length >= 2, '');
+  ok('类型别名按「自己的键」查；模型没给日期也标 date_fallback',
+    aiJs.includes('const TYPE_ALIAS = {') && aiJs.includes('Object.hasOwn(TYPE_ALIAS, rawType)')
+    && aiJs.includes('date_fallback: !normalizeDateStr(raw.txn_date),'), '');
+  ok('被跳过的条目带类型与备注；图比流水多、一张都没挂上时给提示；笔数上限按归一后的条数',
+    aiRoutes.includes("type: it.type || 'expense',") && aiRoutes.includes('note: it.note || null,')
+    && aiRoutes.includes('const buildBody = (ids, errs, linkedList, triedLink = false) => ({')
+    && aiRoutes.includes('没能挂到流水上') && aiRoutes.includes('const total = result.items.length;'), '');
+  ok('服务端拒了之后把文字与截图放回输入区（两处都调）；成功分支渲染 warnings；截图没识别出内容时换引导语',
+    asJs.includes('const restoreInputs = () => {') && (asJs.match(/restoreInputs\(\);/g) || []).length >= 2
+    && asJs.includes('截图里没有识别出可记账的内容。') && asJs.includes('const warns = (data.warnings && data.warnings.length)'), '');
+  ok('MCP 的 account_guessed 按「账户有没有解析出来」给',
+    mcp.includes('account_guessed: !d.account_id,'), '');
+  ok('前端 AI 超时与后端同一套夹取',
+    srv.includes("Math.min(120000, Math.max(5000, Number(db.getSetting('ai.timeout_ms', 90000)) || 90000))"), '');
+  ok('开放 API 重复确认时带上图片挂到了哪笔',
+    openapi.includes('txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,')
+    && openapi.includes('txn_id: img.txn_id ?? null }))'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

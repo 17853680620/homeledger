@@ -709,7 +709,7 @@ async function runOpenAiBillInner(req, body, signal) {
         account_unresolved: r.account_unresolved || [],
         confirmed: true, already_confirmed: true,
         created: r.created || 0, ids: r.ids || [], errors: r.errors || [],
-        images: (r.images || []).map((img) => ({ id: img.id, path: img.rel_path ? att.signedUrl(img.rel_path, { ledgerId, userId }) : null, size: img.size ?? null, txn_id: null })),
+        images: (r.images || []).map((img) => ({ id: img.id, path: img.rel_path ? att.signedUrl(img.rel_path, { ledgerId, userId }) : null, size: img.size ?? null, txn_id: img.txn_id ?? null })),
       };
     }
     items = draft.items;
@@ -829,7 +829,10 @@ async function runOpenAiBillInner(req, body, signal) {
       markDraftUsed(draftId, {
         created: created.length, ids: created, errors, accounts_created: createdAccounts,
         account_unresolved: unresolved,
-        images: imageRows.map((img) => ({ id: img.id, rel_path: img.rel_path, size: img.size })),
+        images: imageRows.map((img) => ({
+          id: img.id, rel_path: img.rel_path, size: img.size,
+          txn_id: (linked.find((l) => l.image_id === img.id) || {}).txn_id ?? null,
+        })),
       });
     }
     return { created, errors, linked, imageRows, linkIds };

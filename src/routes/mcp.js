@@ -676,7 +676,9 @@ module.exports = ({
             // 模型念给用户核对时无从提示「这笔没把握 / 账户要确认」，低把握条目照样被确认入库
             confidence: d.confidence ?? null,
             low_confidence: !!d.low_confidence,
-            account_guessed: !!d.account_guessed,
+            // analyzeBill / normalizeItem 从不设 account_guessed（只有网页端 routes/ai.js 设），
+            // 原来恒为 false —— 等于告诉智能体「账户已经认出来了」，而 account_id 可能是 null
+            account_guessed: !d.account_id,
           })),
         });
       }
