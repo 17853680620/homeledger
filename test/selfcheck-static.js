@@ -2681,6 +2681,30 @@ console.log(out.join('\n'));
     appJs.includes('日期、金额、商家、订单号、收支方向都对得上'), '');
 }
 
+// 第八十六批：AI 路由兜底错误按类型分流（校验类 400 / 数据库 503 / 编程与网络故障 502）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const aiRoute = read('src/routes/ai.js');
+  const aiErr = read('src/lib/ai-error.js');
+
+  ok('三条 AI 路由的兜底 catch 共用同一个分类函数',
+    aiRoute.includes("const { aiErrorResponse } = require('../lib/ai-error');")
+    && aiRoute.includes("return aiErrorResponse(res, e, 'ai/chat');")
+    && aiRoute.includes("return aiErrorResponse(res, e, 'ai/asr');")
+    && aiRoute.includes("return aiErrorResponse(res, e, 'ai/asr/stream');")
+    && !aiRoute.includes('res.status(400).json({ ok: false, error: e.message })'), '');
+  ok('分类只看 name / code：领域错误（带 code）不误判，编程与网络故障报 502',
+    aiErr.includes('const isDomain = !!e && (e.code === CODES.INVALID || e.code === CODES.NOT_FOUND);')
+    && aiErr.includes("if (e && !isDomain && ((e.name && e.name !== 'Error') || e.code)) {")
+    && aiErr.includes('status: 502,'), '');
+  ok('SQLite 故障仍是 503 + 通用文案，原始错误只进日志',
+    aiErr.includes("if (e && e.code === 'ERR_SQLITE_ERROR') {")
+    && aiErr.includes('数据库暂时不可用，请稍后重试')
+    && aiErr.includes('if (r.log) console.error(`[${tag}] ${r.log}：`, e);'), '');
+  ok('新套件已登记进全量回归',
+    read('test/run-all.js').includes("'verify-ai-error.js',"), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);
