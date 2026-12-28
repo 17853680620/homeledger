@@ -551,9 +551,28 @@ let breakerHalfOpen = false; // 冷却结束后只放一个探测请求，成功
 function noteModelFailure() {
   failStreak += 1;
   if (failStreak >= BREAKER_THRESHOLD || breakerHalfOpen) {
+    const wasCooling = Date.now() < breakerUntil;
     breakerUntil = Date.now() + BREAKER_COOLDOWN_MS;
     breakerHalfOpen = true;
+    // 熔断打开要留痕：期间所有识别都会降级成规则解析，结果质量断崖式下降且不报错，
+    // 原来熔断状态只是模块私有变量，日志、界面、/healthz 都查不到
+    if (!wasCooling) {
+      console.error(`[ai] 熔断打开：连续 ${failStreak} 次模型调用失败，冷却 ${BREAKER_COOLDOWN_MS / 1000} 秒（期间识别降级为规则解析）`);
+    }
   }
+}
+
+/** 熔断器当前状态（给 /healthz 用）：运维要知道「现在是不是熔断中、还剩几秒、几个在途」 */
+function breakerState() {
+  const cooling = Date.now() < breakerUntil;
+  return {
+    open: cooling,
+    retryInSec: cooling ? Math.ceil((breakerUntil - Date.now()) / 1000) : 0,
+    halfOpen: breakerHalfOpen,
+    failStreak,
+    inflight,
+    maxConcurrent: MAX_CONCURRENT,
+  };
 }
 
 /**
@@ -566,6 +585,13 @@ async function requestModel(messages, cfg, { signal } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 90000);
   const merged = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
+  // 观测：每次模型调用留一行（模型 / 结果 / HTTP / 耗时 / token 用量），够回答「模型是不是挂了、这次花了多少」。
+  // 不打 key、不打 messages、不打图片 —— 只打元信息。原来模型服务挂掉时服务端一行日志都没有，
+  // 用户只在响应体的 warnings 里看到「已降级为规则解析」，token 用量也完全没采集。
+  const t0 = Date.now();
+  let outcome = 'ok';
+  let httpStatus = 0;
+  let usage = null;
   try {
     let res;
     try {
@@ -583,12 +609,14 @@ async function requestModel(messages, cfg, { signal } = {}) {
         }),
         signal: merged,
       });
+      httpStatus = res.status;
     } catch (e) {
       // 超时 / 连不上：对外只给可读分类，错误码与目标地址留在 detail。
       // 客户端断开不是上游故障：不重试、不计入熔断
       const aborted = !!e && e.name === 'AbortError';
       const clientGone = aborted && !!signal && signal.aborted;
       const reason = clientGone ? '客户端已断开' : (aborted ? '模型调用超时' : '模型接口无法连接');
+      outcome = clientGone ? 'client-gone' : (aborted ? 'timeout' : 'unreachable');
       // 客户端断开不重试（transient=false），也不该把熔断计数推高
       throw modelError(reason, `${reason}：${(e && e.message) || e}`, !clientGone);
     }
@@ -601,12 +629,15 @@ async function requestModel(messages, cfg, { signal } = {}) {
       const hint = !cfg.apiKey && (res.status === 401 || res.status === 403)
         ? '（该接口需要 API Key，请到「设置 → AI 记账」填写后再试）'
         : '';
+      outcome = 'http-error';
       throw modelError(`模型返回 ${res.status}${hint}`, `模型返回 ${res.status}：${msg}${hint}`, res.status === 429 || res.status >= 500);
     }
     let data;
-    try { data = JSON.parse(raw); } catch { throw modelError('模型返回内容无法解析为 JSON', '模型返回内容无法解析为 JSON：' + raw.slice(0, 200)); }
+    try { data = JSON.parse(raw); } catch { outcome = 'bad-json'; throw modelError('模型返回内容无法解析为 JSON', '模型返回内容无法解析为 JSON：' + raw.slice(0, 200)); }
+    usage = data.usage || null;
     const content = data.choices?.[0]?.message?.content;
     if (content === undefined) {
+      outcome = 'no-content';
       throw modelError('模型未返回内容（返回体里没有 choices[0].message.content）', '模型未返回内容：' + raw.slice(0, 200));
     }
     // 多模态网关会把 content 返回成 parts 数组：只取 text 片段拼起来。
@@ -616,6 +647,8 @@ async function requestModel(messages, cfg, { signal } = {}) {
     return JSON.stringify(content);
   } finally {
     clearTimeout(timer);
+    const u = usage ? ` usage=${Number(usage.prompt_tokens) || 0}/${Number(usage.completion_tokens) || 0}/${Number(usage.total_tokens) || 0}` : '';
+    console.log(`[ai] model=${cfg.model} outcome=${outcome} http=${httpStatus} ms=${Date.now() - t0}${u}`);
   }
 }
 
@@ -669,6 +702,7 @@ async function callModel(messages, cfg = getAiConfig(), { bypassBreaker = false,
     }
     // 同理：测试成功也不该把真实故障的 failStreak 清零
     if (!bypassBreaker) {
+      if (failStreak > 0 || breakerHalfOpen) console.log(`[ai] 模型调用恢复（此前连续失败 ${failStreak} 次）`);
       failStreak = 0;
       breakerHalfOpen = false;
     }
@@ -1014,6 +1048,9 @@ async function analyzeBill({ images = [], text = '', ledgerId, signal }) {
       if (e.message !== '图片数据为空') {
         if (e.retried) warnings.push('模型接口瞬态失败，已自动重试 1 次。');
         warnings.push(`AI 调用失败（${e.message}），已降级为规则解析。`);
+        // 降级要留痕：截图识别悄悄变成文字规则解析，结果质量断崖式下降且不报错，
+        // 用户只会觉得「最近识别不准」，运维查不到什么时候开始降级的
+        console.warn('[ai] 模型调用失败，已降级为规则解析：', e.message);
       }
     }
   } else if (images.length && !cfg.vision) {
@@ -1145,7 +1182,7 @@ async function listModels(override = {}) {
 
 module.exports = {
   MAX_AI_ITEMS,
-  getAiConfig, isAiReady, isAiUsable, isLocalUrl, analyzeBill, testConnection,
+  getAiConfig, isAiReady, isAiUsable, isLocalUrl, analyzeBill, testConnection, breakerState,
   classifyByKeywords, guessAccountName, parseDateWords, parseTextByRules,
   resolveCategoryId, resolveAccountId, normalizeItem, buildContext,
   extractAmount, cleanMerchant, callModel, listModels, guessVision,

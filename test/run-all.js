@@ -61,6 +61,7 @@ const SUITES = [
   'verify-ratelimit.js',
   'verify-outbound-http.js',
   'verify-config.js',
+  'verify-log.js',
 ];
 
 function healthz(timeoutMs) {

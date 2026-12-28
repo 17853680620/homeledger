@@ -3265,6 +3265,65 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !reportsView.includes('progressBar(m.expense, Math.max.apply(null, members.map('), '');
 }
 
+// 第一百零八批：可观测性与错误处理（第七轮审计里复核成立的部分）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const server = read('server.js');
+  const logJs = read('src/lib/log.js');
+  const authJs = read('src/lib/auth.js');
+  const limitJs = read('src/lib/ratelimit.js');
+  const notifyIdx = read('src/lib/notify/index.js');
+  const runner = read('src/lib/notify/runner.js');
+  const aiJs = read('src/lib/ai.js');
+  const adminJs = read('src/routes/admin.js');
+  const openJs = read('src/routes/openapi.js');
+  const settingsView = read('src/views/settings.ejs');
+
+  ok('日志出口：每行带时间戳 / 级别 / 请求链路 ID，装在所有 require 之前',
+    logJs.includes('function formatLine(level, args, ctx = context()) {')
+    && logJs.includes("const { AsyncLocalStorage } = require('node:async_hooks');")
+    && server.includes("const log = require('./src/lib/log');")
+    && server.includes('log.install();')
+    && server.includes("res.setHeader('X-Request-Id', rid);")
+    && server.includes('log.withRequest({ rid }, next);'), '');
+  ok('请求体解析失败不再把 err.message 打进日志（V8 的 JSON 错误会带口令片段）',
+    server.includes("console.warn('[warn] 请求体无法解析:', req.method, req.path, 'type=' + err.type);")
+    && !server.includes("console.warn('[warn] 请求体无法解析:', req.method, req.path, err.message);"), '');
+  ok('探活失败留痕（同一分钟内只记一条），unhandledRejection 不再标 [fatal]，补了 uncaughtException',
+    server.includes("console.error('[healthz] 探活失败：'")
+    && server.includes('if (now - lastHealthzLogAt > 60000) {')
+    && server.includes("console.error('[unhandled-rejection] 未处理的 Promise rejection：', e);")
+    && server.includes("process.on('uncaughtException', (e) => {"), '');
+  ok('模型调用每次留一行（模型 / 结果 / HTTP / 耗时 / token 用量），熔断打开与恢复都留痕，状态可查',
+    aiJs.includes('console.log(`[ai] model=${cfg.model} outcome=${outcome} http=${httpStatus} ms=${Date.now() - t0}${u}`);')
+    && aiJs.includes('console.error(`[ai] 熔断打开：')
+    && aiJs.includes('console.log(`[ai] 模型调用恢复（此前连续失败 ${failStreak} 次）`);')
+    && aiJs.includes('function breakerState() {')
+    && server.includes("checks: { ai: require('./src/lib/ai').breakerState() }")
+    && aiJs.includes("console.warn('[ai] 模型调用失败，已降级为规则解析：', e.message);"), '');
+  ok('限流 429 与在途闸门 503 留痕；通知渠道失败留痕；放弃一期与没有账本的日志每天最多一条',
+    limitJs.includes('console.warn(`[limit] 429 限流 bucket=${k}')
+    && limitJs.includes('console.warn(`[limit] 503 在途闸门已满')
+    && notifyIdx.includes('console.error(`[notify] 渠道 ${ch.key} 发送失败：')
+    && runner.includes('logOncePerDay(`giveup:${freq}:${key}`')
+    && runner.includes("logOncePerDay('no-ledger'"), '');
+  ok('会话清理失败与审计写失败都留痕，审计那行带上记录 / 账本 / 用户 / 接口',
+    authJs.includes("console.error('[session] 清理过期会话失败：', e && e.message);")
+    && authJs.includes("console.error('[audit] 写审计失败',")
+    && authJs.includes("entityId=${entityId ?? '-'}"), '');
+  ok('网页导入的数据库故障回 503 + 通用文案（原来 400 + database is locked 原文），开放 API 的 503 也留痕',
+    adminJs.includes('const status = isDb ? 503 : (internal ? 500 : 400);')
+    && adminJs.includes("console.error('[import] 失败：', isDb ? 'db' : (internal ? 'internal' : 'other'), e);")
+    && openJs.includes("if (c.internal || c.code === 'db_unavailable') {"), '');
+  ok('设置页「最近发送记录」显示失败渠道与原因，sending 状态不再显示英文原词',
+    adminJs.includes('SELECT freq, period_key, status, attempts, detail, created_at FROM digest_runs')
+    && settingsView.includes("sending: '发送中 / 结果未知'")
+    && settingsView.includes('<th>失败渠道与原因</th>'), '');
+  ok('日志出口有独立单测并登记进 run-all',
+    read('test/verify-log.js').includes("const TITLE = '日志出口';")
+    && read('test/run-all.js').includes("'verify-log.js',"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

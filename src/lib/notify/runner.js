@@ -14,6 +14,17 @@ const { renderDigest, polish } = require('./render');
 const MAX_ATTEMPTS = 3;
 let running = false;
 
+/** 同一条日志 24 小时内只记一次：调度每 30 分钟跑一轮，不去重的话「放弃这一期」「没有可汇总的账本」会把日志刷满 */
+const logOncePerDay = (() => {
+  const at = new Map();
+  return (tag, fn) => {
+    const now = Date.now();
+    if (now - (at.get(tag) || 0) < 24 * 3600 * 1000) return;
+    at.set(tag, now);
+    fn();
+  };
+})();
+
 /** detail 里存的是 {results, late}；老数据直接是结果数组，两种都认 */
 function parseDetail(raw) {
   try {
@@ -168,7 +179,11 @@ async function runDueDigests(now = new Date()) {
   try {
     const cfg = cfgLib.getNotifyConfig();
     const ledgerId = cfgLib.resolveLedgerId(cfg);
-    if (!ledgerId) return [];
+    if (!ledgerId) {
+      // 设置里选的账本被归档 / 删除后四个周期会静默停发：设置页有提示，但没人盯着设置页
+      logOncePerDay('no-ledger', () => console.warn('[notify] 没有可汇总的账本（设置里选的账本已归档或已删除），账单小结已停发'));
+      return [];
+    }
     const sent = [];
     for (const freq of cfgLib.FREQS) {
       const due = isDue(freq, now, cfg);
@@ -180,8 +195,9 @@ async function runDueDigests(now = new Date()) {
       if (state.done) continue;
       if (state.attempts >= MAX_ATTEMPTS) {
         // 连续 3 次都失败 → 这一期永久不再发。原来这里直接 continue：没有站内通知、没有日志，
-        // 用户以为只是这期没收到，下一期照常从头来，没人知道这一期已经被放弃了
-        console.error(`[notify] ${freq} ${key} 已重试 ${state.attempts} 次仍失败，放弃这一期`);
+        // 用户以为只是这期没收到，下一期照常从头来，没人知道这一期已经被放弃了。
+        // 日志每天最多一条：状态不再变化，每 30 分钟都会走到这里，一年 1.7 万行会把真正的故障淹掉
+        logOncePerDay(`giveup:${freq}:${key}`, () => console.error(`[notify] ${freq} ${key} 已重试 ${state.attempts} 次仍失败，放弃这一期`));
         notifyGiveUp(freq, key, ledgerId, state);
         continue;
       }

@@ -344,7 +344,10 @@ function classifyApiError(e) {
 
 function sendApiError(res, e) {
   const c = classifyApiError(e);
-  if (c.internal) console.error('[openapi] 内部错误：', e && e.stack ? e.stack : e);
+  // 503（数据库不可用）也要留痕：否则运维只在访问日志里看到一行 503，不知道是锁、磁盘还是损坏
+  if (c.internal || c.code === 'db_unavailable') {
+    console.error(`[openapi] ${c.code}：`, e && e.stack ? e.stack : e);
+  }
   res.status(c.status).json({ ok: false, error: c.message, code: c.code, retryable: c.retryable });
 }
 

@@ -237,7 +237,27 @@ function notifyViewData() {
     channels: notifyChannels.listChannels(),
     freqs: notifyCfg.FREQS.map((f) => ({ key: f, label: notifyCfg.FREQ_LABEL[f] })),
     freqLabel: notifyCfg.FREQ_LABEL,
-    runs: all('SELECT freq, period_key, status, attempts, created_at FROM digest_runs ORDER BY id DESC LIMIT 10'),
+    // 失败渠道与原因要从 detail 里解出来给界面：detail 存的是 {results, late}（老数据直接是结果数组）。
+    // 原来只查状态列，界面上「部分成功」看不出哪个渠道失败、为什么失败，运维只能等用户说没收到
+    runs: all('SELECT freq, period_key, status, attempts, detail, created_at FROM digest_runs ORDER BY id DESC LIMIT 10')
+      .map((r) => {
+        let results = [];
+        try {
+          const v = JSON.parse(r.detail || 'null');
+          results = Array.isArray(v) ? v : (v && Array.isArray(v.results) ? v.results : []);
+        } catch { /* 坏数据当没有 */ }
+        return {
+          freq: r.freq,
+          period_key: r.period_key,
+          status: r.status,
+          attempts: r.attempts,
+          created_at: r.created_at,
+          failed: results.filter((x) => x && x.ok === false).map((x) => ({
+            channel: String(x.channel || '未知渠道'),
+            error: String(x.error || '未知错误').slice(0, 120),
+          })),
+        };
+      }),
   };
 }
 
@@ -908,7 +928,24 @@ function runHeavy(res, work) {
       // 排队的这几秒里客户端可能已经断开：没有可回的东西，直接收工。
       // 只看 res：请求体读完时 req.destroyed 已经是 true（Node 读完自动销毁 incoming 流），拿它当判据会把所有请求都静默丢掉
       if (res.writableEnded || res.destroyed) return;
-      if (!out.ok) return res.status(400).json({ ok: false, error: out.error.message });
+      if (!out.ok) {
+        // 数据库故障是瞬态的（外部进程持锁 / 磁盘满 / IO 抖动），不是「参数错了」：原来一律 400 + 原文案
+        // （database is locked 直接回给用户），调用方按 400 就不会重试。开放 API 侧同一份 import-flow
+        // 已经映射成 503 + db_unavailable（见 openapi.js 的 classifyApiError），网页侧对齐；
+        // 编程错误（TypeError 之类）同理不能伪装成客户端错误。
+        const e = out.error;
+        const isDb = /SQLITE_/.test(String((e && e.message) || '')) || /ERR_SQLITE/.test(String((e && e.code) || ''));
+        const internal = !isDb && (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError);
+        const status = isDb ? 503 : (internal ? 500 : 400);
+        // 失败要留痕：原来零日志，磁盘写满时用户只看到「操作失败」
+        console.error('[import] 失败：', isDb ? 'db' : (internal ? 'internal' : 'other'), e);
+        return res.status(status).json({
+          ok: false,
+          code: isDb ? 'db_unavailable' : (internal ? 'internal_error' : 'invalid_request'),
+          retryable: status >= 500,
+          error: isDb ? u.userMessage(e, '导入失败，请稍后重试') : (internal ? '导入失败，请稍后重试' : String((e && e.message) || '导入失败')),
+        });
+      }
       if (out.value) res.status(out.value.status || 200).json(out.value.body);
     } catch { /* 回包时客户端已断开；这里绝不能再抛，否则未捕获的 Promise 拒绝会把整个进程带走 */ }
   });

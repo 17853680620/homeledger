@@ -39,12 +39,18 @@ async function dispatch(cfg, msg, opts = {}) {
     if (!ch.isConfigured(cfg[ch.key])) {
       // 渠道能点名缺哪一项就点名（「配置不完整」四个字用户不知道要补什么）
       const miss = typeof ch.missing === 'function' ? ch.missing(cfg[ch.key]) : [];
-      return { channel: ch.key, ok: false, error: miss.length ? `配置不完整：缺${miss.join('、')}` : '配置不完整' };
+      const error = miss.length ? `配置不完整：缺${miss.join('、')}` : '配置不完整';
+      // 定时路径下渠道失败原本全程零日志：原因只写进 digest_runs.detail，而设置页不查这一列。
+      // 邮箱授权码过期、飞书被限流这类问题，运维只能靠用户说「没收到」才知道
+      console.error(`[notify] 渠道 ${ch.key} 没发出去：${error}`);
+      return { channel: ch.key, ok: false, error };
     }
     try {
       const r = await ch.send(cfg[ch.key], msg);
+      if (!r || r.ok === false) console.error(`[notify] 渠道 ${ch.key} 发送失败：${(r && r.error) || '未知错误'}`);
       return { channel: ch.key, ...r };
     } catch (e) {
+      console.error(`[notify] 渠道 ${ch.key} 发送异常：${cleanError(e)}`);
       return { channel: ch.key, ok: false, error: cleanError(e) };
     }
   }));

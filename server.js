@@ -3,6 +3,10 @@
  * 家账簿 HomeLedger —— 服务端入口
  * 纯后端：Express + EJS 服务端渲染 + SQLite，零前端框架、零原生依赖
  */
+// 日志出口（时间戳 / 级别 / 请求链路 ID）：必须排在所有 require 之前 —— 模块初始化时就可能打日志
+const log = require('./src/lib/log');
+log.install();
+
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -123,6 +127,18 @@ app.set('trust proxy', parseTrustProxy(TRUST_PROXY));
 app.set('view engine', 'ejs');
 app.set('views', path.join(ROOT, 'src', 'views'));
 
+// 请求链路 ID：生成（或透传上游的 X-Request-Id），响应头回给调用方，日志里每一行都带上。
+// 用户报障时把 X-Request-Id 给我们，就能把这个请求的所有日志行串起来（并发时靠时间 + 路径是猜不出来的）。
+// 放在最前面：连请求体解析失败、限流拒绝这种最早失败的请求也要有 rid。
+app.use((req, res, next) => {
+  const incoming = String(req.headers['x-request-id'] || '').trim();
+  // 只接受干净的短串：上游传进来的可能是任意文本，带换行就能伪造日志行
+  const rid = /^[A-Za-z0-9._-]{1,64}$/.test(incoming) ? incoming : crypto.randomBytes(8).toString('hex');
+  req.rid = rid;
+  res.setHeader('X-Request-Id', rid);
+  log.withRequest({ rid }, next);
+});
+
 // 截图 / 账单接口要收 base64 图片（最多 6 张 × 8MB ≈ 64MB），但这么大的请求体只对已通过鉴权的请求解析：
 // 挂在全局的话，不带令牌 / 未登录的请求也会被完整读入并解析之后才被拒，而限流在鉴权之后，拦不住
 // （实测无令牌 8 个 60MB 并发就能把进程内存推到 1.2GB）。所以：
@@ -197,8 +213,9 @@ app.use((req, res, next) => {
 
 app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
 
-// 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。错误对象不进日志，避免泄露内部细节。
+// 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。
 // 必须排在下面读库的全局中间件（会话、站点设置）之前：库坏了它们会先抛错，这里就回不到 503 而变成 500
+let lastHealthzLogAt = 0;
 app.get('/healthz', (req, res) => {
   try {
     db.get('SELECT 1 AS ok FROM settings LIMIT 1');
@@ -217,8 +234,17 @@ app.get('/healthz', (req, res) => {
       fs.writeFileSync(probe, 'ok');
       fs.unlinkSync(probe);
     }
-    res.json({ ok: true, app: 'homeledger', time: db.nowStr() });
-  } catch {
+    // checks 只给运维看（HTTP 状态仍是 200，Docker 不会把容器判成不健康）：模型熔断中、还剩几秒，
+    // 外部监控与 `curl /healthz` 都能看到 —— 原来熔断状态是模块私有变量，界面上与日志里都查不到
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState() } });
+  } catch (e) {
+    // 探活失败要留痕：外部监控只看到 503，运维得知道是磁盘满、权限还是库坏了（只记 code + message，不记路径）。
+    // Docker HEALTHCHECK 每 30 秒打一次：同一分钟内只记一条，别把日志刷满。
+    const now = Date.now();
+    if (now - lastHealthzLogAt > 60000) {
+      lastHealthzLogAt = now;
+      console.error('[healthz] 探活失败：', e && e.code ? e.code : '', e && e.message ? e.message : e);
+    }
     res.status(503).json({ ok: false, error: 'database or storage unavailable' });
   }
 });
@@ -391,7 +417,10 @@ app.use((err, req, res, _next) => {
   // 只记路径不记查询串：附件是签名 URL（?s=…&e=…），那串本身就是访问凭证，不能落进日志
   // JSON 响应都带 code + retryable：调用方（智能体 / 脚本）要能按这两个字段判断值不值得原样重试
   if (err && err.type === 'entity.parse.failed') {
-    console.warn('[warn] 请求体无法解析:', req.method, req.path, err.message);
+    // 只记类型，不记 err.message：V8 的 JSON 解析错误会把出错位置前后的输入片段原样带出来 ——
+    // 实测 body `{"password":hunter2}` 的错误消息里就有 `"password":hunter2`（口令明文进日志），
+    // 片段里的换行还能伪造日志行。body-parser 的 err.body 是完整请求体，更不能打。
+    console.warn('[warn] 请求体无法解析:', req.method, req.path, 'type=' + err.type);
     return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: '请求体不是合法的 JSON' });
   }
   if (err && err.type === 'entity.too.large') {
@@ -412,9 +441,17 @@ app.use((err, req, res, _next) => {
 /* ---------------------------------- 启动 ---------------------------------- */
 
 // 兜底：还有 async 路径没走 asyncRoute 时，别让一次数据库抖动把整个服务带走
-// （进程退出会让容器重启、在途请求全部断开，而这类错误往往只是瞬时的）
+// （进程退出会让容器重启、在途请求全部断开，而这类错误往往只是瞬时的）。
+// 前缀不写 [fatal]：进程不会退出，写 [fatal] 会让告警以为服务要死；真连续刷屏本身就是信号。
 process.on('unhandledRejection', (e) => {
-  console.error('[fatal] 未处理的 Promise rejection：', e);
+  console.error('[unhandled-rejection] 未处理的 Promise rejection：', e);
+});
+// 同步抛错没有处理器时 Node 默认打印堆栈后以退出码 1 结束（fail fast，容器 restart 拉起）。
+// 这里显式接管只是为了让退出前的最后一行带上时间戳与统一前缀；
+// 注意注册处理器后进程不会自动退出，必须显式 exit。
+process.on('uncaughtException', (e) => {
+  console.error('[fatal] 未捕获的同步异常，进程退出：', e);
+  process.exit(1);
 });
 
 const server = app.listen(PORT, HOST, () => {

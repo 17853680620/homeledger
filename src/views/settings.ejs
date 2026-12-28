@@ -632,15 +632,24 @@
     <div class="scroll-x">
       <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「时间」—— 那就看不出是哪天发的了 %>
       <table class="table">
-        <thead><tr><th>周期</th><th>期号</th><th>结果</th><th>尝试</th><th>时间</th></tr></thead>
+        <thead><tr><th>周期</th><th>期号</th><th>结果</th><th>尝试</th><th>时间</th><th>失败渠道与原因</th></tr></thead>
         <tbody>
           <% notify.runs.forEach(function (r) { %>
             <tr>
               <td><%= notify.freqLabel[r.freq] || r.freq %></td>
               <td class="mono"><%= r.period_key %></td>
-              <td><%= ({ sent: '全部成功', partial: '部分成功', failed: '全部失败', inapp: '仅站内通知' })[r.status] || r.status %></td>
+              <%# sending 是「已占位、渠道可能已经发出」的中间态：调度不会再重试（宁可漏发也不重复外发），
+                  所以界面上要说清「结果未知」并告诉用户怎么补 —— 原来这里直接显示英文原词 %>
+              <td><%= ({ sent: '全部成功', partial: '部分成功', failed: '全部失败', inapp: '仅站内通知', sending: '发送中 / 结果未知' })[r.status] || r.status %></td>
               <td><%= r.attempts %></td>
               <td class="small muted"><%= r.created_at %></td>
+              <td class="small">
+                <% if (r.status === 'sending') { %>
+                  <span style="color:var(--warn)">已占位、渠道可能已发出；没收到请点上面的「立即发送」补发</span>
+                <% } else if (r.failed.length) { %>
+                  <% r.failed.forEach(function (f) { %><div><%= f.channel %>：<%= f.error %></div><% }); %>
+                <% } else { %><span class="muted">—</span><% } %>
+              </td>
             </tr>
           <% }); %>
         </tbody>

@@ -93,7 +93,11 @@ class SqliteSessionStore extends session.Store {
   constructor() {
     super();
     this.timer = setInterval(() => {
-      try { run('DELETE FROM sessions WHERE expires_at < ?', Date.now()); } catch { /* ignore */ }
+      // 清不掉要留痕：过期会话清不掉时 sessions 表会一直涨（历史上攒到过 1.6 万行 / 3.9MB），
+      // 原来这里静默吞掉异常，运维零信号（调度器里同一条 DELETE 是记日志的）
+      try { run('DELETE FROM sessions WHERE expires_at < ?', Date.now()); } catch (e) {
+        console.error('[session] 清理过期会话失败：', e && e.message);
+      }
     }, 10 * 60 * 1000);
     this.timer.unref?.();
   }
@@ -175,7 +179,11 @@ function audit(req, action, { entity = null, entityId = null, detail = null, led
     // 审计是这个应用唯一的事后追责手段（谁改的账、谁删的用户）。它静默丢失时没人知道，
     // 事后查账才发现「关键操作没有痕迹」，而这本身没有任何信号。至少留一行日志。
     // 不打 detail —— 里面可能有敏感内容；不影响主流程。
-    console.error(`[audit] 写审计失败 action=${action} entity=${entity}:`, e && e.message);
+    // 但要带上「哪条记录 / 哪个账本 / 谁 / 从哪个接口」：只有动作名时无法判断是「没审计」还是「审计丢了」，
+    // 排查「这笔账被谁改了」时只能靠猜。
+    console.error('[audit] 写审计失败',
+      `action=${action} entity=${entity || '-'} entityId=${entityId ?? '-'} ledgerId=${ledgerId ?? req?.session?.ledgerId ?? '-'}`,
+      `userId=${req?.auditUserId ?? req?.session?.userId ?? '-'} path=${req?.path || '-'}`, e && e.message);
     return null;
   }
 }

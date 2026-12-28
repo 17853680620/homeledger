@@ -29,7 +29,10 @@ function hit(key, max, windowMs) {
  */
 function middleware({ key, max, windowMs, message }) {
   return (req, res, next) => {
-    if (hit(key(req), max, windowMs)) return next();
+    const k = key(req);
+    if (hit(k, max, windowMs)) return next();
+    // 429 留痕：否则运维只能在访问日志里数 429，看不出是哪个桶、谁触发的（跑飞的脚本 / 泄露的令牌）
+    console.warn(`[limit] 429 限流 bucket=${k} 上限=${max}/${Math.round(windowMs / 1000)}s`);
     // 带 code + retryable：调用方（智能体）要能按这两个字段判断「值不值得原样重试」
     return res.status(429).json({ ok: false, code: 'rate_limited', retryable: true, error: message });
   };
@@ -85,6 +88,8 @@ function inflight(max, message = '同时处理的大请求太多，请稍后重�
   let n = 0;
   return (req, res, next) => {
     if (n >= max) {
+      // 503 留痕：这是「内存快撑不住了」的唯一信号（OOM 被内核 kill 时不产生任何应用日志）
+      console.warn(`[limit] 503 在途闸门已满 ${n}/${max}：${message}`);
       // 带 warnings：AI 路由的调用方（前端与它的回归套件）按 warnings 里的「繁忙」判断被挡下的请求
       res.status(503).json({ ok: false, code: 'busy', retryable: true, error: message, warnings: [message] });
       return;
