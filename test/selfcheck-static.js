@@ -1008,7 +1008,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('已送达的小结不会因为手动重发失败被抹成 failed（否则下一轮对所有渠道再发一次）',
     runner.includes('const finalStatus = delivered') && runner.includes('prev.status'), '');
   ok('小结的站内通知按「周期 + 期号 + 人」去重（否则重试时一期插 3 条同内容）',
-    runner.includes('dedupeKey = `digest:${freq}:${data.key}:${uid}`') && runner.includes('auth.alreadyNotified(dedupeKey)'), '');
+    runner.includes('dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`') && runner.includes('auth.alreadyNotified(dedupeKey)'), '');
 
   const cfg = fs.readFileSync(path.join(ROOT, 'src/lib/notify/config.js'), 'utf8');
   ok('已归档的账本不再汇总；没配账本时也不兜底（原来兜底到全站第一个账本，会把别人家账本的数据外发）',
@@ -3481,7 +3481,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && periodJs.includes('module.exports = { fmtDate, isoWeekKey, periodRange, prevRange, periodLabel, isDue, isOverdue, lastSendDate };')
     && runnerJs.includes('const sendDate = due ? now : (lastSendDate(freq, now, cfg) || now);')
     && runnerJs.includes('const { key } = periodRange(freq, sendDate);')
-    && runnerJs.includes('ref: sendDate, cfg, only, prevResults: state.results, late }'), '');
+    && runnerJs.includes('ref: sendDate, cfg, only, prevResults: state.results, late, aiText: state.aiText }'), '');
   ok('汇总的期号与「今天」解耦（补发时传 periodRef，「今天 / 未来 14 天」仍按 now）',
     digestJs.includes('function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {')
     && digestJs.includes('const range = periodRange(freq, periodRef);')
@@ -3513,7 +3513,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && (subsJs.match(/notifyAll\(/g) || []).length === 5, '');
   ok('放弃一期的通知也按人查重；小结的站内通知本来就把 uid 写进键里，保持不变',
     runnerJs.includes('auth.notifyAll(auth.notifyAdminIds(ledgerId), {')
-    && runnerJs.includes('const dedupeKey = `digest:${freq}:${data.key}:${uid}`;'), '');
+    && runnerJs.includes('const dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`;'), '');
 }
 
 // 第一百一十五批：整轮调度的运行锁与让出事件循环（第七轮定界项里不依赖拍板与青账同步的一条）
@@ -4187,6 +4187,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && ai.includes('...(MAX_OUTPUT_TOKENS > 0 ? { max_tokens: MAX_OUTPUT_TOKENS } : {})'), '');
   ok('extractJson 兜底：一行一个对象 / 被截断时救回前面完整的条目',
     ai.includes('兜底一：模型一行一个 JSON 对象') && ai.includes('兜底二：被 max_tokens 截断'), '');
+}
+
+// 第一百三十六批：通知与账单小结的内容正确性（第十二轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const digest = read('src/lib/notify/digest.js');
+  const render = read('src/lib/notify/render.js');
+  const runner = read('src/lib/notify/runner.js');
+  const txnLib = read('src/lib/txn.js');
+  ok('AI 小结尊重「启用 AI 识别」开关（关掉后不再把账本数据发给模型）',
+    render.includes("if (!ai.isAiUsable()) return { text: '', degraded: true, reason: '未配置或已关闭 AI 模型' };"), '');
+  ok('收入型预算不按支出预算渲染（原来收入达标会写成「已超支」）',
+    digest.includes("const income = b.trigger_type === 'income';") && digest.includes('over: !income && used > amount,')
+    && render.includes("${b.income ? '已入' : '已用'}") && render.includes("${b.over ? '，已超支' : ''}"), '');
+  ok('最大单笔清洗微信导入的「/」占位符（原来原样印进邮件正文）',
+    txnLib.includes('isPlaceholderText,') && digest.includes("const clean = (v) => (txn.isPlaceholderText(v) ? '' : v);"), '');
+  ok('Top 榜补「其余 N 个分类」的桶（原来百分比加起来不到 100% 也没有说明）',
+    digest.includes('function topWithRest(rows, n) {') && digest.includes('expenseTop: topWithRest('), '');
+  ok('近期到期含逾期（原来当天到期的那笔已被同轮调度入账并推进日期，永远看不到）',
+    digest.includes('next_run_at <= ? ORDER BY next_run_at LIMIT 8') && digest.includes('next_charge_at <= ?')
+    && render.includes('近期到期（未来 14 天，含逾期）') && render.includes('const overdue = (d) =>'), '');
+  ok('HTML 邮件与文本版同源：最大单笔补分类；周报不重复打印区间；净资产写明是当前值',
+    render.includes("${b.category ? `（${H(b.category)}）` : ''}</p>") && render.includes("data.freq === 'weekly' ? '' :")
+    && render.includes('当前净资产 ${H(u.money(data.accounts.net, base))}'), '');
+  ok('模型返回空内容时如实标注（原来静默少一段点评）',
+    render.includes("reason: '模型返回空内容'"), '');
+  ok('partial 重试复用上一次的 AI 点评（原来三个渠道内容不一致）',
+    runner.includes("const llm = aiText ? { text: aiText, degraded: false, reason: '' } : await polish(data, cfg);")
+    && runner.includes('aiText: state.aiText') && runner.includes("aiText: typeof v.aiText === 'string' ? v.aiText : ''"), '');
+  ok('站内通知与放弃提醒的去重键带账本（换了汇总账本后同一期不再互相吞掉）；通知链接带区间',
+    runner.includes('const dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`;')
+    && runner.includes('const dedupeKey = `digest-giveup:${ledgerId}:${freq}:${key}`;')
+    && runner.includes('const link = `/reports?preset=custom&from='), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

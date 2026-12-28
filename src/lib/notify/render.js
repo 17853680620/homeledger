@@ -32,7 +32,8 @@ function textLines(data, llm) {
     `收入 ${u.money(s.income, base)}｜支出 ${u.money(s.expense, base)}｜结余 ${u.money(s.net, base)}（${s.count} 笔）`,
   ];
   if (data.prev.count) out.push(`较上期：收入 ${delta(s.income, data.prev.income)}，支出 ${delta(s.expense, data.prev.expense)}`);
-  out.push(`净资产 ${u.money(data.accounts.net, base)}`);
+  // 写明是「当前」：它是发送时刻的余额（含本期之后的收支），不是这一期期末的
+  out.push(`当前净资产 ${u.money(data.accounts.net, base)}`);
   if (data.expenseTop.length) {
     out.push('', '支出 Top：');
     data.expenseTop.forEach((c, i) => {
@@ -53,12 +54,13 @@ function textLines(data, llm) {
   }
   if (data.budgets.length) {
     out.push('', '预算执行：');
-    data.budgets.forEach((b) => out.push(`· ${b.name}：${u.money(b.used, base)} / ${u.money(b.amount, base)}（${b.pct}%${b.pct > 100 ? '，已超支' : ''}）`));
+    data.budgets.forEach((b) => out.push(`· ${b.name}：${b.income ? '已入' : '已用'} ${u.money(b.used, base)} / ${u.money(b.amount, base)}（${b.pct}%${b.over ? '，已超支' : ''}）`));
   }
   if (data.recurring.length || data.subscriptions.length) {
-    out.push('', '未来 14 天到期：');
-    data.recurring.forEach((r) => out.push(`· 周期账单「${r.name}」${r.next_run_at}`));
-    data.subscriptions.forEach((x) => out.push(`· 订阅「${x.name}${x.plan ? `（${x.plan}）` : ''}」${x.next_charge_at} ${subAmount(x, base)}`));
+    out.push('', '近期到期（未来 14 天，含逾期）：');
+    const overdue = (d) => (data.today && String(d) < data.today ? '已逾期 ' : '');
+    data.recurring.forEach((r) => out.push(`· 周期账单「${r.name}」${overdue(r.next_run_at)}${r.next_run_at}`));
+    data.subscriptions.forEach((x) => out.push(`· 订阅「${x.name}${x.plan ? `（${x.plan}）` : ''}」${overdue(x.next_charge_at)}${x.next_charge_at} ${subAmount(x, base)}`));
   }
   if (data.goals.length) {
     out.push('', '储蓄目标：');
@@ -87,7 +89,8 @@ function htmlBody(data, llm) {
   const s = data.summary;
   const parts = [
     `<h2 style="margin:0 0 4px;font-size:20px">📊 ${H(data.ledger.name)} · ${H(FREQ_LABEL[data.freq])}</h2>`,
-    `<div style="color:#8a9099;font-size:13px;margin-bottom:16px">${H(data.label)}（${H(data.start)} ~ ${H(data.end)}）</div>`,
+    // 周报的 label 本身就是区间（period.js），再拼一遍会印成「2026-01-05 ~ 2026-01-11（2026-01-05 ~ 2026-01-11）」
+    `<div style="color:#8a9099;font-size:13px;margin-bottom:16px">${H(data.label)}${data.freq === 'weekly' ? '' : `（${H(data.start)} ~ ${H(data.end)}）`}</div>`,
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:8px 0"><tr>`
     + cell('收入', u.money(s.income, base), '#52c41a') + cell('支出', u.money(s.expense, base), '#f5222d')
     + cell('结余', u.money(s.net, base), '#1f2329') + `</tr></table>`,
@@ -95,7 +98,7 @@ function htmlBody(data, llm) {
   if (data.prev.count) {
     parts.push(`<p style="margin:0 0 6px;font-size:13px;color:#4a4f57">较上期：收入 ${H(delta(s.income, data.prev.income))}，支出 ${H(delta(s.expense, data.prev.expense))}</p>`);
   }
-  parts.push(`<p style="margin:0;font-size:13px;color:#4a4f57">净资产 ${H(u.money(data.accounts.net, base))} · 共 ${H(s.count)} 笔</p>`);
+  parts.push(`<p style="margin:0;font-size:13px;color:#4a4f57">当前净资产 ${H(u.money(data.accounts.net, base))} · 共 ${H(s.count)} 笔</p>`);
   if (data.expenseTop.length) {
     parts.push(section('支出 Top', table(['分类', '金额', '占比', '笔数'], data.expenseTop.map((c) => [
       `${c.icon} ${c.name}`, u.money(c.total, base), `${s.expense ? Math.round((c.total / s.expense) * 100) : 0}%`, String(c.cnt),
@@ -108,17 +111,18 @@ function htmlBody(data, llm) {
   }
   if (data.biggest) {
     const b = data.biggest;
-    parts.push(`<p style="margin:12px 0 0;font-size:13px">最大单笔：${H(b.txn_date)} ${H(b.merchant || b.note || '（无商家）')} <b>${H(u.money(b.amount, base))}</b></p>`);
+    parts.push(`<p style="margin:12px 0 0;font-size:13px">最大单笔：${H(b.txn_date)} ${H(b.merchant || b.note || '（无商家）')} <b>${H(u.money(b.amount, base))}</b>${b.category ? `（${H(b.category)}）` : ''}</p>`);
   }
   if (data.budgets.length) {
-    parts.push(section('预算执行', table(['预算', '已用', '额度', '进度'], data.budgets.map((b) => [
-      b.name, u.money(b.used, base), u.money(b.amount, base), `${b.pct}%${b.pct > 100 ? '（已超支）' : ''}`,
+    parts.push(section('预算执行', table(['预算', '已用 / 已入', '额度', '进度'], data.budgets.map((b) => [
+      b.name, u.money(b.used, base), u.money(b.amount, base), `${b.pct}%${b.over ? '（已超支）' : ''}`,
     ]))));
   }
   if (data.recurring.length || data.subscriptions.length) {
-    const rows = data.recurring.map((r) => [`周期账单 · ${r.name}`, r.next_run_at, ''])
-      .concat(data.subscriptions.map((x) => [`订阅 · ${x.name}${x.plan ? `（${x.plan}）` : ''}`, x.next_charge_at, subAmount(x, base)]));
-    parts.push(section('未来 14 天到期', table(['项目', '日期', '金额'], rows)));
+    const overdue = (d) => (data.today && String(d) < data.today ? '已逾期 ' : '');
+    const rows = data.recurring.map((r) => [`周期账单 · ${r.name}`, `${overdue(r.next_run_at)}${r.next_run_at}`, ''])
+      .concat(data.subscriptions.map((x) => [`订阅 · ${x.name}${x.plan ? `（${x.plan}）` : ''}`, `${overdue(x.next_charge_at)}${x.next_charge_at}`, subAmount(x, base)]));
+    parts.push(section('近期到期（未来 14 天，含逾期）', table(['项目', '日期', '金额'], rows)));
   }
   if (data.goals.length) {
     parts.push(section('储蓄目标', table(['目标', '已存', '目标金额', '进度'], data.goals.map((g) => [
@@ -162,7 +166,9 @@ function cleanLlm(s) {
  */
 async function polish(data, cfg) {
   if (!cfg.llm) return { text: '', degraded: false, reason: '' };
-  if (!ai.isAiReady()) return { text: '', degraded: true, reason: '未配置 AI 模型' };
+  // 用 isAiUsable 而不是 isAiReady：管理员关掉「启用 AI 识别」（不想再把账本数据发到外网）之后，
+  // 小结不该继续把区间、收支、分类名、预算 / 订阅 / 目标名 POST 给模型
+  if (!ai.isAiUsable()) return { text: '', degraded: true, reason: '未配置或已关闭 AI 模型' };
   const base = data.currency;
   const compact = {
     区间: data.label,
@@ -183,7 +189,9 @@ async function polish(data, cfg) {
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: JSON.stringify(compact) },
     ]);
-    return { text: cleanLlm(out), degraded: false, reason: '' };
+    const text = cleanLlm(out);
+    // 模型返回空内容（本地小模型 / 被截到 0 / content 为 null）：如实标注，不静默少一段点评
+    return text ? { text, degraded: false, reason: '' } : { text: '', degraded: true, reason: '模型返回空内容' };
   } catch (e) {
     return { text: '', degraded: true, reason: String((e && e.message) || e).slice(0, 120) };
   }

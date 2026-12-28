@@ -1430,7 +1430,7 @@ module.exports = {
   // insertTxnRow：五个写路径共用的落库入口（列清单只此一份）
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
-  baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf, contentSignature,
+  baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf, contentSignature, isPlaceholderText,
   applyTags, saveSplits, splitsOf,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,

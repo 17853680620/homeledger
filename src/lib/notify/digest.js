@@ -18,8 +18,22 @@ function budgetsFor(ledgerId, freq, range) {
     .map((b) => {
       const amount = Number(b.amount_cents);
       const used = sch.budgetUsedInRange(b, range.start, range.end);
-      return { name: b.name, amount, used, pct: amount ? Math.round((used / amount) * 100) : 0 };
+      // 收入型预算（统计对象 = 收入）不能按支出预算渲染：收入达标会被写成「已超支」
+      const income = b.trigger_type === 'income';
+      return {
+        name: b.name, amount, used, income,
+        pct: amount ? Math.round((used / amount) * 100) : 0,
+        over: !income && used > amount,
+      };
     });
+}
+
+/** 只画前 n 个分类时补一个「其余 N 个分类」的桶：否则用户把百分比加起来不到 100%，会怀疑分母算错了 */
+function topWithRest(rows, n) {
+  const list = rows || [];
+  if (list.length <= n) return list;
+  const rest = list.slice(n).reduce((a, c) => ({ total: a.total + Number(c.total || 0), cnt: a.cnt + Number(c.cnt || 0) }), { total: 0, cnt: 0 });
+  return list.slice(0, n).concat([{ icon: '…', name: `其余 ${list.length - n} 个分类`, total: rest.total, cnt: rest.cnt, color: '#8c8c8c' }]);
 }
 
 function biggestExpense(ledgerId, range) {
@@ -31,7 +45,10 @@ function biggestExpense(ledgerId, range) {
       ORDER BY t.amount_base_cents DESC LIMIT 1`,
     ledgerId, range.start, range.end, ...txn.EXPENSE_TYPES
   );
-  return row ? { ...row, amount: Number(row.amount) } : null;
+  if (!row) return null;
+  // 这条 SQL 绕过了 txn.decorate：微信导入的「/」占位符（商家为空、商品说明是「/」）会原样印进邮件正文
+  const clean = (v) => (txn.isPlaceholderText(v) ? '' : v);
+  return { ...row, merchant: clean(row.merchant), note: clean(row.note), amount: Number(row.amount) };
 }
 
 /**
@@ -61,25 +78,28 @@ function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {
     key: range.key,
     start: range.start,
     end: range.end,
+    today,
     label: periodLabel(freq, range),
     ledger: { id: Number(ledger.id), name: ledger.name },
     currency: txn.baseCurrency(),
     summary: txn.summary(ledgerId, range.start, range.end),
     prev: { ...prev, ...txn.summary(ledgerId, prev.start, prev.end) },
-    expenseTop: txn.categoryBreakdown(ledgerId, range.start, range.end, 'expense').slice(0, 5),
-    incomeTop: txn.categoryBreakdown(ledgerId, range.start, range.end, 'income').slice(0, 3),
+    expenseTop: topWithRest(txn.categoryBreakdown(ledgerId, range.start, range.end, 'expense'), 5),
+    incomeTop: topWithRest(txn.categoryBreakdown(ledgerId, range.start, range.end, 'income'), 3),
     biggest: biggestExpense(ledgerId, range),
     budgets: budgetsFor(ledgerId, freq, range),
+    // 「近期到期」要含逾期：同轮调度里到期的那笔已经被自动入账并把日期推进了，只查 today..horizon 的话
+    // 当天到期的那笔永远看不到（下次扣费是下个月），逾期的也看不见
     recurring: all(
       `SELECT name, next_run_at FROM recurring_rules
-        WHERE ledger_id = ? AND is_active = 1 AND next_run_at BETWEEN ? AND ? ORDER BY next_run_at LIMIT 8`,
-      ledgerId, today, horizon
+        WHERE ledger_id = ? AND is_active = 1 AND next_run_at <= ? ORDER BY next_run_at LIMIT 8`,
+      ledgerId, horizon
     ),
     subscriptions: all(
       `SELECT name, plan, next_charge_at, amount_cents, currency FROM subscriptions
-        WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at BETWEEN ? AND ?
+        WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at <= ?
         ORDER BY next_charge_at LIMIT 8`,
-      ledgerId, today, horizon
+      ledgerId, horizon
     ),
     goals,
     accounts: txn.accountOverview(ledgerId),
