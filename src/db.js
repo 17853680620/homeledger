@@ -1286,4 +1286,6 @@ module.exports = {
   // SCHEMA_VERSION：还原校验用 —— 库比代码新才该拒，不能拿「当前库的 user_version」当上限
   //（外键迁移中止期间当前库停在旧版本号，会把所有较新的备份都拒掉）
   SCHEMA_VERSION,
+  // 外键迁移状态：healthz 与运维排查用（迁移中止时库保持旧结构、照常能跑，但外键缺失）
+  fkMigrationState: () => ({ failed: fkMigrationFailed, dbVersion, schemaVersion: SCHEMA_VERSION }),
 };

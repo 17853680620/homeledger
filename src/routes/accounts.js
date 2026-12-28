@@ -435,6 +435,8 @@ router.post('/categories/:id/delete', auth.requireLogin, auth.requireLedgerWrite
       ? `分类已删除（回收站里还有 ${trashed} 笔它的记录，恢复后会变成未分类）`
       : '分类已删除');
   }
+  // 删除 / 归档分类是破坏性操作：原来没有任何审计，事后无法回答「谁删的」
+  auth.audit(req, 'category.delete', { entity: 'category', entityId: id, ledgerId, detail: used > 0 ? `${c.name}（已有记录，改为归档）` : c.name });
   res.redirect('/categories');
 });
 
@@ -495,7 +497,8 @@ router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   if (get('SELECT id FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name)) {
     res.flash('error', '标签已存在'); return res.redirect('/tags');
   }
-  run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, u.safeColor(req.body.color, u.colorFor(name)));
+  const created = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, u.safeColor(req.body.color, u.colorFor(name)));
+  auth.audit(req, 'tag.create', { entity: 'tag', entityId: Number(created.lastInsertRowid), ledgerId, detail: name });
   res.flash('success', '标签已创建');
   res.redirect('/tags');
 });
@@ -504,10 +507,12 @@ router.post('/tags/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   // 先确认标签属于当前账本：否则第一条 DELETE 会把别的账本里这个标签的流水关联一并清掉
-  const tag = get('SELECT id FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const tag = get('SELECT id, name FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!tag) { res.flash('error', '标签不存在'); return res.redirect('/tags'); }
   run('DELETE FROM transaction_tags WHERE tag_id = ?', tag.id);
   run('DELETE FROM tags WHERE id = ? AND ledger_id = ?', tag.id, ledgerId);
+  // 删标签会把它从所有流水上摘掉：原来没有审计，事后无法回答「谁删的」
+  auth.audit(req, 'tag.delete', { entity: 'tag', entityId: id, ledgerId, detail: tag.name });
   res.flash('success', '标签已删除');
   res.redirect('/tags');
 });

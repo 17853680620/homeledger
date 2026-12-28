@@ -101,6 +101,15 @@ if [ "$ok" != 1 ]; then
 fi
 echo "✓ /healthz 通"
 
+# 外键迁移必须成功：迁移中止时应用照常启动、界面零信号，user_version 停在旧值、外键永久缺失
+# （报表静默少几笔的那类问题会重新出现）。演练以前只验「起得来、读得动」，会给「演练通过」的错误结论。
+if docker logs "$NAME" 2>&1 | grep -qE '外键迁移失败|外键迁移未完成'; then
+  echo "✗ 这份备份启动时外键迁移失败（库保持旧结构、外键缺失）：还原后报表可能静默少数据" >&2
+  docker logs --tail 20 "$NAME" >&2 || true
+  exit 1
+fi
+echo "✓ 外键迁移没有中止"
+
 # 只读核对：不写任何数据，只看这份备份里的账在不在、数对不对得上
 docker exec "$NAME" node -e '
 const { DatabaseSync } = require("node:sqlite");
@@ -113,6 +122,7 @@ const out = {
   transactions_active: q("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL").n,
   transactions_trashed: q("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NOT NULL").n,
   balance_total_cents: q("SELECT COALESCE(SUM(balance_cents), 0) AS s FROM accounts").s,
+  user_version: q("PRAGMA user_version").user_version,
 };
 console.log(JSON.stringify(out));
 if (!out.users || !out.ledgers) { console.error("库里没有用户或账本：这份备份不像是家账簿的库"); process.exit(1); }

@@ -570,8 +570,9 @@ function notify(userId, { kind = 'info', title, body = null, link = null, ledger
   } catch (e) {
     // 一条通知写失败（SQLITE_BUSY / 磁盘满 / 外键拦下）不能打断整步调度：runDaily 的 try/catch 只能把
     // **整步**记成失败，一条规则的通知写不进去，同一轮里它后面的所有订阅就都不再扣费、不再提醒。
-    // 记一行日志（title 截断，不打 body —— 里面可能带去重键与金额）后继续。
-    console.error(`[notify] 写通知失败 kind=${kind} title=${String(title).slice(0, 40)}:`, e && e.message);
+    // 记一行日志后继续（不打 title 与 body：前者带用户填的名称 —— 账户名 / 目标名 / 订阅名 / 借贷对方，
+    // 容器日志会长期留着；后者可能带去重键与金额）。kind + 去重键 + 链接已经足够定位是哪一条。
+    console.error(`[notify] 写通知失败 kind=${kind} uid=${userId} key=${key || '-'} link=${link || '-'}:`, e && e.message);
   }
 }
 

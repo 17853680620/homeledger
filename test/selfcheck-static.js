@@ -3835,6 +3835,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('.nvmrc').trim() === '22', '');
 }
 
+// 第一百二十四批：迁移链与日志隐私（第九轮审计：回滚目标的中和、换库留痕与宽限、审计覆盖、日志与诊断外带）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const adm = read('src/routes/admin.js');
+  const server = read('server.js');
+  const dbJs = read('src/db.js');
+  const acc = read('src/routes/accounts.js');
+  const authLib = read('src/lib/auth.js');
+  const setView = read('src/views/settings.ejs');
+  const drill = read('scripts/restore-drill.sh');
+  ok('为回滚留的安全备份（pre-restore-*）也清会话、吊销令牌',
+    adm.includes('function neutralizeDbCopy(file) {') && adm.includes('neutralizeDbCopy(safety);')
+    && adm.includes('为回滚留的安全备份（pre-restore-*），都已清空登录会话'), '');
+  ok('换库后往新库补一条还原审计；判不出来（老库 / 只拷单文件）时也按安全侧给宽限',
+    server.includes("'backup.restored'") && server.includes('写还原审计失败')
+    && server.includes('if (hadOnDisk) giveGrace(`${label} 库里没有（老库 / 只拷了单文件）`, true)')
+    && server.includes('giveGrace(`${label} 在数据目录里没有对应记录`, true)'), '');
+  ok('healthz 带上外键迁移状态（迁移中止时应用照常启动，但外键永久缺失）',
+    dbJs.includes('fkMigrationState: () => ({ failed: fkMigrationFailed, dbVersion, schemaVersion: SCHEMA_VERSION })')
+    && server.includes('fk: db.fkMigrationState()'), '');
+  ok('分类删除、标签创建与删除补上审计；硬删用户留明确痕迹',
+    acc.includes("auth.audit(req, 'category.delete'") && acc.includes("auth.audit(req, 'tag.create'")
+    && acc.includes("auth.audit(req, 'tag.delete'") && adm.includes("'user.hard_delete'")
+    && read('src/lib/util.js').includes("'backup.restored':") && read('src/lib/util.js').includes("'user.hard_delete':"), '');
+  ok('通知写失败的日志不再带用户填的名称（title）',
+    authLib.includes('key=${key || \'-\'} link=${link || \'-\'}') && !authLib.includes('title=${String(title).slice(0, 40)}'), '');
+  ok('设置页的整库大小只给管理员（路由与视图双保险）',
+    adm.includes('dbSize: res.locals.isAdmin ? u.safeSize(DB_FILE) : null,')
+    && setView.includes('<% if (isAdmin) { %><div class="kv"><span class="k">数据库大小</span>'), '');
+  ok('还原演练断言外键迁移没有中止，并输出结构版本',
+    drill.includes('外键迁移失败|外键迁移未完成') && drill.includes('user_version: q('), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

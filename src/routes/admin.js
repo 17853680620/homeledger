@@ -229,7 +229,8 @@ router.get('/settings', auth.requireLogin, (req, res) => {
       mem: Math.round(process.memoryUsage().rss / 1024 / 1024),
       // 服务器绝对路径只给管理员（与关于页同一套做法）：视图里的 <% if (isAdmin) %> 只是第二道保险
       dataDir: res.locals.isAdmin ? DATA_DIR : null,
-      dbSize: u.safeSize(DB_FILE),
+      // 整库大小只给管理员（与关于页同一口径）：非管理员能据此推断全站流水量级
+      dbSize: res.locals.isAdmin ? u.safeSize(DB_FILE) : null,
       uptime: Math.round(process.uptime()),
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
@@ -1263,6 +1264,20 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
  * 库是 WAL 模式：裸拷主库文件会漏掉 WAL 里已提交但尚未 checkpoint 的流水，拷贝期间撞上 checkpoint 还可能撕裂；
  * 先把 WAL 完整落盘并截断，确认没有别的事务占用，再拷主库。
  */
+/**
+ * 把一份库副本里的登录会话清空、全部开放 API 令牌标记吊销（表不存在就跳过）。
+ * 下载的备份、还原上传的待恢复库、为回滚留的安全备份（pre-restore-*）都走这一份口径 ——
+ * 整库覆盖会撤销备份时间点之后做的止损（吊销令牌 / 禁用账号 / 重置密码），中和后需要重新登录、重新签发。
+ */
+function neutralizeDbCopy(file) {
+  const w = new DatabaseSync(file);
+  try {
+    const has = (name) => !!w.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    if (has('sessions')) w.exec('DELETE FROM sessions');
+    if (has('api_tokens')) w.exec("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, datetime('now', 'localtime'))");
+  } finally { w.close(); }
+}
+
 function safeCopyDb(target) {
   const r = get('PRAGMA wal_checkpoint(TRUNCATE)') || {};
   if (Number(r.busy) === 1 || Number(r.log) !== Number(r.checkpointed)) {
@@ -1538,6 +1553,8 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     const hadPending = hasPendingRestore();
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
+    // 安全备份是回滚目标：回滚到它同样是整库覆盖，不中和的话上传之后吊销的令牌会复活、已删账号的会话会回来
+    neutralizeDbCopy(safety);
     // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，
     // 而说明恰恰让用户把它改名覆盖正式库
     // 临时文件名带随机后缀：原来只靠 Date.now()，两个并发上传撞在同一毫秒会互相覆盖出损坏的库
@@ -1569,7 +1586,7 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     }
     const txtTmp = path.join(DATA_DIR, `RESTORE-PENDING-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.tmp`);
     fs.writeFileSync(txtTmp,
-      `已上传待恢复数据库，时间 ${nowStr()}\n上传时刻的数据已备份为（之后写入的数据不在其中）：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  通过「下载 .db 数据库」得到的备份、以及本次上传的这份库，都已清空登录会话并把全部开放 API 令牌标记为吊销（还原后需要重新登录、重新签发）；手工拷来的库（NAS 快照等）没有这一步，请自行核对令牌与账号状态。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，会被当作孤儿文件自动清理 —— 已写 7 天宽限标记（data/orphan-grace-until），宽限期内后台不会删它们；宽限期过后按「7 天前修改且没有关联」的规则清理。要留着的请在这之前拷走。备份之后删掉的截图还原后会变成死链。\n· 头像（data/uploads/avatars）同样不随数据库还原：备份之后换过的头像会变成死链。\n· 调度器会把备份时间点之后到期的周期账单与订阅按期补扣回来（最多补最近 90 天内的期数；单期补扣不发通知）。\n· 账单小结与站内提醒的去重记录也回到备份时间点：备份之后已经发过的那一期可能会再发一次（邮件 / 飞书 / Webhook 也会重复投递）。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+      `已上传待恢复数据库，时间 ${nowStr()}\n上传时刻的数据已备份为（之后写入的数据不在其中）：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  通过「下载 .db 数据库」得到的备份、本次上传的这份库、以及为回滚留的安全备份（pre-restore-*），都已清空登录会话并把全部开放 API 令牌标记为吊销（还原或回滚后需要重新登录、重新签发）；手工拷来的库（NAS 快照等）没有这一步，请自行核对令牌与账号状态。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，会被当作孤儿文件自动清理 —— 已写 7 天宽限标记（data/orphan-grace-until），宽限期内后台不会删它们；宽限期过后按「7 天前修改且没有关联」的规则清理。要留着的请在这之前拷走。备份之后删掉的截图还原后会变成死链。\n· 头像（data/uploads/avatars）同样不随数据库还原：备份之后换过的头像会变成死链。\n· 调度器会把备份时间点之后到期的周期账单与订阅按期补扣回来（最多补最近 90 天内的期数；单期补扣不发通知）。\n· 账单小结与站内提醒的去重记录也回到备份时间点：备份之后已经发过的那一期可能会再发一次（邮件 / 飞书 / Webhook 也会重复投递）。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
     // 说明文件先写临时名再 rename：进程在两步之间被杀 / 磁盘满时，横幅会指向一份不存在的说明
     fs.renameSync(txtTmp, path.join(DATA_DIR, 'RESTORE-PENDING.txt'));
     // 孤儿截图清理的宽限标记：还原后库里 attachments 回到备份时间点，之后上传的截图在库里没有行，
@@ -1743,6 +1760,14 @@ router.post('/admin/users/:id', auth.requireLogin, auth.requireAdmin, (req, res)
           run('DELETE FROM notifications WHERE user_id = ?', id);
           run('DELETE FROM ai_drafts WHERE user_id = ?', id);
           run('DELETE FROM users WHERE id = ?', id);
+          // 硬删后这个用户的历史审计行 user_id 被置空（页面显示「—」）、数据引用也改记到了接管人名下：
+          // 事后查「这笔账谁记的」会得到不完整的答案。这里留一条明确痕迹，说明发生过改记。
+          run(
+            'INSERT INTO audit_logs (user_id, ledger_id, action, entity, entity_id, detail, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+            me, null, 'user.hard_delete', 'user', id,
+            `硬删用户 #${id}：其流水 / 分摊 / 附件 / 导入记录 / 订阅创建人已改记到管理员 #${me} 名下，该用户的历史审计行 user_id 置空`,
+            req.ip || null, String(req.headers['user-agent'] || '').slice(0, 200), nowStr()
+          );
         }
       });
       res.flash('success', '用户已删除（其名下账本已转交）'

@@ -103,13 +103,27 @@ bootstrapAdmin();
  */
 function ensureDbIdentity() {
   try {
-    const giveGrace = (why) => {
+    const giveGrace = (why, swapped = true) => {
       const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
       try {
         fs.writeFileSync(path.join(db.DATA_DIR, 'orphan-grace-until'), until.toISOString());
         console.warn(`[restore] 检测到数据库被替换（${why}）：孤儿截图清理宽限到 ${until.toISOString()}`);
       } catch (e) {
         console.error('[restore] 检测到数据库被替换，但写宽限标记失败：', e && e.message);
+      }
+      // 还原在**结果库**里不留任何痕迹（审计行写在被覆盖掉的那份里）：换库后的第一次启动往新库补一条，
+      // 事后才能回答「这个库是什么时候被换过的」。全新安装（库里没有 id、磁盘上也没有记录）不算换库。
+      if (swapped) {
+        try {
+          db.run(
+            'INSERT INTO audit_logs (user_id, ledger_id, action, entity, entity_id, detail, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+            null, null, 'backup.restored', 'db', null,
+            `检测到数据库被替换：${why}（孤儿截图清理宽限到 ${until.toISOString()}）`,
+            null, null, db.nowStr()
+          );
+        } catch (e) {
+          console.error('[restore] 写还原审计失败（不影响启动）：', e && e.message);
+        }
       }
     };
     // 一段身份：key 存在设置表里、file 存在数据目录里；两边对不上就说明库被换过
@@ -120,13 +134,22 @@ function ensureDbIdentity() {
       try { onDisk = fs.readFileSync(idFile, 'utf8').trim(); } catch { /* 第一次启动没有这个文件 */ }
       const write = (id) => { try { fs.writeFileSync(idFile, id); } catch { /* 写不进去就下次再说 */ } };
       if (!inDb) {
-        // 老库 / 新库：补一个 id（写库 + 写文件）。第一次见到它不算「被换过」，不给宽限。
+        // 库里没有这个 id：全新安装（数据目录里也没有记录）就照旧不给宽限 —— 新装没有孤儿要清，
+        // 给了反而让首周的孤儿清理整个停摆。数据目录里**有**记录而库里没有，说明库被换成了一份早于身份标记的备份，
+        // 这时按安全侧给一次宽限（不给的话备份之后上传的截图会在启动 3 秒后被清光）。
         const fresh = crypto.randomUUID();
         db.setSetting(key, fresh);
+        const hadOnDisk = !!onDisk;
         write(fresh);
+        if (hadOnDisk) giveGrace(`${label} 库里没有（老库 / 只拷了单文件）`, true);
         return;
       }
-      if (!onDisk) { write(inDb); return; }
+      if (!onDisk) {
+        // 库里有 id、数据目录里却没有对应记录：只拷了 homeledger.db，或记录文件被删。同样判不出来，给宽限。
+        write(inDb);
+        giveGrace(`${label} 在数据目录里没有对应记录`, true);
+        return;
+      }
       if (onDisk === inDb) return;
       write(inDb);
       giveGrace(`${label} ${onDisk.slice(0, 8)} → ${inDb.slice(0, 8)}`);
@@ -322,7 +345,7 @@ app.get('/healthz', (req, res) => {
     }
     // checks 只给运维看（HTTP 状态仍是 200，Docker 不会把容器判成不健康）：模型熔断中、还剩几秒，
     // 外部监控与 `curl /healthz` 都能看到 —— 原来熔断状态是模块私有变量，界面上与日志里都查不到
-    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '' } });
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', fk: db.fkMigrationState() } });
   } catch (e) {
     // 探活失败要留痕：外部监控只看到 503，运维得知道是磁盘满、权限还是库坏了（只记 code + message，不记路径）。
     // Docker HEALTHCHECK 每 30 秒打一次：同一分钟内只记一条，别把日志刷满。
