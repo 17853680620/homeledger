@@ -32,8 +32,8 @@
                 <% } %>
               <% } %>
               <% if (canWrite(ledger && ledger.role)) { %>
-              <%# 原图没有回收站、备份里也只有账目数据：确认框里把后果说清楚，别让用户以为能找回来 %>
-              <form method="post" action="/attachments/<%= a.id %>/delete" data-confirm="删除这张截图？原图无法恢复（数据库备份里只有账目数据，不含图片）。">
+              <%# 原来写「原图无法恢复」；现在原图会在 .trash 里留 30 天，确认框要说清这个窗口 %>
+              <form method="post" action="/attachments/<%= a.id %>/delete" data-confirm="删除这张截图？原图会在 data/uploads/.trash 里保留 30 天，之后自动清理（数据库备份里不含图片）。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <%# 原来 padding:0 的按钮在窄屏上只有二十多像素宽，点不准；给足触摸尺寸并补 aria-label %>
                 <button class="btn btn-sm btn-ghost tiny" style="min-height:36px;min-width:44px;color:var(--expense)" aria-label="删除这张截图">删除</button>

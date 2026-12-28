@@ -634,6 +634,11 @@ function cleanup() {
   // 的匿名行一次性收掉。判据用 user_id IS NULL + expires_at > 现在 + 2 小时：正常匿名会话不可能超过这个值。
   step('陈旧匿名会话', () => run('DELETE FROM sessions WHERE user_id IS NULL AND expires_at > ?', Date.now() + 2 * 60 * 60 * 1000));
   step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
+  // 用户删掉的截图在 uploads/.trash 里留 30 天，之后清掉（误删可从 NAS 找回）
+  step('回收站截图', () => {
+    const n = attach.purgeTrash();
+    if (n) console.log(`[scheduler] 清理回收站截图 ${n} 个（超过 ${attach.TRASH_KEEP_DAYS} 天）`);
+  });
   // 备份临时副本与 pre-restore-*：原来只在进程启动时清一次，反复还原排障（同一个进程里）会线性吃掉数据卷
   step('备份临时文件', () => { backupSweep.sweepBackupTemps(); backupSweep.sweepPreRestoreBackups(); });
   // AI 记账的防重指纹（窗口 24 小时）：留 7 天足够覆盖「隔一天又发同一句」的误判，再久只会占地方
@@ -665,7 +670,8 @@ function cleanup() {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
         if (ent.isDirectory()) {
-          if (rel === 'avatars') continue;
+          // avatars 记在 users.avatar_path；.trash 是用户删掉、留待 purgeTrash 清理的截图，都不归孤儿清理管
+          if (rel === 'avatars' || rel === attach.TRASH_DIR) continue;
           walk(path.join(dir, ent.name), rel);
           continue;
         }

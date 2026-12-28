@@ -522,12 +522,13 @@ router.get('/attachments', auth.requireLogin, (req, res) => {
 router.post('/attachments/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   // 只能删当前账本里的截图；没删掉（不存在或属于别的账本）时如实返回失败
-  const removed = att.removeById(ledgerId, req.params.id);
+  // 用户主动删：原图先挪进 data/uploads/.trash 保留 30 天（误删可从 NAS 找回），库里的行立即删
+  const removed = att.removeById(ledgerId, req.params.id, { trash: true });
   if (removed) {
     auth.audit(req, 'attachment.delete', { ledgerId, entity: 'attachment', entityId: Number(req.params.id) });
   }
   if (req.body._json === '1') return res.json({ ok: removed });
-  res.flash(removed ? 'success' : 'error', removed ? '截图已删除' : '截图不存在');
+  res.flash(removed ? 'success' : 'error', removed ? `截图已删除（原图在 data/uploads/.trash 保留 ${att.TRASH_KEEP_DAYS} 天）` : '截图不存在');
   res.redirect('/attachments');
 });
 

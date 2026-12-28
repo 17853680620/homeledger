@@ -1457,8 +1457,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const sched = fs.readFileSync(path.join(ROOT, 'src/lib/scheduler.js'), 'utf8');
   ok('清理任务回收没有 attachments 行且超过 7 天的文件（原来这些文件不计入配额、没有任何任务回收）',
     sched.includes("step('孤儿文件'") && sched.includes('const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;'), '');
-  ok('孤儿回收跳过头像目录（它们记在 users.avatar_path）与刚写入的文件',
-    sched.includes("if (rel === 'avatars') continue;") && sched.includes('if (st.mtimeMs >= cutoff) continue;'), '');
+  ok('孤儿回收跳过头像目录（它们记在 users.avatar_path）、回收站与刚写入的文件',
+    sched.includes("if (rel === 'avatars' || rel === attach.TRASH_DIR) continue;")
+    && sched.includes('if (st.mtimeMs >= cutoff) continue;'), '');
 }
 
 // 第二十九批：收 / 还款必须对得上同方向的本金
@@ -2484,6 +2485,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dashRoutes.includes("title: '搜索筛选', activeNav: 'search',")
     && adminJs.includes("title: '成员权限', activeNav: 'members',")
     && adminJs.includes("title: '导出备份', activeNav: 'export',"), '');
+}
+
+// 第七十五批：用户删除的截图先进 uploads/.trash（保留 30 天）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const attLib = read('src/lib/attachments.js');
+  const aiJs = read('src/routes/ai.js');
+  const schedulerJs = read('src/lib/scheduler.js');
+  const attView = read('src/views/attachments.ejs');
+
+  ok('附件模块有回收站：挪文件、保留 30 天、purgeTrash',
+    attLib.includes("const TRASH_DIR = '.trash';") && attLib.includes('const TRASH_KEEP_DAYS = 30;')
+    && attLib.includes('function moveToTrash(rel)') && attLib.includes('function purgeTrash(days = TRASH_KEEP_DAYS)')
+    && attLib.includes('TRASH_DIR, TRASH_KEEP_DAYS, purgeTrash,'), '');
+  ok('只有用户主动删除走回收站（系统清理照旧直接删），挪不动时退回 unlink',
+    attLib.includes('function removeById(ledgerId, id, { trash = false } = {})')
+    && attLib.includes('if (!(trash && moveToTrash(row.rel_path))) {')
+    && aiJs.includes('att.removeById(ledgerId, req.params.id, { trash: true })'), '');
+  ok('回收站不对外提供、不占配额、孤儿清理也不碰它',
+    attLib.includes("if (norm === TRASH_DIR || norm.startsWith(`${TRASH_DIR}/`)) return res.status(404).end();")
+    && attLib.includes('if (f.name !== TRASH_DIR) total += uploadsSize(')
+    && schedulerJs.includes("if (rel === 'avatars' || rel === attach.TRASH_DIR) continue;")
+    && schedulerJs.includes("step('回收站截图'"), '');
+  ok('删除后的提示与确认框都写明 30 天窗口',
+    aiJs.includes('data/uploads/.trash 保留 ${att.TRASH_KEEP_DAYS} 天')
+    && attView.includes('data/uploads/.trash 里保留 30 天'), '');
 }
 
 console.log(out.join('\n'));

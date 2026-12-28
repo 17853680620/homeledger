@@ -154,6 +154,8 @@ function serveUploads(req, res) {
   // 任何登录用户都能读到别的账本的账单截图（授权绕过）。
   const norm = path.posix.normalize(rel);
   if (norm.startsWith('..') || path.posix.isAbsolute(norm)) return res.status(403).end();
+  // 回收站里的文件不对外提供（库里没有对应行也会 404，这里显式拒掉更干净）
+  if (norm === TRASH_DIR || norm.startsWith(`${TRASH_DIR}/`)) return res.status(404).end();
   const root = path.resolve(uploadsRoot());
   const abs = path.resolve(root, norm);
   if (!abs.startsWith(root + path.sep)) return res.status(403).end();
@@ -389,7 +391,49 @@ function resolveFile(ledgerId, id) {
 }
 
 /** 删除附件：先删行再删文件 */
-function removeById(ledgerId, id) {
+/**
+ * 用户主动删除的截图先挪进 uploads/.trash（保留 TRASH_KEEP_DAYS 天，由调度器清掉）：
+ * 原来一次点击就 unlink，原图不可恢复（数据库备份里只有账目数据、不含图片）。
+ * 系统清理（回滚本次请求的截图、清理未关联截图）不挪 —— 那些不是用户删的。
+ */
+const TRASH_DIR = '.trash';
+const TRASH_KEEP_DAYS = 30;
+
+/** 把相对路径对应的文件挪进 .trash（保留原目录结构）；挪不动（跨设备 / 被占用）返回 false，由调用方退回 unlink */
+function moveToTrash(rel) {
+  const root = path.resolve(uploadsRoot());
+  const abs = path.resolve(root, String(rel));
+  const dest = path.resolve(root, path.posix.join(TRASH_DIR, String(rel)));
+  if (!abs.startsWith(root + path.sep) || !dest.startsWith(root + path.sep)) return false;
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.renameSync(abs, dest);
+    return true;
+  } catch { return false; }
+}
+
+/** 清掉 .trash 里超过 days 天没动过的文件，返回删掉的文件数 */
+function purgeTrash(days = TRASH_KEEP_DAYS) {
+  const dir = path.join(uploadsRoot(), TRASH_DIR);
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  let removed = 0;
+  const walk = (d) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      const abs = path.join(d, ent.name);
+      if (ent.isDirectory()) { walk(abs); continue; }
+      if (!ent.isFile()) continue;
+      try {
+        if (fs.statSync(abs).mtimeMs < cutoff) { fs.unlinkSync(abs); removed++; }
+      } catch { /* 删不掉就留到下一轮 */ }
+    }
+  };
+  walk(dir);
+  return removed;
+}
+
+function removeById(ledgerId, id, { trash = false } = {}) {
   const row = get('SELECT * FROM attachments WHERE id = ? AND ledger_id = ?', Number(id), Number(ledgerId));
   if (!row) return false;
   // 顺序有讲究：原来先删文件再删行，删行抛错（SQLITE_BUSY / 磁盘满 / 外部持锁）会留下
@@ -400,7 +444,10 @@ function removeById(ledgerId, id) {
   const root = path.resolve(uploadsRoot());
   const abs = path.resolve(root, String(row.rel_path));
   if (abs.startsWith(root + path.sep)) {
-    try { fs.unlinkSync(abs); } catch { /* 文件可能已被手工删除 */ }
+    // 用户主动删的先挪进 .trash（保留 30 天，误删可从 NAS 的 data/uploads/.trash 找回）；挪不动就照旧删
+    if (!(trash && moveToTrash(row.rel_path))) {
+      try { fs.unlinkSync(abs); } catch { /* 文件可能已被手工删除 */ }
+    }
   }
   return true;
 }
@@ -436,7 +483,8 @@ function uploadsSize(sub = '') {
   let total = 0;
   try {
     for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (f.isDirectory()) total += uploadsSize(path.join(sub, f.name));
+      // .trash 里是已删除、留待清理的截图：不占 2GB 配额
+      if (f.isDirectory()) { if (f.name !== TRASH_DIR) total += uploadsSize(path.join(sub, f.name)); }
       else { try { total += fs.statSync(path.join(dir, f.name)).size; } catch { /* ignore */ } }
     }
   } catch { /* ignore */ }
@@ -451,4 +499,5 @@ module.exports = {
   saveDataUrlImage, linkImagesToTxns,
   listByTxnIds, listByTxn, countByTxnIds, attachCounts,
   getById, resolveFile, removeById, detachByTxnIds, unlinkRel,
+  TRASH_DIR, TRASH_KEEP_DAYS, purgeTrash,
 };
