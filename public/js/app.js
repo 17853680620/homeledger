@@ -729,7 +729,11 @@
             // 流式缓冲从录音一开始就要攒：会话要等一次网络往返才建好，
             // 等有会话才攒的话，开头几个字就永远送不到流式服务（实时文字会从半句开始）
             streamBuf.push(downsample(new Float32Array(data), ac.sampleRate, 16000));
-            if (streamBuf.length > 300) streamBuf.splice(0, streamBuf.length - 300); // 最多留二十几秒，别无限涨
+            // 按字节封顶（约 250KB）而不是段数：48kHz 下每段约 5460 字节，300 段就是 1.6MB，
+            // 超过路由单片 1MB 上限会被 400 打断、这一轮边说边出字就断了
+            let bufBytes = 0;
+            for (const seg of streamBuf) bufBytes += seg.length;
+            while (bufBytes > 250 * 1024 && streamBuf.length > 1) bufBytes -= streamBuf.shift().length;
             // 音量给浮层画波形用：每秒算十几次就够，别每个缓冲都算
             const now = Date.now();
             if (cb.onLevel && now - lastLevelAt > 90) {

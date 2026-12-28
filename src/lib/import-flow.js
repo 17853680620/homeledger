@@ -72,8 +72,11 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
   // 行数闸门的前置粗筛：整份解析很贵（13MB 实测 2.4 秒，期间事件循环被占住，内存峰值也很高），
   // 一眼就超限的文件不该先把时间与内存花掉才被拒。按换行符数粗算；解析会丢行（表头、空行、已关闭的交易），
   // 所以留 3 倍 + 2000 行余量：只拦「明显超限」的，不会误伤正常文件（真被误伤时用户本来也要拆文件）。
+  // xlsx 是 ZIP 压缩流（魔数 PK）：按换行符粗算行数没有意义 —— 16MB 的 xlsx 会被数出 6 万+ 个换行而误拒，
+  // 它的闸门在 xlsx.js（条目数 / 解压后大小 / 累计单元格数）
+  const isZip = buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b;
   let approxRows = 0;
-  for (let at = buf.indexOf(10); at !== -1; at = buf.indexOf(10, at + 1)) approxRows += 1;
+  if (!isZip) for (let at = buf.indexOf(10); at !== -1; at = buf.indexOf(10, at + 1)) approxRows += 1;
   if (approxRows > MAX_IMPORT_ROWS * 3 + 2000) {
     throw new Error(`一次最多导入 ${MAX_IMPORT_ROWS} 行（这个文件约 ${approxRows} 行），请按时间范围拆成多个文件再导入`);
   }

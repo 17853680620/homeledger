@@ -611,7 +611,11 @@ async function requestModel(messages, cfg, { signal } = {}) {
     if (content === undefined) {
       throw modelError('模型未返回内容（返回体里没有 choices[0].message.content）', '模型未返回内容：' + raw.slice(0, 200));
     }
-    return typeof content === 'string' ? content : JSON.stringify(content);
+    // 多模态网关会把 content 返回成 parts 数组：只取 text 片段拼起来。
+    // 原来直接 JSON.stringify，[{type:'text',text:'…'}] 会被当成一笔草稿（类型不认识落成支出、金额 0 的假账）
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('');
+    return JSON.stringify(content);
   } finally {
     clearTimeout(timer);
   }

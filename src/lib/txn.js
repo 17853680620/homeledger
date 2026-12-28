@@ -1248,17 +1248,28 @@ function netWorthTrend(ledgerId, months = 6) {
   const initial = accounts.reduce((s, a) => s + Number(a.initial_cents), 0);
   // 按天在 SQL 侧聚合：原来把整本流水读进内存、逐行调 txnEffects 累加，十万级流水时单次报表要几百毫秒 + 几十 MB。
   // 聚合后行数从「流水笔数」降到「有流水的天数」，内存与耗时都跟着降。
-  const days = all(
-    `WITH in_net AS (
+  // 只扫曲线覆盖的月份：更早的流水用一次 SUM 折进初值（口径与逐日聚合完全同一个表达式），
+  // 否则不管选「本月」还是「全部」都要扫整本账（40 万行实测约 250ms）。
+  const fromDate = `${list[0]}-01`;
+  const NET_SUM_SQL = `SUM(CASE WHEN t.account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_ACCOUNT_SQL} ELSE 0 END)
+       + SUM(CASE WHEN t.to_account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_TO_SQL} ELSE 0 END)`;
+  const IN_NET_CTE = `WITH in_net AS (
        SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND include_in_net = 1
-     )
-     SELECT t.txn_date AS d,
-       SUM(CASE WHEN t.account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_ACCOUNT_SQL} ELSE 0 END)
-       + SUM(CASE WHEN t.to_account_id IN (SELECT id FROM in_net) THEN ${NET_DELTA_TO_SQL} ELSE 0 END) AS delta
+     )`;
+  const days = all(
+    `${IN_NET_CTE}
+     SELECT t.txn_date AS d, ${NET_SUM_SQL} AS delta
      FROM transactions t
-     WHERE t.ledger_id = ? AND t.deleted_at IS NULL
+     WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date >= ?
      GROUP BY t.txn_date ORDER BY t.txn_date`,
-    ledgerId, ledgerId
+    ledgerId, ledgerId, fromDate
+  );
+  const before = get(
+    `${IN_NET_CTE}
+     SELECT ${NET_SUM_SQL} AS delta
+     FROM transactions t
+     WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND t.txn_date < ?`,
+    ledgerId, ledgerId, fromDate
   );
   // 借贷流水一次查完，按月切分（原来每个月调一次 debtNetAt = 12 次全表扫）。
   // 只有四类流水、行数远小于整本账；debtNetFrom 与 accountOverview / debtNetAt 共用同一份口径，不在这里另写一套 SQL。
@@ -1270,7 +1281,8 @@ function netWorthTrend(ledgerId, months = 6) {
   const out = [];
   const lastMonth = list[list.length - 1];
   const currentMonth = todayStr().slice(0, 7);
-  let cum = initial;
+  // 曲线起点之前的历史净额折进初值（与逐日聚合同口径），曲线各月的值不变
+  let cum = initial + (Number(before && before.delta) || 0);
   let idx = 0;
   for (const m of list) {
     // 最后一个点要等于「当前净资产」：余额里已经算进未来日期的流水，曲线末端不能把它们漏掉

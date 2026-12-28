@@ -97,7 +97,10 @@ function saveConfirm(fingerprint, ledgerId, userId, body) {
 function chatFingerprint(ledgerId, userId, text, images) {
   const shots = (Array.isArray(images) ? images : []).map((img) => {
     const s = typeof img === 'string' ? img : String((img && (img.dataUrl || img.url)) || '');
-    return `${s.length}:${crypto.createHash('sha256').update(s.slice(0, 4096)).digest('hex')}`;
+    // 前 4KB + 后 4KB：只取头部的话，同一台手机同一个 App 的两张不同账单截图
+    // （尺寸相同、顶部状态栏 / 标题栏像素相同）可能撞上同一个指纹，第二张被当成重复提交
+    const tail = s.length > 4096 ? s.slice(-4096) : '';
+    return `${s.length}:${crypto.createHash('sha256').update(s.slice(0, 4096)).update(tail).digest('hex')}`;
   });
   return crypto.createHash('sha256').update(JSON.stringify({ ledgerId, userId, text, shots })).digest('hex');
 }
