@@ -134,7 +134,7 @@
       var action = submitter && submitter.value;
       if (action !== 'purge') return;
       var n = items.filter(function(c){ return c.checked; }).length;
-      if (!confirm('⚠️ 彻底删除选中的 ' + n + ' 笔记录？\n记录、标签、分摊与账单截图会一并删除，且不可恢复！')) e.preventDefault();
+      if (!confirm('⚠️ 彻底删除选中的 ' + n + ' 笔记录？\n记录、标签、分摊与账单截图会一并删除，且不可恢复！')) { e.preventDefault(); if (window.hlUnsavedRearm) window.hlUnsavedRearm(); }
     });
   }
 })();

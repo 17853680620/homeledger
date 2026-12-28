@@ -58,11 +58,15 @@
    * 延后执行的动作：用户一旦开始新的交互（点链接 / 按键）就作废。
    * 原来的裸 setTimeout 会在用户刚点下链接时把它覆盖成自己那次跳转 / 重载。
    */
-  function laterUnlessBusy(fn, ms) {
-    const t = setTimeout(fn, ms);
-    const cancel = () => clearTimeout(t);
-    document.addEventListener('pointerdown', cancel, { once: true, capture: true });
-    document.addEventListener('keydown', cancel, { once: true, capture: true });
+  function laterUnlessBusy(fn, ms, onCancel) {
+    const off = () => {
+      document.removeEventListener('pointerdown', cancel, true);
+      document.removeEventListener('keydown', cancel, true);
+    };
+    const cancel = () => { clearTimeout(t); off(); if (onCancel) onCancel(); };
+    const t = setTimeout(() => { off(); fn(); }, ms);
+    document.addEventListener('pointerdown', cancel, true);
+    document.addEventListener('keydown', cancel, true);
     return t;
   }
 
@@ -1149,6 +1153,8 @@
       const btn = $('#submit-btn');
       if (btn) { btn.dataset.hlGuarded = '1'; btn.disabled = true; btn.textContent = '保存中…'; }
     });
+    // 编辑页 / 校验失败重渲染回来时提示区是空的：初始化跑一次，一打开就看得到「已分摊 X，还差 Y」
+    updateSplitHint();
   }
 
   /* ============================ 记账日历 ============================ */
@@ -1373,6 +1379,10 @@
               '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
             return;
           }
+          // 跳转被用户打断（laterUnlessBusy 在任何点击 / 按键时作废）时页面会留在原地：
+          // 按钮必须已经结算，否则它永远停在「导入中…」，重新选文件还会被在途守卫拦成「正在导入上一个文件」
+          btn.textContent = '已导入';
+          btn.dataset.settled = '1';
           // 有「猜的账户」提示时多留一会儿再跳转，否则提示一闪就没了
           laterUnlessBusy(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
         } else {
@@ -1619,7 +1629,7 @@
   function initConfirm() {
     $$('form[data-confirm]').forEach((f) => {
       f.addEventListener('submit', (e) => {
-        if (!confirm(f.dataset.confirm)) e.preventDefault();
+        if (!confirm(f.dataset.confirm)) { e.preventDefault(); if (window.hlUnsavedRearm) window.hlUnsavedRearm(); }
       });
     });
     // 批量表单混着无损操作（改分类/加标签），不能整表挂 data-confirm，只拦「删除」
@@ -1632,7 +1642,7 @@
         const action = submitter && submitter.value;
         const n = Number(($('#bulk-count') || {}).textContent) || 0;
         if (action === 'delete') {
-          if (!confirm(`确认删除选中的 ${n} 笔记录？`)) e.preventDefault();
+          if (!confirm(`确认删除选中的 ${n} 笔记录？`)) { e.preventDefault(); if (window.hlUnsavedRearm) window.hlUnsavedRearm(); }
         } else if (action === 'reimburse') {
           // 报销入账会新建一笔收入流水并改账户余额（撤销要自己找到那笔新流水删掉），与删除同等地要确认。
           // 原来只拦 delete：金额在事后 flash 里才出现，用户没有反悔的机会
@@ -1648,7 +1658,24 @@
           const acc = sel.options[sel.selectedIndex].textContent;
           // 不能承诺「选中的 N 笔」：服务端只处理其中「尚未报销过的支出」，收入 / 已报销的会被跳过，
           // 写死笔数会让人以为全部处理了。实际笔数与合计在提交后的提示里
-          if (!confirm(`确认把选中的 ${n} 笔里「尚未报销的支出」标记为已报销，并把它们的合计金额记一笔收入到「${acc}」？\n（其中的收入、已报销的记录会被跳过）\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) e.preventDefault();
+          if (!confirm(`确认把选中的 ${n} 笔里「尚未报销的支出」标记为已报销，并把它们的合计金额记一笔收入到「${acc}」？\n（其中的收入、已报销的记录会被跳过）\n这会改动账户余额；要撤销得自己找到那笔新流水删掉。`)) { e.preventDefault(); if (window.hlUnsavedRearm) window.hlUnsavedRearm(); }
+        } else if (action === 'category') {
+          // 服务端会打回并重定向回列表：勾选全丢、改分类还会被扔回第 1 页。前端先拦下
+          const sel = bulkForm.querySelector('select[name="category_id"]');
+          if (!sel || !sel.value) {
+            e.preventDefault();
+            toast('请先在批量条里选择要改成的分类', 'warn');
+            if (sel) sel.focus();
+            return;
+          }
+        } else if (action === 'tag') {
+          const inp = $('input[name="tag"]', bulkForm);
+          if (!inp || !inp.value.trim()) {
+            e.preventDefault();
+            toast('请先填写标签名', 'warn');
+            if (inp) inp.focus();
+            return;
+          }
         }
       });
       // 在输入框里按回车会触发表单的「第一个提交按钮」：删除按钮已挪到末尾，
@@ -1761,7 +1788,7 @@
             // 筛选条件还在、页码丢了，用户得重新翻回去
             if (u.searchParams.has('page') && pageTotal <= 1) { u.searchParams.delete('page'); location.replace(u.toString()); }
             else location.reload();
-          }, 500);
+          }, 500, () => toast('已删除；列表没有自动刷新，请刷新页面查看最新数据', 'warn'));
         } else {
           // 网络异常 / 超时 / 5xx 属于「结果不确定」：服务端可能已经删掉了。这时说「删除失败」并恢复按钮，
           // 用户再点一次只会拿到「记录不存在或已经被删除」，越点越困惑 —— 与导入 / AI 确认同一口径。
@@ -2165,23 +2192,41 @@
     // 供自动提交（下拉切换账本）复用：form.submit() 不派发 submit 事件，capture 监听拿不到
     window.hlUnsavedConfirm = () => !dirtyForm || submitting || ask();
     const mark = (t) => { const f = postFormOf(t); if (f) dirtyForm = f; };
+    // 导航控件与批量选择框不算「填了一半」：
+    //   · 账本切换下拉（data-auto-submit）本身就是一次导航，把它标脏会让**每次**切账本都弹确认
+    //     （capture 阶段的 input/change 先跑，select 自己的 change 再问 hlUnsavedConfirm），
+    //     取消之后 dirtyForm 还指着它，之后点任何链接都继续弹 —— 提示语是假的，用户会养成无脑点确定的习惯；
+    //   · 明细页的「全选本页 / 勾选流水」只是选择，不是输入（回收站的同类勾选框在表单外，一直不弹）。
+    const isNavControl = (t) => !!(t && t.hasAttribute && t.hasAttribute('data-auto-submit'));
+    const isSelectionBox = (t) => !!t && t.type === 'checkbox'
+      && (t.name === 'ids' || t.id === 'bulk-all' || (t.classList && t.classList.contains('bulk-all-day')));
     document.addEventListener('input', (e) => {
       const t = e.target;
-      if (!postFormOf(t)) return;
+      if (!postFormOf(t) || isNavControl(t)) return;
       if (t.type === 'hidden' || t.type === 'file' || t.type === 'checkbox' || t.type === 'radio') return;
       mark(t);
     }, true);
     document.addEventListener('change', (e) => {
       const t = e.target;
-      if (!postFormOf(t)) return;
+      if (!postFormOf(t) || isNavControl(t) || isSelectionBox(t)) return;
       if (t.tagName === 'SELECT' || t.type === 'checkbox' || t.type === 'radio') mark(t);
     }, true);
     // 提交后不再拦：表单已经发出去了，这时弹「未保存」只会让人以为没提交。
     // 但**别的**表单（侧栏主题切换、列表里的停用 / 删除…）提交等于整页重载，已填内容会静默消失 ——
     // 原来不分表单一律放行；data-confirm 弹窗点「取消」时 preventDefault 生效、页面没走，守卫却已经被关掉了。
+    // 记住被提交的脏表单：data-confirm 的确认框在目标阶段才跑，用户点「取消」时页面没走、
+    // 守卫却已经被关掉了（之后点链接不再提示，勾选 / 已填内容静默丢失）。取消时由 initConfirm 调 hlUnsavedRearm。
+    let armed = null;
+    window.hlUnsavedRearm = () => {
+      if (!submitting || !armed) return;
+      submitting = false;
+      dirtyForm = armed;
+      armed = null;
+    };
     document.addEventListener('submit', (e) => {
       if (submitting) return;
       if (dirtyForm && e.target !== dirtyForm && !ask()) { e.preventDefault(); return; }
+      armed = dirtyForm;
       submitting = true;
       dirtyForm = null;
     }, true);
@@ -2240,11 +2285,13 @@
     const cat = document.getElementById('f-cat-wrap');
     if (!side || !bar || !cat) return;
     const narrow = window.matchMedia('(max-width: 1100px)');
+    // 宽屏的「原位」是保存卡下面的那个兄弟节点（提示卡）：appendChild 会把它挪到末尾、掉到提示卡下面
+    const home = bar.nextElementSibling;
     const apply = () => {
       if (narrow.matches) {
         if (bar.nextElementSibling !== cat) side.insertBefore(bar, cat);
-      } else if (side.lastElementChild !== bar) {
-        side.appendChild(bar);
+      } else if (bar.nextElementSibling !== home) {
+        side.insertBefore(bar, home);
       }
     };
     apply();

@@ -295,9 +295,12 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
     const form = fd.txFormData(ledgerId);
     const echo = echoForm(req.body, data);
+    // 校验失败重渲染时，分类标题不能显示库里的旧路径：用户改过分类的话栅格高亮的是新分类、
+    // 标题却写着旧分类（更糟的是分类被清空后提交失败，栅格没有选中项、标题却写着旧分类）
+    const stalePath = String(data.category_id || '') === String(t.category_id || '') ? t.category_path : '';
     res.status(400).render('txn-form', {
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,
-      t: { ...t, ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
+      t: { ...t, ...data, ...echo.t, category_path: stalePath, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
       splitRows: echo.splitRows, splits: data.splits, images: att.listByTxn(id),
       // 校验失败重渲染时保留**提交上来的**签名：冲突（已被别处修改）时若换成当前签名，用户看到提示后再点一次
       // 「保存修改」就会静默覆盖别处刚做的修改（表单里还是他自己那一版，界面上看不出别处改了什么）。

@@ -21,7 +21,7 @@
     var hit = (form.tags || []).filter(function(t){ return Number(t.id) === Number(f.tagId); })[0];
     tagFilterName = hit ? hit.name : ('#' + f.tagId);
   }
-  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId);
+  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || (f.sort && f.sort !== 'date_desc'));
 %>
 
 <div class="card tight mb16">

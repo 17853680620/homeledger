@@ -2482,7 +2482,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes('function initTxnSaveOrder()') && appJs.includes('side.insertBefore(bar, cat)')
     && appJs.includes('window.matchMedia(\'(max-width: 1100px)\')') && appJs.includes('initTxnSaveOrder();'), '');
   ok('宽屏移回原位（桌面布局不变）',
-    appJs.includes('else if (side.lastElementChild !== bar) {') && appJs.includes('side.appendChild(bar);'), '');
+    appJs.includes('const home = bar.nextElementSibling;') && appJs.includes('side.insertBefore(bar, home);'), '');
   ok('不再用 CSS order 只改视觉（那样读屏仍要滑过整个分类栅格）',
     !css.includes('.txn-save-bar { order: -1; }') && formView.includes('initTxnSaveOrder'), '');
 }
@@ -4090,7 +4090,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const util = read('src/lib/util.js');
   const txnForm = read('src/views/txn-form.ejs');
   ok('延后动作在用户开始新交互时作废（导入跳转 / 删除重载 / 头像重载原来会覆盖用户刚点的链接）',
-    appJs.includes('function laterUnlessBusy(fn, ms) {')
+    appJs.includes('function laterUnlessBusy(fn, ms, onCancel) {')
     && (appJs.match(/laterUnlessBusy\(/g) || []).length >= 5 && !appJs.includes("setTimeout(() => window.location.reload(), 600);"), '');
   ok('导入进行中再选文件有提示', appJs.includes("toast('正在导入上一个文件，请等它完成后再换文件', 'warn');"), '');
   ok('灯箱关闭按钮避开安全区', appJs.includes('top:calc(14px + env(safe-area-inset-top,0px))'), '');
@@ -4276,6 +4276,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('登录 / 注册 / 初始化页跟随系统深色偏好；theme-color 跟着用户主题',
     blank.includes("matchMedia('(prefers-color-scheme: dark)').matches")
     && layout.includes("(user && user.theme) === 'dark' ? '#0e131f' : '#4f7cff'"), '');
+}
+
+// 第一百四十批：修第 130 / 132 批引入的回归（账本下拉与批量勾选误报、导入成功卡死、删除后不刷新）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const txnRoute = read('src/routes/transactions.js');
+  const txnView = read('src/views/transactions.ejs');
+  const trash = read('src/views/trash.ejs');
+  ok('未保存守卫不算导航控件与批量选择框（账本下拉每次都弹确认是第 130 批的回归）',
+    appJs.includes("const isNavControl = (t) => !!(t && t.hasAttribute && t.hasAttribute('data-auto-submit'));")
+    && appJs.includes("const isSelectionBox = (t) => !!t && t.type === 'checkbox'")
+    && appJs.includes('if (!postFormOf(t) || isNavControl(t) || isSelectionBox(t)) return;'), '');
+  ok('提交被 data-confirm 取消时重新武装守卫（原来守卫已被关掉，勾选 / 已填内容静默丢失）',
+    appJs.includes('window.hlUnsavedRearm = () => {')
+    && appJs.includes("if (!confirm(f.dataset.confirm)) { e.preventDefault(); if (window.hlUnsavedRearm) window.hlUnsavedRearm(); }")
+    && trash.includes('if (window.hlUnsavedRearm) window.hlUnsavedRearm();'), '');
+  ok('导入成功分支也结算按钮（跳转被打断时不再永远停在「导入中…」）',
+    appJs.includes("btn.textContent = '已导入';") && appJs.includes("btn.dataset.settled = '1';"), '');
+  ok('延后动作支持取消回调，且触发后摘掉监听（否则之后的点击会误调 onCancel）',
+    appJs.includes('function laterUnlessBusy(fn, ms, onCancel) {')
+    && appJs.includes("document.removeEventListener('pointerdown', cancel, true);")
+    && appJs.includes("}, 500, () => toast('已删除；列表没有自动刷新，请刷新页面查看最新数据', 'warn'));"), '');
+  ok('批量「改分类 / 加标签」前端先校验（服务端打回会丢勾选与页码）',
+    appJs.includes("toast('请先在批量条里选择要改成的分类', 'warn');") && appJs.includes("toast('请先填写标签名', 'warn');"), '');
+  ok('编辑页校验失败重渲染时不显示库里的旧分类路径；分摊提示初始化跑一次',
+    txnRoute.includes("const stalePath = String(data.category_id || '') === String(t.category_id || '') ? t.category_path : '';")
+    && appJs.includes('    updateSplitHint();'), '');
+  ok('保存卡宽屏回到原位（appendChild 会把它挪到提示卡下面）',
+    appJs.includes('const home = bar.nextElementSibling;') && appJs.includes('side.insertBefore(bar, home);'), '');
+  ok('只改排序时也有「清空」入口', txnView.includes("(f.sort && f.sort !== 'date_desc')"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
