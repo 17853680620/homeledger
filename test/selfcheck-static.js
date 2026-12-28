@@ -3311,7 +3311,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && aiJs.includes('console.error(`[ai] 熔断打开：')
     && aiJs.includes('console.log(`[ai] 模型调用恢复（此前连续失败 ${failStreak} 次）`);')
     && aiJs.includes('function breakerState() {')
-    && server.includes("checks: { ai: require('./src/lib/ai').breakerState() }")
+    && server.includes("checks: { ai: require('./src/lib/ai').breakerState(), tz:")
     && aiJs.includes("console.warn('[ai] 模型调用失败，已降级为规则解析：', e.message);"), '');
   ok('限流 429 与在途闸门 503 留痕；通知渠道失败留痕；放弃一期与没有账本的日志每天最多一条',
     limitJs.includes('console.warn(`[limit] 429 限流 bucket=${k}')
@@ -3741,6 +3741,52 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && exportView.includes('「转入该账户」的流水也会算进来')
     && read('src/views/import.ejs').includes('「日期 + 金额 + 商家（或备注）+ 订单号 + 收支方向」判重')
     && read('README.md').includes('加一个单引号做转义'), '');
+}
+
+// 第一百二十二批：日期 / 时区与金额精度（第八轮审计：跨月跨年边界、夏令时、金额上限与口径）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const sch = read('src/lib/scheduler.js');
+  const util = read('src/lib/util.js');
+  const acc = read('src/lib/accounts.js');
+  const subs = read('src/lib/subscriptions.js');
+  const plan = read('src/routes/planning.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const txnLib = read('src/lib/txn.js');
+  const reports = read('src/routes/reports.js');
+  const server = read('server.js');
+  const subView = read('src/views/subscriptions.ejs');
+  ok('预算「剩余每天可用」把占位的 31 号夹到当月最后一天（2 月 / 30 天月份原来被系统性算少）',
+    plan.includes('const endStr = txn.isValidDate(range.end) ? range.end : u.monthEnd(String(range.end).slice(0, 7));'), '');
+  ok('订阅首次扣费日一律按锚点日归位；新建表单不再预填「今天」',
+    subs.includes('next = firstChargeDate({ cycle, anchor_month: anchorMonth, anchor_day: anchorDay, startFrom: todayStr() });')
+    && subView.includes("value=\"<%= val('next_charge_at', '') %>\"")
+    && subView.includes('留空 = 按上面的扣费日自动推算'), '');
+  ok('年付周期账单按库里的锚点日推进（2/29 的规则不再永远停在 28 号）',
+    sch.includes('const day = Number(rule.day_of_month) || d.getDate();')
+    && sch.includes('pad(Math.min(day, last))'), '');
+  ok('账户初始余额有上限（原来只保证安全整数，接近 2^53 时余额与净资产会静默丢精度）',
+    acc.includes('Math.abs(initial) > u.MAX_PLAN_AMOUNT_CENTS')
+    && util.includes('MAX_PLAN_AMOUNT_CENTS,'), '');
+  ok('明细页月份筛选要校验（非法月份原来静默返回空，页面显示「还没有记录」）',
+    txnRoutes.includes('function monthParam(v, ignored) {')
+    && txnRoutes.includes('month: monthParam(req.query.month, ignoredFilters),'), '');
+  ok('AA 分摊合计小于金额时，列表摘要里写出未分摊差额',
+    txnLib.includes('const unallocated = Number(t.amount_cents) - shareTotal;')
+    && txnLib.includes('（未分摊 ${fmtAmount(unallocated)}${cur}）'), '');
+  ok('提醒里的金额带千分位，外币订阅补币种',
+    sch.includes('已用 ${fmtAmount(used)} / ${fmtAmount(amount)}')
+    && subs.includes('function subAmountText(sub) {')
+    && subs.includes('金额 ${subAmountText(sub)}'), '');
+  ok('启动时做时区自检，healthz 带上解析出的时区',
+    server.includes('时区解析成了') && server.includes("tz: Intl.DateTimeFormat().resolvedOptions().timeZone || ''"), '');
+  ok('相对日期与周预算区间改用 setDate（有夏令时的时区不再跨到相邻一天）',
+    util.includes('const y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);')
+    && sch.includes('const s = new Date(d.getFullYear(), d.getMonth(), d.getDate() - wd);'), '');
+  ok('报表「笔均支出」的天数与笔数同口径；自定义预算显示实际起止日',
+    reports.includes('const activeDays = days.filter((d) => d.expense > 0).length;')
+    && read('src/views/reports.ejs').includes('笔 · 有支出 <%= activeDays %> 天')
+    && sch.includes('label: hasRange ? `${inverted ? e : s} ~ ${inverted ? s : e}` : month,'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

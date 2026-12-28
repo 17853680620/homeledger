@@ -115,6 +115,13 @@ function dueDates(sub, today) {
  *   · yearly → 用 anchor_month 指定扣费月份（缺省为起始日的月份）
  *   · 其余周期 → 从起始日所在月起，按 anchor_day 归一，必要时顺延一个周期
  */
+/** 提醒里的金额：带千分位；外币补币种（原来这里手写 toFixed，大额没有千分位、外币看不出是元还是美元） */
+function subAmountText(sub) {
+  const cur = String(sub.currency || '').toUpperCase();
+  const base = txn.baseCurrency();
+  return u.fmtAmount(sub.amount_cents) + (cur && cur !== base ? ` ${cur}` : '');
+}
+
 function firstChargeDate({ cycle, anchor_month, anchor_day, startFrom = todayStr() }) {
   const c = cycleOf(cycle);
   const from = String(startFrom).slice(0, 10);
@@ -449,7 +456,7 @@ function runDue(today = todayStr()) {
         stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
           kind: 'warn', ledgerId: sub.ledger_id,
           title: `订阅到期待确认：${sub.name}`,
-          body: `计划扣费 ${sub.next_charge_at}，金额 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
+          body: `计划扣费 ${sub.next_charge_at}，金额 ${subAmountText(sub)} |${key}`,
           link: '/subscriptions',
         });
       } catch (e) {
@@ -575,7 +582,7 @@ function checkReminders(today = todayStr()) {
       n += notifyAll(ledgerWriterIds(sub.ledger_id), {
         kind: 'info', ledgerId: sub.ledger_id,
         title: `订阅即将扣费：${sub.name}`,
-        body: `${days === 0 ? '今天' : days + ' 天后'}（${sub.next_charge_at}）将扣 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
+        body: `${days === 0 ? '今天' : days + ' 天后'}（${sub.next_charge_at}）将扣 ${subAmountText(sub)} |${key}`,
         link: '/subscriptions',
       });
     }
@@ -586,7 +593,7 @@ function checkReminders(today = todayStr()) {
         n += notifyAll(ledgerWriterIds(sub.ledger_id), {
           kind: 'warn', ledgerId: sub.ledger_id,
           title: `试用即将结束：${sub.name}`,
-          body: `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${(sub.amount_cents / 100).toFixed(2)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消 |${key}`,
+          body: `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${subAmountText(sub)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消 |${key}`,
           link: '/subscriptions',
         });
       }
@@ -633,11 +640,10 @@ function buildSubscription(body, userId, ledgerId) {
   let next = realDay(body.next_charge_at, '首次扣费日') || '';
   if (!next && trialEnds) next = trialEnds;
   if (!next) {
-    // 年付且填了「年付月份」：按锚点月归位。firstChargeDate 就是干这件事的，
-    // 但生产路径一直没调它（只有测试在用）→ 锚点月被静默忽略、扣费日落在当前月
-    next = (cycle === 'yearly' && anchorMonth)
-      ? firstChargeDate({ cycle, cycle_n: cycleN, anchor_month: anchorMonth, anchor_day: anchorDay, startFrom: todayStr() })
-      : todayStr();
+    // 一律按锚点日归位（weekly 直接取今天）：原来只有「年付 + 填了年付月份」走 firstChargeDate，
+    // 其余周期直接取今天 —— 用户只把「扣费日」填成 15 时，订阅会在创建当天就被自动扣一期，首期被压成十几天。
+    // 没填扣费日的订阅 anchor_day 为空，firstChargeDate 会退回起始日的日号，行为与原来一致。
+    next = firstChargeDate({ cycle, anchor_month: anchorMonth, anchor_day: anchorDay, startFrom: todayStr() });
   }
   let guard = 0;
   while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay, anchor_month: anchorMonth });

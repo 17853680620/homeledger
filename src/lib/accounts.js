@@ -79,6 +79,11 @@ function createAccount(ledgerId, body = {}) {
   const rawInitial = String(body.initial_balance ?? '').trim();
   const initial = rawInitial ? u.strictCents(rawInitial) : 0;
   if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  // 初始余额原来没有上限（strictCents 只保证安全整数，约 9e15 分），而余额重算与净资产都用 JS 累加：
+  // 单个账户接近 2^53 时一笔记账就会被舍入，两三个这样的账户相加即超界（差 1 分且不自愈）。与其它计划金额同一个上限。
+  if (Math.abs(initial) > u.MAX_PLAN_AMOUNT_CENTS) {
+    throw new Error('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了');
+  }
   const creditLimit = parseCreditLimit(body.credit_limit);
   const includeRaw = includeInNetOf(body);
   const info = run(
@@ -116,6 +121,9 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   const rawInitial = body.initial_balance === undefined ? null : String(body.initial_balance).trim();
   const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
   if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  if (Math.abs(initial) > u.MAX_PLAN_AMOUNT_CENTS) {
+    throw new Error('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了');
+  }
   const creditLimit = body.credit_limit !== undefined
     ? parseCreditLimit(body.credit_limit)
     : (patch ? acc.credit_limit : null);

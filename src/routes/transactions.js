@@ -97,6 +97,14 @@ router.get('/', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  /** 月份筛选只认 YYYY-MM：非法值当没传并点名（否则 `${month}-01` ~ `${month}-31` 的区间恒空，页面显示「还没有记录」） */
+  function monthParam(v, ignored) {
+    const s = String(Array.isArray(v) ? v[0] : (v ?? '')).trim();
+    if (!s) return '';
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(s)) return s;
+    ignored.push('月份');
+    return '';
+  }
   // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
   const ignoredFilters = [];
   const f = {
@@ -107,7 +115,7 @@ router.get('/', auth.requireLogin, (req, res) => {
     memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
     tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
     source: req.query.source || '',
-    month: req.query.month || '',
+    month: monthParam(req.query.month, ignoredFilters),
     from: req.query.from || '',
     to: req.query.to || '',
     keyword: req.query.q || '',

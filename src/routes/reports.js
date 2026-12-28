@@ -127,7 +127,8 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   const maxDay = days.reduce((a, b) => (b.expense > (a?.expense || 0) ? b : a), null);
 
   // 记账天数
-  const activeDays = days.filter((d) => d.count > 0).length;
+  // 「笔均支出」下面的天数要与笔数同口径：笔数只算支出，天数原来算所有类型（只有转账的那天也计入），两个数对不上
+  const activeDays = days.filter((d) => d.expense > 0).length;
 
   res.render('reports', {
     title: '报表分析', activeNav: 'reports',

@@ -157,9 +157,10 @@ function relDate(dateStr, today) {
   const d = fmtDate(dateStr);
   const t = today || new Date();
   const todayStr = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
-  const y = new Date(t.getTime() - 86400000);
+  // 用 setDate 而不是毫秒减法：有夏令时的时区里「减 86400000 毫秒」可能落到前一天或后一天
+  const y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
   const yStr = `${y.getFullYear()}-${pad(y.getMonth() + 1)}-${pad(y.getDate())}`;
-  const tm = new Date(t.getTime() - 2 * 86400000);
+  const tm = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 2);
   const tmStr = `${tm.getFullYear()}-${pad(tm.getMonth() + 1)}-${pad(tm.getDate())}`;
   if (d === todayStr) return '今天';
   if (d === yStr) return '昨天';
@@ -621,7 +622,7 @@ module.exports = {
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, asyncRoute, safeSize, envBool,
   parseIdParam,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
-  addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
+  addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth, MAX_PLAN_AMOUNT_CENTS,
   monthLabel, monthShort, lastMonths, firstWeekday,
   pct, clamp, esc, colorFor, initials, uid, toBase,
   safeColor, safeIcon, safeUrl, inferAccountType, jsonForScript,

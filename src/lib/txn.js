@@ -212,7 +212,12 @@ function attachSplits(rows) {
     t.split_count = items.length;
     // 分摊金额是原币（列表合计用 amount_base_cents）：外币行不带币种会被当成人民币读
     const cur = t.currency && String(t.currency).toUpperCase() !== baseCurrency() ? ` ${String(t.currency).toUpperCase()}` : '';
-    t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}${cur}`).join('、');
+    // 分摊合计小于这笔金额是允许的（只拦超额），但列表里原来看不出差额：账上扣了 100、只分摊了 50，
+    // 日后按分摊明细收钱会少收。合计与差额一起显示出来。
+    const shareTotal = items.reduce((sum, s) => sum + Number(s.share_cents), 0);
+    const unallocated = Number(t.amount_cents) - shareTotal;
+    t.split_summary = items.map((s) => `${s.member_name} ${fmtAmount(Number(s.share_cents))}${cur}`).join('、')
+      + (unallocated > 0 ? `（未分摊 ${fmtAmount(unallocated)}${cur}）` : '');
   }
   return rows;
 }

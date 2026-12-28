@@ -60,7 +60,10 @@ function remainingDays(b, range) {
   if (today < range.start) return 30;
   if (today > range.end) return 1;
   const d1 = new Date(`${today}T00:00:00`);
-  const d2 = new Date(`${range.end}T00:00:00`);
+  // 区间终点可能是「这个月 31 号」的占位写法（SQL 用字符串比较没问题，但 2 月 / 30 天月份不存在 31 号）：
+  // 直接喂给 new Date 会按日历进位（2026-02-31 → 03-03），剩余天数被多算、「剩余每天可用」被系统性算少。夹到当月最后一天。
+  const endStr = txn.isValidDate(range.end) ? range.end : u.monthEnd(String(range.end).slice(0, 7));
+  const d2 = new Date(`${endStr}T00:00:00`);
   return Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
 }
 

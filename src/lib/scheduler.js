@@ -151,10 +151,13 @@ function advanceDate(dateStr, rule) {
       break;
     case 'yearly': {
       // 目标年份 = 当前年 + n，月份不变，日夹到该月最后一天：
-      // 直接 setFullYear 会让 2/29 溢出到 3/1（2024-02-29 + 1 年 → 2025-03-01），规则从此每月漂移
+      // 直接 setFullYear 会让 2/29 溢出到 3/1（2024-02-29 + 1 年 → 2025-03-01），规则从此每月漂移。
+      // 锚点日取库里的 day_of_month（与 monthly 同一口径）：只用 d.getDate() 的话，2/29 的规则第一次推进被夹到 2/28
+      // 之后就永远停在 28 号，闰年也回不去。老数据 day_of_month 为空时退回当前日号，行为不变。
+      const day = Number(rule.day_of_month) || d.getDate();
       const target = new Date(d.getFullYear() + n, d.getMonth(), 1);
       const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
-      return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(Math.min(d.getDate(), last))}`;
+      return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(Math.min(day, last))}`;
     }
     case 'monthly':
     default: {
@@ -346,8 +349,9 @@ function budgetPeriodRange(b, ref = new Date()) {
     case 'weekly': {
       const d = new Date(ref);
       const wd = (d.getDay() + 6) % 7; // 周一为一周开始
-      const s = new Date(d.getTime() - wd * 86400000);
-      const e = new Date(s.getTime() + 6 * 86400000);
+      // 用 setDate 而不是毫秒减法：有夏令时的时区里「减 86400000 毫秒」可能落到前一天或后一天
+      const s = new Date(d.getFullYear(), d.getMonth(), d.getDate() - wd);
+      const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 6);
       const f = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
       const monday = f(s);
       return { start: f(s), end: f(e), label: `${monday} 当周`, key: monday };
@@ -362,7 +366,8 @@ function budgetPeriodRange(b, ref = new Date()) {
       const hasRange = !!(b.start_date && b.end_date);
       return {
         start: inverted ? e : s, end: inverted ? s : e,
-        label: hasRange ? '自定义周期' : month,
+        // 自定义周期要显示实际起止日：原来只写「自定义周期」，同屏的「已用 / 还剩 / 剩余每天可用」无从核对区间
+        label: hasRange ? `${inverted ? e : s} ~ ${inverted ? s : e}` : month,
         // 起止日之间用 - 不用 _：去重是 notifications.body LIKE '%键%'，_ 在 LIKE 里是「任意单字符」通配符
         key: hasRange ? `${b.start_date}-${b.end_date}` : month,
       };
@@ -416,7 +421,7 @@ function checkBudgets() {
     const title = level === 'over'
       ? `预算超支：${b.name}`
       : `预算预警：${b.name}`;
-    const body = `已用 ${(used / 100).toFixed(2)} / ${(amount / 100).toFixed(2)}（${ratio.toFixed(0)}%）|${dedupeKey}`;
+    const body = `已用 ${fmtAmount(used)} / ${fmtAmount(amount)}（${ratio.toFixed(0)}%）|${dedupeKey}`;
     if (notifyAll(ledgerWriterIds(b.ledger_id), { kind: level === 'over' ? 'danger' : 'warn', ledgerId: b.ledger_id, title, body, link: '/budgets' })) alerted++;
   }
   return alerted;
@@ -441,7 +446,7 @@ function checkDebts() {
       kind: overdue ? 'danger' : 'warn',
       ledgerId: d.ledger_id,
       title: `${overdue ? '已逾期' : '即将到期'}：${who}`,
-      body: `金额 ${(d.balance_cents / 100).toFixed(2)}，到期日 ${d.due_date} |${dedupeKey}`,
+      body: `金额 ${fmtAmount(d.balance_cents)}，到期日 ${d.due_date} |${dedupeKey}`,
       link: '/debts',
     })) n++;
   }
@@ -469,7 +474,7 @@ function checkGoals() {
     if (notifyAll(ledgerWriterIds(g.ledger_id), {
       kind: overdue ? 'warn' : 'info', ledgerId: g.ledger_id,
       title: `${overdue ? '储蓄目标已过期' : '储蓄目标临近'}：${g.name}`,
-      body: `还差 ${(left / 100).toFixed(2)}，目标日 ${g.target_date} |${dedupeKey}`,
+      body: `还差 ${fmtAmount(left)}，目标日 ${g.target_date} |${dedupeKey}`,
       link: '/goals',
     })) n++;
   }

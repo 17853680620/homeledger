@@ -52,6 +52,16 @@ function assetStamp(rel) {
 
 db.init();
 ensureDbIdentity();
+
+// 时区自检：TZ 写错（POSIX 风格如 CST-8、大小写错）时 Node 会静默当成 UTC，日界整体偏移且没有任何提示 ——
+// 23:59 记一笔会落到另一天，周期账单 / 订阅补扣窗口、预算周期与所有「今天 / 明天」提醒全部错位。
+{
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const want = String(process.env.TZ || '').trim();
+  if (!tz || tz === 'Etc/Unknown' || (want && tz === 'UTC' && !/^(UTC|Etc\/UTC|GMT|Z)$/i.test(want))) {
+    console.warn(`[warn] 时区解析成了「${tz || '空'}」（TZ=${want || '未设'}）：记账的「今天」按 UTC 算，跨日会错位。请把 TZ 写成 IANA 名称（如 Asia/Shanghai）`);
+  }
+}
 bootstrapAdmin();
 
 /**
@@ -289,7 +299,7 @@ app.get('/healthz', (req, res) => {
     }
     // checks 只给运维看（HTTP 状态仍是 200，Docker 不会把容器判成不健康）：模型熔断中、还剩几秒，
     // 外部监控与 `curl /healthz` 都能看到 —— 原来熔断状态是模块私有变量，界面上与日志里都查不到
-    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState() } });
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '' } });
   } catch (e) {
     // 探活失败要留痕：外部监控只看到 503，运维得知道是磁盘满、权限还是库坏了（只记 code + message，不记路径）。
     // Docker HEALTHCHECK 每 30 秒打一次：同一分钟内只记一条，别把日志刷满。
