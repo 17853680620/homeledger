@@ -226,7 +226,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     }
 
     // 自动入库的防重：前端超时（2×服务端超时 + 15 秒）后用户重发同一句，第一次其实已经入库了 ——
-    // 响应丢了服务端不知道，用户看到的是「请求超时」，再发一次就记两遍。指纹与确认分支共用同一个 30 秒窗口。
+    // 响应丢了服务端不知道，用户看到的是「请求超时」，再发一次就记两遍。指纹与确认分支共用同一个 10 分钟窗口（CONFIRM_DEDUPE_MS）。
     // 放在存图与调模型之前：命中时这次请求什么都不做（不落盘截图、不花钱调模型）。
     const autoSaveOn = ai.getAiConfig().autoSave;
     const fingerprint = autoSaveOn ? chatFingerprint(ledgerId, req.session.userId, text, images) : null;

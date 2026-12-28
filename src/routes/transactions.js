@@ -116,11 +116,10 @@ router.get('/', auth.requireLogin, (req, res) => {
     pageSize: 40,
   };
   const result = txn.listTransactions(ledgerId, f);
-  const form = fd.txFormData(ledgerId, req.session.userId);
+  const form = fd.txFormData(ledgerId);
   res.render('transactions', {
     title: '账单明细', activeNav: 'transactions',
     f, result, groups: txn.groupByDate(result.rows), form, ignoredFilters,
-    totalPages: result.pages,
   });
 });
 
@@ -173,7 +172,7 @@ function categoryMismatch(ledgerId, type, categoryId) {
 router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const type = Object.hasOwn(TXN_TYPE_MAP, req.query.type) ? req.query.type : 'expense';
-  const form = fd.txFormData(ledgerId, req.session.userId);
+  const form = fd.txFormData(ledgerId);
   const prefill = {
     type,
     amount: req.query.amount || '',
@@ -213,7 +212,7 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
     if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
-    const form = fd.txFormData(ledgerId, req.session.userId);
+    const form = fd.txFormData(ledgerId);
     const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
       title: '记一笔', activeNav: 'new', mode: 'create', form,
@@ -229,11 +228,10 @@ router.get('/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
   const ledgerId = Number(res.locals.ledger.id);
   const t = txn.getTransaction(Number(req.params.id), ledgerId);
   if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
-  const form = fd.txFormData(ledgerId, req.session.userId);
+  const form = fd.txFormData(ledgerId);
   res.render('txn-form', {
     title: '编辑记录', activeNav: 'transactions', mode: 'edit', form, t: { ...t, categoryMismatch: categoryMismatch(ledgerId, t.type, t.category_id) },
     splitRows: txn.splitsOf(t.id),
-    splits: txn.splitsOf(t.id),
     images: att.listByTxn(t.id),
     // 乐观锁：保存时与库里的当前内容比对，不一致说明打开页面后别处改过
     sig: txn.contentSignature(t.id, ledgerId),
@@ -256,7 +254,7 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     const t = txn.getTransaction(id, ledgerId);
     // 记录已被别处删掉：再渲染表单只会得到 action=/transactions/undefined 的假页面
     if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
-    const form = fd.txFormData(ledgerId, req.session.userId);
+    const form = fd.txFormData(ledgerId);
     const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,

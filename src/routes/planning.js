@@ -464,7 +464,7 @@ router.get('/debts', auth.requireLogin, (req, res) => {
     title: '借贷台账', activeNav: 'debts', debts, receivable, payable,
     // 列表截到 300 条时把未结清的总数给页面：合计是全量，列表只是前 300 条，要说清楚
     openCount, openListed: open.length,
-    form: fd.txFormData(ledgerId), today: todayStr(),
+    form: fd.txFormData(ledgerId),
   });
 });
 

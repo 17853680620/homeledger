@@ -407,11 +407,6 @@ function toBase(amountCents, rate) {
   return Math.round(amountCents * (Number(rate) || 1));
 }
 
-/** 数字百分比，用于预算进度条 */
-function barPct(used, total) {
-  return clamp(pct(used, total), 0, 100);
-}
-
 /* ---------------- 审计日志中文化 ---------------- */
 const AUDIT_ACTIONS = {
   'login.success': '登录成功',
@@ -610,7 +605,7 @@ module.exports = {
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth,
   monthLabel, monthShort, lastMonths, firstWeekday,
-  pct, clamp, esc, colorFor, initials, uid, toBase, barPct,
+  pct, clamp, esc, colorFor, initials, uid, toBase,
   safeColor, safeIcon, safeUrl, inferAccountType, jsonForScript,
   isBlockedOutboundHost, assertSafeOutboundUrl, assertSafeOutboundHost,
   auditAction, auditTarget, auditDetail, avatarUrl,

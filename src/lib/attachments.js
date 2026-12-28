@@ -39,7 +39,6 @@ const MIME_EXT = {
 };
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 单张 8MB
-const MAX_IMAGES = 6;
 /**
  * 单个账本的附件总量上限（字节）。单张 8MB、单次 6 张、开放 API 120 次/分钟 —— 没有总量闸门的话，
  * 一个可写成员（或泄露的写令牌）能把数据卷写满，SQLite 写不进去整个应用就不可用了。
@@ -499,7 +498,7 @@ function uploadsSize(sub = '') {
 }
 
 module.exports = {
-  MIME_EXT, MAX_IMAGE_BYTES, MAX_IMAGES,
+  MIME_EXT, MAX_IMAGE_BYTES,
   ORPHAN_ATTACHMENT_DAYS, KEPT_ATTACHMENT_DAYS,
   uploadsRoot, webUrl, parseDataUrl, uploadsSize,
   signPath, verifyPath, signedUrl, serveUploads, SIGNED_URL_TTL_SEC,

@@ -31,10 +31,8 @@ router.get('/', auth.requireLogin, (req, res) => {
   const prevMonth = u.addMonths(month, -1);
   const prev = txn.summary(ledgerId, `${prevMonth}-01`, `${prevMonth}-31`);
 
-  const daily = txn.dailyBreakdown(ledgerId, range.start, range.end);
   const trend = txn.monthlyTrend(ledgerId, 6);
   const cats = txn.categoryBreakdown(ledgerId, range.start, range.end, 'expense');
-  const incomeCats = txn.categoryBreakdown(ledgerId, range.start, range.end, 'income');
   const overview = txn.accountOverview(ledgerId);
 
   const budgets = all(
@@ -84,10 +82,8 @@ router.get('/', auth.requireLogin, (req, res) => {
     month,
     monthLabel: u.monthLabel(month),
     cur, prev, prevMonth,
-    daily,
     trend,
     cats: cats.slice(0, 8),
-    incomeCats: incomeCats.slice(0, 6),
     overview,
     budgets,
     recent,

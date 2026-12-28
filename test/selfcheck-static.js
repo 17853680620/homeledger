@@ -3081,6 +3081,44 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && formView.includes("? 'auto' : 'smooth',"), '');
 }
 
+// 第一百零四批：代码健康度审计里「能删的」（视图上下文没人读的键 / 没人读的 res.locals / 死代码 / 多余参数 / 死注释）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const dashJs = read('src/routes/dashboard.js');
+  const accJs = read('src/routes/accounts.js');
+  const admJs = read('src/routes/admin.js');
+  const trJs = read('src/routes/transactions.js');
+  const repJs = read('src/routes/reports.js');
+  const serverJs = read('server.js');
+  const utilJs = read('src/lib/util.js');
+  const attJs = read('src/lib/attachments.js');
+  const dbJs = read('src/db.js');
+
+  ok('首页不再白跑「按天聚合」与「收入分类排行」（视图根本不读）',
+    !dashJs.includes('txn.dailyBreakdown(ledgerId, range.start, range.end)')
+    && !dashJs.includes("txn.categoryBreakdown(ledgerId, range.start, range.end, 'income')")
+    && !dashJs.includes('    daily,') && !dashJs.includes('incomeCats: incomeCats.slice(0, 6),'), '');
+  ok('账户页不再白跑预算查询、导出页不再白跑年份列表',
+    !accJs.includes('budgetsByAccount') && !admJs.includes('SELECT DISTINCT substr(txn_date,1,4)'), '');
+  ok('明细页不再传 totalPages、编辑页不再把 splitsOf 跑两遍、报表不再传 days',
+    !trJs.includes('totalPages: result.pages,') && !trJs.includes('    splits: txn.splitsOf(t.id),')
+    && !repJs.includes('trend, days, chartDays,'), '');
+  ok('server.js 不再注入 5 个没有任何视图读过的 res.locals',
+    !serverJs.includes('res.locals.appVersion') && !serverJs.includes('res.locals.TXN_TYPE_MAP')
+    && !serverJs.includes('res.locals.PRIMARY_TXN_TYPES') && !serverJs.includes('res.locals.now')
+    && !serverJs.includes('res.locals.needsSetup'), '');
+  ok('没人调用的 barPct / MAX_IMAGES（attachments）/ PRIMARY_TXN_TYPES 已删',
+    !utilJs.includes('function barPct') && !attJs.includes('const MAX_IMAGES = 6;')
+    && !dbJs.includes('const PRIMARY_TXN_TYPES'), '');
+  ok('txFormData 的多余第二个参数已去掉（签名只收一个）',
+    !trJs.includes('fd.txFormData(ledgerId, req.session.userId)')
+    && !read('src/routes/subscriptions.js').includes('fd.txFormData(ledgerId, req.session.userId)'), '');
+  ok('过期与死注释已修正（防重窗口 30 秒 → 10 分钟、录音上限 20 秒 → 60 秒、通知账本兜底的口径）',
+    read('src/routes/ai.js').includes('共用同一个 10 分钟窗口')
+    && read('public/js/app.js').includes('或到 60 秒上限')
+    && read('src/lib/notify/config.js').includes('resolveLedgerId 对 0 的处理是'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

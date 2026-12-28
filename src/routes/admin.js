@@ -639,7 +639,7 @@ router.get('/ledgers', auth.requireLogin, (req, res) => {
      ORDER BY l.is_archived, l.sort_order, l.id`,
     req.session.userId
   );
-  res.render('ledgers', { title: '账本管理', activeNav: 'ledgers', rows, today: todayStr() });
+  res.render('ledgers', { title: '账本管理', activeNav: 'ledgers', rows });
 });
 
 router.post('/ledgers', auth.requireLogin, (req, res) => {
@@ -959,11 +959,7 @@ router.get('/export', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const form = fd.txFormData(ledgerId);
-  const years = all(
-    "SELECT DISTINCT substr(txn_date,1,4) AS y FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY y DESC",
-    ledgerId
-  ).map((r) => r.y);
-  res.render('export', { title: '导出备份', activeNav: 'export', form, years, isAdmin: !!res.locals.user.is_admin });
+  res.render('export', { title: '导出备份', activeNav: 'export', form, isAdmin: !!res.locals.user.is_admin });
 });
 
 /** 导出分批大小：每批查这么多行、拼成一块写出，十万级流水也不会把整表读进内存 */

@@ -85,7 +85,7 @@ router.get('/subscriptions', auth.requireLogin, (req, res) => {
     sums, presetGroups: PRESET_GROUPS, today: todayStr(),
     // 积压清单：扣费日已过但还没记账的订阅（口径与 lib/subscriptions.runDue 一致）
     backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
-    form: fd.txFormData(ledgerId, req.session.userId),
+    form: fd.txFormData(ledgerId),
     edit: null,
   });
 });
@@ -105,7 +105,7 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
     title: '编辑订阅', activeNav: 'subscriptions',
     sums, presetGroups: PRESET_GROUPS, today: todayStr(),
     backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
-    form: fd.txFormData(ledgerId, req.session.userId),
+    form: fd.txFormData(ledgerId),
     edit: { ...subs.decorate(row), account_name: accName || null, category_name: catName || null },
     history: subs.chargesOf(ledgerId, row.id),
   });

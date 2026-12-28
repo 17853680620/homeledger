@@ -131,7 +131,7 @@ router.get('/reports', auth.requireLogin, (req, res) => {
 
   res.render('reports', {
     title: '报表分析', activeNav: 'reports',
-    range, kind, sum, cats, subcats, trend, days, chartDays, chartByMonth, members, netWorth, overview,
+    range, kind, sum, cats, subcats, trend, chartDays, chartByMonth, members, netWorth, overview,
     compare, weekday, expenseCount, maxDay, activeDays,
     top: req.query.top || null,
     topId: req.query.top_id || '',

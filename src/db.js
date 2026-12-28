@@ -975,7 +975,6 @@ const TXN_TYPES = [
 ];
 const TXN_TYPE_MAP = Object.fromEntries(TXN_TYPES.map((t) => [t.key, t]));
 /** 记一笔时最常见的四项，其余收在“更多类型”里 */
-const PRIMARY_TXN_TYPES = ['expense', 'income', 'transfer', 'lend'];
 
 /* --------------------------------- 分类种子 -------------------------------- */
 
@@ -1279,7 +1278,7 @@ module.exports = {
   // FOREIGN_KEYS：test/verify-fk.js 用它核对每一条外键都真的建出来了
   FOREIGN_KEYS,
   ACCOUNT_TYPES, ACCOUNT_TYPE_MAP,
-  TXN_TYPES, TXN_TYPE_MAP, PRIMARY_TXN_TYPES,
+  TXN_TYPES, TXN_TYPE_MAP,
   getSetting, setSetting,
   init,
   createDefaultLedger, createDefaultAccounts, addLedgerMember,

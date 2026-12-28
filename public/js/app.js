@@ -489,7 +489,7 @@
   }
 
   /**
-   * 录音上传识别引擎：start() 开始录音，stop()（或到 20 秒上限）收工并上传转写。
+   * 录音上传识别引擎：start() 开始录音，stop()（或到 60 秒上限，ASR_MAX_MS）收工并上传转写。
    * 回调接口与另外两个引擎一致。
    */
   function createAsrInput(cb, userReleased) {

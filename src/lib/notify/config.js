@@ -153,8 +153,9 @@ function saveNotifyConfig(body = {}) {
   // 密钥：留空 = 保持原值；勾选清除才清空
   const secret = (key, clearKey, old) => (body[clearKey] ? '' : (str(key) || old));
 
-  // 「原账本已删除或已归档」是下拉里的 disabled 占位项、提交为空：不能静默落成 0（自动 = 第一个未归档账本），
-  // 那会把别的账本的收支 / 净资产发到原先为那个账本配的渠道
+  // 「原账本已删除或已归档」是下拉里的 disabled 占位项、提交为空：存成 0 就是「自动」，
+  // 而 resolveLedgerId 对 0 的处理是「没配账本就返回 0、不兜底」（早先会兜底到第一个未归档账本，
+  // 那会把别的账本的收支 / 净资产发到原先为那个账本配的渠道）
   const rawLedger = str('notify.ledger_id');
   if (!rawLedger) throw new Error('请先选择要汇总的账本');
   const ledgerId = Number(rawLedger) || 0;

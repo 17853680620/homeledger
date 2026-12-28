@@ -81,7 +81,7 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
     const y = padT + (innerH * i) / 4;
     const val = max - (max * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}" stroke-width="1"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, val >= 1000 ? 0 : 0)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
   }
   // 柱子
   labels.forEach((lab, i) => {

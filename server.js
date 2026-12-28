@@ -279,7 +279,6 @@ app.use((req, res, next) => {
 });
 
 app.use((req, res, next) => {
-  res.locals.appVersion = APP_VERSION;
   // 静态资源版本参数 = 应用版本 + 文件修改时间。
   // 只用应用版本会在"版本没变但文件改了"时继续命中浏览器缓存（换头像按钮无反应就是这个问题），
   // 拼上 mtime 后任何一次文件改动都会自动失效旧缓存。
@@ -293,8 +292,6 @@ app.use((req, res, next) => {
   res.locals.helpers = util;
   res.locals.charts = charts;
   res.locals.TXN_TYPES = db.TXN_TYPES;
-  res.locals.TXN_TYPE_MAP = db.TXN_TYPE_MAP;
-  res.locals.PRIMARY_TXN_TYPES = db.PRIMARY_TXN_TYPES;
   res.locals.ACCOUNT_TYPES = db.ACCOUNT_TYPES;
   res.locals.ACCOUNT_TYPE_MAP = db.ACCOUNT_TYPE_MAP;
   res.locals.ROLE_LABEL = auth.ROLE_LABEL;
@@ -305,7 +302,6 @@ app.use((req, res, next) => {
   // 前端的 AI 请求超时跟着它走：写死 90 秒的话，设置页调到 120 秒后服务端还没超时前端就先放弃了
   res.locals.aiTimeoutMs = Number(db.getSetting('ai.timeout_ms', 90000)) || 90000;
   res.locals.today = db.todayStr();
-  res.locals.now = db.nowStr();
   res.locals.activeNav = '';
   const aiLib = require('./src/lib/ai');
   res.locals.aiUsable = aiLib.isAiUsable();
@@ -359,7 +355,6 @@ app.use((req, res, next) => {
 /** 首次运行且无用户 → 强制进入初始化 */
 app.use((req, res, next) => {
   const hasUser = Number(db.get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0;
-  res.locals.needsSetup = !hasUser;
   if (!hasUser && !['/setup', '/healthz'].includes(req.path) && !req.path.startsWith('/static')) {
     return res.redirect('/setup');
   }

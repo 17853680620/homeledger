@@ -75,14 +75,13 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   for (const a of accounts) {
     (groups[a.type] = groups[a.type] || []).push(a);
   }
-  const budgetsByAccount = all("SELECT * FROM budgets WHERE ledger_id = ? AND scope = 'account' AND is_active = 1", ledgerId);
   // 全新账本：账户余额全是 0 且还没有任何流水 —— 提醒先填实际余额。
   // 不提醒的话，用户记下第一笔支出，净资产立刻变成负数，会以为记错了
   const noTxns = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL', ledgerId)?.c || 0) === 0;
   const allZero = noTxns && accounts.length > 0 && accounts.every((a) => Number(a.balance_cents || 0) === 0);
   res.render('accounts', {
     title: '账户管理', activeNav: 'accounts',
-    accounts, archived, groups, overview, budgetsByAccount, allZero,
+    accounts, archived, groups, overview, allZero,
     typeFixes: typeFixCandidates(ledgerId),
   });
 });

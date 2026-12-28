@@ -1300,7 +1300,6 @@ function accountOverview(ledgerId) {
   return { accounts, assets, liabilities, net, receivable, payable };
 }
 
-/** 累计净支出（用于净资产走势的近似） */
 /**
  * 各类流水对「计入净资产的账户」余额的影响，写成 SQL 片段。
  * 逐条对应 db.js 的 txnEffects —— 改那边必须同步改这里（两边各有一条静态自检守着）：
