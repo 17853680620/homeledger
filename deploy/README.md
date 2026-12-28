@@ -151,10 +151,11 @@ NAS 应用商店更新 `:latest` 会同时换掉这 5 条路径的 docker CLI �
 [warn] 帮手镜像 ID 变了：sha256:…（预期 sha256:adaf9533…）—— NAS 应用商店可能更新过它
 ```
 
-当前预期 ID：`sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52`（2026-12-26 记录）。
+当前预期 ID 只记在**一处**：`scripts/helper-image.env`（五个脚本都 source 它，2026-12-28 起；此前是 5 个脚本
+各写一份、文档里再写一份，应用商店更新一次要改 6 处）。核对方法：在 NAS 上 `docker image inspect jenkins-jenkins:latest --format '{{.Id}}'`。
 
-看到警告后：核对新镜像是否还带 docker CLI 与 HEALTHCHECK；确认没问题就把这个 ID 更新到 5 个脚本里
-（或用环境变量 `HELPER_ID_EXPECTED` 覆盖）。要彻底摆脱对应用商店的依赖，可以把帮手镜像收进仓库
+看到警告后：核对新镜像是否还带 docker CLI 与 HEALTHCHECK；确认没问题就把 `scripts/helper-image.env` 里那个 ID
+换掉（或用环境变量 `HELPER_ID_EXPECTED` 覆盖）。要彻底摆脱对应用商店的依赖，可以把帮手镜像收进仓库
 （`deploy/helper.Dockerfile` + 流水线构建推 Harbor —— 那时才有 digest 可钉）。
 
 ## 还原演练（备份没验证过 = 没有备份）

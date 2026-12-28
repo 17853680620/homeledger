@@ -3554,6 +3554,26 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('deploy/README.md').includes('手动回滚前先拿部署锁'), '');
 }
 
+// 第一百一十七批：帮手镜像的预期 ID 收敛到 scripts/helper-image.env
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const DIGEST = 'sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52';
+  const scripts = ['deploy.sh', 'rollback.sh', 'smoke.sh', 'verify_deploy_state.sh', 'precheck-orphans.sh'];
+  const envFile = read('scripts/helper-image.env');
+  const readme = read('deploy/README.md');
+  ok('帮手镜像的预期 ID 只写在 scripts/helper-image.env 一处，五个脚本都 source 它',
+    envFile.includes(DIGEST)
+    && scripts.every((s) => read(`scripts/${s}`).includes('helper-image.env'))
+    && scripts.every((s) => !read(`scripts/${s}`).includes(DIGEST))
+    && !readme.includes(DIGEST) && readme.includes('scripts/helper-image.env'), '');
+  ok('缺这个文件时明确报错而不是静默不警告（deploy / rollback 用 SCRIPT_DIR，其余用 BASH_SOURCE 定位）',
+    read('scripts/deploy.sh').includes('[ -f "${SCRIPT_DIR}/helper-image.env" ] ||')
+    && read('scripts/rollback.sh').includes('[ -f "${SCRIPT_DIR}/helper-image.env" ] ||')
+    && read('scripts/smoke.sh').includes('HELPER_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper-image.env"')
+    && read('scripts/verify_deploy_state.sh').includes('HELPER_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper-image.env"')
+    && read('scripts/precheck-orphans.sh').includes('HELPER_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper-image.env"'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

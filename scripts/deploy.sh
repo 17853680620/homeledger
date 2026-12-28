@@ -56,8 +56,9 @@ cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollbac
 HELPER_IMAGE="${HELPER_IMAGE:-jenkins-jenkins:latest}"
 # 帮手镜像没有 RepoDigest（本地构建），钉不了 digest：NAS 应用商店更新 :latest 会换掉 docker CLI 与
 # entrypoint，5 条部署关键路径同时受影响。这里只警告不中止 —— 拦的话 NAS 一次更新就会让所有部署失败。
-# 预期 ID 记在 deploy/README.md，核对后更新这里（或用环境变量 HELPER_ID_EXPECTED 覆盖）。
-HELPER_ID_EXPECTED="${HELPER_ID_EXPECTED:-sha256:adaf9533eaf9f2a40a30995240174bb5185fad33cc0fa0fa2421a68336dd0a52}"
+# 预期 ID 的唯一来源是 scripts/helper-image.env（五个脚本共用这份，核对后改那一处；也可用环境变量覆盖）。
+[ -f "${SCRIPT_DIR}/helper-image.env" ] || { err "缺少 ${SCRIPT_DIR}/helper-image.env（帮手镜像预期 ID 的唯一来源）"; exit 2; }
+. "${SCRIPT_DIR}/helper-image.env"
 HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
 if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
   echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
