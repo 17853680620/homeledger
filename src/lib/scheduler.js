@@ -10,7 +10,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP } = require('../db');
+const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP, DATA_DIR } = require('../db');
 const { notify, ledgerWriterIds, notifyAdminIds, alreadyNotified } = require('./auth');
 const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
@@ -666,6 +666,17 @@ function cleanup() {
   step('孤儿文件', () => {
     const root = attach.uploadsRoot();
     if (!fs.existsSync(root)) return;
+    // 还原宽限期：还原后库里 attachments 回到备份时间点，之后上传的截图在库里没有行、
+    // mtime 又是上传时刻（可能是一年前）—— 不给宽限的话这一轮就把它们删光（用户以为有 7 天）。
+    // 标记由还原上传时写入（data/orphan-grace-until），过期后照常清理。
+    try {
+      const graceFile = path.join(DATA_DIR, 'orphan-grace-until');
+      if (fs.existsSync(graceFile)) {
+        const until = new Date(fs.readFileSync(graceFile, 'utf8').trim());
+        if (Number.isFinite(until.getTime()) && until.getTime() > Date.now()) return;
+        try { fs.unlinkSync(graceFile); } catch { /* 删不掉就下一轮再试 */ }
+      }
+    } catch { /* 标记读不了就照常清理 */ }
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let removed = 0;
     // 一次取全量 rel_path 在内存里比对：原来逐个文件查一次库，1 万张截图就是 1 万次同步查询

@@ -751,6 +751,9 @@ function withForeignKeys(body, specs, table) {
  * 确认这些行可以删掉、显式设了 HL_FK_DROP_ORPHANS 才删，并在日志里点名、留 rowid 样本。
  * @returns {number} 清理的总行数
  */
+/** 外键迁移里删掉过行的账本：迁移成功后要各重算一次余额（见 migrateForeignKeys） */
+const ledgersNeedingRecalc = new Set();
+
 function cleanOrphans(specs) {
   let total = 0;
   const notes = [];
@@ -776,6 +779,15 @@ function cleanOrphans(specs) {
           `AND NOT EXISTS (SELECT 1 FROM "${parent}" p WHERE p.id = "${table}"."${column}")；` +
           `确认可以删掉再设 HL_FK_DROP_ORPHANS=true 重启`
         );
+      }
+      // 删掉的行所属账本要重算余额：这些流水原本算在 accounts.balance_cents 里，
+      // 迁移流程里没有别的地方会重算 —— 不补这一次，余额与流水合计就永久对不上，
+      // 界面上也没有任何不一致信号，应用里也没有「重算全部余额」的入口。
+      if (tableColumns(table).some((c) => c.name === 'ledger_id')) {
+        for (const r of all(`SELECT DISTINCT ledger_id FROM "${table}" WHERE ${where}`)) {
+          const id = Number(r.ledger_id);
+          if (id) ledgersNeedingRecalc.add(id);
+        }
       }
       run(`DELETE FROM "${table}" WHERE ${where}`);
       notes.push(`${table}.${column} 删除 ${n} 行（HL_FK_DROP_ORPHANS 已开，rowid 示例：${sampleText}）`);
@@ -855,6 +867,11 @@ function migrateForeignKeys() {
   }
   // 表结构变了：预编译语句缓存里的旧语句作废（node:sqlite 会自己重新 prepare，这里只是顺手清干净）
   cache.clear();
+  // 迁移里删过孤儿行的账本：余额要按剩下的流水重算（见 cleanOrphans 的说明）
+  for (const id of ledgersNeedingRecalc) {
+    try { recalcBalances(id); } catch (e) { console.error(`[db] 外键迁移后重算账本 ${id} 的余额失败：${e.message}`); }
+  }
+  ledgersNeedingRecalc.clear();
   return true;
 }
 
@@ -1267,4 +1284,7 @@ module.exports = {
   init,
   createDefaultLedger, createDefaultAccounts, addLedgerMember,
   txnEffects, recalcBalances,
+  // SCHEMA_VERSION：还原校验用 —— 库比代码新才该拒，不能拿「当前库的 user_version」当上限
+  //（外键迁移中止期间当前库停在旧版本号，会把所有较新的备份都拒掉）
+  SCHEMA_VERSION,
 };

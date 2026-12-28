@@ -1167,8 +1167,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adm.includes('默认账户已停用：请先在「账户管理」里恢复它'), '');
   ok('还原备份除了魔数与 quick_check 还校验核心表（别的应用的 SQLite 文件也能过前两项）',
     adm.includes("name IN ('users','ledgers','transactions')") && adm.includes('Number(core.c) !== 3'), '');
-  ok('待还原文件先写临时文件再 rename（直接写最终名的话崩溃会留下截断文件）',
-    adm.includes('restore-pending-${Date.now()}.tmp') && adm.includes('fs.renameSync(pendingTmp'), '');
+  ok('待还原文件先写临时文件再 rename（直接写最终名的话崩溃会留下截断文件），临时名带随机后缀（并发同毫秒不互相覆盖）',
+    adm.includes('restore-pending-${Date.now()}-${crypto.randomBytes(4)') && adm.includes('fs.renameSync(pendingTmp')
+    && adm.includes('fs.fsyncSync(fd)'), '');
   ok('JSON 导出补上标签关联与附件元数据（原来 tags 导出了但流水挂的标签全丢）',
     adm.includes("['transaction_tags'") && adm.includes("['attachments'")
     && adm.includes("cursorCol = 'id'"), '');
@@ -2543,9 +2544,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const exportView = read('src/views/export.ejs');
 
   // 断言只取单行片段：工作区是 CRLF，跨行片段匹配不上
-  ok('导出表头在原 14 列之后追加 6 列（前 14 列顺序不变，旧解析脚本不受影响）',
+  ok('导出表头在原 14 列之后追加 7 列（前 14 列顺序不变，旧解析脚本不受影响）；订单号让导出再导入时指纹对得上',
     importersJs.includes("const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态',")
-    && importersJs.includes("'流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数']"), '');
+    && importersJs.includes("'流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数', '订单号']")
+    && importersJs.includes('function orderNoOf(t) {'), '');
   ok('分摊与附件数按批查（每批两次查询，不逐行 N+1）',
     importersJs.includes('SELECT transaction_id, member_name, share_cents FROM splits')
     && importersJs.includes('WHERE ledger_id = ? AND transaction_id IN (${ph}) ORDER BY id')
@@ -2953,6 +2955,43 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes('if (v === amt.value) return;') && appJs.includes('amt.setSelectionRange(q, q);'), '');
   ok('批量条：同一表单的其它提交按钮一起置灰；导入：提交在途时不换文件',
     appJs.includes('同一表单的其它提交按钮也一起置灰') && appJs.includes('提交在途时不换文件'), '');
+}
+
+// 第一百批：备份 / 还原 / 导出 / 迁移的数据安全（3 条 P0 + 5 条 P1）与 2 条安全 DoS
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const admJs = read('src/routes/admin.js');
+  const attJs = read('src/lib/attachments.js');
+  const impJs = read('src/lib/importers.js');
+  const dbJs = read('src/db.js');
+  const schJs = read('src/lib/scheduler.js');
+  const sweepJs = read('src/lib/backup-sweep.js');
+  const xlsxJs = read('src/lib/xlsx.js');
+  const serverJs = read('server.js');
+  const exportView = read('src/views/export.ejs');
+
+  ok('回收站 30 天从「删除时刻」起算（rename 保留原 mtime，老截图一进回收站就会被清）',
+    attJs.includes('fs.utimesSync(dest, now, now);'), '');
+  ok('还原后给孤儿截图清理 7 天宽限（原来启动 3 秒后第一轮就把备份时间点之后上传的截图删光）',
+    admJs.includes("'orphan-grace-until'") && schJs.includes('orphan-grace-until'), '');
+  ok('导入去重不限 source + 导出带订单号 + 导出页写明 CSV 不能还原本应用',
+    !impJs.includes("ledgerId, 'import', ...(minDate") && impJs.includes('function orderNoOf(t) {')
+    && exportView.includes('CSV 不能用来还原本应用'), '');
+  ok('外键迁移删掉孤儿流水后重算受影响账本的余额',
+    dbJs.includes('ledgersNeedingRecalc') && dbJs.includes('recalcBalances(id)'), '');
+  ok('安全备份改成回滚日志模式（还原入口不再拒收自己刚发的备份）+ 落盘 fsync + 权限 600',
+    admJs.includes('PRAGMA journal_mode = DELETE') && admJs.includes('fs.fsyncSync(fd)')
+    && admJs.includes('fs.chmodSync(target, 0o600)'), '');
+  ok('还原临时文件失败时清掉 + 备份清扫认它；临时名带随机后缀',
+    admJs.includes('try { fs.unlinkSync(pendingTmp); }') && sweepJs.includes('RESTORE_TMP_RE')
+    && admJs.includes('restore-pending-${Date.now()}-${crypto.randomBytes(4).toString'), '');
+  ok('还原校验的结构版本上限取代码版本（迁移中止期间不再把所有较新的备份都拒掉）',
+    admJs.includes("require('../db').SCHEMA_VERSION") && dbJs.includes('  SCHEMA_VERSION,'), '');
+  ok('xlsx 解析用 indexOf 线性推进（原来的正则组合是 O(n²)，一份 32KB 的构造文件就能挂死全站）',
+    xlsxJs.includes('function nextTag(xml, tag, from) {') && !xlsxJs.includes('const rowRe =')
+    && !xlsxJs.includes('const siRe ='), '');
+  ok('带包体的请求有并发上限（原来几十个并发 4MB 请求就能把内存顶到 OOM）',
+    serverJs.includes('bodyInflight') && serverJs.includes("inflight(8,"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

@@ -91,16 +91,50 @@ function decodeXml(s) {
     .replace(/&amp;/g, '&');
 }
 
+/**
+ * 在 xml 里从 from 起找下一个 `<tag …>…</tag>`（或自闭合 `<tag …/>`），找不到返回 null。
+ * @returns {{attrs:string, inner:string, next:number}|null}
+ *
+ * 用 indexOf 推进而不是正则 exec：正则的「贪婪 + 惰性」组合（`<row\b[^>]*>([\s\S]*?)<\/row>`）在遇到
+ * 大量未闭合的 <row> 时是 O(n²) —— 每个 `<row` 位置都要从那里一路扫到文末找 `</row>`。
+ * 一份只含 `<row>` 重复的构造 xlsx（解压后正好卡在 32MB 闸门内）就能把单进程挂死：解析是同步的、
+ * 跑在主线程的导入串行锁里，全站页面 / 开放 API / healthz 一起无响应。
+ */
+function nextTag(xml, tag, from) {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let s = xml.indexOf(open, from);
+  while (s >= 0) {
+    // 标签名边界：<row 后面必须是 > 或 / 或空白（否则 <rowx> 也算）
+    const c = xml[s + open.length];
+    if (c === '>' || c === '/' || c === ' ' || c === '\t' || c === '\n' || c === '\r') {
+      const gt = xml.indexOf('>', s);
+      if (gt < 0) return null;
+      const attrs = xml.slice(s + open.length, gt);
+      if (attrs.endsWith('/')) return { attrs: attrs.slice(0, -1), inner: '', next: gt + 1 };
+      const e = xml.indexOf(close, gt);
+      if (e < 0) return null; // 未闭合：整个文档里都没有，直接结束（线性）
+      return { attrs, inner: xml.slice(gt + 1, e), next: e + close.length };
+    }
+    s = xml.indexOf(open, s + open.length);
+  }
+  return null;
+}
+
 /** sharedStrings.xml → 字符串数组（富文本会被拆成多段 <t>，要拼起来） */
 function parseSharedStrings(xml) {
   const out = [];
-  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
-  let m;
-  while ((m = siRe.exec(xml))) {
+  for (let p = 0; ;) {
+    const si = nextTag(xml, 'si', p);
+    if (!si) break;
+    p = si.next;
     let text = '';
-    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
-    let t;
-    while ((t = tRe.exec(m[1]))) text += decodeXml(t[1]);
+    for (let q = 0; ;) {
+      const t = nextTag(si.inner, 't', q);
+      if (!t) break;
+      q = t.next;
+      text += decodeXml(t.inner);
+    }
     out.push(text);
   }
   return out;
@@ -116,28 +150,30 @@ function colIndex(ref) {
 function parseSheet(xml, shared) {
   const rows = [];
   let totalCells = 0;
-  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
-  let rm;
-  while ((rm = rowRe.exec(xml))) {
+  for (let p = 0; ;) {
+    const row = nextTag(xml, 'row', p);
+    if (!row) break;
+    p = row.next;
     const cells = [];
     // 单元格可能是自闭合 <c r="A1"/>（空），也可能是 <c ...>…</c>
-    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
-    let cm;
-    while ((cm = cellRe.exec(rm[1]))) {
-      const attrs = cm[1] || '';
-      const inner = cm[2] || '';
+    for (let q = 0; ;) {
+      const cell = nextTag(row.inner, 'c', q);
+      if (!cell) break;
+      q = cell.next;
+      const attrs = cell.attrs;
+      const inner = cell.inner;
       const ref = (attrs.match(/\sr="([A-Z]+)\d+"/) || [])[1];
       const type = (attrs.match(/\st="([^"]+)"/) || [])[1];
       let value;
       if (type === 's') {
-        const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
-        value = v === undefined ? '' : (shared[Number(v)] ?? '');
+        const v = nextTag(inner, 'v', 0);
+        value = v ? (shared[Number(v.inner)] ?? '') : '';
       } else if (type === 'inlineStr') {
-        const t = inner.match(/<t\b[^>]*>([\s\S]*?)<\/t>/);
-        value = t ? decodeXml(t[1]) : '';
+        const t = nextTag(inner, 't', 0);
+        value = t ? decodeXml(t.inner) : '';
       } else {
-        const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
-        value = v === undefined ? '' : decodeXml(v);
+        const v = nextTag(inner, 'v', 0);
+        value = v ? decodeXml(v.inner) : '';
       }
       const col = ref ? colIndex(ref) : cells.length;
       // 列号来自文件里的 r="A1"，不可信：一个 r="ZZZZZZZZ1" 就是 2e11，下面的补空循环会把单线程进程撑爆。

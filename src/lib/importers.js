@@ -518,10 +518,13 @@ function buildDupSet(ledgerId, list) {
   const set = new Set();
   const dates = list.map((r) => r.txn_date).filter(Boolean).sort();
   const [minDate, maxDate] = dates.length ? [dates[0], dates[dates.length - 1]] : [null, null];
+  // 不限 source：手工 / 周期账单 / 订阅 / 开放 API / AI 记的流水同样要参与去重 ——
+  // 否则把「导出 CSV」再导入回同一账本时，这些行不在指纹集合里，会整批重复入库（金额翻倍），
+  // 而预览还显示「0 笔重复」。
   for (const t of all(
-    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ? AND source = ?'
+    'SELECT txn_date, amount_base_cents, merchant, ai_json, type FROM transactions WHERE ledger_id = ?'
     + (minDate ? ' AND txn_date BETWEEN ? AND ?' : ''),
-    ledgerId, 'import', ...(minDate ? [minDate, maxDate] : [])
+    ledgerId, ...(minDate ? [minDate, maxDate] : [])
   )) {
     let meta = null;
     try { meta = t.ai_json ? JSON.parse(t.ai_json) : null; } catch { /* 旧记录的 ai_json 不是 JSON */ }
@@ -891,8 +894,16 @@ function csvEscape(v) {
 }
 
 // 新列一律追加在末尾：已有的 14 列顺序不变，别人拿旧表头解析的脚本不受影响
+// 订单号追加在末尾（前 14 列顺序不变，旧解析脚本不受影响）：导入侧按「订单号」列绑定，
+// 导出再导入回同一账本时指纹才对得上（否则库里带订单号的行与 CSV 行的指纹永远不同）。
 const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态',
-  '流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数'];
+  '流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数', '订单号'];
+
+/** 导入时存进 ai_json 的订单号（手工记的流水没有）；解析失败按空处理 */
+function orderNoOf(t) {
+  if (!t.ai_json) return '';
+  try { return String((JSON.parse(t.ai_json) || {}).order_no || ''); } catch { return ''; }
+}
 
 /**
  * 导出用的行。分摊明细与附件数按**批**取（每批两次查询，不逐行查）：
@@ -925,6 +936,7 @@ function exportRows(ledgerId, rows) {
     t.tag_names || '', t.source, t.status,
     t.id, t.rate ?? 1, t.is_reimbursable ? '是' : '否', t.reimbursed_at || '',
     (splitMap.get(Number(t.id)) || []).join('；'), attachMap.get(Number(t.id)) || 0,
+    orderNoOf(t),
   ]);
 }
 

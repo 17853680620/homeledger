@@ -147,6 +147,15 @@ const parseBody = (small, big) => (req, res, next) => {
   if (ANON_BODY_PATHS.test(req.path)) return small(req, res, next);
   return skipGlobalBody(req) ? next() : big(req, res, next);
 };
+// 全局解析器排在鉴权与限流之前，匿名请求也能把 4MB 读进内存解析完才被拒：没有并发上限的话，
+// 几十个并发 4MB POST（每个峰值 20–40MB V8 堆）就能越过 mem_limit 1g 把进程 OOM kill，
+// 而 restart: unless-stopped 拉起来又能再打 —— 崩溃循环期间所有用户请求中断、正在写的导入 / 还原事务丢失。
+// 只给「带包体的请求」发名额（静态资源与 GET 页面不受影响），满了直接 503。
+const bodyInflight = require('./src/lib/ratelimit').inflight(8, '请求太集中，请稍后重试');
+app.use((req, res, next) => {
+  const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
+  return hasBody ? bodyInflight(req, res, next) : next();
+});
 app.use(parseBody(smallUrlencoded, urlencodedParser));
 app.use(parseBody(smallJson, jsonParser));
 

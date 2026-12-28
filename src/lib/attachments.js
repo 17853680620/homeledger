@@ -411,6 +411,10 @@ function moveToTrash(rel) {
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.renameSync(abs, dest);
+    // rename 保留原 mtime：上传超过 30 天的截图一进回收站就会被 purgeTrash 判成「超过 30 天没动过」
+    // 当场删掉 ——「误删可从 .trash 找回（留 30 天）」对老截图就是假的。30 天要从「删除时刻」起算。
+    const now = new Date();
+    fs.utimesSync(dest, now, now);
     return true;
   } catch { return false; }
 }

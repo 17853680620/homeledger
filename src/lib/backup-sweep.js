@@ -15,6 +15,9 @@ const { DATA_DIR, todayStr } = require('../db');
 /** 备份下载用的临时副本名：带随机后缀，并发请求不会互相覆盖 */
 const backupTempName = () => `backup-${todayStr()}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`;
 const BACKUP_TEMP_RE = /^backup-\d{4}-\d{2}-\d{2}-\d+(?:-[0-9a-f]{8})?\.db$/;
+// 还原上传的临时副本：进程在写文件与 rename 之间被杀、或磁盘满时留下（最大 64MB 的截断库）。
+// restore-pending.db 本身仍然不碰 —— 那是等用户手工替换的正式文件。
+const RESTORE_TMP_RE = /^restore-pending-.*\.tmp$/;
 
 
 /**
@@ -27,7 +30,7 @@ function sweepBackupTemps() {
   const STALE_MS = 10 * 60 * 1000;
   try {
     for (const f of fs.readdirSync(DATA_DIR)) {
-      if (!BACKUP_TEMP_RE.test(f)) continue;
+      if (!BACKUP_TEMP_RE.test(f) && !RESTORE_TMP_RE.test(f)) continue;
       const p = path.join(DATA_DIR, f);
       try {
         if (Date.now() - fs.statSync(p).mtimeMs > STALE_MS) fs.unlinkSync(p);

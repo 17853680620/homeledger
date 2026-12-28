@@ -1142,6 +1142,20 @@ function safeCopyDb(target) {
     try { fs.unlinkSync(target); } catch { /* ignore */ }
     throw e;
   }
+  try {
+    // 落盘：copyFileSync 不 fsync，掉电后副本可能是 0 字节 —— 而它正是出事时唯一的回滚文件
+    const fd = fs.openSync(target, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  } catch { /* fsync 失败不影响已写出的内容 */ }
+  try {
+    // 副本默认还是 WAL 模式（文件头第 18/19 字节 = 2），而还原入口的 inspectDb 开头就拒 WAL ——
+    // 最需要回滚的那一刻 UI 路径是关的。改成回滚日志模式：内容不变，可以直接回传。
+    const conn = new DatabaseSync(target);
+    try { conn.exec('PRAGMA journal_mode = DELETE'); } finally { conn.close(); }
+  } catch (e) {
+    console.warn('[backup] 安全备份未能改回回滚日志模式（仍可手工停容器改名回滚）：', e && e.message);
+  }
+  try { fs.chmodSync(target, 0o600); } catch { /* 权限改不了不影响内容 */ }
 }
 
 // 备份临时副本与 pre-restore-* 的清理挪到了 lib/backup-sweep：原来只在模块加载时跑一次，
@@ -1209,7 +1223,12 @@ function inspectDb(buf) {
       reason: '这份备份像是在服务运行时直接拷贝数据库文件得到的（库仍是 WAL 模式），可能缺了已提交但还没落盘的流水：还原后最近的记录会凭空消失。请改用「下载 .db 数据库」得到的备份，或停掉容器后把整个 data 目录拷出来再用其中的数据库文件。',
     };
   }
-  const curVersion = Number(get('PRAGMA user_version')?.user_version || 0);
+  // 上限取「当前库」与「代码」里较大的那个：外键迁移中止期间当前库会停在旧版本号，
+  // 拿它当上限会把所有较新的备份都拒掉 —— 而那恰恰是最需要还原的时候
+  const curVersion = Math.max(
+    Number(get('PRAGMA user_version')?.user_version || 0),
+    Number(require('../db').SCHEMA_VERSION || 0),
+  );
   // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
   // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
   const tmp = path.join(os.tmpdir(), `restore-check-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
@@ -1281,11 +1300,29 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     safeCopyDb(safety);
     // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，
     // 而说明恰恰让用户把它改名覆盖正式库
-    const pendingTmp = path.join(DATA_DIR, `restore-pending-${Date.now()}.tmp`);
-    fs.writeFileSync(pendingTmp, buf);
-    fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
+    // 临时文件名带随机后缀：原来只靠 Date.now()，两个并发上传撞在同一毫秒会互相覆盖出损坏的库
+    const pendingTmp = path.join(DATA_DIR, `restore-pending-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+    try {
+      fs.writeFileSync(pendingTmp, buf);
+      // rename 是原子的，但数据块可能还没落盘：掉电后 restore-pending.db 会是 0 字节，
+      // 而说明恰恰让用户把它改名覆盖正式库。先 fsync 再 rename。
+      const fd = fs.openSync(pendingTmp, 'r+');
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(pendingTmp, path.join(DATA_DIR, 'restore-pending.db'));
+    } catch (e) {
+      // 失败（磁盘满 / rename 失败 / 中途被杀）时别把最大 64MB 的截断副本留在 data 里
+      try { fs.unlinkSync(pendingTmp); } catch { /* 删不掉留给 sweepBackupTemps */ }
+      throw e;
+    }
     fs.writeFileSync(path.join(DATA_DIR, 'RESTORE-PENDING.txt'),
-      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，7 天后被当作孤儿文件自动清理；备份之后删掉的截图还原后会变成死链。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+      `已上传待恢复数据库，时间 ${nowStr()}\n当前数据已备份为：${path.basename(safety)}\n\n恢复方法：\n1) 停止容器；\n2) 把 restore-pending.db 改名为 homeledger.db 覆盖原文件（同时删除 homeledger.db-wal / -shm）；\n3) 需要连账单截图一起还原时，把 data/uploads 也换成备份时间点的版本（截图不随数据库还原）；\n4) 启动容器。\n\n还原后必须做的事：\n· 备份里带的是「备份那一刻」的数据：之后吊销的令牌、禁用的账号、重置的密码都会被覆盖回去。\n  下载的备份里所有开放 API 令牌已标记为吊销（还原后需要重新签发），但账号状态与密码请自行核对一遍。\n· 账单截图（data/uploads/）不跟着数据库走：备份时间点之后上传的截图会失去关联，会被当作孤儿文件自动清理 —— 已写 7 天宽限标记（data/orphan-grace-until），宽限期内后台不会删它们；宽限期过后按「7 天前修改且没有关联」的规则清理。要留着的请在这之前拷走。备份之后删掉的截图还原后会变成死链。\n· 备份文件含全部用户的密码哈希与会话签名密钥、AI Key、通知渠道密钥 —— 放在只有你能读到的地方。\n`);
+    // 孤儿截图清理的宽限标记：还原后库里 attachments 回到备份时间点，之后上传的截图在库里没有行，
+    // 而它们的 mtime 是上传时刻（可能是一年前）—— 不给宽限的话启动 3 秒后的第一轮清理就把它们删光，
+    // 而说明里写着「7 天后」。写一个「到什么时候为止不清理孤儿文件」的标记，调度器的孤儿步骤在该时间前跳过。
+    try {
+      const graceUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      fs.writeFileSync(path.join(DATA_DIR, 'orphan-grace-until'), graceUntil.toISOString());
+    } catch { /* 写不进去就照旧：说明里已经写明要先把截图拷走 */ }
     auth.audit(req, 'backup.restore_upload', { detail: `备份于 ${path.basename(safety)}` });
     const message = `已接收备份文件并做好安全备份（${path.basename(safety)}）。请按 data 目录下 RESTORE-PENDING.txt 的说明完成恢复。`;
     if (wantsJson) return res.json({ ok: true, message });
