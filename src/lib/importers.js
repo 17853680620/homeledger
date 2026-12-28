@@ -870,14 +870,41 @@ function csvEscape(v) {
   return /[",\n\r]/.test(out) ? `"${out.replace(/"/g, '""')}"` : out;
 }
 
-const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态'];
+// 新列一律追加在末尾：已有的 14 列顺序不变，别人拿旧表头解析的脚本不受影响
+const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态',
+  '流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数'];
 
+/**
+ * 导出用的行。分摊明细与附件数按**批**取（每批两次查询，不逐行查）：
+ * 原来这两项不在导出里，导出后报销状态、AA 分摊、截图数量在 CSV 里无处可查。
+ */
 function exportRows(ledgerId, rows) {
+  const ids = rows.map((t) => Number(t.id)).filter((n) => Number.isInteger(n) && n > 0);
+  const splitMap = new Map();
+  const attachMap = new Map();
+  if (ids.length) {
+    const ph = ids.map(() => '?').join(',');
+    for (const r of all(
+      `SELECT transaction_id, member_name, share_cents FROM splits
+       WHERE ledger_id = ? AND transaction_id IN (${ph}) ORDER BY id`,
+      ledgerId, ...ids,
+    )) {
+      const list = splitMap.get(Number(r.transaction_id)) || [];
+      list.push(`${r.member_name} ${(Number(r.share_cents) / 100).toFixed(2)}`);
+      splitMap.set(Number(r.transaction_id), list);
+    }
+    for (const r of all(
+      `SELECT txn_id, COUNT(*) AS c FROM attachments WHERE ledger_id = ? AND txn_id IN (${ph}) GROUP BY txn_id`,
+      ledgerId, ...ids,
+    )) attachMap.set(Number(r.txn_id), Number(r.c));
+  }
   return rows.map((t) => [
     t.txn_date, t.type_label || t.type, (t.amount_cents / 100).toFixed(2), t.currency,
     (t.amount_base_cents / 100).toFixed(2), t.category_path || '', t.account_name || '',
     t.to_account_name || '', t.member_name || '', t.merchant || '', t.note || '',
     t.tag_names || '', t.source, t.status,
+    t.id, t.rate ?? 1, t.is_reimbursable ? '是' : '否', t.reimbursed_at || '',
+    (splitMap.get(Number(t.id)) || []).join('；'), attachMap.get(Number(t.id)) || 0,
   ]);
 }
 

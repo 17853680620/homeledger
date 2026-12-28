@@ -2529,6 +2529,27 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && coreSuite.includes('删除提示写明保留 30 天'), '');
 }
 
+// 第七十七批：导出 CSV 补列（流水号 / 汇率 / 是否可报销 / 报销时间 / 分摊 / 附件数）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const importersJs = read('src/lib/importers.js');
+  const exportView = read('src/views/export.ejs');
+
+  // 断言只取单行片段：工作区是 CRLF，跨行片段匹配不上
+  ok('导出表头在原 14 列之后追加 6 列（前 14 列顺序不变，旧解析脚本不受影响）',
+    importersJs.includes("const EXPORT_HEADER = ['日期', '类型', '金额', '币种', '折算金额', '分类', '账户', '转入账户', '成员', '商家', '备注', '标签', '来源', '状态',")
+    && importersJs.includes("'流水号', '汇率', '是否可报销', '报销时间', '分摊', '附件数']"), '');
+  ok('分摊与附件数按批查（每批两次查询，不逐行 N+1）',
+    importersJs.includes('SELECT transaction_id, member_name, share_cents FROM splits')
+    && importersJs.includes('WHERE ledger_id = ? AND transaction_id IN (${ph}) ORDER BY id')
+    && importersJs.includes('SELECT txn_id, COUNT(*) AS c FROM attachments WHERE ledger_id = ? AND txn_id IN (${ph}) GROUP BY txn_id'), '');
+  ok('新列的值填对（流水号 / 汇率 / 报销状态 / 报销时间 / 分摊 / 附件数）',
+    importersJs.includes("t.id, t.rate ?? 1, t.is_reimbursable ? '是' : '否', t.reimbursed_at || '',")
+    && importersJs.includes("(splitMap.get(Number(t.id)) || []).join('；'), attachMap.get(Number(t.id)) || 0,"), '');
+  ok('导出页说明了新增的列',
+    exportView.includes('流水号、汇率、是否可报销、报销时间、AA 分摊、附件数'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
