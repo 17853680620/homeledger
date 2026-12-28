@@ -26,7 +26,8 @@
         <% WEEKDAYS.forEach(function(w){ %><div class="cal-head"><%= w %></div><% }); %>
         <% cells.forEach(function(c){ %>
           <% if (!c) { %><div class="cal-cell empty"></div><% } else { %>
-            <a class="cal-cell active <%= c.date === today ? 'today' : '' %> <%= c.date === selected ? 'selected' : '' %>" href="/calendar?month=<%= month %>&date=<%= c.date %>"
+            <a class="cal-cell active <%= c.date === today ? 'today' : '' %> <%= c.date === selected ? 'selected' : '' %>" aria-label="<%= c.date %><%= c.expense ? '，支出 ' + helpers.fmtAmount(c.expense) : '' %><%= c.income ? '，收入 ' + helpers.fmtAmount(c.income) : '' %>"
+               href="/calendar?month=<%= month %>&date=<%= c.date %>"
                style="text-decoration:none;color:inherit;<%= c.count ? 'background:' + charts.heatBackground(Math.min(c.expense / (maxExpense || 1), 1)) : '' %>">
               <span class="d"><%= c.day %></span>
               <%# 窄屏格子放不下带小数的金额（-121.82 会被截成 -121…），窄屏只出整数部分，完整值在当天明细里 %>

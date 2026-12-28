@@ -269,6 +269,9 @@ svg { vertical-align: middle; }
 .avatar-click { cursor: pointer; transition: box-shadow .15s ease; }
 .avatar-click:hover { box-shadow: var(--ring-strong); }
 /* 窄屏：用户菜单收成纯头像圆标（断点与侧栏抽屉一致，都是 820px） */
+/* toast 的位置：JS 只负责创建与内容，top 放这里是为了让窄屏媒体查询能覆盖（内联 style 盖不住） */
+#toast-box { top: calc(18px + env(safe-area-inset-top, 0px)); }
+
 @media (max-width: 820px) {
   .user-menu-name, .user-menu-caret { display: none; }
   .user-menu-btn { padding: 3px; border-radius: 50%; }
@@ -809,7 +812,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .chart-wide { display: none; }
   .chart-narrow { display: block; }
   .card { padding: 13px; }
-  .txn-day-head { top: calc(65px + env(safe-area-inset-top, 0px)); }
+  /* 顶栏窄屏实际高 69px（有副标题时 72px）：按 65px 算的话日期条上沿会被顶栏压住一截 */
+  .txn-day-head { top: calc(72px + env(safe-area-inset-top, 0px)); }
   .stat .value { font-size: var(--fs-xl); }
   /* 日历格：左右内边距收到 2px；带小数的金额（-121.82）在 390px 上仍会被截成「-121…」，窄屏只出整数 */
   .cal-cell { min-height: 52px; padding: 3px 2px; }
@@ -865,6 +869,27 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   /* AI 记账：避开底部导航 */
   .ai-fab { right: 14px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; }
   .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px) + var(--kb, 0px)); height: min(480px, calc(100vh - 170px - var(--kb, 0px))); }
+
+  /* ---- 触控目标与可读性 ---- */
+  /* 流水行的编辑 / 删除原来只隔 4px：点偏 4px 就删一笔（软删可恢复，但列表要整页重载） */
+  .txn-act { gap: 12px; }
+  /* 分页链接原来 32px：连点两页容易点偏 */
+  .pager a, .pager span { min-width: 44px; height: 44px; }
+  /* 设置页标签栏原来横向滚动且没有任何滚动提示：后几个标签（通知推送 / 站点设置 / 系统管理 / 运行信息）在屏外找不到 */
+  .tabs { flex-wrap: wrap; overflow-x: visible; }
+  /* 纯文字链接原来只有约 18px 高、紧挨着 36px 的按钮：补上下内边距把可点区域撑开（行内元素的 padding 不影响行高） */
+  a.tiny { padding: 8px 4px; }
+  /* 分类 / 标签行内的编辑与删除原来各 32px 宽、只隔 4px，删除不可逆 */
+  .chip { gap: 8px; }
+  .chip .btn-xs { min-width: 40px; min-height: 40px; }
+  /* 底栏文字原来只有 10px */
+  .mobile-nav a { font-size: var(--fs-xs); }
+  /* 提示条同理：原来按 64px 算，上沿被顶栏压住 */
+  .flash { top: calc(72px + env(safe-area-inset-top, 0px)); }
+  /* toast 原来压在顶栏上（顶栏 69px），8 秒内点顶栏按钮会变成「关掉 toast」 */
+  #toast-box { top: calc(76px + env(safe-area-inset-top, 0px)); }
+  /* /ai 页内嵌面板原来固定 68vh：软键盘弹起后最后几条对话被挡住 */
+  .ai-panel-inline { height: calc(68vh - var(--kb, 0px)); }
 }
 
 @media (max-width: 520px) {

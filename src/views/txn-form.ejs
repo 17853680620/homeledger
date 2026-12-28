@@ -311,6 +311,10 @@
     // 「这笔可以报销」只对支出有意义：批量报销与总览都只认支出，给收入 / 转账打标记会永远处理不掉
     var reimbRow = document.getElementById('reimb-row');
     if (reimbRow) reimbRow.style.display = ['expense','fee'].includes(type) ? '' : 'none';
+    // 「余额调整」要能填负数，而手机数字键盘（inputmode=decimal）没有负号键：选调整时换回完整键盘，
+    // 否则 iPhone 上余额只能调增、调不低（与储蓄目标「取出」同一个坑）
+    var amtEl = document.getElementById('f-amount');
+    if (amtEl) amtEl.inputMode = type === 'adjust' ? '' : 'decimal';
   }
   // 切换类型：隐藏域必须跟着变——早先只有主类型那一排会写 #f-type，
   // 点「更多类型」只切了界面显隐，提交的还是进入页面时的类型（选余额调整会被记成支出）

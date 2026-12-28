@@ -105,7 +105,7 @@
           <div class="help">
             模型名可自由填写；点「获取可用模型」会向该接口读取全部模型（能读图的会标 ✅），选中即填入上方。
           </div>
-          <div id="ai-models-result"></div>
+          <div id="ai-models-result" role="status" aria-live="polite"></div>
         </div>
       </div>
       <div class="field">
@@ -159,7 +159,7 @@
         <button class="btn" type="button" id="ai-test-btn">测试连接</button>
         <a class="btn btn-ghost" href="/ai">去试试 AI 记账 →</a>
       </div>
-      <div id="ai-test-result"></div>
+      <div id="ai-test-result" role="status" aria-live="polite"></div>
     </form>
   <% } %>
 </div>
@@ -815,7 +815,7 @@
       <div class="kv"><span class="k">语音自检</span><span class="v"><button class="btn btn-sm" type="button" id="speechDiagBtn">跑一次自检</button></span></div>
     </div>
   </div>
-  <pre id="speechDiagOut" class="hidden" style="white-space:pre-wrap;word-break:break-all;background:var(--card-2);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;line-height:1.7;margin:12px 0 0"></pre>
+  <pre id="speechDiagOut" class="hidden" role="log" aria-live="polite" style="white-space:pre-wrap;word-break:break-all;background:var(--card-2);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px;line-height:1.7;margin:12px 0 0"></pre>
 </div>
 
 <script nonce="<%= cspNonce %>">

@@ -34,7 +34,7 @@
     <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="month">
       <input type="hidden" name="kind" value="<%= kind %>">
-      <input type="month" name="month" value="<%= range.month || today.slice(0,7) %>" style="width:auto" aria-label="月份">
+      <input type="month" name="month" value="<%= range.month || today.slice(0,7) %>" style="width:auto" aria-label="月份，格式为年-月" title="格式：年-月">
       <button class="btn btn-sm" type="submit">查看该月</button>
     </form>
     <form method="get" action="/reports" class="row wrap" style="gap:6px">

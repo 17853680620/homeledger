@@ -497,8 +497,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 // 窄屏 65px = padding 12×2 + 按钮 44 + 边框 1）。写死旧值时日期条上沿会被半透明顶栏糊掉 12px
 {
   const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
-  ok('吸顶日期条的偏移等于顶栏高度（69px / 65px）',
-    /top: calc\(69px \+ env\(safe-area-inset-top/.test(css) && /\.txn-day-head \{ top: calc\(65px/.test(css), '');
+  ok('吸顶日期条的偏移不小于顶栏高度（69px；带副标题时顶栏 72px）',
+    /top: calc\(69px \+ env\(safe-area-inset-top/.test(css) && /\.txn-day-head \{ top: calc\((69|72)px/.test(css), '');
 }
 
 // 首页「日均」按已过天数算：当前月除以今天几号（3 号花 300 → 日均 100，不是 300/31=9.68）
@@ -2233,6 +2233,51 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     accountsJs.includes("date(?, '-29 day')") && !accountsJs.includes("date(?, '-30 day')"), '');
   ok('首页借贷卡片说明台账合计与净资产口径不同',
     dashboardView.includes('手工台账不计入'), '');
+}
+
+// 第六十五批：移动端触控目标、无障碍属性与几处交互
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const layoutView = read('src/views/layout.ejs');
+  const calendarView = read('src/views/calendar.ejs');
+  const reportsView = read('src/views/reports.ejs');
+  const settingsView = read('src/views/settings.ejs');
+  const accountsView = read('src/views/accounts.ejs');
+  const formView = read('src/views/txn-form.ejs');
+  const appJs = read('public/js/app.js');
+  const css = read('public/css/app.css');
+  const chartsJs = read('src/lib/charts.js');
+
+  ok('导航当前项带 aria-current（侧栏与底栏）',
+    (layoutView.match(/aria-current="page"/g) || []).length >= 20, '');
+  ok('日历格有带完整日期与收支的 aria-label',
+    calendarView.includes("aria-label=\"<%= c.date %>"), '');
+  ok('报表月份输入框的 aria-label 写明格式',
+    reportsView.includes('aria-label="月份，格式为年-月"'), '');
+  ok('设置页运行期结果区有 live region',
+    settingsView.includes('id="ai-models-result" role="status"')
+    && settingsView.includes('id="ai-test-result" role="status"')
+    && /id="speechDiagOut"[^>]*role="log"/.test(settingsView), '');
+  ok('允许负数的余额框不再锁死数字键盘（手机数字键盘没有负号键）',
+    !/name="initial_balance" inputmode="decimal" pattern="\[\\-0-9/.test(accountsView)
+    && !/name="actual_balance" inputmode="decimal"/.test(accountsView)
+    && formView.includes("amtEl.inputMode = type === 'adjust' ? '' : 'decimal'"), '');
+  ok('抽屉与灯箱的滚动锁同时锁 html（iOS 上只锁 body 拦不住）',
+    appJs.includes("document.documentElement.style.overflow = lock ? 'hidden' : '';")
+    && appJs.includes("document.documentElement.style.overflow = 'hidden';"), '');
+  ok('单笔删除后去掉 page 参数再重载（不会停在空页）',
+    appJs.includes("u.searchParams.delete('page'); location.replace(u.toString())"), '');
+  ok('toast 的位置交给 CSS（内联 style 会盖掉窄屏媒体查询）',
+    !appJs.includes("top:18px;top:calc(18px") && css.includes('#toast-box { top: calc(18px')
+    && css.includes('#toast-box { top: calc(76px'), '');
+  ok('窄屏触控目标与可读性',
+    css.includes('.txn-act { gap: 12px; }') && css.includes('.pager a, .pager span { min-width: 44px; height: 44px; }')
+    && css.includes('.tabs { flex-wrap: wrap; overflow-x: visible; }') && css.includes('a.tiny { padding: 8px 4px; }')
+    && css.includes('.chip .btn-xs { min-width: 40px; min-height: 40px; }')
+    && css.includes('.mobile-nav a { font-size: var(--fs-xs); }')
+    && css.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); }'), '');
+  ok('日历热力底色上限降到 14%（浅色主题下最深格的金额文字对比度不够）',
+    chartsJs.includes('0.06 + i * 0.08') && !chartsJs.includes('0.06 + i * 0.16'), '');
 }
 
 console.log(out.join('\n'));

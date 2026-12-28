@@ -263,7 +263,8 @@ function rankBars(items = [], { valueUnit = '', max: maxOverride = null } = {}) 
  */
 function heatAlpha(intensity) {
   const i = Math.min(Math.max(Number(intensity) || 0, 0), 1);
-  return Number((0.06 + i * 0.16).toFixed(3));
+  // 上限 14%（原来 22%）：浅色主题下最深那格上的金额文字对比度不到 4.5:1，颜色深浅本身还是「花了多少」的线索
+  return Number((0.06 + i * 0.08).toFixed(3));
 }
 
 /** HTML 元素用的同一条色阶：color-mix 混 --expense（app.css 已全面使用 color-mix） */

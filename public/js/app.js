@@ -63,7 +63,8 @@
     box.setAttribute('aria-live', 'polite');
     // 顶部要让开状态栏/刘海：APK 全屏、iPhone「添加到主屏幕」下 18px 会被状态栏盖住。
     // 两条 top 是渐进增强：不认识 env() 的老内核会丢掉后一条、退回前一条
-    box.style.cssText = 'position:fixed;left:50%;top:18px;top:calc(18px + env(safe-area-inset-top, 0px));transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
+    // top 交给 app.css：内联 style 会盖掉窄屏媒体查询（窄屏要把 toast 挪到顶栏下面，否则 8 秒内点顶栏按钮会变成「关掉 toast」）
+    box.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none';
     document.body.appendChild(box);
     return box;
   }
@@ -1435,6 +1436,9 @@
             row.insertAdjacentElement('afterend', box);
           }
           box.className = 'notice mt8';
+          // 结果只写进普通 div 时读屏不会播报：按完「恢复」没有任何反馈
+          box.setAttribute('role', 'status');
+          box.setAttribute('aria-live', 'polite');
           box.textContent = res.message || '已接收，请按页面提示完成恢复';
           return;
         }
@@ -1569,6 +1573,9 @@
       mask.appendChild(hint);
       // 打开期间锁住背景滚动、按 Esc 关闭；原来只能点一下关，键盘用户与手机返回键都关不掉
       const prevOverflow = document.body.style.overflow;
+      const prevHtmlOverflow = document.documentElement.style.overflow;
+      // iOS Safari 上只锁 body 拦不住文档滚动
+      document.documentElement.style.overflow = 'hidden';
       document.body.style.overflow = 'hidden';
       const opener = document.activeElement; // 关闭后把焦点还给点开它的缩略图
       const onKey = (e) => {
@@ -1579,6 +1586,7 @@
       let unregister = null;
       const close = () => {
         mask.remove();
+        document.documentElement.style.overflow = prevHtmlOverflow;
         document.body.style.overflow = prevOverflow;
         document.removeEventListener('keydown', onKey);
         if (unregister) unregister();
@@ -1611,7 +1619,13 @@
           // 只删 DOM 的话，页头的「共 N 笔 / 支出 / 收入 / 结余」、日期小计和批量条的勾选状态全是旧值，
           // 用户会照着错的合计做判断——整页重载最省事也最一致（滚动位置浏览器会还原）
           toast('已删除', 'success');
-          setTimeout(() => location.reload(), 500);
+          // 删的是本页最后一笔时，页码会停在空页、还提示「没有符合筛选条件的记录」：
+          // 按批量删除的同一口径去掉 page 参数（transactions.js 的批量分支就是这么做的）
+          setTimeout(() => {
+            const u = new URL(location.href);
+            if (u.searchParams.has('page')) { u.searchParams.delete('page'); location.replace(u.toString()); }
+            else location.reload();
+          }, 500);
         } else toast('删除失败：' + (res.error || '未知错误'), 'error');
       });
     });
@@ -1802,6 +1816,8 @@
       // 底部导航与 AI 浮钮 / 面板在 main 之外：不锁的话抽屉打开时 Tab 会跳到它们上面，焦点逃出抽屉
       [$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock));
       // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
+      // iOS Safari 上只锁 body 拦不住文档滚动（html 也要锁），否则抽屉开着时背景页会跟着滚
+      document.documentElement.style.overflow = lock ? 'hidden' : '';
       document.body.style.overflow = lock ? 'hidden' : '';
       btn.setAttribute('aria-expanded', String(open));
       btn.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');

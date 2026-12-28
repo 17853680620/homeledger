@@ -109,7 +109,7 @@
                   <div class="field" style="flex:1;min-width:120px"><label for="f-type-<%= a.id %>">类型</label><select name="type" id="f-type-<%= a.id %>">
                     <% ACCOUNT_TYPES.forEach(function(t2){ %><option value="<%= t2.key %>" <%= a.type === t2.key ? 'selected' : '' %>><%= t2.label %></option><% }); %>
                   </select></div>
-                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:110px"><label for="f-credit_limit-<%= a.id %>">额度</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= a.credit_limit ? (a.credit_limit/100).toFixed(2) : '' %>" id="f-credit_limit-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:90px"><label for="f-bill_day-<%= a.id %>">账单日</label><input type="number" name="bill_day" min="1" max="31" value="<%= a.bill_day || '' %>" id="f-bill_day-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:90px"><label for="f-due_day-<%= a.id %>">还款日</label><input type="number" name="due_day" min="1" max="31" value="<%= a.due_day || '' %>" id="f-due_day-<%= a.id %>"></div>
@@ -128,7 +128,7 @@
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <p class="small muted mb8">把这个账户的账面余额对齐到实际金额，差额会记为一笔「余额调整」，不影响收支统计。</p>
                 <div class="row wrap" style="gap:10px">
-                  <div class="field" style="flex:1;min-width:120px"><label for="f-actual_balance-<%= a.id %>">实际余额</label><input type="text" name="actual_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.balance_cents/100).toFixed(2) %>" id="f-actual_balance-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:120px"><label for="f-actual_balance-<%= a.id %>">实际余额</label><input type="text" name="actual_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.balance_cents/100).toFixed(2) %>" id="f-actual_balance-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:120px"><label for="f-adjust_date-<%= a.id %>">日期</label><input type="date" name="adjust_date" value="<%= today || '' %>" id="f-adjust_date-<%= a.id %>"></div>
                   <div class="field" style="flex:2;min-width:140px"><label for="f-note-<%= a.id %>">说明</label><input type="text" name="note" maxlength="200" id="f-note-<%= a.id %>"></div>
                 </div>
@@ -188,7 +188,7 @@
         </select>
       </div>
       <div class="field" style="flex:1;min-width:90px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="💵" id="f-new-icon"></div>
-      <div class="field" style="flex:1;min-width:120px"><label for="f-new-initial_balance">初始余额</label><input type="text" name="initial_balance" inputmode="decimal" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-new-initial_balance"></div>
+      <div class="field" style="flex:1;min-width:120px"><label for="f-new-initial_balance">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-new-initial_balance"></div>
       <div class="field" style="flex:1;min-width:120px"><label for="f-currency">币种</label><select name="currency" id="f-currency">
         <% ['CNY','USD','EUR','HKD','JPY','GBP','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= c === baseCurrency ? 'selected' : '' %>><%= c %></option><% }); %>
       </select></div>
