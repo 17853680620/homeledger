@@ -2,15 +2,19 @@
 # 家账簿目标机侧部署脚本 —— 跑在部署目标机（NAS）上，由 scripts/deploy.sh 通过帮手容器调用
 #
 # 用法（环境变量注入）：
-#   IMAGE=localhost:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
+#   IMAGE=127.0.0.1:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
 #   DEPLOY_ROOT=/volume1/docker HEALTH_URL=http://127.0.0.1:5111/healthz bash remote-deploy.sh
 #
 # 职责：拉镜像 → 换容器 → 健康检查 → 失败自动回滚（状态文件留在本机）
 # 幂等：同样参数重复执行结果一致
 set -euo pipefail
 
-log() { printf '[remote-deploy] %s\n' "$*"; }
-err() { printf '[remote-deploy][ERROR] %s\n' "$*" >&2; }
+# 忽略 SIGPIPE 并容忍写失败：构建被中止 / 超时时 Jenkins 杀掉的是 `docker run` 客户端，容器还在跑但它的 stdout
+# 已经没人读 —— 下一次 log() 写出去就收到 SIGPIPE，脚本在 `set -e` 下当场死掉，部署停在半截
+# （容器可能已换、状态文件没写、也不会回滚）。宁可把日志丢掉也要把这一趟跑完。
+trap '' PIPE
+log() { printf '[remote-deploy] %s\n' "$*" || true; }
+err() { printf '[remote-deploy][ERROR] %s\n' "$*" >&2 || true; }
 
 # 原子写状态文件：先写临时文件再 mv（同目录 rename 是原子的）。写到一半被 SIGKILL 时，
 # .deploy-state 会是个半截值 —— 下一次部署把它当「上一版」、自动回滚也会退到错的一版。
@@ -27,6 +31,7 @@ write_state() {
 # 状态文件还停在旧版。不自动回滚（回滚自己也可能被中断），只打印线上停在哪一版、容器什么状态。
 on_signal() {
   err "收到信号 ${1}，部署被中止"
+  err "⚠ 这次中止**不会**自动回滚：线上可能已经是新容器、状态文件还停在旧版，需要人工确认后再决定是否回滚"
   err "线上状态：状态文件=$(cat "$STATE_FILE" 2>/dev/null || echo '<读不到>')  .prev=$(cat "${STATE_FILE}.prev" 2>/dev/null || echo '<读不到>')"
   docker inspect -f '容器 {{.Name}} 镜像={{.Config.Image}} 状态={{.State.Status}} 健康={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
     "$SERVICE" 2>/dev/null || err "docker inspect ${SERVICE} 拿不到"
@@ -58,6 +63,8 @@ DEPLOY_LOCK_REQUIRE_SHARED="${DEPLOY_LOCK_REQUIRE_SHARED:-1}"
 
 log "服务=${SERVICE}  镜像=${IMAGE}:${TAG}"
 log "目录=${SERVICE_DIR}"
+# 帮手容器没有固定名字：把容器 id 打出来，构建被中止后运维能在 NAS 上找到它（docker logs / docker stop）
+log "帮手容器 id=$(hostname 2>/dev/null || echo '<取不到>')"
 
 command -v docker >/dev/null || { err "docker 不可用"; exit 1; }
 docker compose version >/dev/null 2>&1 || { err "docker compose 插件不可用"; exit 1; }
@@ -107,6 +114,9 @@ fi
 trap 'on_signal TERM' TERM
 trap 'on_signal INT' INT
 
+# 上次写到一半被 SIGKILL 留下的临时状态文件（write_state 的 .tmp.$$）：放在锁内清，避免误删并发部署正在写的那个
+rm -f "${STATE_FILE}".tmp.* 2>/dev/null || true
+
 # ---------- 记录当前版本（回滚基准） ----------
 PREV_TAG=""
 [ -f "$STATE_FILE" ] && PREV_TAG="$(cat "$STATE_FILE" 2>/dev/null || true)"
@@ -118,7 +128,10 @@ COMPOSE_BAK="${COMPOSE_BAK:-${SERVICE_DIR}/.docker-compose.yaml.bak}"
 # 部署又把它覆盖成新版、并把 .bak 写成刚还原的那份 → 回滚基准错一版（旧镜像配新 compose）。
 # 挪进锁内之后，回滚与部署不会同时动 compose；回滚路径不传 STAGE_COMPOSE，也就不会碰 .bak。
 STAGE_COMPOSE="${STAGE_COMPOSE:-}"
-if [ -n "$STAGE_COMPOSE" ] && [ -f "$STAGE_COMPOSE" ]; then
+COMPOSE_SWAPPED=0
+if [ -n "$STAGE_COMPOSE" ]; then
+  # 传了路径却找不到文件 = 暂存挂载坏了：不能当成「回滚路径」悄悄沿用旧 compose（那会拿旧 compose 跑新镜像）
+  [ -f "$STAGE_COMPOSE" ] || { err "STAGE_COMPOSE=${STAGE_COMPOSE} 不存在（暂存挂载坏了）→ 中止部署"; exit 1; }
   if [ -f "${SERVICE_DIR}/docker-compose.yaml" ]; then
     cp "${SERVICE_DIR}/docker-compose.yaml" "$COMPOSE_BAK" || { err "备份 compose 回滚基准失败（${COMPOSE_BAK}）"; exit 1; }
     log "compose 回滚基准已备份到 ${COMPOSE_BAK}"
@@ -126,6 +139,7 @@ if [ -n "$STAGE_COMPOSE" ] && [ -f "$STAGE_COMPOSE" ]; then
     log "没有现成的 compose（首次部署）→ 不写回滚基准"
   fi
   cp "$STAGE_COMPOSE" "${SERVICE_DIR}/docker-compose.yaml" || { err "写新版 compose 失败"; exit 1; }
+  COMPOSE_SWAPPED=1
   log "compose 已换成暂存的新版"
 else
   log "没有暂存的 compose（回滚路径）→ 沿用当前 compose，不动回滚基准"
@@ -151,7 +165,9 @@ check_health() {
 
 http_probe() {
   case "$1" in
-    http://*|https://*) curl -fsS -m 5 -o /dev/null "$1" ;;
+    # -m 15 与镜像 HEALTHCHECK 的 --timeout=15s 对齐：账单导入是同步的（2 万行实测 3–5 秒，NAS 上更慢），
+    # 期间整个进程无响应，5 秒会把正常的大额导入判成不健康 → 把一次健康部署自动回滚掉
+    http://*|https://*) curl -fsS -m 15 -o /dev/null "$1" ;;
     *) log "HEALTH_URL 非 http(s)，忽略"; return 1 ;;
   esac
 }
@@ -167,13 +183,27 @@ service_ok() {
 # 失败时把容器日志带进构建日志：否则启动报错、迁移失败、端口占用这些根因只能登机器看
 dump_logs() { docker compose logs --tail=60 --no-color 2>&1 | sed 's/^/    /' || true; }
 
+# 外部 docker 命令给上限：Harbor 或 daemon 卡住时裸命令会一直挂到 Jenkins 的 30 分钟超时，
+# 那时构建被中止、线上停在哪一版没人说得清。镜像里没有 timeout 就退回裸调用（宁可慢，也不因为缺命令而部署失败）。
+DOCKER_CMD_TIMEOUT="${DOCKER_CMD_TIMEOUT:-300}"
+docker_to() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$DOCKER_CMD_TIMEOUT" "$@"
+  else
+    "$@"
+  fi
+}
+
 # ---------- 同一个 sha 已部署过 → 跳过（别白重启一次服务）----------
 # 一次 push 会触发两个构建（webhook + SCM 轮询），镜像内容完全一样 → 第二次不再重启容器。
 # TAG 形如 `<构建号>-<sha7>` → 只比 sha 部分。
 # 跳过之前先确认服务真的还在：线上挂着时重跑同一提交是最常见的救火操作，不能「成功」了却什么都没做
 NEW_SHA="${TAG##*-}"
 PREV_SHA="${PREV_TAG##*-}"
-if [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
+# ⚠️ 回滚路径（ROLLBACK_ON_FAIL=false）**不能**走这个跳过分支：rollback.sh 传的 TAG 是 .deploy-state.prev，
+# 而这里读到的 PREV_TAG 是 .deploy-state（当前那版）。两者同提交、只差构建号时（同一提交在服务不健康时被重新部署过
+# 就会留下这种状态对），跳过分支会「服务健康就 exit 0」—— 回滚脚本报成功，线上却还是那个已知坏版本。
+if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ] && [ "$PREV_TAG" != "$TAG" ]; then
   if service_ok; then
     log "同一版本已部署且服务健康（sha=${NEW_SHA}，现 tag=${PREV_TAG}）→ 跳过重启（本次 tag=${TAG} 仅构建号不同）"
     # ⚠️ 跳过时 compose 文件已经被本脚本换成新版（锁内），但容器没换 —— 文件与线上容器不一致；
@@ -194,8 +224,17 @@ fi
 
 # ---------- 拉镜像 ----------
 log "拉取 ${IMAGE}:${TAG}"
-if ! docker pull "${IMAGE}:${TAG}"; then
+if ! docker_to docker pull "${IMAGE}:${TAG}"; then
   err "镜像拉取失败: ${IMAGE}:${TAG}"
+  # compose 已经在锁内换成了新版：拉不到镜像就退出的话，磁盘上会留着一份从未生效过的新 compose，
+  # 下次部署把它备份成 .bak → 回滚基准错一版（旧镜像配新 compose）。这里先还原。
+  if [ "$COMPOSE_SWAPPED" = "1" ] && [ -f "$COMPOSE_BAK" ]; then
+    if cp "$COMPOSE_BAK" "${SERVICE_DIR}/docker-compose.yaml"; then
+      log "已把 compose 还原成部署前那份（${COMPOSE_BAK}）"
+    else
+      err "还原 compose 失败：磁盘上的 compose 仍是没生效过的新版，下次回滚基准会错一版，请人工核对"
+    fi
+  fi
   exit 1
 fi
 
@@ -232,8 +271,10 @@ rollback() {
       elif [ "$rc" != 0 ]; then
         log "⚠ 库结构判据没能跑完（退出码 ${rc}），按「无法判定」放行 —— 回滚继续"
       fi
+    else
+      log "⚠ 没有 /staging/check-rollback-schema.sh（暂存挂载坏了？）→ 跳过库结构判据，回滚继续"
     fi
-    if docker compose up -d --no-deps --force-recreate; then
+    if docker_to docker compose up -d --no-deps --force-recreate; then
       log "回滚完成 ✓ 版本=${PREV_TAG}"
     else
       err "回滚失败！人工介入，目标版本=${PREV_TAG}"
@@ -249,7 +290,7 @@ rollback() {
       err "还原的 compose 仍用 \${IMAGE}:\${TAG} 变量（是流水线同步的那份，不是手写的旧 compose）：无从回滚，人工介入"
       return
     fi
-    if docker compose up -d --no-deps --force-recreate; then
+    if docker_to docker compose up -d --no-deps --force-recreate; then
       log "已恢复部署前的服务 ✓"
     else
       err "恢复失败！人工介入"
@@ -276,7 +317,7 @@ rollback() {
 # ---------- 回滚基准镜像预检 ----------
 # 回滚靠的是旧镜像还拿得到：本地已被清理时先从仓库拉回来；仓库里也没了只能告警（这次部署一旦失败将无法自动回滚）
 if [ -n "$PREV_TAG" ] && ! docker image inspect "${IMAGE}:${PREV_TAG}" >/dev/null 2>&1; then
-  if docker pull -q "${IMAGE}:${PREV_TAG}" >/dev/null 2>&1; then
+  if docker_to docker pull -q "${IMAGE}:${PREV_TAG}" >/dev/null 2>&1; then
     log "回滚基准镜像 ${PREV_TAG} 本地已被清理，已从仓库拉回"
   else
     log "⚠️ 回滚基准镜像 ${IMAGE}:${PREV_TAG} 本地与仓库都拿不到：本次部署若失败无法自动回滚，请盯紧结果"
@@ -286,7 +327,7 @@ fi
 # ---------- 重建容器 ----------
 export IMAGE TAG
 log "重建容器"
-if ! docker compose up -d --remove-orphans; then
+if ! docker_to docker compose up -d --remove-orphans; then
   err "docker compose up 失败 → 走回滚（否则旧容器已停、新容器没起来 → 服务下线）"
   dump_logs
   rollback

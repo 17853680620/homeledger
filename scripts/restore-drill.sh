@@ -32,7 +32,7 @@ if [ "$B18" = "2" ] || [ "$B19" = "2" ]; then
 fi
 
 # 精确匹配容器名：`name=homeledger` 是子串匹配，会把 homeledger-drill-* 之类的容器也算进去
-IMAGE="${2:-$(docker ps --filter 'name=^/homeledger$' --format '{{.Image}}' 2>/dev/null | head -1)}"
+IMAGE="${2:-$(docker ps --filter 'name=^/homeledger$' --format '{{.Image}}' 2>/dev/null | head -1 || true)}"
 [ -n "$IMAGE" ] || { echo "拿不到镜像（线上没有在跑的 homeledger 容器？）：请显式传第二个参数" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
@@ -82,9 +82,12 @@ echo "起演练容器 ${NAME}（端口 ${PORT}，数据目录 ${WORK}/data）"
 
 # ADMIN_USER / ADMIN_PASSWORD 只在「库里一个用户都没有」时才会被 bootstrapAdmin 用到；
 # 备份里有用户，所以它们不会被读取，也不会往演练库里写任何东西。
+# 口令每次随机生成：源码里不留可用的凭据字面量（哪怕它只在 127.0.0.1 上、而且不会被读到）
+DRILL_PW="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[ -n "$DRILL_PW" ] || DRILL_PW="$(date +%s%N)"
 docker run -d --name "$NAME" \
   -e DATA_DIR=/data -e PORT=5111 -e HOST=0.0.0.0 \
-  -e ADMIN_USER=drill -e ADMIN_PASSWORD=drill-drill-drill \
+  -e ADMIN_USER=drill -e ADMIN_PASSWORD="$DRILL_PW" \
   -v "${WORK}/data:/data" \
   -p "127.0.0.1:${PORT}:5111" \
   "$IMAGE" >/dev/null

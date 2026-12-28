@@ -4410,6 +4410,62 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && txnView.includes("var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');"), '');
 }
 
+// 第一百四十四批：部署 / 回滚脚本与文档（第十四轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const rd = read('scripts/remote-deploy.sh');
+  const dep = read('scripts/deploy.sh');
+  const rb = read('scripts/rollback.sh');
+  const smoke = read('scripts/smoke.sh');
+  const pre = read('scripts/precheck-orphans.sh');
+  const vds = read('scripts/verify_deploy_state.sh');
+  const drill = read('scripts/restore-drill.sh');
+  const readme = read('deploy/README.md');
+  const rootCompose = read('docker-compose.yml');
+  ok('回滚路径不走「同 sha 跳过」（否则回滚报成功、线上仍是坏版本）',
+    rd.includes('[ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ] && [ "$NEW_SHA" = "$PREV_SHA" ]'), '');
+  ok('拉镜像失败时把 compose 还原成部署前那份（否则下次回滚基准错一版）',
+    rd.includes('COMPOSE_SWAPPED=1') && rd.includes('if ! docker_to docker pull')
+    && rd.includes('已把 compose 还原成部署前那份'), '');
+  ok('STAGE_COMPOSE 传了却找不到文件时报错中止（原来当成回滚路径悄悄沿用旧 compose）',
+    rd.includes('[ -f "$STAGE_COMPOSE" ] || { err "STAGE_COMPOSE=${STAGE_COMPOSE} 不存在（暂存挂载坏了）→ 中止部署"; exit 1; }'), '');
+  ok('docker pull / compose up 有超时上限（没有 timeout 时退回裸调用）',
+    rd.includes('docker_to() {') && rd.includes('timeout "$DOCKER_CMD_TIMEOUT" "$@"')
+    && rd.includes('if ! docker_to docker compose up -d --remove-orphans; then'), '');
+  ok('忽略 SIGPIPE 且日志容忍写失败（客户端被杀后部署不会死在半截）',
+    rd.includes("trap '' PIPE") && rd.includes("log() { printf '[remote-deploy] %s\\n' \"$*\" || true; }"), '');
+  ok('部署探针与冒烟探针都改成 -m 15（与镜像 HEALTHCHECK --timeout=15s 对齐）',
+    rd.includes('curl -fsS -m 15 -o /dev/null') && !rd.includes('curl -fsS -m 5 -o /dev/null')
+    && (smoke.match(/curl [^"]*-m 15 /g) || []).length === 5 && !smoke.includes('-m 10 '), '');
+  ok('库结构判据缺失时留痕（原来静默跳过）',
+    rd.includes('没有 /staging/check-rollback-schema.sh'), '');
+  ok('上次被 SIGKILL 留下的临时状态文件在锁内清掉',
+    rd.includes('rm -f "${STATE_FILE}".tmp.*'), '');
+  ok('部署日志打出帮手容器 id（中止后运维找得到它）',
+    rd.includes('帮手容器 id=$(hostname'), '');
+  ok('部署前预检按脚本位置解析 src/db.js，解析不出来就中止发布（原来静默空跑）',
+    pre.includes('DB_JS="${REPO_ROOT}/src/db.js"') && pre.includes('PENDING_FK_COUNT=')
+    && pre.includes('解析出 0 条待补外键') && !pre.includes("readFileSync('src/db.js'"), '');
+  ok('还原演练的口令随机生成（源码里不留可用凭据字面量）',
+    drill.includes('DRILL_PW="$(head -c 24 /dev/urandom') && !drill.includes('drill-drill-drill'), '');
+  ok('读不到 docker.sock 属组时报错（原来 set -e 下静默退出）',
+    dep.includes('读不到 /var/run/docker.sock 的属组') && rb.includes('读不到 /var/run/docker.sock 的属组'), '');
+  ok('用 exec 让带 trap 的脚本成为容器里最后一个进程',
+    dep.includes('exec bash /tmp/remote-deploy.sh') && rb.includes('exec bash /tmp/remote-deploy.sh'), '');
+  ok('暂存目录在构建被中止时也会清',
+    dep.includes('trap \'rm -rf "$STAGE_IN_CONTAINER" 2>/dev/null || true\' EXIT')
+    && rb.includes('trap \'rm -rf "$STAGE_IN_CONTAINER" 2>/dev/null || true\' EXIT'), '');
+  ok('回滚时若上一版与当前版本同提交只差构建号，给出提醒',
+    rb.includes('上一版与当前版本是同一个提交'), '');
+  ok('版本一致性脚本里的空操作已删',
+    !vds.includes('SERVICE="$SERVICE"'), '');
+  ok('手动回滚文档：第 4 步不再裸跑 compose ps，并写明中止 / 超时时的实际行为',
+    readme.includes("docker ps --filter 'name=^/homeledger$'") && readme.includes('构建被中止 / 超时时会发生什么')
+    && readme.includes('.deploy-state.tmp && mv -f .deploy-state.tmp .deploy-state'), '');
+  ok('仓库自带 compose 不再写死 TZ',
+    rootCompose.includes('TZ: "${TZ:-Asia/Shanghai}"') && !rootCompose.includes('TZ: Asia/Shanghai'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

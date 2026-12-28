@@ -18,7 +18,6 @@ if [ -z "${SERVICE:-}" ]; then
   printf '[verify-deploy-state] ❌ 没有注入 SERVICE → 无法判定（无法判定 ≠ 通过）\n' >&2
   exit 2
 fi
-SERVICE="$SERVICE"
 TAG="${TAG:-}"
 DEPLOY_ROOT="${DEPLOY_ROOT:-/volume1/docker}"
 DIR="${DEPLOY_ROOT}/${SERVICE}"

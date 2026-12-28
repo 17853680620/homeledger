@@ -6,7 +6,7 @@
 # （相对路径解析结果与宿主一致）。
 #
 # 用法（Jenkinsfile 里注入）：
-#   IMAGE=localhost:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
+#   IMAGE=127.0.0.1:5000/homeledger/app TAG=12-abc1234 SERVICE=homeledger \
 #   DEPLOY_ROOT=/volume1/docker HEALTH_URL=http://127.0.0.1:5111/healthz \
 #   HARBOR_USER=... HARBOR_PASS=... bash scripts/deploy.sh
 #
@@ -49,6 +49,8 @@ cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
 # 回滚前的库结构判据：自动回滚（remote-deploy.sh 的 rollback）要与手动回滚（rollback.sh）用同一套
 cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollback-schema.sh"
 [ -f "${SRC_DIR}/README.md" ] && cp "${SRC_DIR}/README.md" "${STAGE_IN_CONTAINER}/README.md" || true
+# 构建被中止时也要清暂存目录（下面那行 rm -rf 只在正常 / 失败路径跑得到）
+trap 'rm -rf "$STAGE_IN_CONTAINER" 2>/dev/null || true' EXIT
 
 # ---------- 帮手容器：同路径挂宿主目录 + docker.sock + host 网络 + compose 插件 ----------
 # 镜像用 jenkins-jenkins:latest（NAS 应用商店自建镜像，自带 docker CLI；官方 jenkins/jenkins 没有 docker 命令）
@@ -63,7 +65,8 @@ HELPER_ID_ACTUAL="$(docker image inspect "$HELPER_IMAGE" --format '{{.Id}}' 2>/d
 if [ -n "$HELPER_ID_ACTUAL" ] && [ "$HELPER_ID_ACTUAL" != "$HELPER_ID_EXPECTED" ]; then
   echo "[warn] 帮手镜像 ID 变了：${HELPER_ID_ACTUAL}（预期 ${HELPER_ID_EXPECTED}）—— NAS 应用商店可能更新过它，docker CLI / entrypoint 行为可能已变" >&2
 fi
-DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
+DOCKER_GID="$(stat -c %g /var/run/docker.sock 2>/dev/null || true)"
+[ -n "$DOCKER_GID" ] || { err "读不到 /var/run/docker.sock 的属组（帮手容器会连不上宿主 daemon）→ 中止部署"; exit 1; }
 log "启动帮手容器执行 NAS 侧部署（目录 ${SERVICE_DIR}）"
 # 用 `|| RC=$?` 而不是裸命令：裸的 docker run 失败时 set -e 会立刻退出，
 # 下面的清理与失败提示全被跳过。
@@ -107,7 +110,7 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     cp /staging/remote-deploy.sh /tmp/remote-deploy.sh
     chmod +x /tmp/remote-deploy.sh
     # 部署参数（IMAGE / TAG / SERVICE / DEPLOY_ROOT / HEALTH_URL / DEPLOY_LOCK* / STAGE_COMPOSE）已由 -e 注入
-    bash /tmp/remote-deploy.sh
+    exec bash /tmp/remote-deploy.sh
   " || RC=$?
 
 rm -rf "$STAGE_IN_CONTAINER"

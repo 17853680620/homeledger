@@ -85,9 +85,11 @@ check() {
   [ "$ok" = 1 ] || fail "${label}：${name} 重试 20 次后仍不是 running/healthy（最后 ${status}/${health}）"
 
   # ③ 宿主侧再打一次 /healthz（兜底：容器内探针只看得到容器自己）
+  #    -m 15 与镜像 HEALTHCHECK 的 --timeout=15s 对齐：账单导入期间整个进程无响应（2 万行 3–5 秒，NAS 上更慢），
+  #    10 秒会把正常的大额导入判成不健康 → 冒烟红 → 把一次健康部署回滚掉
   ok=0
   for i in $(seq 1 10); do
-    if docker exec "$SMOKE_C" curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${port}/healthz"; then
+    if docker exec "$SMOKE_C" curl -fsS -m 15 -o /dev/null "http://127.0.0.1:${port}/healthz"; then
       log "✓ ${label}：/healthz（宿主侧 127.0.0.1:${port}，第 ${i} 次）"
       ok=1
       break
@@ -118,17 +120,17 @@ check() {
   #    模板渲染错、某个查询在生产数据上炸掉这类问题，/healthz 那一条 SQL 是发现不了的 ——
   #    容器会 healthy、/healthz 会通，但用户打开全是 500。
   #    四条都不需要登录：登录页能打开且带 CSRF 令牌、未登录访问首页应 302、两个静态资源要能取到。
-  login_body="$(docker exec "$SMOKE_C" curl -fsS -m 10 "http://127.0.0.1:${port}/login" 2>/dev/null || true)"
+  login_body="$(docker exec "$SMOKE_C" curl -fsS -m 15 "http://127.0.0.1:${port}/login" 2>/dev/null || true)"
   [ -n "$login_body" ] || fail "${label}：/login 读不到正文（页面渲染可能坏了）"
   case "$login_body" in
     *'name="_csrf"'*) : ;;
     *) fail "${label}：/login 没有 CSRF 令牌（模板渲染可能坏了）" ;;
   esac
-  root_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null || echo 000)"
+  root_code="$(docker exec "$SMOKE_C" curl -sS -m 15 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null || echo 000)"
   [ "$root_code" = 302 ] || fail "${label}：未登录访问 / 返回 ${root_code}（应为 302 到登录页）"
-  js_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/js/app.js" 2>/dev/null || echo 000)"
+  js_code="$(docker exec "$SMOKE_C" curl -sS -m 15 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/js/app.js" 2>/dev/null || echo 000)"
   [ "$js_code" = 200 ] || fail "${label}：/static/js/app.js 返回 ${js_code}（应为 200）"
-  css_code="$(docker exec "$SMOKE_C" curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/css/app.css" 2>/dev/null || echo 000)"
+  css_code="$(docker exec "$SMOKE_C" curl -sS -m 15 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/css/app.css" 2>/dev/null || echo 000)"
   [ "$css_code" = 200 ] || fail "${label}：/static/css/app.css 返回 ${css_code}（应为 200）"
   log "✓ ${label}：只读功能探针通过（/login 带令牌、/ 302、app.js 与 app.css 200）"
 }

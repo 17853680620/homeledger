@@ -9,7 +9,8 @@ services:
       # 左侧是 NAS 上的访问端口，冲突可改；右侧保持 5111
       - "5111:5111"
     environment:
-      TZ: Asia/Shanghai
+      # 不写死：写死会盖掉 .env / 命令行里的 TZ（非上海时区的部署会静默按上海时间记账，时区自检也看不出问题）
+      TZ: "${TZ:-Asia/Shanghai}"
       PORT: "5111"
       DATA_DIR: /data
       # 以下都支持在命令行或同目录的 .env 里覆盖，不用编辑本文件。

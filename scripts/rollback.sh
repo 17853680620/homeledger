@@ -10,7 +10,7 @@
 #   · 关掉 remote-deploy.sh 自己的二次回滚（ROLLBACK_ON_FAIL=false），避免连环回滚把现场弄乱。
 #
 # 用法（库注入）：
-#   IMAGE=localhost:5000/homeledger/app SERVICE=homeledger DEPLOY_ROOT=/volume1/docker \
+#   IMAGE=127.0.0.1:5000/homeledger/app SERVICE=homeledger DEPLOY_ROOT=/volume1/docker \
 #   HEALTH_URL=http://127.0.0.1:5111/healthz HARBOR_USER=... HARBOR_PASS=... bash scripts/rollback.sh
 set -euo pipefail
 
@@ -36,9 +36,12 @@ STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/${JOB_NAME}/.stage-rollback"
 mkdir -p "$STAGE_IN_CONTAINER"
 cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
 cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollback-schema.sh"
+# 构建被中止时也要清暂存目录（下面那行 rm -rf 只在正常 / 失败路径跑得到）
+trap 'rm -rf "$STAGE_IN_CONTAINER" 2>/dev/null || true' EXIT
 
 # 帮手容器与 deploy.sh 同一套：同路径挂宿主目录 + docker.sock + host 网络 + compose 插件
-DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
+DOCKER_GID="$(stat -c %g /var/run/docker.sock 2>/dev/null || true)"
+[ -n "$DOCKER_GID" ] || { err "读不到 /var/run/docker.sock 的属组（帮手容器会连不上宿主 daemon）→ 中止回滚"; exit 1; }
 log "启动帮手容器执行 NAS 侧回滚（目录 ${SERVICE_DIR}）"
 RC=0
 DEPLOY_LOCK="${SERVICE_DIR}/.deploy.lock"
@@ -95,6 +98,10 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
       exit 1
     fi
     echo \"[rollback] 当前=\${CUR_TAG:-<空>}  回滚到=\${PREV_TAG}\"
+    # 上一版与当前版本是同一个提交、只差构建号：重建的是同内容镜像，代码本身的问题不会被回滚解决
+    if [ -n \"\${CUR_TAG}\" ] && [ \"\${PREV_TAG##*-}\" = \"\${CUR_TAG##*-}\" ]; then
+      echo '[rollback] ⚠ 上一版与当前版本是同一个提交（只差构建号）：这次回滚只是重建同内容镜像，代码本身的问题不会被解决' >&2
+    fi
     # 上一轮回滚成功后 .deploy-state 被写成 PREV_TAG、而 .prev 没动 → 两者相同。
     # 这时再「回滚」只是把现役版本重建一遍，却会打「已回滚到上一版」并 exit 0：
     # 流水线以为救回来了，线上仍是失败的那一版。宁可明说无从回滚。
@@ -127,7 +134,7 @@ docker run --rm --network host --group-add "$DOCKER_GID" --user 0:0 \
     chmod +x /tmp/remote-deploy.sh
     export TAG=\"\$PREV_TAG\"
     export ROLLBACK_ON_FAIL=false
-    bash /tmp/remote-deploy.sh
+    exec bash /tmp/remote-deploy.sh
   " || RC=$?
 
 rm -rf "$STAGE_IN_CONTAINER"

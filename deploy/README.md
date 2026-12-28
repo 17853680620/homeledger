@@ -11,7 +11,7 @@
 | `.env` | 运行时环境变量（含凭据，600 权限，不进 git）：`SESSION_SECRET`、`ADMIN_USER`、`ADMIN_PASSWORD` 等；可选 `TRUST_PROXY`（反代跳数，不配 = 不信任 XFF，登录限流按直连 IP 算）、`TZ`（不写就沿用镜像的 Asia/Shanghai）、`RUN_AS_USER`（见下文「容器运行身份」）。⚠️ compose 用 `env_file` 注入**整份** .env：只给脚本用的口令（如 `SEED_ADMIN_PASSWORD` / `RESET_PASSWORD`）不要放进来 |
 | `data/` | **唯一的数据卷**（容器挂载到 `/data`）：`homeledger.db` 与 `uploads/` 账单截图。**备份就是拷这个目录** |
 | `.deploy-state` | 当前部署版本（`<构建号>-<sha7>`）。**只有部署成功才写**（`scripts/remote-deploy.sh` 健康检查通过后写入）；手动回滚时既要读它、也要改它（见下） |
-| `.deploy-state.prev` | **上一版**（本次部署成功时把原来的 `.deploy-state` 挪到这里）。冒烟 / 版本一致性是在部署成功**之后**才失败的，那时 `.deploy-state` 已经是坏版本 —— `scripts/rollback.sh` 靠这个文件知道该退回哪一版 |
+| `.deploy-state.prev` | **上一版**（本次部署成功时把原来的 `.deploy-state` 挪到这里；**只在本次 tag 与上一版不同时才写** —— 同 tag 重复部署不会把它写成与自己相同的值，否则下一次自动回滚会变成「原地重建还报成功」）。冒烟 / 版本一致性是在部署成功**之后**才失败的，那时 `.deploy-state` 已经是坏版本 —— `scripts/rollback.sh` 靠这个文件知道该退回哪一版 |
 | `.deploy.lock` | **部署互斥锁**（`scripts/remote-deploy.sh` 的 flock 用）。必须放这里：NAS 的部署跑在 `docker run --rm` 的帮手容器里，那个容器没挂 /tmp |
 | `.docker-compose.yaml.bak` | 上一次部署前的 compose（回滚基准） |
 
@@ -77,19 +77,22 @@ docker pull "127.0.0.1:5000/homeledger/app:${OLD_TAG}"
 IMAGE=127.0.0.1:5000/homeledger/app TAG="${OLD_TAG}" docker compose up -d
 
 # 4. 验证：容器 healthy + /healthz 通
-docker compose ps
-curl -fsS -m 5 http://127.0.0.1:5111/healthz
+#    （裸跑 `docker compose ps` 会因为缺 IMAGE / TAG 直接报错 —— compose 的 image 是必填注入项；
+#      查状态用 docker ps，或把 IMAGE / TAG 一起带上）
+docker ps --filter 'name=^/homeledger$' --format '{{.Names}}  {{.Image}}  {{.Status}}'
+curl -fsS -m 15 http://127.0.0.1:5111/healthz
 
 # 5. 健康检查通过后，把版本写回 .deploy-state（顺序别反：没验证过就写，等于谎报线上版本）
-printf '%s' "${OLD_TAG}" > .deploy-state
+printf '%s' "${OLD_TAG}" > .deploy-state.tmp && mv -f .deploy-state.tmp .deploy-state
 cat .deploy-state
 ```
 
 **第 5 步不能省**：不写回的话 `.deploy-state` 还记着那个坏版本 —— 下一次自动部署失败时 `remote-deploy.sh` 会按它「自动回滚」把坏版本再拉回来；
 同 sha 跳过逻辑也会误判（以为线上还跑着那个 sha，直接跳过重启）。`.deploy-state` 是「线上真正在跑哪个版本」的唯一记录。
 
-`.docker-compose.yaml.bak` 只是「上一次部署前的 compose 文件」备份，内容与现役的 `docker-compose.yaml` 相同、
-**不含版本信息**，单独拿它 `docker compose up -d` 会因为缺 `IMAGE`/`TAG` 直接报错。
+`.docker-compose.yaml.bak` 只是「上一次部署前的 compose 文件」备份，**不含版本信息**，单独拿它 `docker compose up -d`
+会因为缺 `IMAGE`/`TAG` 直接报错。**它不一定与现役的 `docker-compose.yaml` 相同**：本次发版改过 compose 时它是**上一版**的
+compose（自动回滚正是靠它把 compose 一起退回去）；只有 compose 没变的发版才与现役那份相同。
 首次部署（还没有 `.deploy-state`）时没有可回滚的版本，只能手动指定一个 Harbor 里已有的 tag。
 
 ## staging —— 已整个删除（2026-12-22）
@@ -185,4 +188,15 @@ sudo bash scripts/restore-drill.sh /path/to/备份.db <镜像>     # 或显式�
   可能漏了 WAL 里还没落盘的数据。脚本会警告，并且**照样只放主库** —— 通过了也不代表这份备份完整。
 
 建议按月跑一次（NAS 定时任务），失败要能被人看到。
+
+## 构建被中止 / 超时时会发生什么
+
+Jenkins 中止构建（或撞 30 分钟超时）时，它杀掉的是 `docker run` **客户端**；NAS 上那个帮手容器**不会被停**，
+`scripts/remote-deploy.sh` 通常会自己跑完（失败仍会走它自己的自动回滚）。所以中止之后：
+
+- 先在 NAS 上确认线上到底停在哪一版：`cat /volume1/docker/homeledger/.deploy-state` + `docker ps --filter name=homeledger`；
+  帮手容器的 id 在部署日志开头有（`帮手容器 id=…`），要停它就 `docker stop <id>`。
+- **中止不会触发回滚**（共享库的 `rollbackOnFailure` 只在 `post.failure` 里跑）：线上可能已经是新容器、状态文件还停在旧版，
+  需要人工确认后再决定是否回滚。信号真的传到脚本时，它会把现场（状态文件 / 容器镜像与健康）打进构建日志并以 143 退出。
+- 脚本会忽略 SIGPIPE：客户端被杀后它的 stdout 没人读，日志写不出去也不会让部署在半截死掉。
 
