@@ -2861,6 +2861,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && txnJs.includes("where.push('(t.account_id = ? OR t.to_account_id = ?)');"), '');
 }
 
+// 第九十六批：业务规则审计复核成立的 6 条
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const runnerJs = read('src/lib/notify/runner.js');
+  const planJs = read('src/lib/planning.js');
+  const planRoute = read('src/routes/planning.js');
+  const utilJs = read('src/lib/util.js');
+  const subJs = read('src/lib/subscriptions.js');
+  const periodJs = read('src/lib/notify/period.js');
+  const budgetsView = read('src/views/budgets.ejs');
+
+  ok('账单小结：占位冲突时不覆盖，且「已送达」判定不含 sending（否则首次发送的失败会被抹成 sending，永不重试也不发放弃通知）',
+    runnerJs.includes('ON CONFLICT(freq, period_key, ledger_id) DO NOTHING')
+    && runnerJs.includes("const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp');")
+    && !runnerJs.includes("prev.status === 'sending'"), '');
+  ok('手工台账不能写「系统自动汇总」这个保留备注（否则会被 syncDebts 当自动行删掉）',
+    planRoute.includes("const AUTO_DEBT_NOTE = '系统自动汇总';")
+    && planRoute.includes('if (manualNote === AUTO_DEBT_NOTE) {'), '');
+  ok('预算按分类时校验分类的收支方向；下拉里也有收入分类',
+    planJs.includes("throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');")
+    && budgetsView.includes('收入 · '), '');
+  ok('周报发送日是周日时也能补发（原来 ((day+6)%7)+1 > 7 恒为 false）',
+    periodJs.includes('return f.weekday === 7 ? today !== 7 : today > f.weekday;'), '');
+  ok('positiveCents 带上限（与记账内核的 MAX_AMOUNT_CENTS 一致，录入时就拒超限值）',
+    utilJs.includes('n <= MAX_PLAN_AMOUNT_CENTS'), '');
+  ok('年付月份校验为 1–12 的整数（NaN 会被 node:sqlite 绑成 NULL）',
+    subJs.includes("if (!Number.isInteger(n) || n < 1 || n > 12) throw new Error('年付月份要填 1–12 的整数');"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

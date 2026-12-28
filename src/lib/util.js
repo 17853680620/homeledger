@@ -116,10 +116,17 @@ function safeCents(input) {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-/** 同 safeCents，但要求大于 0（预算额度、目标金额、信用卡额度、订阅金额不能为负） */
+/**
+ * 这些金额最终都要落成流水（订阅扣费、目标存入、借贷核销），而记账内核的上限是 MAX_AMOUNT_CENTS（1e15 分）。
+ * 录入时放行超限值的话，要到扣费或核销那一刻才抛「金额无效」—— 订阅每期都失败、台账永远核销不掉，
+ * 用户无从知道是录入时填错了。所以这里直接按内核的上限拒。
+ */
+const MAX_PLAN_AMOUNT_CENTS = 1e15; // 与 src/lib/txn.js 的 MAX_AMOUNT_CENTS 保持一致
+
+/** 同 safeCents，但要求大于 0 且不超内核上限（预算额度、目标金额、信用卡额度、订阅金额、借贷本金） */
 function positiveCents(input) {
   const n = safeCents(input);
-  return n !== null && n > 0 ? n : null;
+  return n !== null && n > 0 && n <= MAX_PLAN_AMOUNT_CENTS ? n : null;
 }
 
 const pad = (n) => String(n).padStart(2, '0');

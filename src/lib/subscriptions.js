@@ -619,7 +619,15 @@ function buildSubscription(body, userId, ledgerId) {
   const cycle = cycleOf(body.cycle);
   const cycleN = Math.max(1, Math.min(12, Number(body.cycle_n) || 1));
   const anchorDay = Math.max(1, Math.min(31, Number(body.anchor_day) || Number(todayStr().slice(8, 10))));
-  const anchorMonth = body.anchor_month ? Math.max(1, Math.min(12, Number(body.anchor_month))) : null;
+  // 年付月份：非数字会被 Math.max/min 保持成 NaN，node:sqlite 把 NaN 绑成 NULL ——
+  // 订阅照建但「年付月份」被静默丢掉，firstChargeDate 不走锚点分支、advance() 也不认锚点月，
+  // 扣费月份跟着基准日漂。填了就要是 1–12 的整数，否则直接报错。
+  let anchorMonth = null;
+  if (body.anchor_month) {
+    const n = Number(body.anchor_month);
+    if (!Number.isInteger(n) || n < 1 || n > 12) throw new Error('年付月份要填 1–12 的整数');
+    anchorMonth = n;
+  }
   // 试用结束日 / 首次扣费日：格式对但日期不真实（2026-02-30、2026-13-45）必须报错 ——
   // 原来只验格式（^\d{4}-\d{2}-\d{2}$），这类值会原样落库：报表口径当场分裂（strftime 归到 3 月、
   // 字符串区间归到 2 月）、日历上彻底消失，advance() 还会静默跳过一整期；月份越界的值更会让订阅

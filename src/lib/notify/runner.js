@@ -63,11 +63,14 @@ function runState(freq, key, ledgerId) {
  * 占位后即使留痕失败也不会重发；代价是进程在 dispatch 中被杀时这一期会漏发（用户可在设置页手动补发）。
  */
 function markSending(freq, key, ledgerId) {
-  // attempts 不在这里加：它是「真正发过几次」的计数，由 recordRun 每次 +1（占位只是标记，不算一次发送）
+  // attempts 不在这里加：它是「真正发过几次」的计数，由 recordRun 每次 +1（占位只是标记，不算一次发送）。
+  // 冲突时不覆盖：重试场景下已有记录是上一轮的真实结果（partial / failed / sent），覆盖成 sending 的话，
+  // 万一这次留痕失败，状态就停在 sending → runState 判 done → 这一期不再重试。
+  // 只有「这一期还没有任何记录」（首次发送）才占位：dispatch 之后进程被杀时靠它不重发。
   run(
     'INSERT INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,0,?,?)'
-    + ' ON CONFLICT(freq, period_key, ledger_id) DO UPDATE SET status = ?',
-    freq, key, ledgerId, 'sending', '{}', nowStr(), 'sending',
+    + ' ON CONFLICT(freq, period_key, ledger_id) DO NOTHING',
+    freq, key, ledgerId, 'sending', '{}', nowStr()
   );
 }
 
@@ -76,8 +79,11 @@ function recordRun(freq, key, ledgerId, status, results, late = false) {
   // late 是「这一期是补发的」的标记：手动重发也留着，别把它冲掉
   const wasLate = prev ? parseDetail(prev.detail).late : false;
   // 已经送达过（sent / inapp）之后又被手动重发、而这次全失败或部分失败：不能把「已送达」抹成 failed / partial ——
-  // 下一轮调度会当成这一期没发过，对所有渠道再发一次（邮箱收到同一期第二封）
-  const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp' || prev.status === 'sending');
+  // 下一轮调度会当成这一期没发过，对所有渠道再发一次（邮箱收到同一期第二封）。
+  // sending 不算「已送达」：它是发之前写的占位（只为了「已发出但留痕失败时别重发」）。把它算进来的话，
+  // 首次发送的失败也会被抹成 sending —— runState 判 done、既不重试也永远到不了「放弃这一期」的通知，
+  // 一次失败就等于这一期静默丢失。
+  const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp');
   const finalStatus = delivered && status !== 'sent' && status !== 'inapp' ? prev.status : status;
   run(
     'INSERT OR REPLACE INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,?,?,?)',

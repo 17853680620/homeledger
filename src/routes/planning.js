@@ -11,6 +11,13 @@ const planning = require('../lib/planning');
 
 const router = express.Router();
 
+/**
+ * 借贷台账里「系统自动汇总」这行备注是保留值：syncDebts 按它认自动行（没被流水支撑的一律删掉），
+ * settleDebt 也按它分流。手工台账不能写这个值，否则会被当成自动行在下一笔流水写入时被删。
+ * 与 lib/txn.js 的 syncDebts、lib/planning.js 的 settleDebt 用的是同一个字面量。
+ */
+const AUTO_DEBT_NOTE = '系统自动汇总';
+
 /* ---------------------------------- 预算 ---------------------------------- */
 
 router.get('/budgets', auth.requireLogin, (req, res) => {
@@ -512,12 +519,19 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     res.flash('error', `手工台账只支持本位币（${txn.baseCurrency()}）：外币台账核销时没法折算，请按本位币金额记`);
     return res.redirect('/debts');
   }
+  // 「系统自动汇总」是 syncDebts 认自动行的保留备注：手工台账写了它会被当成自动行，
+  // 没有流水支撑时在下一笔流水写入时被 syncDebts 直接删掉（用户没点删除、台账凭空消失）。
+  const manualNote = req.body.note ? String(req.body.note).slice(0, 200) : null;
+  if (manualNote === AUTO_DEBT_NOTE) {
+    res.flash('error', `「${AUTO_DEBT_NOTE}」是系统保留的备注，请换一个写法`);
+    return res.redirect('/debts');
+  }
   run(
     `INSERT INTO debts (ledger_id, direction, counterparty, principal_cents, balance_cents, currency, account_id, due_date, status, note, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ledgerId, direction, counterparty.slice(0, 40), amount, amount, debtCurrency,
     accountId, dueDate, 'open',
-    req.body.note ? String(req.body.note).slice(0, 200) : null, nowStr()
+    manualNote, nowStr()
   );
   res.flash('success', '已新增台账记录（未生成流水）');
   res.redirect('/debts');

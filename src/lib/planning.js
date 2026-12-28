@@ -39,6 +39,15 @@ function createBudget(ledgerId, body = {}) {
   if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
     throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
   }
+  const triggerType = body.trigger_type === 'income' ? 'income' : 'expense';
+  // 按分类的预算，分类的收支方向必须与预算一致：收入型预算挂了支出分类的话，内核不会让任何收入流水挂到
+  // 支出分类上，这条预算的已用恒为 0、永远不预警，界面上还看不出问题（原来下拉里也只有支出分类可选）
+  if (scope === 'category' && categoryId) {
+    const cat = get('SELECT kind FROM categories WHERE id = ?', categoryId);
+    if (cat && cat.kind !== triggerType) {
+      throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');
+    }
+  }
   const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : 'monthly';
   // 填了日期就得是真实存在的日期（2026-13-45 这种不能落库：报表按区间查会直接查不到）
   const rawStart = String(body.start_date ?? '').trim();
@@ -71,7 +80,7 @@ function createBudget(ledgerId, body = {}) {
     accountId,
     period,
     amount, currency,
-    body.trigger_type === 'income' ? 'income' : 'expense',
+    triggerType,
     clampAlertPct(body.alert_pct),
     startDate, endDate, nowStr()
   );
@@ -102,6 +111,15 @@ function updateBudget(ledgerId, id, body = {}) {
   if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
     throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
   }
+  // 编辑表单不提交 trigger_type：缺失时保留原值，否则一次普通编辑就把收入型预算改成支出型
+  const triggerType = body.trigger_type === 'income' ? 'income' : (body.trigger_type === 'expense' ? 'expense' : b.trigger_type);
+  // 同创建：按分类的预算，分类的收支方向必须与预算一致（收入型挂支出分类 → 已用恒为 0、永不预警）
+  if (scope === 'category' && categoryId) {
+    const cat = get('SELECT kind FROM categories WHERE id = ?', categoryId);
+    if (cat && cat.kind !== triggerType) {
+      throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');
+    }
+  }
   const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : b.period;
   const startDate = body.start_date === undefined ? b.start_date : (body.start_date || null);
   const endDate = body.end_date === undefined ? b.end_date : (body.end_date || null);
@@ -116,8 +134,7 @@ function updateBudget(ledgerId, id, body = {}) {
     `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
       alert_pct=?, start_date=?, end_date=?, is_active=? WHERE id=? AND ledger_id=?`,
     name, scope, categoryId, accountId, period, amount,
-    // 编辑表单不提交 trigger_type：缺失时保留原值，否则一次普通编辑就把收入型预算改成支出型
-    body.trigger_type === 'income' ? 'income' : (body.trigger_type === 'expense' ? 'expense' : b.trigger_type),
+    triggerType,
     clampAlertPct(body.alert_pct, Number(b.alert_pct)),
     startDate, endDate,
     body.is_active === undefined ? Number(b.is_active) : (body.is_active ? 1 : 0),

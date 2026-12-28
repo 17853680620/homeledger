@@ -90,7 +90,12 @@ function isOverdue(freq, now, cfg) {
   if (now.getHours() < hh || (now.getHours() === hh && now.getMinutes() < mm)) return false;
   const f = cfg.freq[freq];
   if (!f || !f.enabled) return false;
-  if (freq === 'weekly') return ((now.getDay() + 6) % 7) + 1 > f.weekday;
+  if (freq === 'weekly') {
+    const today = ((now.getDay() + 6) % 7) + 1; // 周一 = 1 … 周日 = 7
+    // 发送日是周日（7）时，本周内没有「发送日之后」的补发窗口：周一到周六都还没到周日，
+    // 等到下周 periodRange 已经换成新的一期，上一期就永久漏发了。所以周日单独判「今天不是周日」。
+    return f.weekday === 7 ? today !== 7 : today > f.weekday;
+  }
   if (freq === 'monthly') return now.getDate() > f.day;
   if (freq === 'quarterly') return [0, 3, 6, 9].includes(now.getMonth()) && now.getDate() > f.day;
   return now.getMonth() + 1 > f.month || (now.getMonth() + 1 === f.month && now.getDate() > f.day);

@@ -93,10 +93,12 @@
               </select></div>
               <div class="field" style="flex:2;min-width:140px"><label for="f-category_id-<%= b.id %>">分类</label><select name="category_id" id="f-category_id-<%= b.id %>">
                 <option value="">—</option>
-                <% if (b.category_id && !form.expenseCats.some(function(c){ return c.parent_id && Number(c.id) === Number(b.category_id); })) { %>
+                <% if (b.category_id && !form.expenseCats.concat(form.incomeCats).some(function(c){ return c.parent_id && Number(c.id) === Number(b.category_id); })) { %>
                   <option value="<%= b.category_id %>" selected><%= b.category_name || '原分类' %>（当前值）</option>
                 <% } %>
+                <%# 收入分类也要能选：收入型预算只能挂收入分类（挂支出分类的话内核不让任何收入流水落进去，已用恒为 0、永不预警）；服务端同样会拦 %>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= Number(b.category_id) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option><% } }); %>
+                <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= Number(b.category_id) === Number(c.id) ? 'selected' : '' %>>收入 · <%= c.path %></option><% } }); %>
               </select></div>
               <div class="field" style="flex:2;min-width:140px"><label for="f-account_id-<%= b.id %>">账户</label><select name="account_id" id="f-account_id-<%= b.id %>">
                 <option value="">—</option>
@@ -149,6 +151,14 @@
             <% form.expenseCats.forEach(function(c){ if (!c.parent_id) { %>
               <optgroup label="<%= c.name %>">
                 <% form.expenseCats.filter(function(x){ return Number(x.parent_id) === Number(c.id); }).forEach(function(x){ %>
+                  <option value="<%= x.id %>"><%= x.path %></option>
+                <% }); %>
+              </optgroup>
+            <% } }); %>
+            <%# 收入分类：收入型预算只能挂收入分类（服务端同样会拦），原来这里只有支出分类，收入型预算按分类就是条哑规则 %>
+            <% form.incomeCats.forEach(function(c){ if (!c.parent_id) { %>
+              <optgroup label="收入 · <%= c.name %>">
+                <% form.incomeCats.filter(function(x){ return Number(x.parent_id) === Number(c.id); }).forEach(function(x){ %>
                   <option value="<%= x.id %>"><%= x.path %></option>
                 <% }); %>
               </optgroup>
