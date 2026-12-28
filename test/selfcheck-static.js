@@ -4248,6 +4248,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     settings.includes('line-height:1.9;word-break:break-all') && exportView.includes('style="word-break:break-all">最近一次下载'), '');
 }
 
+// 第一百三十八批：第十二轮视觉审计剩下的 7 条 P3
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const css = read('public/css/app.css');
+  const notif = read('src/views/notifications.ejs');
+  const trash = read('src/views/trash.ejs');
+  const debts = read('src/views/debts.ejs');
+  const layout = read('src/views/layout.ejs');
+  const blank = read('src/views/layout-blank.ejs');
+  ok('已读通知不再整行压暗；待确认流水只压标题与金额',
+    notif.includes('改成在时间后面标「已读」') && !notif.includes("n.is_read ? 'opacity:.62' : ''")
+    && css.includes('.txn.pending .txn-title, .txn.pending .txn-amt { opacity: .7; }'), '');
+  ok('网格里的卡片间距交给 gap（原来 margin 与 gap 叠成 32px）',
+    css.includes('.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card, .txn-side > .card { margin-bottom: 0; }')
+    && css.includes('.grid-2, .grid-3, .grid-4, .grid-5 { margin-bottom: 16px; }'), '');
+  ok('断点：grid-3 在 ≤820px 变两列、≤520px 回单列；grid-4/5 不用裸 1fr',
+    css.includes('.grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }')
+    && css.includes('.grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }')
+    && !css.includes('.grid-4, .grid-5 { grid-template-columns: 1fr 1fr; }'), '');
+  ok('mt4 工具类补上（原来 5 处使用全部失效）', css.includes('.mt4 { margin-top: 4px; }'), '');
+  ok('内容区在宽屏居中', css.includes('max-width: 1240px; width: 100%; margin: 0 auto;'), '');
+  ok('回收站金额带收支色与正负号；借贷净头寸为负时标红',
+    trash.includes("t.flow === 'in' ? 'income' : t.flow === 'out' ? 'expense' : ''")
+    && debts.includes("(receivable - payable) < 0 ? 'expense' : ''"), '');
+  ok('登录 / 注册 / 初始化页跟随系统深色偏好；theme-color 跟着用户主题',
+    blank.includes("matchMedia('(prefers-color-scheme: dark)').matches")
+    && layout.includes("(user && user.theme) === 'dark' ? '#0e131f' : '#4f7cff'"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

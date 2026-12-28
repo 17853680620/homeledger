@@ -72,7 +72,8 @@
             <span>删除于 <%= helpers.fmtDateTime(t.deleted_at) %></span>
           </div>
         </div>
-        <div class="txn-amt amount"><%= helpers.money(t.amount_cents, t.currency) %></div>
+        <%# 与账单明细同一口径：回收站原来不带收支色与正负号，收入和支出长得一模一样，批量恢复前无法一眼分辨 %>
+        <div class="txn-amt amount <%= t.flow === 'in' ? 'income' : t.flow === 'out' ? 'expense' : '' %>"><%= t.flow === 'in' ? '+' : t.flow === 'out' ? '-' : '' %><%= helpers.money(Math.abs(Number(t.amount_cents)), t.currency) %></div>
         <%# 恢复是这里唯一的主操作：不能沿用列表页「悬停才出现」的写法 %>
         <div class="txn-act" style="opacity:1">
           <form method="post" action="/transactions/bulk">

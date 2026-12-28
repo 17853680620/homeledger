@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="csrf" content="<%= csrf %>">
 <meta name="theme-color" content="#4f7cff">
+<%# 登录 / 注册 / 初始化页没有会话主题可读：跟随系统偏好（深色用户退出登录后不至于被白底闪一下） %>
+<script nonce="<%= cspNonce %>">try{if(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-theme','dark');var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content','#0e131f');}}catch(e){}</script>
 <%# iPhone「添加到主屏幕」后全屏运行（登录 / 注册页也要一致，否则从桌面图标进来会带浏览器地址栏） %>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">

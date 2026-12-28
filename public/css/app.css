@@ -280,7 +280,7 @@ svg { vertical-align: middle; }
   .user-menu-btn { padding: 3px; border-radius: 50%; }
 }
 
-.content { padding: 20px 22px 96px; max-width: 1240px; width: 100%; }
+.content { padding: 20px 22px 96px; max-width: 1240px; width: 100%; margin: 0 auto; }
 
 .mobile-nav { display: none; }
 
@@ -300,6 +300,10 @@ svg { vertical-align: middle; }
 .card-head .hint { font-size: var(--fs-sm); color: var(--muted); }
 
 .grid { display: grid; gap: 16px; }
+/* 网格里卡片自己的 margin-bottom 会和 gap 叠成 32px（横向只有 16px）：间距统一交给 gap，
+   网格与下方内容的 16px 由网格自己负责（已有 mb16 的网格值相同，不会叠加） */
+.grid-2, .grid-3, .grid-4, .grid-5 { margin-bottom: 16px; }
+.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card, .txn-side > .card { margin-bottom: 0; }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -317,7 +321,7 @@ svg { vertical-align: middle; }
 .nowrap { white-space: nowrap; }
 .center { text-align: center; }
 .right { text-align: right; }
-.mt0 { margin-top: 0; } .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt16 { margin-top: 16px; }
+.mt0 { margin-top: 0; } .mt4 { margin-top: 4px; } .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt16 { margin-top: 16px; }
 .mb0 { margin-bottom: 0; } .mb8 { margin-bottom: 8px; } .mb12 { margin-bottom: 12px; } .mb16 { margin-bottom: 16px; }
 
 .amount { font-variant-numeric: tabular-nums; font-weight: 650; }
@@ -457,7 +461,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
    靠 hover 才现形的编辑 / 删除按钮，所以只要设备带触屏就一律放开 */
 .txn:hover .txn-act, .txn:focus-within .txn-act { opacity: 1; }
 @media (hover: none), (any-pointer: coarse) { .txn-act { opacity: 1; } }
-.txn.pending { opacity: .7; }
+/* 整行 opacity 会把账户名 / 标签这些次要文字一起压暗（实测 2.8–3.1:1）：只压标题与金额 */
+.txn.pending .txn-title, .txn.pending .txn-amt { opacity: .7; }
 
 /* 进度条 */
 .progress { background: var(--card-2); border-radius: var(--radius-pill); overflow: hidden; border: 1px solid var(--border); }
@@ -835,7 +840,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .content { padding: 14px 14px calc(72px + env(safe-area-inset-bottom, 0px)); }
   .topbar { padding: 12px 14px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
   .topbar h1 { font-size: var(--fs-lg); }
-  .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  /* grid-3 原来从 3 列直接跳 1 列：三张统计卡各占一整行、金额浮在超宽卡片里，页面凭空多出一屏 */
+  .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* 一行放不下就换行：原来会被压扁成「共 / 2122 / 笔」这种竖排 */
   .row { flex-wrap: wrap; }
@@ -934,7 +941,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 
 @media (max-width: 520px) {
-  .grid-4, .grid-5 { grid-template-columns: 1fr 1fr; }
+  .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  /* 裸 1fr 的最小值是内容的 min-content：往这两个网格里塞表格 / 长串时会把整页撑出横向滚动条 */
+  .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .legend-val, .rank-val { flex: 0 0 70px; }
   .rank-name { flex: 0 0 74px; }

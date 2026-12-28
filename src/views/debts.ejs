@@ -11,7 +11,7 @@
   </div>
   <div class="stat">
     <div class="label">净头寸</div>
-    <div class="value amount"><%= helpers.money(receivable - payable, baseCurrency) %></div>
+    <div class="value amount <%= (receivable - payable) < 0 ? 'expense' : '' %>"><%= helpers.money(receivable - payable, baseCurrency) %></div>
     <div class="delta">应收 − 应付</div>
   </div>
 </div>
