@@ -174,6 +174,9 @@ function uploadFiles(dir = path.join(DATA_DIR || '.', 'uploads')) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    // .trash 是用户删掉、留待清理的截图（见 lib/attachments.js 的 TRASH_DIR）：不算「在用的截图」，
+    // 不跳过的话任何「删除后文件数减 1」的断言都会被回收站里的文件带偏
+    if (e.isDirectory() && e.name === '.trash') continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) out.push(...uploadFiles(p));
     else out.push(p);

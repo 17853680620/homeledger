@@ -626,6 +626,22 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post('/admin/run-scheduler', {});
   check('已删除账本不再产生扣费', count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ?', lid) === 0);
 
+  /* ------------------------------ 用户删除截图走回收站 ------------------------------ */
+  {
+    const up2 = await admin.postJson('/api/ai/chat', { images: [{ dataUrl: TINY_PNG, name: 'trash.png' }], text: '' });
+    const shot2 = up2.json && up2.json.images && up2.json.images[0];
+    check('（前置）上传一张待删的截图', !!shot2 && !!shot2.rel, JSON.stringify(up2.json && up2.json.images));
+    const before2 = uploadFiles().length;
+    const del2 = await admin.post(`/attachments/${shot2.id}/delete`, {});
+    const trashFile = path.join(DATA_DIR, 'uploads', '.trash', String(shot2.rel));
+    check('用户删除的截图进回收站（保留 30 天），在用的文件数减 1',
+      fs.existsSync(trashFile) && uploadFiles().length === before2 - 1,
+      `trash=${fs.existsSync(trashFile)} ${before2} → ${uploadFiles().length}`);
+    check('回收站里的文件不对外提供', (await admin.get(`/uploads/.trash/${shot2.rel}`)).status === 404);
+    check('删除提示写明保留 30 天', /data\/uploads\/\.trash 保留 30 天/.test(del2.text));
+    check('库里的行立即删除', count('SELECT COUNT(*) AS c FROM attachments WHERE id = ?', shot2.id) === 0);
+  }
+
   /* ------------------------------ 按名称纠正账户类型 ------------------------------ */
   // 存量账户是按旧规则建的（建户时不推断类型）：建一个「花呗」但类型是虚拟账户，
   // 账户页应提示类型与名称不符并给出一键纠正；纠正只改类型与默认图标，余额不动

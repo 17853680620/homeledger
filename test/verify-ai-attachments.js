@@ -86,11 +86,12 @@ async function req(method, p, { form, json, headers = {} } = {}) {
 }
 const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1];
 
-/** 递归列出 DATA_DIR/uploads 下的全部文件 */
+/** 递归列出 DATA_DIR/uploads 下的全部文件（跳过 .trash：那是用户删掉、留待清理的截图） */
 function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory() && e.name === '.trash') continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) out.push(...uploadFiles(p));
     else out.push(p);

@@ -2513,6 +2513,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && attView.includes('data/uploads/.trash 里保留 30 天'), '');
 }
 
+// 第七十六批：测试加固 —— uploads 文件统计跳过回收站 + 回收站行为的回归断言
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const harnessJs = read('test/lib/harness.js');
+  const attSuite = read('test/verify-ai-attachments.js');
+  const coreSuite = read('test/verify-core.js');
+
+  ok('两处 uploadFiles 都跳过 .trash（回收站不算「在用的截图」，否则删除类断言会被带偏）',
+    harnessJs.includes("if (e.isDirectory() && e.name === '.trash') continue;")
+    && attSuite.includes("if (e.isDirectory() && e.name === '.trash') continue;"), '');
+  ok('回收站行为有回归断言（进 .trash、不对外提供、提示 30 天、行立即删）',
+    coreSuite.includes('用户删除的截图进回收站（保留 30 天），在用的文件数减 1')
+    && coreSuite.includes('回收站里的文件不对外提供')
+    && coreSuite.includes('删除提示写明保留 30 天'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
