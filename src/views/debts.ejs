@@ -24,6 +24,8 @@
   <div>
     <div class="card">
       <div class="card-head"><h2>台账明细</h2><span class="muted small">近 3 天到期的会自动提醒 · 「自动」台账由流水汇总、没有到期日，不会提醒</span></div>
+      <%# 外币借贷的口径说明：台账与净资产都按（方向, 对手方）聚合折算后的本位币（见 lib/txn.js 的 syncDebts / debtNetFrom） %>
+      <div class="tiny muted mb8">台账按本位币聚合：同一对方的外币借贷会按折算后的金额并进同一条台账，汇率不同可能留下零头（一直未结清）或看起来已结清，请手动核销或记一笔余额调整。</div>
       <% if (!debts.length) { %>
         <div class="empty">还没有借贷记录<div class="small mt8">也可以直接记「借出 / 借入」，系统会自动汇总到这里</div></div>
       <% } %>
@@ -70,6 +72,16 @@
               </form>
               <% } %>
             </div>
+            <%# 手工台账没有对应的借出 / 借入流水：核销只动账户余额，净资产里的应收 / 应付不跟着变（debtNetFrom 只算流水支撑的部分）
+                → 应收核销后净资产多算、应付核销后少算。把这件事写在核销按钮旁边，并给「先补记借出 / 借入」的入口
+                （记一笔页支持 type / merchant / amount / account_id / date / note 预填） %>
+            <% if (d.note !== '系统自动汇总') { %>
+              <% const createdDate = /^\d{4}-\d{2}-\d{2}/.test(String(d.created_at || '')) ? String(d.created_at).slice(0, 10) : ''; %>
+              <div class="tiny muted mt8">
+                这条台账没有对应的<%= d.direction === 'receivable' ? '借出' : '借入' %>流水：核销会记一笔<%= d.direction === 'receivable' ? '收款' : '还款' %>让账户余额<%= d.direction === 'receivable' ? '增加' : '减少' %>，但净资产里的<%= d.direction === 'receivable' ? '应收' : '应付' %>不会跟着减少，净资产最多会<%= d.direction === 'receivable' ? '多算' : '少算' %> <%= helpers.money(d.balance_cents, baseCurrency) %>。
+                <a href="/transactions/new?type=<%= d.direction === 'receivable' ? 'lend' : 'borrow' %>&amp;merchant=<%= encodeURIComponent(d.counterparty) %>&amp;amount=<%= (Number(d.principal_cents) / 100).toFixed(2) %>&amp;account_id=<%= d.account_id || '' %>&amp;date=<%= createdDate %>&amp;note=<%= encodeURIComponent('补记台账「' + d.counterparty + '」的' + (d.direction === 'receivable' ? '借出' : '借入')) %>">先补记这笔<%= d.direction === 'receivable' ? '借出' : '借入' %></a>
+              </div>
+            <% } %>
           <% } %>
         </div>
       <% }); %>

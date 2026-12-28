@@ -11,7 +11,7 @@
               <% if (g.status === 'done') { %><span class="chip income">已达成</span><% } %>
             </h2>
             <div class="tiny muted mt8">
-              <% if (g.account_name) { %>存入账户 <%= g.account_name %> · <% } %>
+              <% if (g.account_name) { %>扣钱账户 <%= g.account_name %> · <% } %>
               <% if (g.target_date) { %>
                 目标日 <%= g.target_date %>
                 <% if (g.daysLeft !== null && g.status !== 'done') { %>
@@ -46,9 +46,11 @@
               <option value="out">取出</option>
             </select>
             <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填金额" required aria-label="金额" style="width:120px">
-            <%# 目标没选存入账户时，勾了「生成流水」必然报「请选择账户」：默认不勾，并说明原因 %>
-            <label class="check tiny"><input type="checkbox" name="create_txn" value="1" <%= g.account_id ? 'checked' : '' %>> 生成流水</label>
-            <% if (!g.account_id) { %><span class="tiny muted">（这个目标没选存入账户，勾了会失败：先点「编辑」选一个）</span><% } %>
+            <%# 默认不勾：网页原来默认勾选，而开放 API / MCP 的默认是「只改进度、不生成流水」（见 routes/openapi.js 与 routes/mcp.js）。
+                勾了会记一笔支出（取出记收入）：它会计入本月支出与总预算，账户余额减少而没有对应流入 → 净资产会少算这笔。
+                默认不勾可避免用户没注意就多出一笔支出，两边默认口径也一致 %>
+            <label class="check tiny"><input type="checkbox" name="create_txn" value="1"> 记一笔流水（存入记支出、取出记收入）</label>
+            <% if (!g.account_id) { %><span class="tiny muted">（这个目标没选扣钱账户，勾了会失败：先点「编辑」选一个）</span><% } %>
             <button class="btn btn-sm btn-primary" type="submit">更新进度</button>
           </form>
           <%# 编辑入口：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着指向它的备注 %>
@@ -80,7 +82,7 @@
         <div class="field"><div class="field-label">已存金额</div><div class="muted"><%= helpers.fmtAmount(edit.saved_cents) %>（<span class="hide-narrow">在左边卡片上</span><span class="hide-wide">在上方卡片上</span>用「更新进度」改）</div></div>
         <% } %>
         <div class="field">
-          <label for="f-account_id">存入账户（可选）</label>
+          <label for="f-account_id">扣钱账户（可选）</label>
           <select name="account_id" id="f-account_id">
             <option value="">不指定</option>
             <%# 引用了已停用 / 已删除的账户时下拉里没有它：补一个「当前值」选项，否则保存后账户被静默换掉 %>
@@ -89,6 +91,8 @@
             <% } %>
             <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= edit && Number(edit.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
+          <%# 原来叫「存入账户」，听起来像钱存进去的账户，实际是扣钱的那个（勾了「记一笔流水」时记成支出） %>
+          <div class="help">勾选「记一笔流水」时，钱从这个账户扣（存入记支出、取出记收入）；只是把钱挪到自己的另一个账户，请用「转账」记。</div>
         </div>
         <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date" value="<%= edit && edit.target_date ? String(edit.target_date).slice(0, 10) : '' %>"></div>
         <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note" value="<%= edit && edit.note ? edit.note : '' %>"></div>

@@ -3574,6 +3574,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('scripts/precheck-orphans.sh').includes('HELPER_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper-image.env"'), '');
 }
 
+// 第一百一十八批：三条待拍板口径的「披露版」（不改对外契约、不改口径，只把误导性文案与默认改对）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const goals = read('src/views/goals.ejs');
+  // 注释里保留了旧叫法（说明为什么改），判据只看会渲染出来的文字
+  const goalsVisible = goals.replace(/<%#[\s\S]*?%>/g, '');
+  const debts = read('src/views/debts.ejs');
+  const txnRoute = read('src/routes/transactions.js');
+  ok('储蓄目标：不再有「存入账户」这个误导性叫法，统一叫「扣钱账户」并写明会记支出',
+    !goalsVisible.includes('存入账户')
+    && goals.includes('<label for="f-account_id">扣钱账户（可选）</label>')
+    && goals.includes('钱从这个账户扣（存入记支出、取出记收入）'), '');
+  ok('储蓄目标：「记一笔流水」默认不勾（与开放 API / MCP 的默认一致），勾选文案写明记支出 / 收入',
+    !goals.includes('name="create_txn" value="1" <%= g.account_id ? \'checked\' : \'\' %>')
+    && goals.includes('记一笔流水（存入记支出、取出记收入）')
+    && read('src/routes/openapi.js').includes('默认只改进度不生成流水')
+    && read('src/routes/mcp.js').includes('create_txn 缺省 false'), '');
+  ok('手工台账核销前说明净资产会多算（应收）/ 少算（应付），并给「先补记借出 / 借入」入口',
+    debts.includes('净资产最多会') && debts.includes('多算') && debts.includes('少算')
+    && debts.includes('先补记这笔') && debts.includes('/transactions/new?type=')
+    && debts.includes('&amp;merchant=') && debts.includes('&amp;amount='), '');
+  ok('记一笔页支持 merchant 预填（借贷类必须填对方名称，否则内核会拦）',
+    txnRoute.includes("merchant: String(req.query.merchant || '').slice(0, 60)"), '');
+  ok('借贷台账页写明按本位币聚合、外币汇率差可能留下零头',
+    debts.includes('台账按本位币聚合') && debts.includes('汇率不同可能留下零头'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

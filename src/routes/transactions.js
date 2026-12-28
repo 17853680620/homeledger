@@ -183,7 +183,8 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     // AI 文字记账识别出转账时带着转入账户过来预选；转账必须两个账户都选好，否则内核会拦
     to_account_id: req.query.to_account_id || '',
     note: req.query.note || '',
-    merchant: '',
+    // 借贷台账的「先补记借出 / 借入」入口带着对方姓名过来：借贷类必须填商家，否则内核会拦（台账按对手方聚合）
+    merchant: String(req.query.merchant || '').slice(0, 60),
     tags: '',
     is_reimbursable: 0,
     // AI 识别出外币时带着币种过来预选；不带（或乱传）就是本位币。否则「20 USD」会在这一步被静默记成 20 元本位币
