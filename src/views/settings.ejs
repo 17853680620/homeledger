@@ -931,14 +931,28 @@
       a.classList.toggle('active', on);
       a.setAttribute('aria-selected', String(on));
     });
+    syncTabIndex();
     if (updateHash && history.replaceState) history.replaceState(null, '', '#' + name);
   }
 
-  tabs.forEach(function(a){
+  // ARIA tabs 模式：只有选中的标签在 Tab 序列里（roving tabindex），左右方向键 / Home / End 在标签间移动。
+  // 原来 8 个标签全在 Tab 序列里、方向键完全无反应，读屏会提示「标签」并期待方向键。
+  function syncTabIndex() {
+    tabs.forEach(function (a) { a.tabIndex = a.classList.contains('active') ? 0 : -1; });
+  }
+  tabs.forEach(function(a, i){
     a.addEventListener('click', function(e){
       e.preventDefault();
       showTab((a.getAttribute('href') || '#account').slice(1), true);
       window.scrollTo(0, 0);
+    });
+    a.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      var n = e.key === 'Home' ? 0
+        : (e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length);
+      tabs[n].focus();
+      tabs[n].click();
     });
   });
 

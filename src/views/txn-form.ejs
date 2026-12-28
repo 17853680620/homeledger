@@ -191,7 +191,10 @@
           <button type="button" class="btn btn-sm" id="add-split">＋ 添加分摊人</button>
           <button type="button" class="btn btn-sm btn-ghost" id="split-average">按人数均摊</button>
           <%# 实时显示「已分摊 X，还差 / 超出 Y」：超额以前只有提交后服务端才报 %>
-          <span id="split-hint" class="tiny muted" role="status" aria-live="polite"></span>
+          <%# 提示文本每次按键都变：挂在 live region 上会让读屏每敲一个数字就打断一次输入回显。
+              改成普通文本，另用一个 sr-only 的 live region 在离开输入框时播报一次（见 app.js 的 initSplits） %>
+          <span id="split-hint" class="tiny muted"></span>
+          <span id="split-say" class="sr-only" role="status"></span>
         </div>
       </div>
     </div>

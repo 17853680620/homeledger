@@ -1079,6 +1079,15 @@
       splitWrap.addEventListener('click', (e) => { if (e.target.closest('.del-split')) setTimeout(updateSplitHint, 0); });
       const amtEl = $('#f-amount');
       if (amtEl) amtEl.addEventListener('input', updateSplitHint);
+      // 提示文本每次按键都变，挂在 live region 上会打断读屏的输入回显：改成离开输入框时播报一次
+      const form = splitWrap.closest('form');
+      if (form) {
+        form.addEventListener('focusout', (e) => {
+          if (!e.target || !e.target.closest || !e.target.closest('#split-rows, #f-amount')) return;
+          const say = $('#split-say');
+          if (say) say.textContent = (splitHint ? splitHint.textContent : '').trim();
+        });
+      }
     }
     function bindSplitRow(row) {
       const del = $('.del-split', row);
@@ -1577,12 +1586,19 @@
         update();
       });
     });
+    let sayTimer = 0;
     function update() {
       const n = boxes.filter((b) => b.checked).length;
       if (bar) {
         bar.classList.toggle('hidden', n === 0);
         const cnt = $('#bulk-count');
         if (cnt) cnt.textContent = n;
+      }
+      // 读屏播报防抖：逐个勾选时原来会连播「已选 1 笔 / 2 笔 / 3 笔…」，停手 400ms 后播一次就够
+      const say = $('#bulk-say');
+      if (say) {
+        clearTimeout(sayTimer);
+        sayTimer = setTimeout(() => { say.textContent = n ? `已选 ${n} 笔` : ''; }, 400);
       }
       master.indeterminate = n > 0 && n < boxes.length;
       master.checked = n === boxes.length && n > 0;

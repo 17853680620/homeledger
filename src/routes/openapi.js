@@ -469,6 +469,15 @@ const MAX_BATCH = 200;
  * createdAccounts 收集本次自动创建的账户名。
  * @returns {{data: object, category: object|null}}
  */
+/** 分页参数：没传用默认值；传了必须是正整数（可带上限），否则 400 —— 与日期 / 类型筛选同一口径 */
+function positiveIntParam(raw, name, dflt, max = Infinity) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return dflt;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) throw badRequest(`${name} 必须是正整数`);
+  if (n > max) throw badRequest(`${name} 最大 ${max}`);
+  return n;
+}
+
 function buildOpenTransaction(ledgerId, body, createdAccounts) {
   // 不传 = 支出；传了但不在别名表里必须报错——原来兜底成 expense，
   // 外部工具传「退款」「报销」这类没见过的词会被静默记成一笔支出
@@ -966,9 +975,11 @@ function runOpenImportSync(req, body) {
     r = importFlow.commitImport({
       ledgerId, userId, token,
       // 「不计收支」行默认入库：账单里的每一行都要入库，只有显式传 false 才不导
+      // 缺省是 true（账单每一行都要入库）：传 1 / "1" 必须算 true —— 原来只认 true / 'true'，
+      // 传 1 反而变成「跳过不计收支行」，调用方以为全导了、实际少一批
       includeNeutral: body.include_neutral === undefined || body.include_neutral === null
         ? true
-        : (body.include_neutral === true || body.include_neutral === 'true'),
+        : u.isTrue(body.include_neutral),
       autoCreateAccount: body.auto_create_account === undefined ? true : u.isTrue(body.auto_create_account),
       defaultAccountId: defId,
     });
@@ -1076,8 +1087,10 @@ function listOpenTransactions(ledgerId, q = {}) {
     to: openFilterDate(q.to, 'to'),
     keyword: String(q.q || q.keyword || '').trim(),
     sort: 'date_desc',
-    page: Math.max(1, Math.trunc(Number(q.page)) || 1),
-    pageSize: Math.min(200, Math.max(1, Math.trunc(Number(q.limit)) || 20)),
+    // 传了但不是正整数就报错（与 from / to / type 的严格 400 同一口径）：原来静默夹紧，
+    // 调用方以为翻过页 / 筛过条数，实际拿到的是默认 20 条或被夹到 200 条
+    page: positiveIntParam(q.page, 'page', 1),
+    pageSize: positiveIntParam(q.limit, 'limit', 20, 200),
   };
   const catName = String(q.category || '').trim();
   if (catName) {
@@ -1087,7 +1100,12 @@ function listOpenTransactions(ledgerId, q = {}) {
   }
   const accName = String(q.account || '').trim();
   if (accName) {
-    const id = resolveAccount(ledgerId, accName, { autoCreate: false });
+    // 过滤路径不抛错：账户名对不上（**含已停用的同名账户**）一律返回空列表 —— 工具描述承诺的就是这个口径。
+    // 原来遇到已停用账户会抛 409，智能体拿不到任何流水也无从自行修复（分类侧同名时是静默空列表）。
+    let id = null;
+    try { id = resolveAccount(ledgerId, accName, { autoCreate: false }); } catch (e) {
+      if (!e || e.code !== 'account_archived') throw e;
+    }
     if (!id) return empty;
     f.accountId = id;
   }
@@ -1795,7 +1813,7 @@ function depositOpenGoalOnce(req, id, body) {
   try {
     r = planningLib.depositGoal(ledgerId, id, {
       ...body, account_id: accountId, amount: amt(body.amount),
-      create_txn: body.create_txn === true || body.create_txn === 'true',
+      create_txn: u.isTrue(body.create_txn),
     }, userId);
   } catch (e) {
     const notFound = isNotFound(e) || e.message === '目标不存在';
@@ -1899,7 +1917,8 @@ function attachOpenImageOnce(req, body) {
     ledgerId, entity: 'transaction', entityId: txnId,
     detail: `开放API·${req.openAuth.tokenName} 挂图 ${saved.id}`,
   });
-  return { id: saved.id, txn_id: txnId, size: saved.size, mime: saved.mime, path: att.signedUrl(saved.rel, { ledgerId, userId }) };
+  // rel_path 只用来在幂等重放时重新签发链接（签名有 7 天 TTL），本身不带签名读不到文件
+  return { id: saved.id, txn_id: txnId, size: saved.size, mime: saved.mime, rel_path: saved.rel, path: att.signedUrl(saved.rel, { ledgerId, userId }) };
 }
 
 const CHANGE_COLUMNS = `
@@ -2021,7 +2040,13 @@ function settleOpenDebt(req, id, body) { return idempotent(req, { ...body, id },
 function attachOpenImage(req, body) {
   attachPendingRel = null;
   try {
-    return idempotent(req, body, () => attachOpenImageOnce(req, body));
+    const r = idempotent(req, body, () => attachOpenImageOnce(req, body));
+    // 重放的是几天前存下来的响应：里面的签名链接可能已经过期，原样回放会让调用方拿到一个 404 的地址。
+    // 用存下来的 rel_path 现场重签（与草稿重放同一口径）。
+    if (r && r.replayed && r.rel_path) {
+      return { ...r, path: att.signedUrl(r.rel_path, { ledgerId: req.openAuth.ledgerId, userId: req.openAuth.userId }) };
+    }
+    return r;
   } catch (e) {
     const rel = attachPendingRel;
     // 只删「库里已经没有对应行」的文件：produce 成功提交后外层再抛错的情况不能误删

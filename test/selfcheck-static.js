@@ -3086,9 +3086,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     formView.includes('<div role="alert" tabindex="-1" id="form-error">')
     && formView.includes("document.getElementById('form-error').focus();")
     && read('src/views/login.ejs').includes('id="form-error"'), '');
-  ok('批量条计数 / 分摊提示 / 导入状态是 live region',
-    listView.includes('role="status" aria-live="polite">已选')
-    && formView.includes('id="split-hint" class="tiny muted" role="status" aria-live="polite"')
+  ok('批量条计数 / 分摊提示 / 导入状态的读屏播报（计数与提示改成 sr-only live region + 防抖 / 离开输入框播报）',
+    listView.includes('id="bulk-say"') && formView.includes('id="split-say"')
     && importView.includes('id="import-status"') && appJs.includes("$('#import-status')"), '');
   ok('窄屏触控目标补到 44px（类型切换 / 设置页标签 / 全选本页），日历 gap 收紧',
     cssJs.includes('.type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }')
@@ -4107,6 +4106,35 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && txnForm.includes('helpers.sourceLabel(t.source)') && !txnForm.includes('<%= t.source %>'), '');
   ok('未收录的语音错误码给可执行的文案；分摊行的 aria-label 与视图统一',
     appJs.includes('语音识别没成功，请再说一次') && appJs.includes('aria-label="分摊人" style="flex:1"'), '');
+}
+
+// 第一百三十三批：设置页 tabs 键盘、live region 降级、开放 API 的布尔开关 / 分页严格 / 停用账户过滤 / 附件重放重签 / 幂等键清理
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const settings = read('src/views/settings.ejs');
+  const txnForm = read('src/views/txn-form.ejs');
+  const txns = read('src/views/transactions.ejs');
+  const appJs = read('public/js/app.js');
+  const openapi = read('src/routes/openapi.js');
+  const sch = read('src/lib/scheduler.js');
+  ok('设置页标签栏：方向键 + roving tabindex（原来 8 个标签全在 Tab 序列里、方向键无反应）',
+    settings.includes('function syncTabIndex() {') && settings.includes("a.tabIndex = a.classList.contains('active') ? 0 : -1;")
+    && settings.includes("e.key !== 'ArrowRight' && e.key !== 'ArrowLeft'") && settings.includes('syncTabIndex();'), '');
+  ok('分摊提示与批量计数不再每次按键 / 每次勾选都播报',
+    !txnForm.includes('id="split-hint" class="tiny muted" role="status"') && txnForm.includes('id="split-say"')
+    && !txns.includes('class="small" role="status" aria-live="polite">已选') && txns.includes('id="bulk-say"')
+    && appJs.includes("form.addEventListener('focusout'") && appJs.includes('sayTimer = setTimeout('), '');
+  ok('开放 API 的分页参数传了但不是正整数就 400（原来静默夹紧）',
+    openapi.includes('function positiveIntParam(raw, name, dflt, max = Infinity) {')
+    && openapi.includes("page: positiveIntParam(q.page, 'page', 1),") && openapi.includes("pageSize: positiveIntParam(q.limit, 'limit', 20, 200),"), '');
+  ok('开放 API 按账户名筛选遇到已停用账户返回空列表（原来抛 409）',
+    openapi.includes("if (!e || e.code !== 'account_archived') throw e;") && openapi.includes('if (!id) return empty;'), '');
+  ok('开放 API 的布尔开关用 isTrue（传 1 原来被当成 false）',
+    openapi.includes(': u.isTrue(body.include_neutral),') && openapi.includes('create_txn: u.isTrue(body.create_txn),'), '');
+  ok('开放 API 挂图的幂等重放重新签发链接',
+    openapi.includes('rel_path: saved.rel,') && openapi.includes('if (r && r.replayed && r.rel_path) {')
+    && openapi.includes('att.signedUrl(r.rel_path,'), '');
+  ok('过期幂等键进每天的清理任务', sch.includes("step('过期幂等键'"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

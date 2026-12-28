@@ -653,6 +653,8 @@ function cleanup() {
   step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));
   // 过期 / 已用过的 AI 草稿
   step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
+  // 幂等键原来只在「带键的写」里顺手清：令牌停写之后旧行永久驻留，这里按同一个 24 小时窗口兜底清一次
+  step('过期幂等键', () => run('DELETE FROM api_idempotency WHERE created_at < ?', nowStr(new Date(Date.now() - 24 * 3600 * 1000))));
   // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
   // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
   step('未关联截图', () => {
