@@ -2917,6 +2917,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && appJs.includes("mask.setAttribute('data-lightbox', '1');"), '');
 }
 
+// 第九十八批：订阅首期日期 / 本月已扣按流水 / 积压清单识别停用账户 / 旧通知清理保留去重键
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const subJs = read('src/lib/subscriptions.js');
+  const schJs = read('src/lib/scheduler.js');
+
+  ok('firstChargeDate 只顺延一个基础周期（cycle_n 是后续 advance 的步长）',
+    subJs.includes('const step = CYCLE_MONTHS[c];')
+    && !subJs.includes('const step = CYCLE_MONTHS[c] * Math.max(1, Number(cycle_n) || 1);'), '');
+  ok('本月已扣按流水聚合（原来只算每条订阅最后一期 + 当前金额）',
+    subJs.includes("AND source = 'subscription' AND txn_date BETWEEN ? AND ?"), '');
+  ok('积压清单识别已停用的扣费账户（与 charge 的三种拒绝原因一一对应）',
+    subJs.includes("(Number(acc.is_archived) ? 'archived' : null)")
+    && subJs.includes("blocked === 'archived'"), '');
+  ok('旧通知清理保留带去重键的行（否则「同一期只提醒一次」失效）',
+    schJs.includes('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

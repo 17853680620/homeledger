@@ -645,7 +645,9 @@ function cleanup() {
   step('AI 防重指纹', () => run('DELETE FROM ai_confirms WHERE created_at < ?', `${addDays(todayStr(), -7)} 00:00:00`));
   // 通知表只增不减（预算预警、订阅提醒、账单小结每月都在写）：已读且超过 90 天的删掉，
   // 免得表无限膨胀 —— 去重查询与侧栏未读角标都要扫它。未读的一条都不动（用户还没看）。
-  step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));
+  // 带去重键的不删：alreadyNotified 靠这张表判断「同一期只提醒一次」，键长期不变的提醒
+  //（未开自动记账的周期账单、长期逾期的借贷 / 目标）一旦被清掉，下一轮就会再发一遍。
+  step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));
   // 过期 / 已用过的 AI 草稿
   step('AI 草稿', () => run('DELETE FROM ai_drafts WHERE expires_at < ?', nowStr()));
   // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。

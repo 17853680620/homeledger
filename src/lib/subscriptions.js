@@ -115,14 +115,17 @@ function dueDates(sub, today) {
  *   · yearly → 用 anchor_month 指定扣费月份（缺省为起始日的月份）
  *   · 其余周期 → 从起始日所在月起，按 anchor_day 归一，必要时顺延一个周期
  */
-function firstChargeDate({ cycle, cycle_n, anchor_month, anchor_day, startFrom = todayStr() }) {
+function firstChargeDate({ cycle, anchor_month, anchor_day, startFrom = todayStr() }) {
   const c = cycleOf(cycle);
   const from = String(startFrom).slice(0, 10);
   const startDay = Number(from.slice(8, 10));
   const day = Math.max(1, Math.min(31, Number(anchor_day) || startDay));
   if (c === 'weekly') return from;
 
-  const step = CYCLE_MONTHS[c] * Math.max(1, Number(cycle_n) || 1);
+  // 顺延到「下一个锚点日」只走一个基础周期：cycle_n（「每 N 期」）是后续 advance() 的步长，
+  // 首次扣费日不该因为它多跳。例：年付、每 2 期、锚点 3 月 15 日、今天 2026-12-28 ——
+  // 正确是 2027-03-15，原来按 step = 12 × 2 顺延成了 2028-03-15，整整晚一年。
+  const step = CYCLE_MONTHS[c];
   let year = Number(from.slice(0, 4));
   let month = Number(from.slice(5, 7));
   if (c === 'yearly' && Number(anchor_month)) month = Math.max(1, Math.min(12, Number(anchor_month)));
@@ -206,12 +209,14 @@ function overview(ledgerId) {
   const baseCur = String(txn.baseCurrency()).toUpperCase();
   const baseLive = live.filter((s) => String(s.currency || baseCur).toUpperCase() === baseCur);
   const month = todayStr().slice(0, 7);
-  // 本月已扣与「每月固定支出 / 每年合计」同一口径：外币订阅没有汇率折算，
-  // 直接相加会把 $15 和 ¥100 加成 115（上一轮只过滤了那两个合计，漏了这个）
-  const thisMonthCharged = items
-    .filter((s) => String(s.currency || baseCur).toUpperCase() === baseCur)
-    .filter((s) => String(s.last_charge_at || '').slice(0, 7) === month)
-    .reduce((sum, s) => sum + Number(s.amount_cents), 0);
+  // 本月已扣按流水算：原来只取每条订阅的 last_charge_at 落在本月 + 当前金额 ——
+  // 每周 10 元的订阅一月扣 4 次只显示 10；中途改过金额的话显示的是新金额而不是实际扣掉的。
+  // 扣费流水都是本位币（charge() 挡掉外币），所以这里不用再按币种过滤。
+  const thisMonthCharged = Number(get(
+    `SELECT COALESCE(SUM(amount_base_cents), 0) AS s FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND source = 'subscription' AND txn_date BETWEEN ? AND ?`,
+    Number(ledgerId), `${month}-01`, `${month}-31`
+  )?.s || 0);
 
   const upcoming = live
     .filter((s) => s.daysLeft !== null && s.daysLeft <= 7)
@@ -255,8 +260,14 @@ function backlog(ledgerId, today = todayStr()) {
   return rows.map((sub) => {
     const dates = dueDates(sub, today);
     const currency = String(sub.currency || base).toUpperCase();
-    // 与 charge() 抛出的两种拒绝原因一一对应：外币不能折算（FX_UNSUPPORTED）、没选扣费账户（NO_ACCOUNT）
-    const blocked = currency !== base ? 'fx' : (!sub.account_id ? 'no_account' : null);
+    // 与 charge() 抛出的三种拒绝原因一一对应：外币不能折算（FX_UNSUPPORTED）、没选扣费账户（NO_ACCOUNT）、
+    // 扣费账户已停用（ACCOUNT_ARCHIVED）。原来只判前两种：账户停用后清单还写着「后台会自动补记」，
+    // 点「补记一期」才报错 —— 用户以为会补，实际一期都补不上。
+    const acc = sub.account_id
+      ? get('SELECT id, name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(sub.account_id), Number(sub.ledger_id))
+      : null;
+    const blocked = currency !== base ? 'fx'
+      : (!acc ? 'no_account' : (Number(acc.is_archived) ? 'archived' : null));
     const autoRenew = !!Number(sub.auto_renew);
     return {
       id: Number(sub.id),
@@ -278,7 +289,9 @@ function backlog(ledgerId, today = todayStr()) {
         ? `外币订阅（${currency}）：订阅没有汇率字段，系统不会按 1:1 折算成本位币（${base}），后台自动补记会失败并提醒。请手动记一笔带汇率的流水，或把金额改成本位币后再补记。`
         : blocked === 'no_account'
           ? '没选扣费账户：后台自动补记会失败并提醒（扣出来的流水不会改变任何账户余额）。请先编辑订阅补上账户。'
-          : '',
+          : blocked === 'archived'
+            ? `扣费账户「${acc.name}」已停用：后台自动补记会失败并提醒。请到账户管理恢复该账户，或给订阅换一个扣费账户。`
+            : '',
       // 后台会不会自己补：未开自动记账的只提醒；开了的按 MAX_CATCHUP 补，超出的期数会跳到下一次并提醒
       autoNote: blocked ? ''
         : autoRenew
