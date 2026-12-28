@@ -28,8 +28,12 @@
 
 <div class="card tight mb16">
   <div class="row wrap" style="gap:6px">
+    <%# 「本月」永远回到当月：原来带着当前看的月份（看历史月时链接与当前 URL 完全相同 → 点了没反应），
+        而且只看 preset 就高亮 —— 看 11 月时「本月」也亮着。改成按「是不是当月」判高亮 %>
+    <% var curMonth = today.slice(0, 7); %>
     <% [['month','本月'],['quarter','本季度'],['year','本年'],['all','全部']].forEach(function(p){ %>
-      <a class="chip <%= range.preset === p[0] ? 'primary' : '' %>" href="/reports<%= rangeQs({ preset: p[0], month: p[0] === 'month' ? (range.month || '') : '', from: '', to: '', top: '', top_id: '' }) %>"><%= p[1] %></a>
+      <% var chipOn = p[0] === 'month' ? (range.preset === 'month' && range.month === curMonth) : range.preset === p[0]; %>
+      <a class="chip <%= chipOn ? 'primary' : '' %>" href="/reports<%= rangeQs({ preset: p[0], month: '', from: '', to: '', top: '', top_id: '' }) %>"><%= p[1] %></a>
     <% }); %>
     <form method="get" action="/reports" class="row wrap" style="gap:6px">
       <input type="hidden" name="preset" value="month">
@@ -260,7 +264,7 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>净资产走势（近 12 个月）</h2><span class="muted small">与下方「当前净资产」同口径：只算未归档且勾选「计入净资产」的账户</span></div>
+  <div class="card-head"><h2>净资产走势（近 12 个月）</h2><span class="muted small">与下方「当前净资产」同口径：只算未归档且勾选「计入净资产」的账户，并含借贷应收 / 应付</span></div>
   <%# 同上：宽屏 SVG 在窄屏框里会缩到坐标轴字看不清，窄屏另渲染一份 compact 版 %>
   <div class="chart-box chart-wide">
     <%- charts.lineChart({

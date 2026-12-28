@@ -222,7 +222,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
     const images = allImages.slice(0, 6);
     const text = String(req.body.text || '').slice(0, 4000).trim();
     if (!images.length && !text) {
-      return res.status(400).json({ ok: false, code: 'empty', error: '说一句消费（如「午饭 35 元」）或发一张账单截图' });
+      return res.status(400).json({ ok: false, code: 'empty', error: '说一句消费内容，或发一张账单截图' });
     }
 
     // 自动入库的防重：前端超时（2×服务端超时 + 15 秒）后用户重发同一句，第一次其实已经入库了 ——

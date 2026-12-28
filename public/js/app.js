@@ -1266,6 +1266,8 @@
       }
       if (res.skipped) html += '<div class="notice mb12">已自动跳过 ' + res.skipped + ' 条（状态为已关闭 / 交易关闭 / 已退款 / 全额退款 / 退款成功 / 失败 / 已撤销 / 已取消 / 待付款 / 待收货 / 银行处理中 / 已退回的记录）不参与导入。</div>';
       if (res.invalid) html += '<div class="notice mb12">另有 ' + res.invalid + ' 条金额或日期无法识别，未参与导入。</div>';
+      // 格式丢弃的行（列数不够 / 只剩分隔符）原来完全不可见：用户以为文件里每一行都进了预览
+      if (res.dropped) html += '<div class="notice mb12">另有 ' + res.dropped + ' 条格式不完整（列数不够或只有分隔符），未参与导入；文件共 ' + (res.fileRows || 0) + ' 行。</div>';
       html += '<div class="row mb12"><label class="check"><input type="checkbox" id="imp-auto-acc" checked> 自动创建缺失的支付账户</label>' +
         '<label class="small muted">未识别出支付账户的记录记入：<select id="imp-default-acc">' +
         '<option value="">不导入（记为失败）</option>' +
@@ -1377,24 +1379,30 @@
         });
         if (r.ok) {
           toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条，失败 ' + r.failed + ' 条', r.failed ? 'warn' : 'success');
-          // 付款账户是猜的行照样入库了，但用户得知道有这些行需要核对
-          if (r.guessedAccounts) toast(r.guessedAccounts + ' 笔的付款账户是猜的，请到明细里核对', 'warn');
+          // 导入带来的后果必须当场说清（退款被按收入记、停用账户被自动恢复、自动建了账户、账户是猜的……）：
+          // 原来只在导入历史的「说明」列里，跳转之后用户看不到 —— 有 warnings 就留在本页。
+          const warns = Array.isArray(r.warnings) ? r.warnings.filter(Boolean) : [];
+          btn.textContent = '已导入';
+          // 令牌已用掉：按钮留着也只会让人重试（必然失败），标记已结算让「重新选文件」可用
+          btn.dataset.settled = '1';
+          if (warns.length) {
+            preview.insertAdjacentHTML('beforeend',
+              '<div class="card mt12"><div class="card-head"><h2>导入完成，请核对这几项</h2></div>'
+              + '<ul class="small" style="margin:0 0 8px 18px">'
+              + warns.map((w) => '<li>' + esc(w) + '</li>').join('')
+              + '</ul><a class="btn btn-sm btn-primary" href="/transactions">去账单明细核对 →</a></div>');
+          }
           // 有行没入库时把明细留在页面上：只报条数的话，用户没法照着去账单详情里查真实付款方式
           if (r.failedRows && r.failedRows.length) {
-            btn.textContent = '已导入';
-            // 令牌已用掉：按钮留着也只会让人重试（必然失败），标记已结算让「重新选文件」可用
-            btn.dataset.settled = '1';
             preview.insertAdjacentHTML('beforeend', failedRowsCard(r.failedRows, '没有入库的记录', r.failed,
               '这些行没有入库。支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），' +
               '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
             return;
           }
+          if (warns.length) return;
           // 跳转被用户打断（laterUnlessBusy 在任何点击 / 按键时作废）时页面会留在原地：
           // 按钮必须已经结算，否则它永远停在「导入中…」，重新选文件还会被在途守卫拦成「正在导入上一个文件」
-          btn.textContent = '已导入';
-          btn.dataset.settled = '1';
-          // 有「猜的账户」提示时多留一会儿再跳转，否则提示一闪就没了
-          laterUnlessBusy(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
+          laterUnlessBusy(() => { window.location.href = '/transactions'; }, 900);
         } else {
           // 网络异常 / 超时属于「结果未知」：服务端可能已经导完（预览令牌是一次性的，重试必然失败）。
           // 这时不能再说「导入失败」并把按钮恢复成「重试导入」—— 点了只会拿到「预览已过期」。

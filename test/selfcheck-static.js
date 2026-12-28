@@ -3441,7 +3441,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && remote.includes('收到信号 ${1}，部署被中止'), '');
   ok('部署前预检也查「本次要补的外键」（原来只看库里现有的，等于永远空跑）',
     precheck.includes('PRECHECK_PENDING_FKS')
-    && precheck.includes('const FOREIGN_KEYS = \\[([\\s\\S]*?)\\n\\];')
+    && precheck.includes("sed -n '/^const FOREIGN_KEYS = \\[/,/^\\];/p'")
     && precheck.includes('本次要新增'), '');
   ok('还原演练按容器名精确匹配；重置口令脚本的注释与实现一致；部署文档写明现网已是非 root 与 schema 3',
     drill.includes("--filter 'name=^/homeledger$'")
@@ -3652,7 +3652,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && adm.includes('function sha256OfFile(file)')
     && adm.includes("setSetting('backup.last_sha256', sha256)"), '');
   ok('导出页与设置页横幅说清还原后果、库大小上限与说明文件缺失的兜底',
-    exportView.includes('周期账单与订阅会按期补扣回来')
+    exportView.includes('周期账单</b>会按期补扣回来') && exportView.includes('一次最多补 6 期')
     && exportView.includes('当前数据库') && exportView.includes('restoreMaxDbBytes')
     && exportView.includes('最近一次下载：')
     && setView.includes('restorePendingHasTxt') && setView.includes('说明文件 <span class="mono">RESTORE-PENDING.txt</span> 不在了'), '');
@@ -4443,9 +4443,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     rd.includes('rm -f "${STATE_FILE}".tmp.*'), '');
   ok('部署日志打出帮手容器 id（中止后运维找得到它）',
     rd.includes('帮手容器 id=$(hostname'), '');
-  ok('部署前预检按脚本位置解析 src/db.js，解析不出来就中止发布（原来静默空跑）',
+  ok('部署前预检按脚本位置解析 src/db.js，解析不出来就中止发布；解析不用 node（Jenkins 代理上没有 node）',
     pre.includes('DB_JS="${REPO_ROOT}/src/db.js"') && pre.includes('PENDING_FK_COUNT=')
-    && pre.includes('解析出 0 条待补外键') && !pre.includes("readFileSync('src/db.js'"), '');
+    && pre.includes('解析出 0 条待补外键') && !pre.includes("readFileSync('src/db.js'")
+    && pre.includes("grep -oE \"\\['[a-z_]+', '[a-z_]+', '[a-z_]+'\"") && !pre.includes("node <<'NODE'"), '');
   ok('还原演练的口令随机生成（源码里不留可用凭据字面量）',
     drill.includes('DRILL_PW="$(head -c 24 /dev/urandom') && !drill.includes('drill-drill-drill'), '');
   ok('读不到 docker.sock 属组时报错（原来 set -e 下静默退出）',
@@ -4464,6 +4465,51 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && readme.includes('.deploy-state.tmp && mv -f .deploy-state.tmp .deploy-state'), '');
   ok('仓库自带 compose 不再写死 TZ',
     rootCompose.includes('TZ: "${TZ:-Asia/Shanghai}"') && !rootCompose.includes('TZ: Asia/Shanghai'), '');
+}
+
+// 第一百四十五批：产品闭环（第十四轮审计）—— 导入后果当场说清、报表「本月」chip、口径说明与文案
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const repView = read('src/views/reports.ejs');
+  const expView = read('src/views/export.ejs');
+  const memView = read('src/views/members.ejs');
+  const homeView = read('src/views/dashboard.ejs');
+  const budView = read('src/views/budgets.ejs');
+  const catView = read('src/views/categories.ejs');
+  const impView = read('src/views/import.ejs');
+  const impFailView = read('src/views/import-failures.ejs');
+  const accRoutes = read('src/routes/accounts.js');
+  const aiRoutes = read('src/routes/ai.js');
+  const adm = read('src/routes/admin.js');
+  ok('导入提交成功后当场列出 warnings，有 warnings 就留在本页不跳走',
+    appJs.includes('const warns = Array.isArray(r.warnings) ? r.warnings.filter(Boolean) : [];')
+    && appJs.includes('导入完成，请核对这几项') && appJs.includes('if (warns.length) return;')
+    && !appJs.includes("if (r.guessedAccounts) toast("), '');
+  ok('导入预览显示格式丢弃的行数与文件总行数',
+    appJs.includes('if (res.dropped) html +=') && appJs.includes('条格式不完整（列数不够或只有分隔符）'), '');
+  ok('报表「本月」chip 永远回到当月，且只在看当月时高亮',
+    repView.includes("var chipOn = p[0] === 'month' ? (range.preset === 'month' && range.month === curMonth) : range.preset === p[0];")
+    && repView.includes("month: '', from: '', to: '', top: '', top_id: '' }"), '');
+  ok('还原说明里订阅的补扣口径写准（一次最多 6 期，超出会提醒）',
+    expView.includes('一次最多补 6 期') && expView.includes('周期账单</b>会按期补扣回来'), '');
+  ok('成员页笔数口径 / 总览不计入净资产 / 预算按账户只算付款侧 三处说明',
+    memView.includes('笔数含转账 / 借贷等非收支') && homeView.includes('不计入净资产</span>')
+    && budView.includes('只算从该账户付出去的支出（转入不算）'), '');
+  ok('首页在看历史月份时标题不再写「本月」',
+    homeView.includes("var monthWord = (month === today.slice(0, 7)) ? '本月' : monthLabel;")
+    && homeView.includes('<div class="label"><%= monthWord %>支出</div>'), '');
+  ok('分类页「系统内置了 N 个一级分类」只数内置的',
+    accRoutes.includes('const builtinTop = Number(get(') && catView.includes('<%= builtinTop %>')
+    && !catView.includes('expenseTree.length + incomeTree.length'), '');
+  ok('AI 空输入文案不举示例',
+    aiRoutes.includes("error: '说一句消费内容，或发一张账单截图' }") && !aiRoutes.includes('如「午饭 35 元」'), '');
+  ok('移除不存在的成员给提示；导入历史超过 20 条时说明总数；失败明细措辞改准',
+    adm.includes("if (!m) { res.flash('error', '成员不存在或已被移出'); return res.redirect('/members'); }")
+    && adm.includes('const jobsTotal = Number(get(') && impView.includes('共 <%= jobsTotal %> 条')
+    && impView.includes('其余未保存（当时只保留前 200 条）') && impFailView.includes('其余未保存）'), '');
+  ok('报表净资产走势的说明含借贷应收 / 应付',
+    repView.includes('并含借贷应收 / 应付'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

@@ -37,7 +37,7 @@
 <div id="import-preview"></div>
 
 <div class="card">
-  <div class="card-head"><h2>导入历史</h2></div>
+  <div class="card-head"><h2>导入历史</h2><% if (jobsTotal > jobs.length) { %><span class="muted small">共 <%= jobsTotal %> 条，只列最近 <%= jobs.length %> 条</span><% } %></div>
   <% if (!jobs.length) { %>
     <div class="empty" style="padding:20px">还没有导入过账单</div>
   <% } else { %>
@@ -65,7 +65,7 @@
                       低端手机首屏解析明显变慢。完整清单在 /import/:id/failures %>
                   <% var SHOW_FAILED = 20; %>
                   <details class="mt4">
-                    <summary class="tiny" style="cursor:pointer">查看失败明细（<%= failedRows.length %> 条<%= j.failed > failedRows.length ? '，其余见导入时的提示' : '' %>）</summary>
+                    <summary class="tiny" style="cursor:pointer">查看失败明细（<%= failedRows.length %> 条<%= j.failed > failedRows.length ? '，其余未保存（当时只保留前 200 条）' : '' %>）</summary>
                     <ul class="tiny muted" style="margin:4px 0 0 16px">
                       <% failedRows.slice(0, SHOW_FAILED).forEach(function(r){ %>
                         <li><%= r.txn_date || '—' %> · <%= (Number(r.amount_cents || 0) / 100).toFixed(2) %> · <%= r.merchant || '—' %><%= r.order_no ? ' · 订单 ' + r.order_no : '' %> — <%= r.reason || '未知原因' %></li>

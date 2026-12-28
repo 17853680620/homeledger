@@ -2,7 +2,7 @@
   <div class="muted small">
     导入「<%= job.file_name || '—' %>」失败 <b><%= job.failed %></b> 笔
     <%# 落库只留前 200 条：超出部分不在库里，说清楚免得用户以为漏了 %>
-    <% if (truncated) { %>（库里只留了前 <%= rows.length %> 条，其余见导入时的提示）<% } %>
+    <% if (truncated) { %>（库里只留了前 <%= rows.length %> 条，其余未保存）<% } %>
   </div>
   <a class="btn btn-sm" href="/import">← 返回账单导入</a>
 </div>

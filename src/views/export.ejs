@@ -89,7 +89,8 @@
     <br>恢复只替换数据库文件，<b>账单截图（<span class="mono">data/uploads/</span>）不跟着走</b>：备份时间点之后上传的截图会失去关联、7 天后被自动清理，
     备份之后删掉的截图还原后会变成死链。需要连截图一起还原，就把 <span class="mono">data/uploads</span> 也换成备份时间点的版本。
     <br>上传的库会先被<b>清空登录会话并作废全部开放 API 令牌</b>（与「下载 .db」同一口径），还原后需要重新登录、重新签发。
-    <br>还原后：备份时间点之后到期的<b>周期账单与订阅会按期补扣回来</b>（最多补最近 90 天内的期数，单期补扣不发通知）；
+    <br>还原后：备份时间点之后到期的<b>周期账单</b>会按期补扣回来（最多补最近 90 天内的期数，更早的只推进执行日、不入账）；
+    <b>订阅</b>一次最多补 6 期，超出的期数会跳到下一次并站内提醒；
     已经发过的<b>账单小结与提醒可能再发一次</b>（邮件 / 飞书 / Webhook 也会重复投递）；头像（<span class="mono">data/uploads/avatars</span>）同样不跟着数据库走。
     <% if (typeof dbSizeBytes === 'number' && dbSizeBytes > 0) { %>
       <br>当前数据库 <%= (dbSizeBytes / 1048576).toFixed(1) %> MB；通过页面上传还原的上限约 <%= (restoreMaxDbBytes / 1048576).toFixed(0) %> MB，超出请停掉容器后按说明手工替换 <span class="mono">homeledger.db</span>。

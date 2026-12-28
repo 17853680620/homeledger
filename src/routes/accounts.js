@@ -337,11 +337,13 @@ router.get('/categories', auth.requireLogin, (req, res) => {
     'SELECT id, name, icon FROM categories WHERE ledger_id = ? AND is_archived = 1 ORDER BY kind, name',
     ledgerId
   );
+  // 「系统内置了 N 个一级分类」只数内置的（ledger_id IS NULL）：原来把本账本自建的也数进去了
+  const builtinTop = Number(get('SELECT COUNT(*) AS c FROM categories WHERE ledger_id IS NULL AND parent_id IS NULL AND is_archived = 0')?.c || 0);
   res.render('categories', {
     title: '分类管理', activeNav: 'categories',
     expenseTree: expenseTree.map(decorate),
     incomeTree: incomeTree.map(decorate),
-    archived,
+    archived, builtinTop,
   });
 });
 

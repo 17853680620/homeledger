@@ -4,6 +4,8 @@
   // 本月还没过完时比的是上月同期（1~同日号），文案要说清楚，否则涨跌看起来像消费习惯变了
   var prevWord = prevPartial ? '环比上月同期（1~' + prevEndDay + ' 日）' : '环比上月';
   var prevMonthWord = prevPartial ? '上月同期' : '上月';
+  // ?month= 是给收藏 / 外链用的（界面没有入口）：看的不是当月时标题不能还写「本月」
+  var monthWord = (month === today.slice(0, 7)) ? '本月' : monthLabel;
   // 环形图与图例必须同一个分母：原来视图只拿到前 8 个分类，环形图按「前 8 项之和」算弧长与百分比，
   // 图例却按「本月全部支出」算 —— 同一个分类在悬停提示和图例里是两个百分比，图例加起来不到 100%，
   // 第 9 个分类起还直接消失。补一个「其余 N 个分类」的桶把差额显式画出来，两个分母就同源了。
@@ -24,7 +26,7 @@
 
 <div class="grid grid-4 mb16">
   <div class="stat">
-    <div class="label">本月支出</div>
+    <div class="label"><%= monthWord %>支出</div>
     <div class="value amount expense"><%= helpers.fmtAmount(cur.expense) %></div>
     <%# 上月为 0 时不能显示「↑ 0.0%」：那读起来像「没涨，好事」，实际是从 0 涨到本月这个数（报表页同样情况显示「—」） %>
     <% if (prev.expense > 0) { %>
@@ -36,7 +38,7 @@
     <% } %>
   </div>
   <div class="stat">
-    <div class="label">本月收入</div>
+    <div class="label"><%= monthWord %>收入</div>
     <div class="value amount income"><%= helpers.fmtAmount(cur.income) %></div>
     <% if (prev.income > 0) { %>
       <div class="delta <%= incDelta > 0 ? 'down' : (incDelta < 0 ? 'up' : '') %>">
@@ -47,7 +49,7 @@
     <% } %>
   </div>
   <div class="stat">
-    <div class="label">本月结余</div>
+    <div class="label"><%= monthWord %>结余</div>
     <div class="value amount <%= cur.net >= 0 ? 'income' : 'expense' %>"><%= helpers.fmtAmount(cur.net) %></div>
     <%# 每段各自 nowrap：窄屏只在「·」处折行，不会把「负债 ¥16.91万」拆成两行 %>
     <div class="delta"><span class="nowrap">收支 <%= cur.count %> 笔</span> · <span class="nowrap">日均 <%= helpers.fmtAmount(Math.round(cur.expense / daysForAvg)) %></span></div>
@@ -109,7 +111,7 @@
       <% } else { %>
         <div class="row" style="gap:20px;align-items:flex-start;flex-wrap:wrap">
           <div style="flex:0 0 200px">
-            <%- charts.donutChart(donutItems, { size: 190, thickness: 26, centerValue: helpers.compactMoney(cur.expense, baseCurrency), centerTitle: '本月支出' }) %>
+            <%- charts.donutChart(donutItems, { size: 190, thickness: 26, centerValue: helpers.compactMoney(cur.expense, baseCurrency), centerTitle: monthWord + '支出' }) %>
           </div>
           <div style="flex:1;min-width:230px">
             <%- charts.donutLegend(donutItems) %>
@@ -214,7 +216,7 @@
       <% } else { %>
         <% overview.accounts.slice(0, 6).forEach(function(a){ %>
           <div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--border)">
-            <span><%= a.icon %> <%= a.name %></span>
+            <span><%= a.icon %> <%= a.name %><% if (!a.include_in_net) { %> <span class="tiny muted">不计入净资产</span><% } %></span>
             <span class="amount <%= Number(a.balance_cents) < 0 ? 'expense' : '' %>"><%= helpers.money(a.balance_cents, baseCurrency) %></span>
           </div>
         <% }); %>

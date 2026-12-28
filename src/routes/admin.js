@@ -956,7 +956,7 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   const m = get('SELECT * FROM ledger_members WHERE id = ? AND ledger_id = ?', id, ledgerId);
-  if (!m) return res.redirect('/members');
+  if (!m) { res.flash('error', '成员不存在或已被移出'); return res.redirect('/members'); }
   if (m.role === 'owner') { res.flash('error', '不能移除账本拥有者'); return res.redirect('/members'); }
   run('DELETE FROM ledger_members WHERE id = ?', id);
   // 他手里那条「已使用」的邀请也不能再用来重新入组：直接作废
@@ -977,8 +977,10 @@ router.post('/members/:id/remove', auth.requireLogin, auth.requireLedgerManage, 
 router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const jobs = all('SELECT * FROM import_jobs WHERE ledger_id = ? ORDER BY id DESC LIMIT 20', ledgerId);
+  // 超过 20 条时列表只是最近 20 条：更早的在这里看不到，页面要说出来
+  const jobsTotal = Number(get('SELECT COUNT(*) AS c FROM import_jobs WHERE ledger_id = ?', ledgerId)?.c || 0);
   const accounts = fd.accounts(ledgerId);
-  res.render('import', { title: '账单导入', activeNav: 'import', jobs, accounts, preview: null, token: null });
+  res.render('import', { title: '账单导入', activeNav: 'import', jobs, jobsTotal, accounts, preview: null, token: null });
 });
 
 /**

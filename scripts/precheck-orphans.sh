@@ -176,37 +176,32 @@ printf '%s\n' "$CHECK_JS" > "$JS_FILE" || { err "写临时文件失败"; exit 2;
 
 # ---- 本次要部署的代码会补哪些外键：从 src/db.js 的 FOREIGN_KEYS 解析 ----
 # 库里的现状（PRAGMA foreign_key_list）查不到「还没迁移的新外键」，而那正是这个预检唯一要防的场景：
-# 原来只看库里现有的外键，等于每次都空跑。解析不出来就传空数组（退回「只查库里现有外键」的老口径）。
-# 路径按脚本位置解析（原来读相对路径 src/db.js：不在仓库根目录调用、或 node 不可用时静默得到 []，
-# 预检退化成「只查库里现有外键」—— 注释里说的正是「每次都空跑」，却照样打「预检通过」）。
+# 原来只看库里现有的外键，等于每次都空跑。
+#
+# ⚠️ 解析**不能用 node**：Jenkins 代理上没有 node —— 构建 309 的日志里那句「本次要补的外键：1 条」就是解析失败后
+# 数到外层数组的那个假数字（真值是 43 条）。改用 sed / grep / paste 解析；解析不出条目就中止发布，不再静默空跑。
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DB_JS="${REPO_ROOT}/src/db.js"
 [ -f "$DB_JS" ] || { err "找不到 ${DB_JS}（预检要靠它解析本次要补的外键）→ 中止发布"; exit 2; }
-PENDING_FKS="$(DB_JS="$DB_JS" node <<'NODE' 2>/dev/null || echo '[]'
-const fs = require('node:fs');
-let out = [];
-try {
-  const src = fs.readFileSync(process.env.DB_JS, 'utf8');
-  const m = src.match(/const FOREIGN_KEYS = \[([\s\S]*?)\n\];/);
-  if (m) {
-    for (const line of m[1].split('\n')) {
-      const t = line.match(/\[\s*'([a-z_]+)'\s*,\s*'([a-z_]+)'\s*,\s*'([a-z_]+)'/);
-      if (t) out.push([t[1], t[2], t[3]]);
-    }
-  }
-} catch { out = []; }
-process.stdout.write(JSON.stringify(out));
-NODE
-)"
-[ -n "$PENDING_FKS" ] || PENDING_FKS='[]'
-# 条数按解析结果算（原来数 JSON 里的 `[`，外层数组那个也会被数进去，恒定多报 1 条）
-PENDING_FK_COUNT="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).length))}catch{process.stdout.write("-1")}' "$PENDING_FKS" 2>/dev/null || echo -1)"
-# 解析出 0 条 = 判据本身没生效（正则没匹配上 / node 不可用）：闸门不能空跑还打「通过」，按「预检做不下去」中止
-case "$PENDING_FK_COUNT" in
-  ''|-1) err "解析 ${DB_JS} 的 FOREIGN_KEYS 失败（node 不可用？）→ 预检做不下去，中止发布"; exit 2 ;;
-  0) err "从 ${DB_JS} 解析出 0 条待补外键：判据没生效（正则没匹配上？）→ 中止发布"; exit 2 ;;
-esac
-log "本次要补的外键（来自 src/db.js）：${PENDING_FK_COUNT} 条"
+PENDING_TRIPLES="$(sed -n '/^const FOREIGN_KEYS = \[/,/^\];/p' "$DB_JS" \
+  | grep -oE "\['[a-z_]+', '[a-z_]+', '[a-z_]+'" || true)"
+PENDING_FK_COUNT="$(printf '%s' "$PENDING_TRIPLES" | grep -c . || true)"
+if [ "${PENDING_FK_COUNT:-0}" = "0" ]; then
+  if [ "${PRECHECK_ALLOW_NO_PENDING:-0}" = "1" ]; then
+    log "⚠ 从 ${DB_JS} 解析出 0 条待补外键（PRECHECK_ALLOW_NO_PENDING=1）→ 本次只查库里现有的外键"
+  else
+    err "从 ${DB_JS} 解析出 0 条待补外键：判据没生效（FOREIGN_KEYS 的写法变了？）→ 中止发布（确认无误可设 PRECHECK_ALLOW_NO_PENDING=1 放行）"
+    exit 2
+  fi
+fi
+if [ -n "$PENDING_TRIPLES" ]; then
+  PENDING_FKS="[$(printf '%s\n' "$PENDING_TRIPLES" \
+    | sed -E "s/\['([a-z_]+)', '([a-z_]+)', '([a-z_]+)'/[\"\1\",\"\2\",\"\3\"]/" \
+    | paste -sd, -)]"
+else
+  PENDING_FKS='[]'
+fi
+log "本次要补的外键（来自 src/db.js）：${PENDING_FK_COUNT:-0} 条"
 
 # ---- 本地验证入口（生产不注入这个变量，永远走下面的 docker 分支） ----
 if [ -n "${PRECHECK_LOCAL_DB:-}" ]; then

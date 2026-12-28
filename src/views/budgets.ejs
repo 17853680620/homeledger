@@ -40,7 +40,7 @@
             <h2><%= b.scope === 'overall' ? '🎯' : b.scope === 'category' ? (b.category_icon || '🏷️') : '💳' %> <%= b.name %>
               <% if (!b.is_active) { %><span class="chip">已停用</span><% } %>
             </h2>
-            <div class="tiny muted mt8"><%= b.scopeLabel %> · <%= b.periodLabel %> · <%= b.rangeLabel %><%= b.trigger_type === 'income' ? ' · 统计收入' : '' %></div>
+            <div class="tiny muted mt8"><%= b.scopeLabel %> · <%= b.periodLabel %> · <%= b.rangeLabel %><%= b.trigger_type === 'income' ? ' · 统计收入' : '' %><%= b.scope === 'account' ? ' · 只算从该账户付出去的支出（转入不算）' : '' %></div>
           </div>
           <div class="right">
             <div class="amount <%= b.ratio >= 100 ? 'expense' : '' %>" style="font-size:19px"><%= helpers.fmtAmount(b.used) %></div>
