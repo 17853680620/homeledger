@@ -963,7 +963,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   margin-bottom: 16px;
 }
 @media (max-width: 820px) {
-  .ai-panel-inline { height: 68vh; min-height: 360px; margin-bottom: 12px; }
+  /* 高度必须减去键盘高度：这条规则在另一处 @media (max-width: 820px) 之后，同特异性、靠后的会覆盖
+     前面那条 calc(68vh - var(--kb))，写死 68vh 就把软键盘避让废掉了 */
+  .ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }
   /* 触控目标补齐：底栏 47px、FAB 48px、行内操作 44px 都已达标，其余控件原来只有 24–38px。
      iOS 44pt / Material 48dp 是主操作的标准；次要控件抬到 32–36px，既够得着又不把窄屏挤满 */
   .ai-icon-btn { min-width: 40px; min-height: 40px; }   /* 再大就把输入框挤没了 */

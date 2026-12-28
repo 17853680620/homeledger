@@ -1311,8 +1311,17 @@
           // 有「猜的账户」提示时多留一会儿再跳转，否则提示一闪就没了
           setTimeout(() => { window.location.href = '/transactions'; }, r.guessedAccounts ? 3200 : 900);
         } else {
-          toast('导入失败：' + r.error, 'error');
-          btn.disabled = false; btn.textContent = '重试导入';
+          // 网络异常 / 超时属于「结果未知」：服务端可能已经导完（预览令牌是一次性的，重试必然失败）。
+          // 这时不能再说「导入失败」并把按钮恢复成「重试导入」—— 点了只会拿到「预览已过期」。
+          // 与 AI 确认同一口径：让用户先去明细核对。
+          const unknown = /网络异常|请求超时/.test(String(r.error || ''));
+          if (unknown) {
+            toast('网络异常：这次导入是否完成不确定，请先到「账单明细」核对；确认没导入再重新上传文件', 'warn');
+            btn.textContent = '结果不确定';
+          } else {
+            toast('导入失败：' + r.error, 'error');
+            btn.disabled = false; btn.textContent = '重试导入';
+          }
         }
       });
     }
@@ -1555,7 +1564,11 @@
         img.setAttribute('aria-label', (img.getAttribute('alt') || '账单截图') + '：查看大图');
       }
       const open = () => {
+      // 已经开着就不再叠一层：按住回车（keydown 自动重复）或连点缩略图会叠出 2–3 层遮罩，
+      // 每层各挂一个 keydown 与一个浮层栈条目，点一下 / Esc 只关最上面那层，用户观感是「关不掉」。
+      if (document.querySelector('[data-lightbox]')) return;
       const mask = document.createElement('div');
+      mask.setAttribute('data-lightbox', '1');
       mask.setAttribute('role', 'dialog');
       mask.setAttribute('aria-modal', 'true');
       mask.setAttribute('aria-label', '图片预览');
@@ -1912,6 +1925,9 @@
       // 被 data-confirm 的「取消」拦下的提交不算提交：initConfirm 挂在 form 上（target 阶段先跑）
       // 已经 preventDefault，这里再把按钮置灰的话，用户点一次取消按钮就永久点不动了，只能整页刷新。
       if (e.defaultPrevented) return;
+      // 下载类表单（响应是 attachment、页面不跳转）不置灰：没有 pageshow 来还原，按钮会永久点不动，
+      // 用户想换个日期范围再导一次只能整页刷新。表单上标 data-no-guard 即可。
+      if (e.target && e.target.dataset && 'noGuard' in e.target.dataset) return;
       // 打标记：bfcache 还原时只放开「本次会话被这个守卫禁掉的」按钮，
       // 服务端 HTML 里本来就带 disabled 的（回收站的批量按钮、非管理员的 MCP 保存）不能动。
       btn.dataset.hlGuarded = '1';

@@ -618,6 +618,9 @@
     const noBtn = bubble.querySelector('.ai-cancel-btn');
     if (noBtn) {
       noBtn.addEventListener('click', () => {
+        // 确认请求在途时点「取消」不能生效：请求返回后会把这个气泡重写成「已记 N 笔」，
+        // 用户点了「不要记这笔」却看到账已经记进去了（窄屏两个按钮紧挨着，误触很常见）。
+        if (okBtn && okBtn.disabled) return;
         bubble.innerHTML = esc('好的，没有记账。');
       });
     }
@@ -625,6 +628,8 @@
     okBtn.addEventListener('click', async () => {
       okBtn.disabled = true;
       okBtn.textContent = '记入中…';
+      // 取消按钮跟着置灰：请求在途时它点了也拦不住结果（见上面 noBtn 的注释）
+      if (noBtn) noBtn.disabled = true;
       try {
         const { drafts, skippedForeign, indexMap } = toDrafts(data.items);
         if (!drafts.length) {
@@ -655,6 +660,7 @@
           bubble.appendChild(warn);
           okBtn.disabled = false;
           okBtn.textContent = '确认记入';
+          if (noBtn) noBtn.disabled = false;
           return;
         }
         // 部分失败：把已入库的摘掉，只留没记上的那几笔重新出「确认记入」。
@@ -686,6 +692,7 @@
       } catch (e) {
         okBtn.disabled = false;
         okBtn.textContent = '确认记入';
+        if (noBtn) noBtn.disabled = false;
         const warn = document.createElement('div');
         warn.className = 'ai-warn';
         // 网络 / 超时属于「结果未知」：服务端可能已经记进去了，直接让用户重试会重复记账。

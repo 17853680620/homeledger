@@ -5,7 +5,8 @@
     <p class="small muted mb12">末尾几列是原来没有的补充信息：<b>流水号、汇率、是否可报销、报销时间、AA 分摊、附件数</b>（前面 14 列的顺序没变）。</p>
     <%# 导出接口已收紧为需要账本写权限：只读成员点下去只会拿到 403 错误页，所以整张表单都不给（留着表单的话回车仍会隐式提交） %>
     <% if (canWrite(ledger && ledger.role)) { %>
-    <form method="get" action="/export/csv">
+    <%# data-no-guard：响应是文件下载、页面不跳转，提交守卫置灰后没有 pageshow 来还原，按钮会永久点不动 %>
+    <form method="get" action="/export/csv" data-no-guard>
       <div class="row wrap" style="gap:12px">
         <div class="field" style="flex:1;min-width:140px">
           <label for="f-from">起始日期</label>
@@ -60,7 +61,7 @@
       还原是整库覆盖，不作废的话备份之后吊销的令牌会被「复活」。
     </p>
     <% if (isAdmin) { %>
-      <form method="post" action="/backup/db" style="display:inline">
+      <form method="post" action="/backup/db" style="display:inline" data-no-guard>
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <button class="btn" type="submit">下载 .db 数据库</button>
       </form>

@@ -2890,6 +2890,33 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     subJs.includes("if (!Number.isInteger(n) || n < 1 || n > 12) throw new Error('年付月份要填 1–12 的整数');"), '');
 }
 
+// 第九十七批：前端审计的 2 条 P1 + 3 条 P2
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const asstJs = read('public/js/assistant.js');
+  const cssJs = read('public/css/app.css');
+  const exportView = read('src/views/export.ejs');
+
+  ok('AI 草稿：确认在途时「取消」无效，取消按钮跟着置灰并在失败 / 命中防重时恢复',
+    asstJs.includes('if (okBtn && okBtn.disabled) return;')
+    && asstJs.includes('if (noBtn) noBtn.disabled = true;')
+    && (asstJs.match(/if \(noBtn\) noBtn\.disabled = false;/g) || []).length === 2, '');
+  ok('提交守卫跳过 data-no-guard 的表单；导出页两张下载表单都标了（否则没有 pageshow 还原，按钮永久置灰）',
+    appJs.includes("'noGuard' in e.target.dataset")
+    && exportView.includes('action="/export/csv" data-no-guard')
+    && exportView.includes('action="/backup/db" style="display:inline" data-no-guard'), '');
+  ok('导入提交遇网络异常 / 超时不说「导入失败」、不给「重试导入」',
+    appJs.includes('const unknown = /网络异常|请求超时/.test(String(r.error || \'\'));')
+    && appJs.includes("btn.textContent = '结果不确定';"), '');
+  ok('AI 面板的软键盘避让没被后面的同名规则覆盖',
+    cssJs.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }')
+    && !cssJs.includes('.ai-panel-inline { height: 68vh;'), '');
+  ok('图片灯箱：已打开就不再叠一层',
+    appJs.includes("if (document.querySelector('[data-lightbox]')) return;")
+    && appJs.includes("mask.setAttribute('data-lightbox', '1');"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
