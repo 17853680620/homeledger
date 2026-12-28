@@ -379,7 +379,9 @@ function inferAccountType(name) {
   if (/基金|股票|证券|理财|投资/.test(s)) return 'investment';
   if (/房贷|车贷|贷款|借款/.test(s)) return 'loan';
   if (/现金/.test(s)) return 'cash';
-  if (/银行|储蓄卡|借记卡|卡/.test(s)) return 'debit';
+  // 裸「卡」字不能当储蓄卡：健身卡、医保卡、门禁卡都会被带成 debit，
+  // 而「一键纠正」会照着改类型、把它们从总负债/总资产的归类里挪走。认不准就落到 other，不猜。
+  if (/银行|储蓄卡|借记卡/.test(s)) return 'debit';
   return 'other';
 }
 

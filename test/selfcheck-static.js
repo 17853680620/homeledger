@@ -2185,6 +2185,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && aiJs.includes("title: '账单截图', activeNav: 'attachments'"), '');
 }
 
+// 第六十三批：账户类型不再把裸「卡」当储蓄卡、纠正与删除确认说清后果
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const utilJs = read('src/lib/util.js');
+  const accountsView = read('src/views/accounts.ejs');
+  const attView = read('src/views/attachments.ejs');
+
+  ok('账户类型推断不再把裸「卡」当储蓄卡（健身卡 / 医保卡 / 门禁卡会被带成 debit）',
+    !utilJs.includes('/银行|储蓄卡|借记卡|卡/') && utilJs.includes('/银行|储蓄卡|借记卡/.test(s)'), '');
+  ok('账户类型纠正文案说清「可能不准」与归类影响',
+    accountsView.includes('可能不准') && accountsView.includes('总资产 / 总负债'), '');
+  ok('截图删除确认说明原图无法恢复',
+    attView.includes('原图无法恢复'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
