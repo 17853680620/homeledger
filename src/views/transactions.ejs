@@ -21,30 +21,30 @@
 %>
 
 <div class="card tight mb16">
-  <div class="row wrap mb12" style="gap:6px">
-    <a class="chip <%= !f.month && !f.from && !f.to ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from:'', to:'', page:1 }) %>">全部</a>
-    <a class="chip <%= f.month === curMonth ? 'primary' : '' %>" href="/transactions<%= qs({ month: curMonth, from:'', to:'', page:1 }) %>">本月</a>
-    <a class="chip <%= f.from === helpers.addDays(today, -6) && f.to === today ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -6), to: today, page:1 }) %>">近 7 天</a>
-    <a class="chip <%= f.from === helpers.addDays(today, -29) && f.to === today ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -29), to: today, page:1 }) %>">近 30 天</a>
-    <a class="chip <%= f.from === today.slice(0,4) + '-01-01' && f.to === today.slice(0,4) + '-12-31' ? 'primary' : '' %>" href="/transactions<%= qs({ month:'', from: today.slice(0,4) + '-01-01', to: today.slice(0,4) + '-12-31', page:1 }) %>"><%= today.slice(0,4) %> 年</a>
+  <div class="row wrap mb12" style="gap:6px" role="group" aria-label="快捷筛选">
+    <a class="chip <%= !f.month && !f.from && !f.to ? 'primary' : '' %>"<%- !f.month && !f.from && !f.to ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ month:'', from:'', to:'', page:1 }) %>">全部</a>
+    <a class="chip <%= f.month === curMonth ? 'primary' : '' %>"<%- f.month === curMonth ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ month: curMonth, from:'', to:'', page:1 }) %>">本月</a>
+    <a class="chip <%= f.from === helpers.addDays(today, -6) && f.to === today ? 'primary' : '' %>"<%- f.from === helpers.addDays(today, -6) && f.to === today ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -6), to: today, page:1 }) %>">近 7 天</a>
+    <a class="chip <%= f.from === helpers.addDays(today, -29) && f.to === today ? 'primary' : '' %>"<%- f.from === helpers.addDays(today, -29) && f.to === today ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ month:'', from: helpers.addDays(today, -29), to: today, page:1 }) %>">近 30 天</a>
+    <a class="chip <%= f.from === today.slice(0,4) + '-01-01' && f.to === today.slice(0,4) + '-12-31' ? 'primary' : '' %>"<%- f.from === today.slice(0,4) + '-01-01' && f.to === today.slice(0,4) + '-12-31' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ month:'', from: today.slice(0,4) + '-01-01', to: today.slice(0,4) + '-12-31', page:1 }) %>"><%= today.slice(0,4) %> 年</a>
     <span style="width:1px;background:var(--border);margin:0 4px"></span>
-    <a class="chip <%= f.type === '' && f.kind === '' ? 'primary' : '' %>" href="/transactions<%= qs({ type:'', kind:'', page:1 }) %>">不限类型</a>
-    <a class="chip <%= f.kind === 'expense' ? 'primary' : '' %>" href="/transactions<%= qs({ kind:'expense', type:'', page:1 }) %>">只看支出</a>
-    <a class="chip <%= f.kind === 'income' ? 'primary' : '' %>" href="/transactions<%= qs({ kind:'income', type:'', page:1 }) %>">只看收入</a>
-    <a class="chip <%= f.type === 'transfer' ? 'primary' : '' %>" href="/transactions<%= qs({ type:'transfer', kind:'', page:1 }) %>">只看转账</a>
-    <a class="chip <%= f.reimbursable === 'yes' ? 'primary' : '' %>" href="/transactions<%= qs({ reimbursable:'yes', page:1 }) %>">待报销</a>
+    <a class="chip <%= f.type === '' && f.kind === '' ? 'primary' : '' %>"<%- f.type === '' && f.kind === '' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ type:'', kind:'', page:1 }) %>">不限类型</a>
+    <a class="chip <%= f.kind === 'expense' ? 'primary' : '' %>"<%- f.kind === 'expense' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ kind:'expense', type:'', page:1 }) %>">只看支出</a>
+    <a class="chip <%= f.kind === 'income' ? 'primary' : '' %>"<%- f.kind === 'income' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ kind:'income', type:'', page:1 }) %>">只看收入</a>
+    <a class="chip <%= f.type === 'transfer' ? 'primary' : '' %>"<%- f.type === 'transfer' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ type:'transfer', kind:'', page:1 }) %>">只看转账</a>
+    <a class="chip <%= f.reimbursable === 'yes' ? 'primary' : '' %>"<%- f.reimbursable === 'yes' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ reimbursable:'yes', page:1 }) %>">待报销</a>
     <%# 标了「待确认」的流水原来除了翻列表没有任何办法找出来 %>
-    <a class="chip <%= f.status === 'pending' ? 'primary' : '' %>" href="/transactions<%= qs({ status: f.status === 'pending' ? '' : 'pending', page:1 }) %>">待确认</a>
+    <a class="chip <%= f.status === 'pending' ? 'primary' : '' %>"<%- f.status === 'pending' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ status: f.status === 'pending' ? '' : 'pending', page:1 }) %>">待确认</a>
     <%# 站内 AI 记账现在一律写 source='ai_chat'（助手面板文字 / 语音 / 截图都走它），ai_screenshot 只有历史数据会有；
         服务端 source 是单值等值匹配，所以两个来源各给一个 chip，想合并成一个得先让服务端支持多值。
         api_open / api_open_ai 是开放 API 与 MCP 记入的（微信记账走的就是这条路），漏了它们这些流水在筛选里就是隐形的 %>
-    <a class="chip <%= f.source === 'ai_screenshot' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'ai_screenshot', page:1 }) %>">AI 截图</a>
-    <a class="chip <%= f.source === 'ai_chat' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'ai_chat', page:1 }) %>">AI 助手</a>
-    <a class="chip <%= f.source === 'import' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'import', page:1 }) %>">导入</a>
-    <a class="chip <%= f.source === 'recurring' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'recurring', page:1 }) %>">周期账单</a>
-    <a class="chip <%= f.source === 'subscription' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'subscription', page:1 }) %>">订阅</a>
-    <a class="chip <%= f.source === 'api_open' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'api_open', page:1 }) %>">开放 API</a>
-    <a class="chip <%= f.source === 'api_open_ai' ? 'primary' : '' %>" href="/transactions<%= qs({ source:'api_open_ai', page:1 }) %>">开放 API · AI</a>
+    <a class="chip <%= f.source === 'ai_screenshot' ? 'primary' : '' %>"<%- f.source === 'ai_screenshot' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'ai_screenshot', page:1 }) %>">AI 截图</a>
+    <a class="chip <%= f.source === 'ai_chat' ? 'primary' : '' %>"<%- f.source === 'ai_chat' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'ai_chat', page:1 }) %>">AI 助手</a>
+    <a class="chip <%= f.source === 'import' ? 'primary' : '' %>"<%- f.source === 'import' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'import', page:1 }) %>">导入</a>
+    <a class="chip <%= f.source === 'recurring' ? 'primary' : '' %>"<%- f.source === 'recurring' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'recurring', page:1 }) %>">周期账单</a>
+    <a class="chip <%= f.source === 'subscription' ? 'primary' : '' %>"<%- f.source === 'subscription' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'subscription', page:1 }) %>">订阅</a>
+    <a class="chip <%= f.source === 'api_open' ? 'primary' : '' %>"<%- f.source === 'api_open' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'api_open', page:1 }) %>">开放 API</a>
+    <a class="chip <%= f.source === 'api_open_ai' ? 'primary' : '' %>"<%- f.source === 'api_open_ai' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ source:'api_open_ai', page:1 }) %>">开放 API · AI</a>
   </div>
 
   <form method="get" action="/transactions" class="inline-form">
@@ -60,7 +60,7 @@
     <input type="hidden" name="tag_id" value="<%= f.tagId || '' %>">
     <% if (f.tagId) { %>
       <%# 标签筛选是 URL 带进来的，页面上原本没有任何提示，用户会以为看到的是全部流水 %>
-      <div class="field"><a class="chip primary" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选"><%= tagFilterName %> ✕</a></div>
+      <div class="field"><a class="chip primary" aria-current="true" href="/transactions<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选"><%= tagFilterName %> ✕</a></div>
     <% } %>
     <div class="field" style="flex:1;min-width:150px">
       <%# 原来只有 aria-label：界面上不举示例、不写占位提示，这个框就完全空白，用户不知道能搜什么 %>

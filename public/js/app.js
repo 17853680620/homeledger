@@ -29,6 +29,7 @@
   }
   // 给 assistant.js 的 AI 面板复用同一份判据，避免两处各写一遍
   window.hlSetInert = setInert;
+  window.hlInitLightbox = initLightbox;
 
   /* ------------------------------ 浮层栈 ------------------------------ */
   // 灯箱 / AI 面板 / 侧栏抽屉这类盖在页面上的东西：安卓返回键应该先关它们，而不是直接后退离开页面。
@@ -1715,6 +1716,9 @@
     const imgs = $$('[data-zoom]');
     if (!imgs.length) return;
     imgs.forEach((img) => {
+      // 重画之后只绑新图：编辑页补挂截图是原地重画画廊的，重复绑会让老图挂两套监听
+      if (img.hasAttribute('data-zoom-bound')) return;
+      img.setAttribute('data-zoom-bound', '1');
       // 键盘可达：缩略图原来只能点，Tab 聚焦不到、也没法回车打开
       if (!img.hasAttribute('tabindex')) {
         img.tabIndex = 0;

@@ -285,22 +285,30 @@
     <% } else { %>
       <div class="empty" style="padding:16px">这笔还没有账单截图</div>
     <% } %>
-    <%# 给已有流水补挂截图：网页端原来没有任何入口（只有开放 API / MCP 的 attach_image） %>
+    <%# 给已有流水补挂截图：网页端原来没有任何入口（只有开放 API / MCP 的 attach_image）。
+        用按钮触发隐藏的文件框：`<label for>` + display:none 的文件框键盘与读屏都够不到（仓库里已有的可达写法见设置页头像） %>
     <div class="row mt12" style="gap:8px;align-items:center">
-      <label class="btn btn-sm" for="f-attach">上传截图</label>
-      <input type="file" id="f-attach" accept="image/*" multiple class="hidden">
-      <span class="tiny muted" id="f-attach-status" role="status" aria-live="polite"></span>
+      <button type="button" class="btn" id="f-attach-btn">上传截图</button>
+      <input type="file" id="f-attach" accept="image/*" multiple hidden>
+      <span class="tiny muted" id="f-attach-status" role="status"></span>
     </div>
   </div>
   <script nonce="<%= cspNonce %>">
   (function(){
-    // 读成 dataURL 后 POST 到 /transactions/:id/attachments（大小 / 类型 / 配额都在路由里校验）
+    // 读成 dataURL 后 POST 到 /transactions/:id/attachments（类型 / 配额在路由里再校验一次）
     var card = document.getElementById('txn-images');
     var input = document.getElementById('f-attach');
+    var btn = document.getElementById('f-attach-btn');
     var status = document.getElementById('f-attach-status');
-    if (!card || !input) return;
+    if (!card || !input || !btn) return;
     var txnId = card.getAttribute('data-txn-id');
     var csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
+    var MAX_FILES = 6, MAX_ONE = 8 * 1024 * 1024, MAX_ALL = 50 * 1024 * 1024;
+    function say(text, isError){
+      if (!status) return;
+      status.textContent = text;
+      status.style.color = isError ? 'var(--expense)' : '';
+    }
     function readAsDataUrl(file){
       return new Promise(function(resolve, reject){
         var fr = new FileReader();
@@ -309,11 +317,45 @@
         fr.readAsDataURL(file);
       });
     }
+    function redraw(images){
+      // 用服务端返回的完整列表重画画廊：整页刷新会把这一页还没保存的修改静默还原
+      var gallery = card.querySelector('.gallery');
+      if (!gallery) {
+        var empty = card.querySelector('.empty');
+        if (empty) empty.remove();
+        gallery = document.createElement('div');
+        gallery.className = 'gallery';
+        card.insertBefore(gallery, card.querySelector('.row.mt12'));
+      }
+      gallery.innerHTML = '';
+      (images || []).forEach(function(img){
+        var fig = document.createElement('figure');
+        var im = document.createElement('img');
+        im.src = img.url; im.alt = '账单截图'; im.loading = 'lazy';
+        im.setAttribute('data-zoom', img.url);
+        var cap = document.createElement('figcaption');
+        var line = document.createElement('div');
+        line.className = 'tiny';
+        line.textContent = String(img.created_at || '') + ' · ' + Math.round((img.size || 0) / 1024) + ' KB';
+        cap.appendChild(line); fig.appendChild(im); fig.appendChild(cap);
+        gallery.appendChild(fig);
+      });
+      var h2 = card.querySelector('h2');
+      if (h2) h2.textContent = '关联账单截图（' + (images || []).length + '）';
+      // 新加的图也要能点开大图（灯箱是初始化时绑的）
+      if (typeof window.hlInitLightbox === 'function') window.hlInitLightbox();
+    }
+    btn.addEventListener('click', function(){ if (!btn.disabled) input.click(); });
     input.addEventListener('change', async function(){
-      var files = Array.prototype.slice.call(input.files || []).slice(0, 6);
+      var files = Array.prototype.slice.call(input.files || []);
       if (!files.length) return;
-      input.disabled = true;
-      if (status) status.textContent = '上传中…';
+      if (files.length > MAX_FILES) { say('一次最多上传 ' + MAX_FILES + ' 张，请分批上传', true); input.value = ''; return; }
+      var total = files.reduce(function(s, f){ return s + (f.size || 0); }, 0);
+      var tooBig = files.find(function(f){ return (f.size || 0) > MAX_ONE; });
+      if (tooBig) { say('「' + tooBig.name + '」超过 8MB，请先压缩或换一张', true); input.value = ''; return; }
+      if (total > MAX_ALL) { say('一次上传的总大小超过 50MB，请分批上传', true); input.value = ''; return; }
+      input.disabled = true; btn.disabled = true;
+      say('上传中…', false);
       try {
         var images = [];
         for (var i = 0; i < files.length; i++) {
@@ -326,12 +368,12 @@
         });
         var j = await res.json().catch(function(){ return {}; });
         if (!res.ok || !j.ok) throw new Error(j.error || ('上传失败（HTTP ' + res.status + '）'));
-        // 图列表是服务端渲染的：成功后整页刷新最省事，也避免本地拼一份与页面不一致的画廊
-        window.location.reload();
+        redraw(j.images || []);
+        say('已上传 ' + j.attached + ' 张', false);
       } catch (e) {
-        if (status) status.textContent = '上传失败：' + (e && e.message ? e.message : '未知错误');
-        input.disabled = false;
-        input.value = '';
+        say('上传失败：' + (e && e.message ? e.message : '未知错误'), true);
+      } finally {
+        input.disabled = false; btn.disabled = false; input.value = '';
       }
     });
   })();

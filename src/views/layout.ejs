@@ -112,7 +112,7 @@
           <input type="hidden" name="_csrf" value="<%= csrf %>">
           <%# Referer 不带 fragment：提交前把当前路径 + hash 填进来，切完主题才能回到同一个标签 %>
           <input type="hidden" name="back" value="">
-          <button class="btn btn-sm btn-ghost" type="submit" title="切换主题" aria-label="切换主题">
+          <button class="btn btn-sm btn-ghost" type="submit" title="切换主题" aria-label="<%= (user && user.theme) === 'dark' ? '切换到浅色主题' : '切换到深色主题' %>">
             <% if ((user && user.theme) === 'dark') { %>
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5"/><path d="M12 19v2.5"/><path d="M2.5 12H5"/><path d="M19 12h2.5"/><path d="M5.3 5.3l1.8 1.8"/><path d="M16.9 16.9l1.8 1.8"/><path d="M5.3 18.7l1.8-1.8"/><path d="M16.9 7.1l1.8-1.8"/></svg>
             <% } else { %>

@@ -321,9 +321,10 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
  * 给已有流水补挂账单截图。
  * 网页端原来没有任何入口（只有开放 API / MCP 的 attach_image）：AI 取消掉的草稿截图会一直挂在「未关联」里，
  * 30 天后被调度器连文件一起清掉；用户想给一笔已记的账补张小票也做不到。
- * 在途闸门 + 自己的 24MB 解析器：与 /api/ai/chat 同一套（大包体不能进全局 4MB 解析器）。
+ * 在途闸门 + 自己的 72MB 解析器：与 /api/ai/chat 同一套（大包体不能进全局 4MB 解析器）。
+ * 上限按「一次最多 6 张 × 8MB 的 base64」取 —— 原来写 24MB，3 张原图就把整批顶成 413。
  */
-const attachJson = express.json({ limit: '24mb' });
+const attachJson = express.json({ limit: '72mb' });
 router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite, bigInflight, attachJson, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -342,10 +343,19 @@ router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite
       saved.push(r);
       ids.push(r.id);
     }
-    const pairs = att.linkImagesToTxns({ ledgerId, imageIds: ids, txnIds: [id] });
-    // 一张都没挂上（行不见了 / 已被挂到别的流水）：把刚落盘的图删掉，别留「未关联」的孤儿等 30 天后被清理
+    // 逐张关联：linkImagesToTxns 的「图不能比流水多」守卫是给 AI 的「一图一笔」流程写的，
+    // 这里多张图都挂同一笔，必须一张一张来 —— 一次传多张原来必然 409，还把刚落盘的文件全删了。
+    const pairs = [];
+    for (const aid of ids) {
+      pairs.push(...att.linkImagesToTxns({ ledgerId, imageIds: [aid], txnIds: [id] }));
+    }
+    // 没挂上的（行不见了 / 已被挂到别的流水）当场删掉，别留「未关联」的孤儿等 30 天后被清理
+    const linkedIds = new Set(pairs.map((p) => Number(p.image_id)));
+    for (const s of saved) {
+      if (linkedIds.has(Number(s.id))) continue;
+      try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 删不掉也不能盖掉原始错误 */ }
+    }
     if (!pairs.length) {
-      for (const s of saved) { try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 删不掉也不能盖掉原始错误 */ } }
       return res.status(409).json({ ok: false, error: '没有挂上：这笔记录可能刚被删除，请刷新后重试' });
     }
     auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: `补挂 ${pairs.length} 张账单截图` });

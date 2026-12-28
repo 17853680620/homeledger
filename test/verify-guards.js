@@ -5,13 +5,14 @@
  *   ② 调度补扣的两道硬闸门：CATCH_UP_MAX（单轮最多 12 期）与 MAX_CATCHUP_DAYS（90 天前的期数只推进执行日、不入账）
  *   ③ 登出：服务端会话真的销毁 + Clear-Site-Data + 审计
  *   ④ 调度互斥：已有一轮在跑时再触发报错，且这一轮不会重复入账
+ *   ⑤ 调度失败要有人知道：整条规则入账失败时事务回滚、执行日不推进，但手动执行要点名「有 N 步失败」并写站内通知
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
 const path = require('node:path');
 const { requireAdminPassword, check, summary, makeClient, openDb, one, many, localDate } = require('./lib/harness');
 
-const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥）';
+const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥 / 调度失败通知）';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null;
@@ -205,6 +206,28 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     check('调度互斥：这一轮只入账一次（60 条规则各一笔）',
       after - before === 60 && !(r1 && r1.errors && r1.errors.length),
       `入账 ${after - before} 笔，错误 ${r1 && r1.errors ? r1.errors.length : 0} 条`);
+  }
+
+  /* ------------------------------ ⑤ 调度失败要有人知道 ------------------------------ */
+  {
+    // 造一条今天到期、自动入账的规则，再把它用的账户停用：findBrokenRuleItem 只查「有没有选账户」，
+    // 停用的账户要到 insertRuleItems 才被拦（整条规则抛错、事务回滚、执行日不推进）。
+    // 这时必须有人知道：手动执行的结果点名「有 N 步失败」+ 站内通知（去重键带执行日，同一执行日只提醒一次）。
+    const acc = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY id DESC LIMIT 1", ledgerId).id);
+    await admin.post('/recurring', {
+      name: '停用账户的规则', item_type: 'expense', item_amount: '5', item_category_id: catId, item_account_id: acc,
+      frequency: 'monthly', next_run_at: today, auto_post: '1',
+    });
+    const ruleId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '停用账户的规则'").id);
+    await admin.post(`/accounts/${acc}/archive`, { to: '1' });
+    check('（前置）账户已停用', Number(one(db, 'SELECT is_archived AS a FROM accounts WHERE id = ?', acc).a) === 1, `账户 #${acc}`);
+    const before = countOf("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:failed:%'");
+    const r = await admin.post('/admin/run-scheduler', {});
+    const after = countOf("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:failed:%'");
+    const nextRun = String(one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', ruleId).n);
+    check('调度失败：手动执行的结果里点名失败（「有 N 步失败」）', /有\s*\d+\s*步失败/.test(r.text), `HTTP ${r.status}`);
+    check('调度失败：写了带 recurring:failed: 键的站内通知（不只是容器日志）', after === before + 1, `通知 ${before} → ${after}`);
+    check('调度失败：执行日不推进（下一轮还会重试，不会静默跳过这一期）', nextRun === today, `next_run_at=${nextRun}`);
   }
 
   db.close();

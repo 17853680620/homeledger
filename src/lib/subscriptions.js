@@ -112,6 +112,19 @@ function chargesInMonth(sub, month) {
   return n;
 }
 
+/**
+ * 这条订阅会不会被自动扣：仅提醒（auto_renew=0）、外币（没有汇率折算）、没选扣费账户、账户已停用都不会 ——
+ * 与 backlog() 的 blocked 判据同一口径。「本月待扣」原来把这些也数进去，用户以为后台会扣。
+ */
+function canAutoCharge(sub) {
+  if (!Number(sub.auto_renew)) return false;
+  const base = String(txn.baseCurrency()).toUpperCase();
+  if (String(sub.currency || base).toUpperCase() !== base) return false;
+  if (!sub.account_id) return false;
+  const acc = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(sub.account_id), Number(sub.ledger_id));
+  return !!acc && !Number(acc.is_archived);
+}
+
 function dueDates(sub, today) {
   const dates = [];
   let d = String(sub.next_charge_at || '').slice(0, 10);
@@ -257,7 +270,8 @@ function overview(ledgerId) {
     // 本月还要扣多少期（未扣的）：按计划扣费日逐期数，不按订阅条数 ——
     // 原来只数「下次扣费日落在本月」的条数：每周扣的订阅一个月扣 4 次只算 1 笔，
     // 逾期的（下次扣费日还在上个月）一条都不算，和同页「已过期未处理」的期数对不上
-    dueThisMonth: live.reduce((sum, s) => sum + chargesInMonth(s, month), 0),
+    // 只算真会被自动扣的（仅提醒 / 外币 / 没账户 / 账户停用的排除掉，它们在「已过期未处理」清单里逐条点名）
+    dueThisMonth: live.filter((s) => canAutoCharge(s)).reduce((sum, s) => sum + chargesInMonth(s, month), 0),
     thisMonthCharged,
     upcoming,
   };

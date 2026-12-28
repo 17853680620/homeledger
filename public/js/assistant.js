@@ -754,14 +754,21 @@
             errors: out.errors,
             warnings: [`已有 ${out.created} 笔记入成功；下面是没记上的 ${failed.length} 笔，改好后可以再确认一次。`],
           };
+          // 已挂到流水上的图不算「还留在截图库里」：取消时的说明按剩下的张数说
+          next.sentImages = (next.images || []).length;
           bubble.innerHTML = resultHtml(next);
           bindAccountSelects(bubble, next);
           msgs.scrollTop = msgs.scrollHeight;
+          // 按钮被整段替换掉后焦点会掉到 body（面板是 aria-modal，背景已 inert）：交回气泡本身
+          bubble.tabIndex = -1;
+          bubble.focus();
           if (next.items.length) bindConfirm(bubble, next);
           return;
         }
         bubble.innerHTML = resultHtml({ ...data, needs_confirm: false, created: out.created, errors: out.errors });
         msgs.scrollTop = msgs.scrollHeight;
+        bubble.tabIndex = -1;
+        bubble.focus();
       } catch (e) {
         okBtn.disabled = false;
         okBtn.textContent = '确认记入';

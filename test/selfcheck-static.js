@@ -4585,7 +4585,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const attView = read('src/views/attachments.ejs');
   ok('补挂截图的路由：在途闸门 + 自己的 24MB 解析器 + 落盘后关联 + 失败回滚 + 审计',
     txnRoutes.includes("/attachments', auth.requireLogin, auth.requireLedgerWrite, bigInflight, attachJson")
-    && txnRoutes.includes("const attachJson = express.json({ limit: '24mb' });")
+    && txnRoutes.includes("const attachJson = express.json({ limit: '72mb' });")
     && txnRoutes.includes('att.saveDataUrlImage') && txnRoutes.includes('att.linkImagesToTxns')
     && txnRoutes.includes("auth.audit(req, 'txn.attach'") && txnRoutes.includes('没有收到图片'), '');
   ok('大包体端点加进 SKIP_GLOBAL_BODY（否则全局 4MB 解析器直接 413）',
@@ -4615,7 +4615,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const rend = read('src/lib/notify/render.js');
   ok('订阅「本月待扣」按期数算（每周扣的不再只算 1 笔，逾期的也算进来）',
     subs.includes('function chargesInMonth(sub, month) {')
-    && subs.includes('dueThisMonth: live.reduce((sum, s) => sum + chargesInMonth(s, month), 0)'), '');
+    && subs.includes('dueThisMonth: live.filter((s) => canAutoCharge(s)).reduce((sum, s) => sum + chargesInMonth(s, month), 0)'), '');
   ok('本位币下拉与保存守卫共用 currencyBlockers()',
     adm.includes('function currencyBlockers() {') && adm.includes('const blockers = currencyBlockers();')
     && adm.includes('currencyBlockers: currencyBlockers(),')
@@ -4630,6 +4630,51 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('账单小结「近期到期」超过 8 项时写明「另有 N 项未列出」',
     dig.includes('recurringTotal:') && dig.includes('subscriptionsTotal:')
     && rend.includes('另有 ${moreText} 项未列出') && rend.includes("'另有 ' + moreHtml + ' 项未列出"), '');
+}
+
+// 第一百五十一批：调度失败的行为用例 + 第十五轮审计（新改动交互 / 无障碍 / 性能）复核后修的部分
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const guards = read('test/verify-guards.js');
+  const txnRoutes = read('src/routes/transactions.js');
+  const txnForm = read('src/views/txn-form.ejs');
+  const appJs = read('public/js/app.js');
+  const asJs = read('public/js/assistant.js');
+  const txnView = read('src/views/transactions.ejs');
+  const attView = read('src/views/attachments.ejs');
+  const setView = read('src/views/settings.ejs');
+  const layout = read('src/views/layout.ejs');
+  const offline = read('public/offline.html');
+  const subs = read('src/lib/subscriptions.js');
+  const sw = read('public/sw.js');
+  ok('Service Worker：改了 offline.html 就要换缓存名；install 用 cache: reload 绕开 7 天 HTTP 缓存',
+    sw.includes('改了 offline.html 就要顺手改这里的缓存名') && sw.includes("fetch(OFFLINE_URL, { cache: 'reload' })"), '');
+  ok('verify-guards 补了调度失败的行为用例（点名失败 + 站内通知 + 执行日不推进）',
+    guards.includes('调度失败：手动执行的结果里点名失败') && guards.includes("body LIKE '%recurring:failed:%'")
+    && guards.includes('调度失败：执行日不推进') && guards.includes('调度失败要有人知道'), '');
+  ok('补挂截图：多张逐张关联（原来 ≥2 张必然 409 并删掉刚落盘的文件）+ 解析上限对齐 AI 的 72mb',
+    txnRoutes.includes('for (const aid of ids) {') && txnRoutes.includes("const attachJson = express.json({ limit: '72mb' });")
+    && txnRoutes.includes('const linkedIds = new Set(pairs.map'), '');
+  ok('编辑页上传：按钮触发（键盘可达）+ 客户端校验 + 成功后原地重画（不整页刷新丢未保存的修改）',
+    txnForm.includes('id="f-attach-btn"') && txnForm.includes('MAX_FILES = 6') && txnForm.includes('一次最多上传')
+    && txnForm.includes('redraw(j.images || [])') && !txnForm.includes('window.location.reload()'), '');
+  ok('灯箱可重绑（新加的图也能点开大图）',
+    appJs.includes('window.hlInitLightbox = initLightbox;') && appJs.includes("img.setAttribute('data-zoom-bound', '1')"), '');
+  ok('AI 面板：重写气泡后焦点交回气泡；部分失败时截图张数按剩下的算',
+    asJs.includes('bubble.tabIndex = -1;') && asJs.includes('next.sentImages = (next.images || []).length;'), '');
+  ok('明细页 chip 的选中态有 aria-current、整排有组名',
+    txnView.includes('aria-current="true"') && txnView.includes('role="group" aria-label="快捷筛选"'), '');
+  ok('截图库：未关联提示按写权限给不同说法',
+    attView.includes('canWrite(ledger && ledger.role)') && attView.includes('请让有编辑权限的成员'), '');
+  ok('设置页：本位币下拉 aria-describedby 指向原因；旧 help 文案与判据一致',
+    setView.includes('aria-describedby="currency-lock-why"') && setView.includes('id="currency-lock-why"')
+    && setView.includes('账户余额、订阅、预算、储蓄目标、借贷台账或周期账单'), '');
+  ok('离线兜底页：按钮底色达标 + 跟随深色 + 链接不矮',
+    offline.includes('background: #3563e9') && offline.includes('prefers-color-scheme: dark') && offline.includes('min-height: 40px'), '');
+  ok('侧栏主题按钮的 aria-label 说清切到哪个主题',
+    layout.includes('切换到深色主题') && layout.includes('切换到浅色主题'), '');
+  ok('订阅「本月待扣」只算真会被自动扣的（仅提醒 / 外币 / 没账户 / 账户停用不算）',
+    subs.includes('function canAutoCharge(sub) {') && subs.includes('live.filter((s) => canAutoCharge(s))'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

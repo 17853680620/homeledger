@@ -686,15 +686,15 @@
       </div>
       <div class="field" style="flex:1;min-width:120px">
         <label for="f-site.currency">本位币</label>
-        <select name="site.currency" id="f-site.currency" <%= currencyBlockers.length ? 'disabled' : '' %>>
+        <select name="site.currency" id="f-site.currency" <%= currencyBlockers.length ? 'disabled' : '' %> aria-describedby="currency-lock-why">
           <% ['CNY','USD','EUR','HKD','JPY','SGD'].forEach(function(c){ %>
             <option value="<%= c %>" <%= settings['site.currency'] === c ? 'selected' : '' %>><%= c %></option>
           <% }); %>
         </select>
         <% if (currencyBlockers.length) { %>
-          <div class="tiny muted">已有<%= currencyBlockers.join('、') %>，不能再改本位币：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率</div>
+          <div class="tiny muted" id="currency-lock-why">已有<%= currencyBlockers.join('、') %>，不能再改本位币：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率</div>
         <% } %>
-        <div class="help">已有流水后不可更改：历史金额按当时的本位币折算，改了报表会整体错一个汇率</div>
+        <div class="help" id="currency-lock-why">有了流水、账户余额、订阅、预算、储蓄目标、借贷台账或周期账单之后不可更改：这些金额都按当时的本位币折算，改了报表会整体错一个汇率</div>
       </div>
       <div class="field" style="flex:1;min-width:140px">
         <label for="f-security.login_max_fail">登录失败上限（次）</label>

@@ -18,7 +18,12 @@
             <%# 没关联到记录的截图会被调度器清理：把倒计时写在图上，别让原图在用户不知情下被永久删掉 %>
             <% if (!a.txn_id) { %>
               <div class="tiny" style="color:var(--warn)">未关联记录，<%= a.cleanupInDays %> 天后自动清理</div>
-              <div class="tiny muted">要留着用：打开对应那笔的「编辑」页，用「上传截图」重新选一次</div>
+              <%# 只读成员进不了编辑页（路由要写权限、样式也藏了编辑入口）：别给一条做不到的指令 %>
+              <% if (canWrite(ledger && ledger.role)) { %>
+                <div class="tiny muted">要留着用：打开对应那笔的「编辑」页，用「上传截图」重新选一次</div>
+              <% } else { %>
+                <div class="tiny muted">要留着用：请让有编辑权限的成员在那笔的「编辑」页补传</div>
+              <% } %>
             <% } %>
             <div class="row mt8" style="gap:8px">
               <%# 记录进了回收站时编辑页打不开（404）：改指回收站，别让用户以为数据丢了 %>

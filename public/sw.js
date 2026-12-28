@@ -1,10 +1,17 @@
 /* 家账簿的离线兜底：只管「整页导航在断网时给一个说明页」。
    不缓存任何页面与接口 —— 缓存旧页面 / 旧数据比没有缓存危险得多（登录态、余额、报表都可能过期）。 */
 const OFFLINE_URL = '/static/offline.html';
-const CACHE = 'hl-offline-v1';
+// ⚠️ 改了 offline.html 就要顺手改这里的缓存名：浏览器只在 sw.js 的字节变化时才重装 Service Worker，
+// 不换名的话旧的兜底页会一直留在 Cache Storage 里（/static 还带 7 天 maxAge，双重陈旧）。
+const CACHE = 'hl-offline-v2';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.add(OFFLINE_URL)).then(() => self.skipWaiting()));
+  // 用 cache: 'reload' 绕过 HTTP 缓存取一次，别把 7 天前的旧兜底页存进去
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => fetch(OFFLINE_URL, { cache: 'reload' }).then((r) => c.put(OFFLINE_URL, r)))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
