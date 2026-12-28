@@ -15,6 +15,7 @@ const { notify, ledgerWriterIds, notifyAdminIds, alreadyNotified } = require('./
 const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
+const backupSweep = require('./backup-sweep');
 
 /** 周期账单积压时一次最多补几期：停机两年回来不能一次性补出几十笔把余额改乱 */
 const CATCH_UP_MAX = 12;
@@ -623,6 +624,8 @@ function cleanup() {
   // 的匿名行一次性收掉。判据用 user_id IS NULL + expires_at > 现在 + 2 小时：正常匿名会话不可能超过这个值。
   step('陈旧匿名会话', () => run('DELETE FROM sessions WHERE user_id IS NULL AND expires_at > ?', Date.now() + 2 * 60 * 60 * 1000));
   step('失效邀请码', () => run("DELETE FROM ledger_invites WHERE expires_at IS NOT NULL AND expires_at < ?", todayStr()));
+  // 备份临时副本与 pre-restore-*：原来只在进程启动时清一次，反复还原排障（同一个进程里）会线性吃掉数据卷
+  step('备份临时文件', () => { backupSweep.sweepBackupTemps(); backupSweep.sweepPreRestoreBackups(); });
   // 通知表只增不减（预算预警、订阅提醒、账单小结每月都在写）：已读且超过 90 天的删掉，
   // 免得表无限膨胀 —— 去重查询与侧栏未读角标都要扫它。未读的一条都不动（用户还没看）。
   step('旧通知', () => run('DELETE FROM notifications WHERE is_read = 1 AND created_at < ?', `${addDays(todayStr(), -90)} 00:00:00`));

@@ -456,14 +456,21 @@ function runDue(today = todayStr()) {
     let charged = false;
     let chargedN = 0;
     try {
-      while (cursor <= today && guard < MAX_CATCHUP) {
-        charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
-        stat.charged++;
-        charged = true;
-        chargedN++;
-        cursor = advance(cursor, sub);
-        guard++;
-      }
+      // 整条订阅的补扣放进同一个事务，末尾重算一次余额：流水、扣费日与余额同生共死。
+      // 原来每期各自提交、余额在循环结束后才重算（循环里还是 silent）：进程被杀或重算失败时
+      // 余额长期停在旧值，而账户总览读 balance_cents、净资产走势按流水重算 —— 同一页两个数字对不上，
+      // 也没有任何自愈路径。这是全库唯一一处「流水入库与余额重算不同生共死」的写路径。
+      tx(() => {
+        while (cursor <= today && guard < MAX_CATCHUP) {
+          charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
+          stat.charged++;
+          charged = true;
+          chargedN++;
+          cursor = advance(cursor, sub);
+          guard++;
+        }
+        if (charged) require('../db').recalcBalances(Number(sub.ledger_id));
+      });
     } catch (e) {
       // 扣不了不能连累整个调度任务：不产生流水、不推进扣费日，只提醒一次让用户手动处理。
       // 只有外币才说「是外币」；其他失败（多为数据库写入出错）如实记日志，不能拿外币措辞糊弄过去
@@ -471,11 +478,9 @@ function runDue(today = todayStr()) {
       const noAcc = !!e && e.code === 'NO_ACCOUNT';
       const archived = !!e && e.code === 'ACCOUNT_ARCHIVED';
       if (!isFx && !noAcc && !archived) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
-      // 补记中途失败：前面几期已经入账（charge 里是各自提交的事务），余额必须在这里重算，
-      // 否则会一直停在旧值，账实不符
-      if (charged) {
-        try { require('../db').recalcBalances(Number(sub.ledger_id)); } catch (e) { noteRecalcFailed(sub, sub.next_charge_at, e); }
-      }
+      // 整批已回滚（见上面那个 tx）：不再有「前面几期已入账、余额要补算」的中间态。
+      // stat.charged / chargedN 也要跟着退回去，否则本轮统计会虚高
+      if (charged) { stat.charged -= chargedN; charged = false; chargedN = 0; }
       // 键用「失败的那一期」（cursor）而不是进循环前的 sub.next_charge_at：补记中途失败时前几期已经入账，
       // 下一轮读到的 next_charge_at 已经推进，键跟着变 → 同一条「自动扣费失败」会按 30 分钟反复通知
       const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : 'sub-fail'}:${sub.id}:${cursor}`;

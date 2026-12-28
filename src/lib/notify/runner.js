@@ -47,13 +47,28 @@ function notifyGiveUp(freq, key, ledgerId, state) {
 function runState(freq, key, ledgerId) {
   const row = get('SELECT status, attempts, detail FROM digest_runs WHERE freq = ? AND period_key = ? AND ledger_id = ?', freq, key, ledgerId);
   if (!row) return { done: false, attempts: 0, status: '', results: [] };
-  // 只有「全成功 / 只落站内」算发过：partial 也要重试，否则失败的那个渠道这一期永久收不到
+  // 只有「全成功 / 只落站内」算发过：partial 也要重试，否则失败的那个渠道这一期永久收不到。
+  // sending 是「已占位、渠道可能已经发出」的中间态：宁可漏发一期也不要重复外发
   return {
-    done: row.status === 'sent' || row.status === 'inapp',
+    done: row.status === 'sent' || row.status === 'inapp' || row.status === 'sending',
     attempts: Number(row.attempts) || 1,
     status: row.status,
     results: parseDetail(row.detail).results,
   };
+}
+
+/**
+ * 发之前先占位：dispatch 已经把邮件 / 飞书 / webhook 发出去了，留痕失败或进程在两者之间被杀时，
+ * 下一轮 runState 会说「这一期没发过」→ 每 30 分钟把同一期再发一遍。
+ * 占位后即使留痕失败也不会重发；代价是进程在 dispatch 中被杀时这一期会漏发（用户可在设置页手动补发）。
+ */
+function markSending(freq, key, ledgerId) {
+  // attempts 不在这里加：它是「真正发过几次」的计数，由 recordRun 每次 +1（占位只是标记，不算一次发送）
+  run(
+    'INSERT INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,0,?,?)'
+    + ' ON CONFLICT(freq, period_key, ledger_id) DO UPDATE SET status = ?',
+    freq, key, ledgerId, 'sending', '{}', nowStr(), 'sending',
+  );
 }
 
 function recordRun(freq, key, ledgerId, status, results, late = false) {
@@ -62,7 +77,7 @@ function recordRun(freq, key, ledgerId, status, results, late = false) {
   const wasLate = prev ? parseDetail(prev.detail).late : false;
   // 已经送达过（sent / inapp）之后又被手动重发、而这次全失败或部分失败：不能把「已送达」抹成 failed / partial ——
   // 下一轮调度会当成这一期没发过，对所有渠道再发一次（邮箱收到同一期第二封）
-  const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp');
+  const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp' || prev.status === 'sending');
   const finalStatus = delivered && status !== 'sent' && status !== 'inapp' ? prev.status : status;
   run(
     'INSERT OR REPLACE INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,?,?,?)',
@@ -94,6 +109,10 @@ async function sendDigest({ freq, ledgerId, now = new Date(), cfg = cfgLib.getNo
   const data = buildDigest(ledgerId, freq, now);
   const llm = await polish(data, cfg);
   const msg = renderDigest(data, llm);
+  try { markSending(freq, data.key, ledgerId); } catch (e) {
+    // 占位写不进去（磁盘满之类）不阻塞发送：只是失去了「不重发」的保护
+    console.error(`[notify] 小结发送前占位失败（${freq} ${data.key}）：`, e && e.message);
+  }
   const fresh = await dispatch(cfg, msg, only ? { only } : {});
   const results = only ? mergeResults(prevResults, fresh) : fresh;
   const status = statusOf(results);

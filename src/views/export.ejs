@@ -1,7 +1,7 @@
 <div class="grid grid-2">
   <div class="card">
     <div class="card-head"><h2>导出账单（CSV）</h2></div>
-    <p class="small muted mb12">导出为 UTF-8 CSV，可直接用 Excel / WPS 打开，也可用于迁移到其他记账软件。<b>不含回收站</b>（已删除）的记录。</p>
+    <p class="small muted mb12">导出为 UTF-8 CSV，可直接用 Excel / WPS 打开，也可用于迁移到其他记账软件。<b>不含回收站</b>（已删除）的记录。导出是分批读取的，导出期间如果有人记账或改流水日期，文件是近似快照（要做一致性备份请用下方的数据库文件备份）。</p>
     <%# 导出接口已收紧为需要账本写权限：只读成员点下去只会拿到 403 错误页，所以整张表单都不给（留着表单的话回车仍会隐式提交） %>
     <% if (canWrite(ledger && ledger.role)) { %>
     <form method="get" action="/export/csv">

@@ -1,6 +1,7 @@
 'use strict';
 /** 设置 / 账本 / 成员 / 导入导出 / 备份 / 系统管理 */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
@@ -406,8 +407,11 @@ router.post('/settings/avatar', auth.requireLogin, (req, res) => {
 });
 
 router.post('/settings/avatar/clear', auth.requireLogin, (req, res) => {
-  removeAvatarFile(res.locals.user.avatar_path);
+  // 先改库再删文件：反过来时 UPDATE 抛错（磁盘满 / SQLITE_BUSY）会留下「文件没了、库里还指着它」的裂图。
+  // 与上面的上传路径同一顺序（先写新文件、改库成功后再删旧文件）
+  const oldAvatar = res.locals.user.avatar_path;
   run('UPDATE users SET avatar_path = NULL, avatar_ver = NULL WHERE id = ?', req.session.userId);
+  removeAvatarFile(oldAvatar);
   auth.audit(req, 'user.avatar_clear', { entity: 'user', entityId: req.session.userId });
   res.json({ ok: true });
 });
@@ -489,17 +493,24 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   }
   const before = ai.getAiConfig();
   const rawKey = String(req.body['ai.api_key'] == null ? '' : req.body['ai.api_key']).trim();
+  // 这一串 setSetting 必须同生共死：原来 14 次各自提交，中途抛错（磁盘满 / SQLITE_BUSY）会存一半 ——
+  // 例如 base_url 换了而 api_key 还是旧的，管理员看到的是报错页，重试时页面回填的又是旧值，漂移无从察觉
+  // 先把 Key 定下来（非法 Key 要提前返回，不能包进事务：事务函数里的 return 只结束事务本身，
+  // 外层会接着往下走并再发一次响应）
+  let keyToSave;
   if (req.body.clear_api_key) {
-    setSetting('ai.api_key', '');
+    keyToSave = '';
   } else if (rawKey === '' || ai.isMaskedSecret(rawKey)) {
     // 留空，或提交的仍是页面上的「已保存」掩码 → 保持原 Key 不变
-    setSetting('ai.api_key', before.apiKey);
+    keyToSave = before.apiKey;
   } else if (!ai.isHeaderSafe(rawKey)) {
     res.flash('error', 'API Key 含有非法字符（复制时可能带入了全角符号），已保留原 Key，请重新粘贴');
     return res.redirect('/settings#ai');
   } else {
-    setSetting('ai.api_key', rawKey);
+    keyToSave = rawKey;
   }
+  const saveAll = () => {
+  setSetting('ai.api_key', keyToSave);
   setSetting('ai.base_url', baseUrl);
   setSetting('ai.model', String(req.body['ai.model'] || '').trim());
   setSetting('ai.enabled', req.body['ai.enabled'] ? 'true' : 'false');
@@ -517,6 +528,8 @@ router.post('/settings/ai', auth.requireLogin, require('../lib/auth').requireAdm
   // 最终文本用哪个识别：只认 local / model，填了别的值就保留原值
   const finalSource = String(req.body['ai.asr_final_source'] || '').trim();
   if (finalSource === 'local' || finalSource === 'model') setSetting('ai.asr_final_source', finalSource);
+  };
+  tx(saveAll);
   auth.audit(req, 'settings.ai', { detail: keys.join(',') });
   res.flash('success', 'AI 配置已保存');
   res.redirect('/settings#ai');
@@ -1046,7 +1059,7 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
   try {
     const head = {
       app: 'homeledger', version: 1, exported_at: nowStr(),
-      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊；附件只含元数据，不含图片文件（图片在 data/uploads/）；此文件不能导入本应用，还原请用数据库文件备份',
+      scope: 'active-only', scope_note: '不含回收站（已软删）流水及其分摊；附件只含元数据，不含图片文件（图片在 data/uploads/）；此文件不能导入本应用，还原请用数据库文件备份；导出期间若有新写入，文件是近似快照（分批读取、不是同一个事务）',
       ledger: get('SELECT * FROM ledgers WHERE id = ?', ledgerId),
       // 金额折算的依据：没有本位币，amount_base_cents 拿到别的工具里就对不上
       site: { currency: getSetting('site.currency', 'CNY'), name: getSetting('site.name', '') },
@@ -1105,46 +1118,11 @@ function safeCopyDb(target) {
   }
 }
 
-/** 备份下载用的临时副本名：带随机后缀，并发请求不会互相覆盖 */
-const backupTempName = () => `backup-${todayStr()}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`;
-const BACKUP_TEMP_RE = /^backup-\d{4}-\d{2}-\d{2}-\d+(?:-[0-9a-f]{8})?\.db$/;
-
-/**
- * 启动时清掉遗留的备份临时副本：进程若在「拷贝完成 → 下载结束 unlink」之间挂掉，
- * data 目录里会留下一份完整的数据库副本。
- * 只删 10 分钟以前的（正在下载的那份不能动），且只认临时副本的命名：
- * pre-restore-* 是给用户留的安全备份、restore-pending.db 是待恢复库，一个都不能碰。
- */
-function sweepBackupTemps() {
-  const STALE_MS = 10 * 60 * 1000;
-  try {
-    for (const f of fs.readdirSync(DATA_DIR)) {
-      if (!BACKUP_TEMP_RE.test(f)) continue;
-      const p = path.join(DATA_DIR, f);
-      try {
-        if (Date.now() - fs.statSync(p).mtimeMs > STALE_MS) fs.unlinkSync(p);
-      } catch { /* 删不掉就留到下次启动 */ }
-    }
-  } catch { /* 目录读不了不影响启动 */ }
-}
+// 备份临时副本与 pre-restore-* 的清理挪到了 lib/backup-sweep：原来只在模块加载时跑一次，
+// 进程不重启就再也不清理，而「反复排障（还原 → 失败 → 再还原）」恰恰发生在同一个进程生命周期里。
+// 现在启动时跑一次、调度器每轮清理也跑一次（见 scheduler 的 cleanup）。
+const { backupTempName, sweepBackupTemps, sweepPreRestoreBackups } = require('../lib/backup-sweep');
 sweepBackupTemps();
-
-/**
- * pre-restore-* 的保留策略：每次还原都会留一份**完整的当前库副本**，从不清理的话反复排障
- * （这是常见动作）会线性吃掉数据卷 —— 库到几百 MB 后几次就满，而 /healthz 只在已经写不进去时
- * 才变红，发现即故障。保留最近 3 份（还原失败时够退回去），其余删掉。
- */
-function sweepPreRestoreBackups(keep = 3) {
-  try {
-    const files = fs.readdirSync(DATA_DIR)
-      .filter((f) => /^pre-restore-.*\.db$/.test(f))
-      .map((f) => ({ f, mtime: fs.statSync(path.join(DATA_DIR, f)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const x of files.slice(keep)) {
-      try { fs.unlinkSync(path.join(DATA_DIR, x.f)); } catch { /* 删不掉就留到下次启动 */ }
-    }
-  } catch { /* 目录读不了不影响启动 */ }
-}
 sweepPreRestoreBackups();
 
 /**
@@ -1206,7 +1184,9 @@ function inspectDb(buf) {
     };
   }
   const curVersion = Number(get('PRAGMA user_version')?.user_version || 0);
-  const tmp = path.join(DATA_DIR, `restore-check-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
+  // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
+  // 临时库放系统临时目录：原来写 DATA_DIR，进程在写文件与 quick_check 之间被杀时会留下一份永不回收的副本
+  const tmp = path.join(os.tmpdir(), `restore-check-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
   const runCheck = (opts) => {
     const conn = new DatabaseSync(tmp, opts);
     try {

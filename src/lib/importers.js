@@ -536,6 +536,9 @@ function ensureForeignAccount(ledgerId, name, createdList, resolvers) {
   if (!name) return null;
   const id = resolvers.accountId(name);
   if (id) return id;
+  // 与 ensureAccount 同一道闸：原来这里没有上限，一份「每行付款方式都不同写法」的脏账单
+  // 能一次自动建出上万个账户（上限是 MAX_IMPORT_ROWS），账户下拉与净资产全被垃圾账户灌满
+  if (createdList.length >= MAX_AUTO_ACCOUNTS) { resolvers.accountCapped = true; return null; }
   const r = run(
     `INSERT INTO accounts (ledger_id, name, type, icon, currency, initial_cents, balance_cents, sort_order, note, include_in_net, created_at)
      VALUES (?,?,?,?,?,0,0,999,?,0,?)`,

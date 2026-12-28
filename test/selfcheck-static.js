@@ -2334,6 +2334,39 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && settingsView.includes('你在当前账本只有只读权限，不能签发令牌'), '');
 }
 
+// 第六十八批：并发与一致性（订阅余额、小结占位、备份清理、头像顺序、导出说明、代付上限、AI 配置原子性）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const subsJs = read('src/lib/subscriptions.js');
+  const runnerJs = read('src/lib/notify/runner.js');
+  const importersJs = read('src/lib/importers.js');
+  const adminJs = read('src/routes/admin.js');
+  const schedulerJs = read('src/lib/scheduler.js');
+  const sweepJs = read('src/lib/backup-sweep.js');
+  const exportView = read('src/views/export.ejs');
+
+  ok('订阅补扣整条放进同一个事务、末尾重算余额（原来余额在事务外，进程被杀会长期停在旧值）',
+    subsJs.includes('if (charged) require(\'../db\').recalcBalances(Number(sub.ledger_id));')
+    && subsJs.includes('stat.charged -= chargedN'), '');
+  ok('小结发送前先占位，留痕失败或进程被杀时不会每 30 分钟重发同一期',
+    runnerJs.includes('function markSending(') && runnerJs.includes('markSending(freq, data.key, ledgerId)')
+    && runnerJs.includes("row.status === 'sending'"), '');
+  ok('备份临时副本与 pre-restore 的清理挪到 lib，调度器每轮也跑一次',
+    sweepJs.includes('function sweepBackupTemps()') && sweepJs.includes('function sweepPreRestoreBackups(keep = 3)')
+    && schedulerJs.includes("step('备份临时文件'") && adminJs.includes("require('../lib/backup-sweep')"), '');
+  ok('还原校验用的临时库写到系统临时目录（原来写 DATA_DIR，被杀时永不回收）',
+    adminJs.includes('path.join(os.tmpdir(), `restore-check-'), '');
+  ok('清空头像先改库再删文件（与上传路径同一顺序）',
+    adminJs.includes('const oldAvatar = res.locals.user.avatar_path;')
+    && /UPDATE users SET avatar_path = NULL[\s\S]{0,120}?removeAvatarFile\(oldAvatar\)/.test(adminJs), '');
+  ok('导出写明是近似快照（分批读取、不是同一个事务）',
+    adminJs.includes('导出期间若有新写入，文件是近似快照') && exportView.includes('近似快照'), '');
+  ok('代付卡账户也受自动建户上限约束',
+    /function ensureForeignAccount[\s\S]{0,400}?createdList\.length >= MAX_AUTO_ACCOUNTS/.test(importersJs), '');
+  ok('AI 配置的一串 setSetting 包在事务里（原来 14 次各自提交，失败会存一半）',
+    adminJs.includes('const saveAll = () => {') && adminJs.includes('tx(saveAll);'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
