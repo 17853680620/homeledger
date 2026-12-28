@@ -150,8 +150,17 @@ router.post('/accounts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, 
   const id = Number(req.params.id);
   // 只算未删除的流水：躺在回收站里的不算「在用」。否则删过流水的账户就永远删不掉了
   // （恢复它们时账户已不存在 → 列表显示「未指定账户」、余额不计入，用户可以改回去，删除时也会提示）
-  const used = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
-  const trashed = Number(get('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NOT NULL AND (account_id = ? OR to_account_id = ?)', ledgerId, id, id)?.c || 0);
+  // `(account_id = ? OR to_account_id = ?)` 用不上索引（planner 只能按账本扫）：拆成两条各自走
+  // idx_txn_account / idx_txn_to_account 的子查询相加，第二段排掉 account_id 已是本账户的行（否则重复计数）。
+  const countRef = (alive) => Number(get(
+    `SELECT (
+       (SELECT COUNT(*) FROM transactions WHERE ledger_id = ? AND deleted_at IS ${alive ? 'NULL' : 'NOT NULL'} AND account_id = ?)
+       + (SELECT COUNT(*) FROM transactions WHERE ledger_id = ? AND deleted_at IS ${alive ? 'NULL' : 'NOT NULL'}
+            AND to_account_id = ? AND (account_id IS NULL OR account_id <> ?))
+     ) AS c`,
+    ledgerId, id, ledgerId, id, id)?.c || 0);
+  const used = countRef(true);
+  const trashed = countRef(false);
   if (used > 0) {
     // 已停用的账户没有「可改为停用」这条路：提示要如实（它已经停用了）
     const archived = Number(get('SELECT is_archived AS a FROM accounts WHERE id = ? AND ledger_id = ?', id, ledgerId)?.a || 0) === 1;
@@ -222,12 +231,26 @@ router.get('/accounts/:id', auth.requireLogin, (req, res) => {
   const form = fd.txFormData(ledgerId);
   // 筛选区间内这个账户的「流入 / 流出」：listTransactions 的 sum 只算收支（不含转账 / 借贷 / 投资 / 余额调整），
   // 只看那两数用户在这页对不上账（初始余额 + 收支 ≠ 当前余额）。这里按 txnEffects 的口径补一份余额变动。
+  // `(account_id = ? OR to_account_id = ?)` 用不上索引（planner 只能按账本扫，20 万行 224ms）：
+  // 拆成两条各自走 idx_txn_account / idx_txn_to_account 的查询再合并（实测 21.6ms）。
+  // 第二段要排掉 account_id 已经是本账户的行 —— 否则同一条流水会被算两次。
+  // 日期条件按需拼：写成 (? = '' OR txn_date >= ?) 时 planner 没法把它当索引范围用。
+  const accIdNum = Number(acc.id);
+  const dateCond = [];
+  const dateParams = [];
+  if (f.from) { dateCond.push('txn_date >= ?'); dateParams.push(f.from); }
+  if (f.to) { dateCond.push('txn_date <= ?'); dateParams.push(f.to); }
+  const dateSql = dateCond.length ? ` AND ${dateCond.join(' AND ')}` : '';
   const flowRows = all(
     `SELECT type, account_id, to_account_id, SUM(amount_base_cents) AS amt FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND (account_id = ? OR to_account_id = ?)
-       AND (? = '' OR txn_date >= ?) AND (? = '' OR txn_date <= ?)
+     WHERE ledger_id = ? AND deleted_at IS NULL AND account_id = ?${dateSql}
+     GROUP BY type, account_id, to_account_id
+     UNION ALL
+     SELECT type, account_id, to_account_id, SUM(amount_base_cents) AS amt FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND to_account_id = ? AND (account_id IS NULL OR account_id <> ?)${dateSql}
      GROUP BY type, account_id, to_account_id`,
-    ledgerId, Number(acc.id), Number(acc.id), f.from, f.from, f.to, f.to
+    ledgerId, accIdNum, ...dateParams,
+    ledgerId, accIdNum, accIdNum, ...dateParams
   );
   let inflow = 0;
   let outflow = 0;

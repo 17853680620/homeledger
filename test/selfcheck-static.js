@@ -2823,6 +2823,23 @@ console.log(out.join('\n'));
     && accJs.includes('GROUP BY type, account_id, to_account_id'), '');
 }
 
+// 第九十三批：账户维度的 OR 拆成两条走索引的查询
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const accJs = read('src/routes/accounts.js');
+
+  ok('账户明细页的流入 / 流出改成两条 UNION ALL，第二段排掉 account_id 已是本账户的行（否则重复计数）',
+    accJs.includes('UNION ALL')
+    && accJs.includes('AND (account_id IS NULL OR account_id <> ?)')
+    && !accJs.includes('AND (account_id = ? OR to_account_id = ?)'), '');
+  ok('日期条件按需拼（写成 (? = \'\' OR txn_date >= ?) 时 planner 用不上索引范围）',
+    accJs.includes("if (f.from) { dateCond.push('txn_date >= ?'); dateParams.push(f.from); }")
+    && accJs.includes('const dateSql = dateCond.length ?'), '');
+  ok('删除守卫的两条 COUNT 也拆成走索引的子查询之和',
+    accJs.includes('const countRef = (alive) => Number(get(')
+    && accJs.includes('const used = countRef(true);') && accJs.includes('const trashed = countRef(false);'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);
