@@ -481,6 +481,7 @@ const AUDIT_ACTIONS = {
   'notify.send': '手动发送账单小结',
   'backup.download': '下载数据库备份',
   'backup.restore_upload': '上传恢复备份',
+  'backup.restore_abandon': '放弃挂起的还原',
   'budget.create': '新增预算',
   'budget.update': '修改预算',
   'budget.delete': '删除预算',

@@ -2,6 +2,11 @@
 <div class="notice warn mb12">
   <b>有未完成的还原。</b>备份文件已经上传，但数据库还没替换：现在跑的还是原来的数据。
   按数据目录里 <span class="mono">RESTORE-PENDING.txt</span> 的说明替换数据库文件并重启容器后才会生效。
+  <%# 改变主意了要有路可走：原来挂起的那份与说明文件会一直留着、横幅一直显示，只能进 NAS 手工删 %>
+  <form method="post" action="/backup/restore/abandon" class="mt8" data-confirm="放弃这次还原？会删掉已上传的待恢复文件与说明，正式数据不受影响。">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <button class="btn btn-sm" type="submit">放弃这次还原</button>
+  </form>
 </div>
 <% } %>
 

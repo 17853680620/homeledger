@@ -2994,6 +2994,30 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     serverJs.includes('bodyInflight') && serverJs.includes("inflight(8,"), '');
 }
 
+// 第一百零一批：备份副本校验 / 还原校验加严 / 放弃挂起的还原 / JSON 导出附件口径 / uploads 根目录白名单
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const admJs = read('src/routes/admin.js');
+  const schJs = read('src/lib/scheduler.js');
+  const setView = read('src/views/settings.ejs');
+  const utilJs = read('src/lib/util.js');
+
+  ok('还原校验用 integrity_check + foreign_key_check（quick_check 查不出索引不一致与悬空引用）',
+    admJs.includes('PRAGMA integrity_check') && admJs.includes('PRAGMA foreign_key_check')
+    && !admJs.includes("conn.prepare('PRAGMA quick_check').all();"), '');
+  ok('备份副本拷完先验一次；校验用的临时库权限 600（副本含密码哈希与各种密钥）',
+    admJs.includes('备份副本的完整性检查未通过') && admJs.includes('fs.chmodSync(tmp, 0o600)'), '');
+  ok('放弃挂起的还原：端点 + 横幅按钮 + 审计标签（原来只能进 NAS 手工删）',
+    admJs.includes("router.post('/backup/restore/abandon'") && setView.includes('放弃这次还原')
+    && utilJs.includes("'backup.restore_abandon': '放弃挂起的还原'"), '');
+  ok('JSON 导出的附件与「不含回收站」同口径',
+    admJs.includes('(txn_id IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.id = attachments.txn_id AND t.deleted_at IS NULL))'), '');
+  // 断言里不写反斜杠（no-useless-escape）：拆成不含转义的两个片段
+  ok('uploads 根目录只删符合截图命名的散落文件（原来等于无条件清空）',
+    schJs.includes('只删符合截图命名') && schJs.includes('(png|jpe?g|webp|gif|heic|bmp)')
+    && schJs.includes('/i.test(ent.name)) continue;'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

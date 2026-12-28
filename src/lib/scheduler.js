@@ -695,9 +695,12 @@ function cleanup() {
       for (let i = 0; i < ORPHAN_SCAN_BATCH; i++) targets.push(monthDirs[(orphanScanCursor + i) % monthDirs.length]);
       orphanScanCursor = (orphanScanCursor + ORPHAN_SCAN_BATCH) % monthDirs.length;
     }
-    // 根目录下的散落文件（截图都按 YYYYMM 存，正常不会有，这里只是兜底）
+    // 根目录下的散落文件（截图都按 YYYYMM 存，正常不会有，这里只是兜底）：
+    // 只删符合截图命名（<时间戳>_<随机串>.<扩展名>）的 —— 判据只写「不在 attachments 表里」的话，
+    // 等于对 uploads 根目录做无条件清空，管理员手工放的说明文件、第三方工具落的文件都会被删。
     for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
       if (!ent.isFile() || known.has(ent.name)) continue;
+      if (!/^\d+_[0-9a-z]+\.(png|jpe?g|webp|gif|heic|bmp)$/i.test(ent.name)) continue;
       const abs = path.join(root, ent.name);
       try {
         if (fs.statSync(abs).mtimeMs >= cutoff) continue;

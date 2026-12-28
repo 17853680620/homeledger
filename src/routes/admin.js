@@ -1075,7 +1075,9 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
     // 标签关联与附件元数据原来不在导出里：tags 表导出了但流水挂的标签全丢，截图也只剩死链。
     // 第四项是游标列名（默认 id）：transaction_tags 没有 id 列，用 transaction_id 翻页
     ['transaction_tags', 'SELECT tt.* FROM transaction_tags tt JOIN transactions t ON t.id = tt.transaction_id WHERE t.ledger_id = ? AND t.deleted_at IS NULL AND tt.transaction_id > ? ORDER BY tt.transaction_id, tt.tag_id LIMIT ?', [ledgerId], 'transaction_id'],
-    ['attachments', 'SELECT * FROM attachments WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
+    // 附件与流水同一口径（不含回收站）：transactions / transaction_tags / splits 都排除了已软删流水，
+    // 附件原来全量导出 —— 二次开发按 txn_id 关联时会拿到指向「文件里不存在的流水」的附件行
+    ['attachments', 'SELECT * FROM attachments WHERE ledger_id = ? AND (txn_id IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.id = attachments.txn_id AND t.deleted_at IS NULL)) AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
     // 成员与成员身份原来不在导出里：transactions.user_id 指向没导出的 users，成员名就丢了。
     // users 只取 id / 用户名 / 昵称 —— 密码哈希、邮箱、会话签名密钥一律不导
     ['ledger_members', 'SELECT * FROM ledger_members WHERE ledger_id = ? AND id > ? ORDER BY id LIMIT ?', [ledgerId]],
@@ -1184,6 +1186,16 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, bigInflight, (re
   const target = path.join(DATA_DIR, backupTempName());
   try {
     safeCopyDb(target);
+    // 拷完先验一次：撕裂的备份能正常下载、看起来完好，要到还原时才发现 —— 那时原库可能已经出问题。
+    // 副本已在手里，quick_check 的成本可以忽略；不通过就删掉副本并报错，别让用户以为「有备份」。
+    {
+      const chk = new DatabaseSync(target, { readOnly: true });
+      try {
+        const rows = chk.prepare('PRAGMA quick_check').all();
+        const okRow = rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok';
+        if (!okRow) throw new Error('备份副本的完整性检查未通过');
+      } finally { try { chk.close(); } catch { /* ignore */ } }
+    }
     // 下载的库里剔掉登录会话：备份文件里既有会话签名密钥又有 sessions 行的话，拿到它的人可以直接冒充任何账号
     // （光有密钥不够，还得有 store 里有效的 sid）。还原后需要重新登录 —— 这是有意的
     const w = new DatabaseSync(target);
@@ -1235,9 +1247,15 @@ function inspectDb(buf) {
   const runCheck = (opts) => {
     const conn = new DatabaseSync(tmp, opts);
     try {
-      const rows = conn.prepare('PRAGMA quick_check').all();
+      // quick_check 只验页结构：索引与表不一致、UNIQUE 约束被破坏都查不出来。还原是低频操作，
+      // 直接用更严格的 integrity_check；再补一道 foreign_key_check —— 悬空引用会让还原后的查询静默少数据。
+      const rows = conn.prepare('PRAGMA integrity_check').all();
       if (!(rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok')) {
         return { ok: false, reason: '数据库文件损坏或无法打开（完整性检查未通过）' };
+      }
+      const fk = conn.prepare('PRAGMA foreign_key_check').all();
+      if (fk.length) {
+        return { ok: false, reason: `这份备份里有 ${fk.length} 处外键不一致（表 ${fk[0].table}），还原后相关查询会出错` };
       }
       const core = conn.prepare(
         "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('users','ledgers','transactions')"
@@ -1257,6 +1275,8 @@ function inspectDb(buf) {
   };
   try {
     fs.writeFileSync(tmp, buf);
+    // 临时库里是整份备份（含密码哈希与各种密钥）：主库已经收紧到 600，副本不能比它松
+    try { fs.chmodSync(tmp, 0o600); } catch { /* 权限改不了不影响内容 */ }
     try { return runCheck({ readOnly: true }); } catch { /* 只读打不开：换读写连接再验 */ }
     try { return runCheck(undefined); } catch { return { ok: false, reason: '数据库文件损坏或无法打开（完整性检查未通过）' }; }
   } finally {
@@ -1265,6 +1285,18 @@ function inspectDb(buf) {
     }
   }
 }
+
+/** 放弃挂起的还原：只删「待恢复的那份」与说明文件，正式库一个字节都没动过（还原要用户手工改名覆盖才生效） */
+router.post('/backup/restore/abandon', auth.requireLogin, require('../lib/auth').requireAdmin, (req, res) => {
+  let removed = 0;
+  for (const name of ['restore-pending.db', 'RESTORE-PENDING.txt']) {
+    const f = path.join(DATA_DIR, name);
+    try { if (fs.existsSync(f)) { fs.unlinkSync(f); removed += 1; } } catch { /* 删不掉就留着，下次再试 */ }
+  }
+  auth.audit(req, 'backup.restore_abandon', { detail: `清掉 ${removed} 个挂起文件` });
+  res.flash(removed ? 'success' : 'error', removed ? '已放弃这次还原（正式数据没有变动）' : '没有挂起的还原');
+  res.redirect('/settings');
+});
 
 /**
  * 还原上传的体积上限（base64 比原文件大三成）：只对这个已鉴权的路由放宽。
