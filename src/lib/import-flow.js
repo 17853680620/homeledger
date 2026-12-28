@@ -105,7 +105,9 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
 
   // 页面要让用户为「识别不出支付账户的记录」选一个默认账户：只给 id 与名称
   const accounts = fd.accounts(ledgerId).map((a) => ({ id: Number(a.id), name: a.name }));
-  const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat, willReactivate } = buildImportPreview(ledgerId, parsed);
+  // 去重标记只算一次：「实际新增」合计与 estimatedDup 用同一份判据
+  const dupFlags = importer.duplicateFlags(ledgerId, parsed.records);
+  const { sample, neutralSample, noAccount, noAccountCount, guessedAccountCount, stat, statNew, willReactivate } = buildImportPreview(ledgerId, parsed, dupFlags);
 
   return {
     token,
@@ -123,7 +125,7 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     ],
     count: parsed.records.length,
     // 已在库里的条数（粗估）：重复导入同一份文件时，预览原来显示「N 笔」而提交却全部跳过
-    estimatedDup: importer.estimateDuplicates(ledgerId, parsed.records),
+    estimatedDup: dupFlags.filter(Boolean).length,
     skipped: parsed.skipped || 0,
     invalid: parsed.invalid || 0,
     // 表头之后的文件行数与解析阶段丢掉的行（列数不足 / 只剩分隔符）：不展示的话用户不知道文件里还有行没进库
@@ -133,7 +135,7 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
     neutralCount: (parsed.neutralRecords || []).length,
     neutralSample,
     noAccount, noAccountCount, guessedAccountCount,
-    sample, stat,
+    sample, stat, statNew,
   };
 }
 

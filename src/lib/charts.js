@@ -41,6 +41,17 @@ function niceMax(v) {
 }
 
 /**
+ * Y 轴刻度标签保留几位小数：按「一格代表多少」定，够用就 0 位。
+ * 原来一律取整 —— 数据全在 1 元以内时 5 条刻度会印成「1 / 0 / 0 / 0 / 0」，
+ * 网格线明明画在 0.5 / 0.375 上，标签却说 0，图和数对不上。
+ */
+function tickDecimals(step) {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  if (Number.isInteger(step)) return 0;
+  return Math.abs(step * 10 - Math.round(step * 10)) < 1e-9 ? 1 : 2;
+}
+
+/**
  * 渐变 id 必须在整个页面内唯一：同一页有两张折线图时都用 lg0 的话，
  * 第二张的填充会取到第一张的定义（净资产图会变成支出的红色）
  */
@@ -76,12 +87,13 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
   const ariaLabel = `${series.map((x) => x.name).join('、') || '图表'}：${labels.length} 个数据点`
     + (labels.length ? `（${labels[0]} 至 ${labels[labels.length - 1]}）` : '');
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
-  // 网格线 + Y 轴刻度
+  // 网格线 + Y 轴刻度（标签小数位按「一格代表多少」定，见 tickDecimals）
+  const tickDec = tickDecimals(max / 4);
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
     const val = max - (max * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}" stroke-width="1"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, tickDec)}</text>`;
   }
   // 柱子
   labels.forEach((lab, i) => {
@@ -154,11 +166,12 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
       <stop offset="100%" style="stop-color:${esc(se.color)};stop-opacity:.02"/></linearGradient>`;
   });
   s += `</defs>`;
+  const tickDec = tickDecimals(span / 4);
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
     const val = max - (span * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, 0)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, tickDec)}</text>`;
   }
   series.forEach((se, si) => {
     const pts = se.data.map((v, i) => [xAt(i), yAt(v)]);
@@ -214,11 +227,18 @@ function donutChart(items = [], { size = 200, thickness = 26, centerTitle = '', 
       const v = Math.abs(Number(it.value) || 0);
       if (v <= 0) return;
       const len = (v / total) * circ;
-      s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${esc(it.color)}"
-        stroke-width="${thickness}" stroke-dasharray="${(len - 2).toFixed(2)} ${(circ - len + 2).toFixed(2)}"
-        stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" stroke-linecap="butt">
-        <title>${esc(it.name)}：${nf(v)}${esc(valueUnit)}（${((v / total) * 100).toFixed(1)}%）</title></circle>`;
+      // 段与段之间留 2px 的缝；占比很小的段（len < 2）原来会算出**负的** dasharray ——
+      // SVG 遇到非法值会把整个属性忽略掉，那一段就画成整圈，把其它分类全盖住。
+      // 缝按段长的四分之一封顶；不足 0.3px 的段不画（数值在图例与悬停提示里仍然看得到）。
+      const gap = Math.min(2, len * 0.25);
+      const dash = Math.max(len - gap, 0);
+      const start = offset;
       offset += len;
+      if (dash < 0.3) return;
+      s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" style="stroke:${esc(it.color)}"
+        stroke-width="${thickness}" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
+        stroke-dashoffset="${(-start).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" stroke-linecap="butt">
+        <title>${esc(it.name)}：${nf(v)}${esc(valueUnit)}（${((v / total) * 100).toFixed(1)}%）</title></circle>`;
     });
   }
   if (centerValue) {
@@ -334,8 +354,11 @@ function calendarHeatmap({ month, days = [], today = '', compact = false } = {})
     s += `<text x="${x + textX}" y="${y0 + (compact ? 16 : 17)}" font-size="${fsDay}" font-weight="600" style="fill:${isToday ? C.primary : C.text}">${dayNum}</text>`;
     if (d.count > 0) {
       // 窄屏格子放不下带小数的金额（与 HTML 日历格的 cal-short 同一口径），收入行也不画：完整值在 title 与当天明细里
-      const amtText = compact ? `-${fmtAmount(d.expense, 0)}` : `-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}`;
-      s += `<text x="${x + textX}" y="${(y0 + h - (compact ? 8 : 18)).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.expense}" font-weight="600">${amtText}</text>`;
+      // 只在当天真有支出时才画支出行：只有收入 / 转账的日子原来会印出「-0.00」，看着像记了一笔 0 元支出
+      if (d.expense > 0) {
+        const amtText = compact ? `-${fmtAmount(d.expense, 0)}` : `-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}`;
+        s += `<text x="${x + textX}" y="${(y0 + h - (compact ? 8 : 18)).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.expense}" font-weight="600">${amtText}</text>`;
+      }
       if (!compact && d.income > 0) s += `<text x="${x + textX}" y="${(y0 + h - 6).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
     }
     s += `<title>${relDate(dateStr)} 支出 ${fmtAmount(d.expense)} 收入 ${fmtAmount(d.income)} 共 ${d.count} 笔</title>`;

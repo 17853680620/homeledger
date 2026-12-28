@@ -80,7 +80,10 @@ router.get('/reports', auth.requireLogin, (req, res) => {
     (new Date(`${range.end}T00:00:00`).getTime() - new Date(`${range.start}T00:00:00`).getTime()) / 86400000,
   );
   const chartByMonth = spanDays > 730;
-  let chartDays = days;
+  // 走势图必须按时间等距：dailyBreakdown 只返回有流水的天，横轴按下标排的话「10 天空档」和
+  // 「1 天空档」画得一样宽，斜率与断档都失真（真正没记账的日子直接消失，看起来像天天在花钱）。
+  // 这里只给**图表用**的那份补齐，days 原样留给星期分布 / 最高单日 / 记账天数（它们要真实日粒度）。
+  let chartDays;
   if (chartByMonth) {
     const byMonth = new Map();
     for (const d of days) {
@@ -91,7 +94,18 @@ router.get('/reports', auth.requireLogin, (req, res) => {
       cur.count += d.count;
       byMonth.set(m, cur);
     }
-    chartDays = [...byMonth.values()];
+    const padded = [];
+    for (let m = range.start.slice(0, 7); m <= range.end.slice(0, 7); m = u.addMonths(m, 1)) {
+      padded.push(byMonth.get(m) || { date: m, expense: 0, income: 0, count: 0 });
+    }
+    chartDays = padded;
+  } else {
+    const byDate = new Map(days.map((d) => [d.date, d]));
+    const padded = [];
+    for (let d = range.start; d <= range.end; d = u.addDays(d, 1)) {
+      padded.push(byDate.get(d) || { date: d, expense: 0, income: 0, count: 0 });
+    }
+    chartDays = padded;
   }
   const members = txn.memberBreakdown(ledgerId, range.start, range.end);
   const netWorth = txn.netWorthTrend(ledgerId, 12);
@@ -101,10 +115,19 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   let compare = null;
   if (range.preset === 'month' && range.month) {
     const prevMonth = u.addMonths(range.month, -1);
-    const prev = txn.summary(ledgerId, `${prevMonth}-01`, u.monthEnd(prevMonth));
     const lastYearMonth = `${Number(range.month.slice(0, 4)) - 1}-${range.month.slice(5, 7)}`;
-    const lastYear = txn.summary(ledgerId, `${lastYearMonth}-01`, u.monthEnd(lastYearMonth));
+    // 选的是本月且还没过完：整月对整月比出来的涨跌全是「少记了几天」造成的。
+    // 对比区间收窄到同一天号（上月 / 去年同月天数不够就夹到月末），并在表下写明。
+    const today = todayStr();
+    const dayNo = Number(today.slice(8, 10));
+    const partial = range.month === today.slice(0, 7) && dayNo < u.daysInMonth(range.month);
+    const sliceEnd = (m) => (partial
+      ? `${m}-${String(Math.min(dayNo, u.daysInMonth(m))).padStart(2, '0')}`
+      : u.monthEnd(m));
+    const prev = txn.summary(ledgerId, `${prevMonth}-01`, sliceEnd(prevMonth));
+    const lastYear = txn.summary(ledgerId, `${lastYearMonth}-01`, sliceEnd(lastYearMonth));
     compare = {
+      partial, dayNo,
       prevMonth: { label: u.monthLabel(prevMonth), ...prev },
       lastYear: { label: u.monthLabel(lastYearMonth), ...lastYear },
     };

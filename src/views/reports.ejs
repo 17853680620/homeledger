@@ -64,6 +64,7 @@
     <div class="label">支出合计</div>
     <div class="value amount expense"><%= helpers.fmtAmount(sum.expense) %></div>
     <div class="delta"><%= range.label %></div>
+    <div class="tiny muted">按整笔金额统计，不含 AA 分摊</div>
   </div>
   <div class="stat">
     <div class="label">收入合计</div>
@@ -123,6 +124,9 @@
         </tr>
       </tbody>
     </table>
+    <% if (compare.partial) { %>
+      <div class="tiny muted mt8">本月还没过完：上月与去年同月的对比区间收窄到 1~<%= compare.dayNo %> 日（与本期已过天数对齐），避免「少记了几天」被算成涨跌</div>
+    <% } %>
   </div>
 </div>
 <% } %>
@@ -158,6 +162,11 @@
         </div>
         <div style="flex:1;min-width:210px">
           <%- charts.donutLegend(donutItems, (kind === 'expense' ? sum.expense : sum.income) / 100) %>
+          <% var nameCount = {}; cats.forEach(function(c){ nameCount[c.name] = (nameCount[c.name] || 0) + 1; }); %>
+          <% var dupNames = Object.keys(nameCount).filter(function(n){ return nameCount[n] > 1; }); %>
+          <% if (dupNames.length) { %>
+            <div class="tiny muted mt8">有分类重名（<%= dupNames.join('、') %>）：图例与下钻标签里按颜色区分，合计各自独立；建议到分类管理把其中一个改名</div>
+          <% } %>
         </div>
       </div>
     <% } %>

@@ -50,10 +50,12 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   // 行数从「笔数」降到「类型 × 账户组合数」——单月导入几万行的账本不会整段物化进 JS。
   const flowRows = all(
     // 含今天在内共 30 天：写 -30 day 会连今天一起算成 31 天，与卡片上的「近30天」差一天
+    // 上界也要给：周期账单预记、订阅扣费日、导入的未来账都在库里，只写下界会把它们算进「近30天」，
+    // 卡片上的流出 / 流入比实际多，用户拿这个数对账会差出一截
     `SELECT type, SUM(amount_base_cents) AS amt, account_id, to_account_id FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-29 day')
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-29 day') AND txn_date <= ?
      GROUP BY type, account_id, to_account_id`,
-    ledgerId, todayStr()
+    ledgerId, todayStr(), todayStr()
   );
   const flowMap = new Map();
   for (const t of flowRows) {
@@ -288,9 +290,9 @@ router.get('/categories', auth.requireLogin, (req, res) => {
   // 后者是 UTC，UTC+8 的用户在凌晨 0–8 点打开这页时统计窗口会整体偏移一天，笔数与金额和页面别处对不上
   const stats = all(
     `SELECT category_id, COUNT(*) AS cnt, COALESCE(SUM(amount_base_cents),0) AS total
-     FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-365 day')
+     FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-365 day') AND txn_date <= ?
      GROUP BY category_id`,
-    ledgerId, todayStr()
+    ledgerId, todayStr(), todayStr()
   );
   const statMap = new Map(stats.map((s) => [Number(s.category_id), s]));
   const decorate = (node) => ({

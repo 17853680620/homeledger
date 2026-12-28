@@ -1,7 +1,21 @@
 <%
   var expDelta = prev.expense > 0 ? ((cur.expense - prev.expense) / prev.expense) * 100 : 0;
   var incDelta = prev.income > 0 ? ((cur.income - prev.income) / prev.income) * 100 : 0;
-  var donutItems = cats.map(function(c){ return { name: c.name, value: c.total / 100, color: c.color }; });
+  // 本月还没过完时比的是上月同期（1~同日号），文案要说清楚，否则涨跌看起来像消费习惯变了
+  var prevWord = prevPartial ? '环比上月同期（1~' + prevEndDay + ' 日）' : '环比上月';
+  var prevMonthWord = prevPartial ? '上月同期' : '上月';
+  // 环形图与图例必须同一个分母：原来视图只拿到前 8 个分类，环形图按「前 8 项之和」算弧长与百分比，
+  // 图例却按「本月全部支出」算 —— 同一个分类在悬停提示和图例里是两个百分比，图例加起来不到 100%，
+  // 第 9 个分类起还直接消失。补一个「其余 N 个分类」的桶把差额显式画出来，两个分母就同源了。
+  var donutItems = cats.slice(0, 8).map(function(c){ return { name: c.name, value: c.total / 100, color: c.color }; });
+  if (cats.length > 8) {
+    var restTotal = cats.slice(8).reduce(function(s, c){ return s + Number(c.total); }, 0);
+    donutItems.push({ name: '其余 ' + (cats.length - 8) + ' 个分类', value: restTotal / 100, color: charts.COLORS.axis });
+  }
+  // 同名分类（系统内置与自建都叫「餐饮」）：聚合按 id 不合并，但图例上两行一模一样，只能靠颜色猜
+  var nameCount = {};
+  cats.forEach(function(c){ nameCount[c.name] = (nameCount[c.name] || 0) + 1; });
+  var dupNames = Object.keys(nameCount).filter(function(n){ return nameCount[n] > 1; });
 %>
 
 <div class="grid grid-4 mb16">
@@ -11,10 +25,10 @@
     <%# 上月为 0 时不能显示「↑ 0.0%」：那读起来像「没涨，好事」，实际是从 0 涨到本月这个数（报表页同样情况显示「—」） %>
     <% if (prev.expense > 0) { %>
       <div class="delta <%= expDelta > 0 ? 'up' : (expDelta < 0 ? 'down' : '') %>">
-        <% if (expDelta === 0) { %>环比上月 持平<% } else { %>环比上月 <%= expDelta > 0 ? '↑' : '↓' %> <%= Math.abs(expDelta).toFixed(1) %>%<% } %>
+        <% if (expDelta === 0) { %><%= prevWord %> 持平<% } else { %><%= prevWord %> <%= expDelta > 0 ? '↑' : '↓' %> <%= Math.abs(expDelta).toFixed(1) %>%<% } %>
       </div>
     <% } else { %>
-      <div class="delta">上月无支出</div>
+      <div class="delta"><%= prevMonthWord %>无支出</div>
     <% } %>
   </div>
   <div class="stat">
@@ -22,10 +36,10 @@
     <div class="value amount income"><%= helpers.fmtAmount(cur.income) %></div>
     <% if (prev.income > 0) { %>
       <div class="delta <%= incDelta > 0 ? 'down' : (incDelta < 0 ? 'up' : '') %>">
-        <% if (incDelta === 0) { %>环比上月 持平<% } else { %>环比上月 <%= incDelta > 0 ? '↑' : '↓' %> <%= Math.abs(incDelta).toFixed(1) %>%<% } %>
+        <% if (incDelta === 0) { %><%= prevWord %> 持平<% } else { %><%= prevWord %> <%= incDelta > 0 ? '↑' : '↓' %> <%= Math.abs(incDelta).toFixed(1) %>%<% } %>
       </div>
     <% } else { %>
-      <div class="delta">上月无收入</div>
+      <div class="delta"><%= prevMonthWord %>无收入</div>
     <% } %>
   </div>
   <div class="stat">
@@ -94,7 +108,11 @@
             <%- charts.donutChart(donutItems, { size: 190, thickness: 26, centerValue: helpers.compactMoney(cur.expense, baseCurrency), centerTitle: '本月支出' }) %>
           </div>
           <div style="flex:1;min-width:230px">
-            <%- charts.donutLegend(donutItems, cur.expense / 100) %>
+            <%- charts.donutLegend(donutItems) %>
+            <div class="tiny muted mt8">按整笔金额统计，不含 AA 分摊</div>
+            <% if (dupNames.length) { %>
+              <div class="tiny muted mt8">有分类重名（<%= dupNames.join('、') %>）：图例里按颜色区分，合计各自独立；建议到分类管理把其中一个改名</div>
+            <% } %>
           </div>
         </div>
       <% } %>

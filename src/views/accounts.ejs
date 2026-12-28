@@ -2,19 +2,20 @@
   <div class="stat">
     <div class="label">净资产</div>
     <div class="value amount <%= overview.net >= 0 ? '' : 'expense' %>"><%= helpers.money(overview.net, baseCurrency) %></div>
-    <div class="delta">资产 − 负债</div>
+    <div class="delta">资产 − 负债（含借贷应收 / 应付）</div>
   </div>
   <div class="stat">
     <div class="label">总资产</div>
     <div class="value amount"><%= helpers.money(overview.assets, baseCurrency) %></div>
-    <div class="delta">所有余额非负且计入净资产的账户</div>
+    <div class="delta">正余额账户 + 借贷应收</div>
   </div>
   <div class="stat">
     <div class="label">总负债</div>
     <div class="value amount expense"><%= helpers.money(overview.liabilities, baseCurrency) %></div>
-    <div class="delta">所有负余额账户（信用卡欠款、贷款、透支）</div>
+    <div class="delta">负余额账户（信用卡欠款、贷款、透支）+ 借贷应付</div>
   </div>
 </div>
+<div class="tiny muted mb12">三个数只算未停用、且勾了「计入净资产」的账户；借贷应收 / 应付只算有流水支撑的借出 / 借入，手工台账不计入。已停用账户的余额不在其中；储蓄目标里的钱不单独计入（存入时若勾了「记一笔流水」，那笔钱记成支出、从账户余额里扣掉）。</div>
 
 <% if (typeof allZero !== 'undefined' && allZero) { %>
   <%# 全新账本：余额全 0 又没有流水。不提醒的话，记下第一笔支出净资产就是负数，用户会以为记错了 %>
@@ -91,7 +92,9 @@
               <%# aria-controls 指向被展开的那块：读屏用户听到「已折叠」时才知道折叠的是哪个区域 %>
               <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="false" aria-controls="acc-edit-form-<%= a.id %>">编辑</a>
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>
-              <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
+              <%# 停用会让余额立刻从账户总览与净资产里消失，且不能再给它记账：点一下就发生，用户以为钱没了 %>
+              <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline"
+                    data-confirm="停用账户「<%= a.name %>」？停用后它的余额 <%= helpers.money(a.balance_cents, baseCurrency) %> 不再计入账户总览与净资产，也不能再给它记新流水；历史流水保留，随时可以恢复。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-ghost btn-xs">停用</button>
               </form>

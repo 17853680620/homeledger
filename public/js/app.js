@@ -1202,8 +1202,10 @@
       html += '<div class="card-head"><h2>解析结果</h2><span class="chip primary">' + esc(res.sourceLabel) + '</span>' +
         '<span class="chip">编码 ' + esc(res.encoding) + '</span><span class="chip">共 ' + res.count + ' 条</span></div>';
       html += '<div class="grid grid-4 mb16">' +
-        '<div class="stat"><div class="label">支出合计</div><div class="value amount expense">' + money(res.stat.expense) + '</div></div>' +
-        '<div class="stat"><div class="label">收入合计</div><div class="value amount income">' + money(res.stat.income) + '</div></div>' +
+        '<div class="stat"><div class="label">支出合计</div><div class="value amount expense">' + money(res.stat.expense) + '</div>' +
+        (res.estimatedDup && res.statNew ? '<div class="delta">扣掉重复后新增 ' + money(res.statNew.expense) + '</div>' : '') + '</div>' +
+        '<div class="stat"><div class="label">收入合计</div><div class="value amount income">' + money(res.stat.income) + '</div>' +
+        (res.estimatedDup && res.statNew ? '<div class="delta">扣掉重复后新增 ' + money(res.statNew.income) + '</div>' : '') + '</div>' +
         '<div class="stat"><div class="label">转账合计</div><div class="value amount neutral">' + money(res.stat.transfer) + '</div></div>' +
         '<div class="stat"><div class="label">时间范围</div><div class="value tiny" style="font-size:13px">' + esc(res.stat.minDate || '—') + '<br>' + esc(res.stat.maxDate || '—') + '</div></div>' +
       '</div>';

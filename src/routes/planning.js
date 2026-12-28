@@ -46,8 +46,9 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
   const month = todayStr().slice(0, 7);
   const overall = txn.summary(ledgerId, `${month}-01`, `${month}-31`);
   // 只加「每月」的总预算：把年/周/自定义周期的额度混加在一起，再和「本月总支出」并排显示没有意义
+  // 收入型预算（每月收入目标）不能加进来：这张卡与「本月总支出」并排，混进去额度会凭空多出几万
   const totalBudget = budgets
-    .filter((b) => b.is_active && b.scope === 'overall' && b.period === 'monthly')
+    .filter((b) => b.is_active && b.scope === 'overall' && b.period === 'monthly' && b.trigger_type !== 'income')
     .reduce((s, b) => s + Number(b.amount_cents), 0);
   res.render('budgets', {
     title: '预算管理', activeNav: 'budgets', budgets, form: fd.txFormData(ledgerId),

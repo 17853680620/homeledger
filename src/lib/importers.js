@@ -598,13 +598,15 @@ function buildDupSet(ledgerId, list) {
  * 指纹口径与 importRecords 逐字一致（同一份 buildDupSet + rowFingerprint）：预览说几笔，提交就跳几笔。
  * 只按 records 算：「不计收支」行是否入库用户还没选，页面上的「实际新增约 N 笔」也是拿 records 的条数减的。
  */
-function estimateDuplicates(ledgerId, records) {
+function duplicateFlags(ledgerId, records) {
   const list = records || [];
   const dupSet = buildDupSet(ledgerId, list);
   const seenCounts = new Map();
-  let dup = 0;
-  for (const r of list) if (dupSet.has(rowFingerprint(r, seenCounts))) dup++;
-  return dup;
+  return list.map((r) => dupSet.has(rowFingerprint(r, seenCounts)));
+}
+
+function estimateDuplicates(ledgerId, records) {
+  return duplicateFlags(ledgerId, records).filter(Boolean).length;
 }
 
 /**
@@ -995,4 +997,4 @@ function exportRows(ledgerId, rows) {
   ]);
 }
 
-module.exports = { parseBill, importRecords, estimateDuplicates, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };
+module.exports = { parseBill, importRecords, estimateDuplicates, duplicateFlags, csvEscape, EXPORT_HEADER, exportRows, decodeBuffer, normalizeDate, neutralSides, isAutoCreatableAccount, isForeignPayAccount };

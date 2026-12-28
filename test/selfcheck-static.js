@@ -1938,7 +1938,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const authJs = fs.readFileSync(path.join(ROOT, 'src/lib/auth.js'), 'utf8');
 
   ok('导入预览给出「已在库里」的条数（原来预览不去重，重复导入时数字与提交结果完全对不上）',
-    importers.includes('function estimateDuplicates') && flow.includes('estimatedDup: importer.estimateDuplicates(ledgerId, parsed.records)'), '');
+    importers.includes('function estimateDuplicates') && flow.includes('estimatedDup: dupFlags.filter(Boolean).length'), '');
   ok('单次导入最多自动新建 20 个账户，超限的行以明确原因失败',
     importers.includes('const MAX_AUTO_ACCOUNTS = 20;') && importers.includes('resolvers.accountCapped = true')
     && importers.includes('最多自动新建 ${MAX_AUTO_ACCOUNTS} 个账户'), '');
@@ -2694,7 +2694,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && imp.includes('function buildDupSet(ledgerId, list)'), '');
   ok('预览复用提交阶段的同一份集合与同一个行指纹（预览说几笔，提交就跳几笔）',
     imp.includes('const dupSet = buildDupSet(ledgerId, list);')
-    && imp.includes('for (const r of list) if (dupSet.has(rowFingerprint(r, seenCounts))) dup++;')
+    && imp.includes('return list.map((r) => dupSet.has(rowFingerprint(r, seenCounts)));')
     && imp.includes('const fp = rowFingerprint(rec, seenCounts);')
     && !imp.includes('fp = `${base}#${n}`'), '');
   ok('预载集合仍认「导入时存下的原始指纹」（用户改过金额 / 商家的行不会被再导一遍）',
@@ -3967,6 +3967,60 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     txnLib.includes('同一批提交时请把借出 / 借入排在收 / 还款之前'), '');
   ok('批量恢复兜住内核抛错（只恢复还款、没恢复本金时给提示，不是 500 页面）',
     read('src/routes/transactions.js').includes("failFlash(req, res, '批量恢复', e);"), '');
+}
+
+// 第一百二十八批：报表 / 首页 / 账户 / 预算 / 导入预览的口径（第十轮两份只读审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const charts = read('src/lib/charts.js');
+  const dashJs = read('src/routes/dashboard.js');
+  const dashView = read('src/views/dashboard.ejs');
+  const repJs = read('src/routes/reports.js');
+  const repView = read('src/views/reports.ejs');
+  const txnLib = read('src/lib/txn.js');
+  const accJs = read('src/routes/accounts.js');
+  const accView = read('src/views/accounts.ejs');
+  const planRoute = read('src/routes/planning.js');
+  const budgetView = read('src/views/budgets.ejs');
+  const importers = read('src/lib/importers.js');
+  const preview = read('src/lib/import-preview.js');
+  const flow = read('src/lib/import-flow.js');
+  const appJs = read('public/js/app.js');
+  ok('环形图不再算出负的 dasharray（SVG 会忽略非法值，那一段就画成整圈把别的分类盖住）',
+    charts.includes('const gap = Math.min(2, len * 0.25);') && charts.includes('const dash = Math.max(len - gap, 0);')
+    && charts.includes('if (dash < 0.3) return;'), '');
+  ok('日历热力只在当天真有支出时画支出行（只有收入 / 转账的日子原来印「-0.00」）',
+    charts.includes('只在当天真有支出时才画支出行') && charts.includes('if (d.expense > 0) {'), '');
+  ok('Y 轴刻度标签按「一格代表多少」定小数位（原来一律取整，1 元以内的数据印成「1 / 0 / 0 / 0 / 0」）',
+    charts.includes('function tickDecimals(step) {') && charts.includes('nf(val, tickDec)')
+    && !charts.includes('text-anchor="end">${nf(val, 0)}</text>'), '');
+  ok('首页环形图与图例同一个分母：超过 8 个分类时补「其余 N 个分类」',
+    dashView.includes('var donutItems = cats.slice(0, 8).map(') && dashView.includes("donutItems.push({ name: '其余 '")
+    && dashView.includes('charts.donutLegend(donutItems)') && !dashView.includes('donutLegend(donutItems, cur.expense / 100)')
+    && dashJs.includes('cats,'), '');
+  ok('报表走势图补齐没有记录的日子 / 月份（横轴按时间等距）',
+    repJs.includes('for (let d = range.start; d <= range.end; d = u.addDays(d, 1))')
+    && repJs.includes('for (let m = range.start.slice(0, 7); m <= range.end.slice(0, 7); m = u.addMonths(m, 1))'), '');
+  ok('残月时环比 / 同期对比收窄到同一天号，并在界面上写明',
+    repJs.includes('const sliceEnd = (m) => (partial') && dashJs.includes('const prevPartial = month === today.slice(0, 7)')
+    && repView.includes('本月还没过完：上月与去年同月的对比区间收窄到') && dashView.includes("var prevWord = prevPartial ? '环比上月同期（1~'"), '');
+  ok('成员消费对比的笔数与支出同集合（原来把转账 / 借贷 / 投资 / 余额调整也算进去）',
+    txnLib.includes('THEN 1 ELSE 0 END),0) AS cnt') && txnLib.includes('...EXPENSE_TYPES, ...INCOME_TYPES, ...EXPENSE_TYPES, ledgerId, start, end'), '');
+  ok('账户「近 30 天」与分类「近一年」有上界（未来日期的流水不再算进去）',
+    accJs.includes("txn_date >= date(?, '-29 day') AND txn_date <= ?")
+    && accJs.includes("txn_date >= date(?, '-365 day') AND txn_date <= ?") && !accJs.includes("date(?, '-30 day')"), '');
+  ok('账户页三个总数写明实际口径；停用账户前弹确认',
+    accView.includes('资产 − 负债（含借贷应收 / 应付）') && accView.includes('手工台账不计入')
+    && accView.includes('data-confirm="停用账户「'), '');
+  ok('每月支出预算额度不再把收入型预算加进去',
+    planRoute.includes("b.trigger_type !== 'income'") && budgetView.includes('每月支出预算额度'), '');
+  ok('导入预览合计给出「扣掉重复后新增」（原来只提示笔数）',
+    importers.includes('function duplicateFlags(ledgerId, records) {')
+    && preview.includes('const statNew = dupFlags ? { income: 0, expense: 0 } : null;')
+    && flow.includes('statNew,') && appJs.includes('扣掉重复后新增'), '');
+  ok('报表与首页写明「按整笔金额统计，不含 AA 分摊」；有同名分类时给出说明',
+    repView.includes('按整笔金额统计，不含 AA 分摊') && dashView.includes('按整笔金额统计，不含 AA 分摊')
+    && repView.includes('有分类重名（') && dashView.includes('有分类重名（'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

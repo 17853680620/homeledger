@@ -13,7 +13,7 @@ const importer = require('./importers');
  * @param {object} parsed parseBill 的返回值（已确认没有 error）
  * @returns {{sample: object[], neutralSample: object[], noAccount: object[], noAccountCount: number, guessedAccountCount: number, stat: {income:number, expense:number, transfer:number, minDate:?string, maxDate:?string}}}
  */
-function buildImportPreview(ledgerId, parsed) {
+function buildImportPreview(ledgerId, parsed, dupFlags = null) {
   const cats = fd.flatCategories(ledgerId);
   // 按「写法 → 结果」缓存分类与账户解析（与提交侧 importers.js 的 makeResolvers 同一口径）：
   // 原来预览每行都要重新查一遍（resolveCategoryId 会把本账本全部分类整份查出来物化），
@@ -101,13 +101,23 @@ function buildImportPreview(ledgerId, parsed) {
   const sample = parsed.records.slice(0, 200).map(withGuess);
 
   const stat = { income: 0, expense: 0, transfer: 0, minDate: null, maxDate: null };
-  for (const r of parsed.records) {
-    if (r.type === 'income') stat.income += r.amount_cents;
-    else if (r.type === 'transfer') stat.transfer += r.amount_cents;
-    else stat.expense += r.amount_cents;
+  // 扣掉重复行之后的合计：预览的「支出 / 收入合计」原来把已经在库里的行也算进去，
+  // 重复导入同一份账单时页面显示「支出 8000 / 共 120 条」而实际入库 0 笔 0 元（旁边只提示了笔数）。
+  const statNew = dupFlags ? { income: 0, expense: 0 } : null;
+  parsed.records.forEach((r, i) => {
+    const isDup = dupFlags ? !!dupFlags[i] : false;
+    if (r.type === 'income') {
+      stat.income += r.amount_cents;
+      if (statNew && !isDup) statNew.income += r.amount_cents;
+    } else if (r.type === 'transfer') {
+      stat.transfer += r.amount_cents;
+    } else {
+      stat.expense += r.amount_cents;
+      if (statNew && !isDup) statNew.expense += r.amount_cents;
+    }
     if (!stat.minDate || r.txn_date < stat.minDate) stat.minDate = r.txn_date;
     if (!stat.maxDate || r.txn_date > stat.maxDate) stat.maxDate = r.txn_date;
-  }
+  });
   // 转账行都在 neutralRecords 里（records 只含收支），不累加的话页面上那张「转账合计」卡片恒为 0
   for (const r of (parsed.neutralRecords || [])) {
     if (r.type === 'transfer') stat.transfer += r.amount_cents;
@@ -129,7 +139,7 @@ function buildImportPreview(ledgerId, parsed) {
   )];
 
   return {
-    sample, neutralSample, stat,
+    sample, neutralSample, stat, statNew,
     noAccount: noAccountAll.slice(0, 200), noAccountCount: noAccountAll.length,
     guessedAccountCount,
     willReactivate,

@@ -29,7 +29,16 @@ router.get('/', auth.requireLogin, (req, res) => {
 
   const cur = txn.summary(ledgerId, range.start, range.end);
   const prevMonth = u.addMonths(month, -1);
-  const prev = txn.summary(ledgerId, `${prevMonth}-01`, `${prevMonth}-31`);
+  // 环比要比「同期」：本月还没过完时拿整月和上月整月比，涨跌全是「少记了几天」造成的
+  // （29 号看本月会显示「环比上月 ↓ 40%」，月初看又是「↑ 300%」）。残月时上月也只取到同一天号，
+  // 上月天数不够就夹到月末。视图据此把文案换成「环比上月同期（1~N 日）」。
+  const today = todayStr();
+  const todayDay = Number(today.slice(8, 10));
+  const prevPartial = month === today.slice(0, 7) && todayDay < u.daysInMonth(month);
+  const prevEnd = prevPartial
+    ? `${prevMonth}-${String(Math.min(todayDay, u.daysInMonth(prevMonth))).padStart(2, '0')}`
+    : `${prevMonth}-31`;
+  const prev = txn.summary(ledgerId, `${prevMonth}-01`, prevEnd);
 
   const trend = txn.monthlyTrend(ledgerId, 6);
   const cats = txn.categoryBreakdown(ledgerId, range.start, range.end, 'expense');
@@ -81,9 +90,10 @@ router.get('/', auth.requireLogin, (req, res) => {
     activeNav: 'home',
     month,
     monthLabel: u.monthLabel(month),
-    cur, prev, prevMonth,
+    cur, prev, prevMonth, prevPartial, prevEndDay: prevPartial ? todayDay : null,
     trend,
-    cats: cats.slice(0, 8),
+    // 全量交给视图：环形图与图例必须同一个分母，视图自己切前 8 个并补一个「其余 N 个分类」的桶
+    cats,
     overview,
     budgets,
     recent,
