@@ -276,17 +276,27 @@ function heatBackground(intensity) {
  * @param {object} o
  * @param {string} o.month  YYYY-MM
  * @param {Array<{date:string,income:number,expense:number,count:number}>} o.days
+ * @param {boolean} [o.compact] 窄屏版：格子收窄到 48（7 列正好铺满 336px 的卡片内宽，缩放比 1:1）、
+ *   字号加大、金额只出整数且不画收入行。宽屏版 viewBox 是 518 宽，在 336px 的框里会被缩到 0.65 倍，
+ *   日期与金额文字只剩 7–8px；页面上两版按媒体查询二选一（.chart-wide / .chart-narrow），
+ *   与 barChart / lineChart 同一套机制。
  */
-function calendarHeatmap({ month, days = [], today = '' } = {}) {
+function calendarHeatmap({ month, days = [], today = '', compact = false } = {}) {
   const { firstWeekday, daysInMonth, fmtAmount } = require('./util');
   const total = daysInMonth(month);
   const startWd = firstWeekday(month);
   const maxExpense = maxOf(days.map((d) => d.expense || 0), 1);
   const map = new Map(days.map((d) => [d.date, d]));
-  const cell = 74, gapY = 6;
+  const cell = compact ? 48 : 74, gapY = compact ? 4 : 6;
   const cols = 7, rows = Math.ceil((startWd + total) / 7);
-  const W = cols * cell + (cols - 1) * 0;
-  const H = rows * (cell * 0.86 + gapY) + 26;
+  const W = cols * cell;
+  const rowH = compact ? cell * 0.8 : cell * 0.86;
+  const top = compact ? 18 : 22;
+  const H = rows * (rowH + gapY) + (compact ? 20 : 26);
+  const fsDay = compact ? 13 : 12;
+  const fsAmt = compact ? 11 : 10.5;
+  const padX = compact ? 2 : 3;
+  const textX = compact ? 7 : 9;
 
   // 同上：读屏需要可访问名称
   const ariaLabel = `${month} 的每日支出热力图：${days.length} 天有记录`;
@@ -297,9 +307,9 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
   for (let i = 0; i < startWd + total; i++) {
     const col = i % 7, row = Math.floor(i / 7);
     const dayNum = i - startWd + 1;
-    const x = col * cell + 3;
-    const y0 = 22 + row * (cell * 0.86 + gapY);
-    const w = cell - 6, h = cell * 0.86;
+    const x = col * cell + padX;
+    const y0 = top + row * (rowH + gapY);
+    const w = cell - padX * 2, h = rowH;
     if (dayNum < 1 || dayNum > total) continue;
     const dateStr = `${month}-${String(dayNum).padStart(2, '0')}`;
     const d = map.get(dateStr) || { expense: 0, income: 0, count: 0 };
@@ -310,10 +320,12 @@ function calendarHeatmap({ month, days = [], today = '' } = {}) {
       : 'fill:var(--card-2)';
     const isToday = dateStr === today;
     s += `<rect x="${x}" y="${y0}" width="${w}" height="${h}" rx="8" style="${fillCss};stroke:${isToday ? C.primary : C.grid}" stroke-width="${isToday ? 1.6 : 1}"/>`;
-    s += `<text x="${x + 9}" y="${y0 + 17}" font-size="12" font-weight="600" style="fill:${isToday ? C.primary : C.text}">${dayNum}</text>`;
+    s += `<text x="${x + textX}" y="${y0 + (compact ? 16 : 17)}" font-size="${fsDay}" font-weight="600" style="fill:${isToday ? C.primary : C.text}">${dayNum}</text>`;
     if (d.count > 0) {
-      s += `<text x="${x + 9}" y="${(y0 + h - 18).toFixed(1)}" font-size="10.5" style="fill:${C.expense}" font-weight="600">-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}</text>`;
-      if (d.income > 0) s += `<text x="${x + 9}" y="${(y0 + h - 6).toFixed(1)}" font-size="10.5" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
+      // 窄屏格子放不下带小数的金额（与 HTML 日历格的 cal-short 同一口径），收入行也不画：完整值在 title 与当天明细里
+      const amtText = compact ? `-${fmtAmount(d.expense, 0)}` : `-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}`;
+      s += `<text x="${x + textX}" y="${(y0 + h - (compact ? 8 : 18)).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.expense}" font-weight="600">${amtText}</text>`;
+      if (!compact && d.income > 0) s += `<text x="${x + textX}" y="${(y0 + h - 6).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
     }
     s += `<title>${relDate(dateStr)} 支出 ${fmtAmount(d.expense)} 收入 ${fmtAmount(d.income)} 共 ${d.count} 笔</title>`;
   }

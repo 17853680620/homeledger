@@ -42,8 +42,12 @@
 
     <div class="card">
       <div class="card-head"><h2>本月热力分布</h2></div>
-      <div class="chart-box">
+      <%# 宽屏版 viewBox 518 宽，在 336px 的卡片里会被缩到 0.65 倍、日期与金额只剩 7–8px：窄屏换 compact 版 %>
+      <div class="chart-box chart-wide">
         <%- charts.calendarHeatmap({ month: month, days: days, today: today }) %>
+      </div>
+      <div class="chart-box chart-narrow">
+        <%- charts.calendarHeatmap({ month: month, days: days, today: today, compact: true }) %>
       </div>
     </div>
   </div>

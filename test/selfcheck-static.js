@@ -2396,6 +2396,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && schedulerJs.includes('`recurring:catchup:${rule.id}:${from}~${to}`'), '');
 }
 
+// 第七十批：日历热力图的窄屏 compact 版
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const chartsJs = read('src/lib/charts.js');
+  const calendarView = read('src/views/calendar.ejs');
+
+  ok('热力图有 compact 版：格子收窄到 48、字号加大（宽屏 518 宽在 336px 里会被缩到 0.65 倍）',
+    chartsJs.includes("function calendarHeatmap({ month, days = [], today = '', compact = false } = {})")
+    && chartsJs.includes('const cell = compact ? 48 : 74')
+    && chartsJs.includes('const fsDay = compact ? 13 : 12') && chartsJs.includes('const fsAmt = compact ? 11 : 10.5'), '');
+  ok('窄屏只出整数金额、不画收入行（完整值在 title 与当天明细里）',
+    chartsJs.includes('const amtText = compact ? `-${fmtAmount(d.expense, 0)}`')
+    && chartsJs.includes('if (!compact && d.income > 0)'), '');
+  ok('日历页两版按媒体查询二选一（chart-wide / chart-narrow）',
+    calendarView.includes('<div class="chart-box chart-wide">')
+    && calendarView.includes('<div class="chart-box chart-narrow">')
+    && calendarView.includes('charts.calendarHeatmap({ month: month, days: days, today: today, compact: true })'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
