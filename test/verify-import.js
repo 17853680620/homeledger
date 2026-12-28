@@ -272,7 +272,9 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
     '2026-06-04,支出,40.00,便利店丁,支付成功'
   );
   const foreign = await run(csvForeign, { autoCreate: false, defaultAccountId: foreignAccId });
-  check('默认账户属于别的账本：按没给处理，全部 failed', foreign.commit && foreign.commit.imported === 0 && foreign.commit.failed === 2, JSON.stringify(foreign.commit));
+  // 现在直接拒绝并说明：原来静默按「没给」处理，所有行 failed，用户看不出是参数问题（开放 API 侧早就拒非整数 / 查不到）
+  check('默认账户属于别的账本：直接拒绝并说明原因（不再静默按「没给」处理）',
+    foreign.commit && foreign.commit.ok === false && /不属于当前账本/.test(String(foreign.commit.error || '')), JSON.stringify(foreign.commit));
   check('没有流水挂到别的账本的账户上',
     cnt('SELECT COUNT(*) AS c FROM transactions WHERE account_id = ?', foreignAccId) === 0
     && cnt("SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND merchant IN ('便利店丙','便利店丁')", ledgerId) === 0);

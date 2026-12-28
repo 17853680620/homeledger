@@ -84,6 +84,13 @@ function previewImport({ ledgerId, userId, dataUrl, fileName }) {
   if (parsed.error) throw new Error(parsed.error);
   // 行数闸门放在缓存之前：超限的预览既不该占内存，也不该让用户走到「确认导入」才被拒
   const rowCount = parsed.records.length + (parsed.neutralRecords || []).length;
+  // 一行都没有**而且没有任何可报告的东西**（invalid / skipped / dropped 都是 0）：页面给一个「确认导入 0 条」的
+  // 按钮没意义，而且去重预载会退化成不带日期区间的整表扫描。
+  // 有 invalid / skipped / dropped 时照常出预览 —— 用户要看到「5 条金额或日期无法识别」这种具体原因，
+  // 一句笼统的「没有可导入的记录」会把问题盖掉。
+  if (rowCount === 0 && !parsed.invalid && !parsed.skipped && !parsed.dropped) {
+    throw new Error('这份文件里没有可导入的记录（表头认出来了，但没有任何一行能解析）');
+  }
   if (rowCount > MAX_IMPORT_ROWS) {
     throw new Error(`一次最多导入 ${MAX_IMPORT_ROWS} 行（这个文件解析出 ${rowCount} 行），请按时间范围拆成多个文件再导入`);
   }

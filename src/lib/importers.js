@@ -148,9 +148,12 @@ function primaryAccount(text) {
  * 导入时先按标签精确还原方向：下面的关键词判定只认「收入 / 支出」，
  * 导出的「转账」「借出」「投资买入」「余额调整」全都会被默认记成支出 —— 收支方向与报表口径整体错。
  */
+// 还原成**精确类型**而不是只按方向归类：指纹里带 type，导出再导入回同一账本时
+// 「退款 / 利息收入 / 报销入账 / 手续费」原来会被归成 income / expense，与库里的 refund / interest /
+// reimburse / fee 对不上 → 整批重复入账，预览还显示「0 笔重复」（收支方向与报表口径不变，只是类型更准）
 const EXPORT_TYPE_LABELS = {
-  支出: 'expense', 手续费: 'expense',
-  收入: 'income', 利息收入: 'income', 退款: 'income', 报销入账: 'income',
+  支出: 'expense', 手续费: 'fee',
+  收入: 'income', 利息收入: 'interest', 退款: 'refund', 报销入账: 'reimburse',
 };
 /** 导出里「不计收支」的类型：按中性记录处理（默认不入库），绝不能记成支出 */
 const EXPORT_NEUTRAL_LABELS = new Set(['转账', '借出', '借入', '收回借款', '偿还借款', '投资买入', '投资卖出', '余额调整']);
@@ -159,7 +162,13 @@ const EXPORT_NEUTRAL_LABELS = new Set(['转账', '借出', '借入', '收回借�
  * 指纹里的商家口径：导入侧商家为空时用备注兜底，而库里手工记的行商家是 NULL、文字在备注里 ——
  * 两边必须同一个口径，否则「导出 CSV 再导入同一账本」时这类行永远对不上指纹、整批重复入账（预览还显示 0 笔重复）。
  */
-const fpMerchant = (merchant, note) => String(merchant || note || '').slice(0, 60);
+const fpMerchant = (merchant, note) => {
+  // 占位符（微信的「/」、备注开头的「/ ·」）两边都当空：导出时 decorate 会把它们抹掉，库里存的却是原值 ——
+  // 口径不一致时「导出再导入回同一账本」这类行永远对不上指纹、整批重复入账（预览还显示 0 笔重复）
+  const m = txn.isPlaceholderText(merchant) ? '' : String(merchant || '');
+  const n = txn.isPlaceholderText(note) ? '' : String(note || '');
+  return (m || n).slice(0, 60);
+};
 
 function normalizeRow({ date, direction, amountText, merchant, desc, categoryText, kindText, accountText, status, orderNo, dateOrder }) {
   // 用 safeCents：超出安全整数范围的金额（列错位把长数字串当金额、或者账单里离谱的天文数字）
@@ -570,6 +579,8 @@ function rowFingerprint(rec, seenCounts) {
  */
 function buildDupSet(ledgerId, list) {
   const set = new Set();
+  // 没有记录可比：下面不带日期区间就是整本账全表扫描（十万行时内存上百 MB、全程同步阻塞 /healthz）
+  if (!list || !list.length) return set;
   const dates = list.map((r) => r.txn_date).filter(Boolean).sort();
   const [minDate, maxDate] = dates.length ? [dates[0], dates[dates.length - 1]] : [null, null];
   // 不限 source：手工 / 周期账单 / 订阅 / 开放 API / AI 记的流水同样要参与去重 ——

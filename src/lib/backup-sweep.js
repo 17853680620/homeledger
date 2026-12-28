@@ -18,7 +18,9 @@ const BACKUP_TEMP_RE = /^backup-\d{4}-\d{2}-\d{2}-\d+(?:-[0-9a-f]{8})?\.db$/;
 // 还原上传的临时副本：进程在写文件与 rename 之间被杀、或磁盘满时留下（最大 64MB 的截断库）。
 // RESTORE-PENDING-*.tmp 是说明文件的临时名（先写临时名再 rename，避免横幅指向一份不存在的说明）。
 // restore-pending.db 本身仍然不碰 —— 那是等用户手工替换的正式文件。
-const RESTORE_TMP_RE = /^(?:restore-pending-.*|RESTORE-PENDING-.*)\.tmp$/;
+// 临时库上做 DELETE / UPDATE 会带出 -journal：进程在写完临时库与 close() 之间被杀时它会留下，
+// 原来正则只认 .tmp 结尾，这类文件会一直占着数据卷
+const RESTORE_TMP_RE = /^(?:restore-pending-.*|RESTORE-PENDING-.*)\.tmp(?:-journal)?$/;
 
 
 /**

@@ -1408,7 +1408,10 @@
           // 网络异常 / 超时属于「结果未知」：服务端可能已经导完（预览令牌是一次性的，重试必然失败）。
           // 这时不能再说「导入失败」并把按钮恢复成「重试导入」—— 点了只会拿到「预览已过期」。
           // 与 AI 确认同一口径：让用户先去明细核对。
-          const unknown = /网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500;
+          // 服务端明确说「数据库忙、整批已回滚」（503 + db_unavailable）：结果已知没导入、预览令牌还能用，
+          // 可以直接重试 —— 原来按 5xx 一律当「结果不确定」，用户白跑一趟明细页还得重传最大 20MB 的文件
+          const rolledBack = r.code === 'db_unavailable';
+          const unknown = !rolledBack && (/网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500);
           // 预览令牌过期 / 被淘汰：重试必然失败，只能重新选文件
           const expired = /预览已过期/.test(String(r.error || ''));
           if (unknown || expired) {

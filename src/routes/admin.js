@@ -1068,9 +1068,17 @@ router.post('/api/import/commit', auth.requireLogin, auth.requireLedgerWrite, (r
     // 默认账户不能是已停用的：兜底行会被写进停用账户，而账户总览与净资产都不含停用账户 —— 钱从统计里凭空消失。
     // （开放 API 侧已经有同样的校验，见 openapi.js 的 assertActiveAccount；网页侧原来漏了）
     const defId = req.body.default_account_id ? Number(req.body.default_account_id) : null;
+    // 编号必须是整数、且真的属于这个账本：传 1.5 或别的账本的 id 时，原来 pickAccount 返回 null，
+    // 兜底静默失效、所有「没写付款账户」的行全按失败处理，用户看不出是参数问题（开放 API 侧早就拒非整数）
+    if (defId !== null && !Number.isInteger(defId)) {
+      return { status: 400, body: { ok: false, error: '默认账户的编号不是整数，请重新选择默认账户' } };
+    }
     if (defId) {
       const acc = get('SELECT is_archived FROM accounts WHERE id = ? AND ledger_id = ?', defId, ledgerId);
-      if (acc && Number(acc.is_archived)) {
+      if (!acc) {
+        return { status: 400, body: { ok: false, error: '默认账户不存在或不属于当前账本，请重新选择' } };
+      }
+      if (Number(acc.is_archived)) {
         return { status: 400, body: { ok: false, error: '默认账户已停用：请先在「账户管理」里恢复它，或换一个账户' } };
       }
     }
@@ -1448,7 +1456,8 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, backupInflight, 
  * 上传的库能不能用：返回 { ok, reason }，reason 直接给用户看。
  *  1) 库头第 18/19 字节是文件格式版本，2 = WAL 模式：服务运行时裸拷主库文件会漏掉 -wal 里已提交的流水，
  *     而这样的库能打开、quick_check 也过、核心表齐全 —— 还原「成功」但最近的记录凭空消失。
- *     「下载 .db 数据库」得到的备份已切成回滚日志模式（见 /backup/db），容器干净关闭后的库也一样。
+ *     「下载 .db 数据库」得到的备份已切成回滚日志模式（见 /backup/db）。**容器干净关闭后的库不是** ——
+ *     journal_mode 写进库头，干净关闭只做 checkpoint + 删 -wal/-shm，不改库头（2026-12-29 实测线上库头 18/19 = 2/2）。
  *  2) 先落成临时文件，再跑 PRAGMA quick_check。只读连接优先；WAL 库缺 -shm/-wal 时只读打不开
  *     （合法备份会被误拒），临时副本上改用读写连接再验一次，副本用完即删（连同它可能带出的 -wal / -shm）。
  *  3) 魔数 + quick_check 都过不代表这是本应用的库：别的应用的 SQLite 文件一样能过，所以还要看核心表在不在。
@@ -1596,6 +1605,20 @@ router.post('/backup/restore', auth.requireLogin, auth.requireAdmin, bigInflight
     const hadPending = hasPendingRestore();
     const safety = path.join(DATA_DIR, `pre-restore-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
     safeCopyDb(safety);
+    // 安全备份是「还原失败后退回去」的唯一文件，却从不校验：checkpoint 之后、拷贝完成之前别的写连接
+    // 可能把主库改写，撕裂的副本会静默留下来（下载备份那条路径早就加了 quick_check）
+    try {
+      const chk = new DatabaseSync(safety, { readOnly: true });
+      try {
+        const rows = chk.prepare('PRAGMA quick_check').all();
+        const okRow = rows.length === 1 && String(Object.values(rows[0])[0] ?? '').toLowerCase() === 'ok';
+        if (!okRow) throw new Error('安全备份的完整性检查未通过');
+      } finally { try { chk.close(); } catch { /* ignore */ } }
+    } catch (e) {
+      try { fs.unlinkSync(safety); } catch { /* ignore */ }
+      console.error('[restore] 安全备份校验失败：', e && e.message);
+      return fail('为这次还原准备的安全备份没通过完整性检查，已放弃（线上数据没有动）');
+    }
     // 安全备份是回滚目标：回滚到它同样是整库覆盖，不中和的话上传之后吊销的令牌会复活、已删账号的会话会回来
     neutralizeDbCopy(safety);
     // 先写临时文件再 rename：直接写最终文件名的话，中途崩溃会留下截断的 restore-pending.db，

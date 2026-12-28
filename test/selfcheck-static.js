@@ -2936,7 +2936,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && exportView.includes('action="/export/csv" data-no-guard')
     && exportView.includes('action="/backup/db" style="display:inline" data-no-guard'), '');
   ok('导入提交遇网络异常 / 超时 / 5xx 不说「导入失败」、不给「重试导入」，且重新选文件不被守卫拦死',
-    appJs.includes("const unknown = /网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500;")
+    appJs.includes("const rolledBack = r.code === 'db_unavailable';")
+    && appJs.includes("const unknown = !rolledBack && (/网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500);")
     && appJs.includes("btn.textContent = unknown ? '结果不确定' : '预览已过期';")
     && appJs.includes("btn.dataset.settled = '1';")
     && appJs.includes('if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) {')
@@ -3718,7 +3719,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const adm = read('src/routes/admin.js');
   const exportView = read('src/views/export.ejs');
   ok('去重指纹的商家口径两边一致（导入侧商家为空用备注兜底，库里手工行的文字也在备注里）',
-    imp.includes("const fpMerchant = (merchant, note) => String(merchant || note || '').slice(0, 60);")
+    imp.includes('const fpMerchant = (merchant, note) => {') && imp.includes('txn.isPlaceholderText(merchant)')
     && imp.includes('merchant: fpMerchant(merchant, desc) || null,')
     && imp.includes('fpMerchant(t.merchant, t.note)'), '');
   ok('编码回退按阈值（一个坏字节不再让整份 UTF-8 按 GBK 重解）',
@@ -4760,6 +4761,34 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && run.includes('digest-noledger:') && run.includes('这一轮发送失败'), '');
   ok('手动执行后台任务的审计按实际结果写',
     adm.includes('手动执行后台任务：周期账单') && adm.includes('手动执行后台任务失败：'), '');
+}
+
+// 第一百五十五批：导入导出与备份还原（第十六轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const imp = read('src/lib/importers.js');
+  const flow = read('src/lib/import-flow.js');
+  const adm = read('src/routes/admin.js');
+  const appJs = read('public/js/app.js');
+  const sweep = read('src/lib/backup-sweep.js');
+  const expView = read('src/views/export.ejs');
+  const readme = read('README.md');
+  const drill = read('scripts/restore-drill.sh');
+  ok('导出的类型标签还原成精确类型；指纹里的商家把占位符当空；没有记录时不做整表扫描',
+    imp.includes("手续费: 'fee'") && imp.includes("退款: 'refund'") && imp.includes("报销入账: 'reimburse'")
+    && imp.includes('const m = txn.isPlaceholderText(merchant) ? ') && imp.includes('if (!list || !list.length) return set;'), '');
+  ok('0 行预览只在「没有任何可报告的东西」时才拒（脏数据仍要出预览点名 invalid）',
+    flow.includes('rowCount === 0 && !parsed.invalid && !parsed.skipped && !parsed.dropped'), '');
+  ok('默认账户校验；还原时留的安全备份也做完整性校验',
+    adm.includes('默认账户的编号不是整数') && adm.includes('默认账户不存在或不属于当前账本')
+    && adm.includes("chk.prepare('PRAGMA quick_check')") && adm.includes('安全备份没通过完整性检查'), '');
+  ok('提交导入遇 db_unavailable（已回滚）时可以原地重试',
+    appJs.includes("const rolledBack = r.code === 'db_unavailable';"), '');
+  ok('还原临时文件带出的 -journal 也会被清扫',
+    sweep.includes('.tmp(?:-journal)?$'), '');
+  ok('还原文档改准：只收「下载 .db」的备份、停容器拷的库要先转模式、步骤补上删 -wal/-shm',
+    expView.includes('PRAGMA journal_mode=DELETE') && expView.includes('覆盖后必须删掉原有的')
+    && readme.includes('删掉 `homeledger.db-wal`') && drill.includes('PRAGMA journal_mode=DELETE'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

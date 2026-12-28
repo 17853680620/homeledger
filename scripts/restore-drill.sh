@@ -27,7 +27,8 @@ B18="$(head -c 19 "$BACKUP" | tail -c 1 | od -An -tu1 | tr -d ' \n')"
 B19="$(head -c 20 "$BACKUP" | tail -c 1 | od -An -tu1 | tr -d ' \n')"
 if [ "$B18" = "2" ] || [ "$B19" = "2" ]; then
   echo "✗ 这份备份是 WAL 模式（库头第 18/19 字节 = 2）：还原入口会直接拒收（可能漏掉已提交但还没落盘的流水）。" >&2
-  echo "  请改用「导出备份 → 下载 .db 数据库」得到的备份，或停掉容器后把整个 data 目录拷出来的数据库文件。" >&2
+  echo "  请改用「导出备份 → 下载 .db 数据库」得到的备份；停掉容器后拷出来的库要先转成回滚日志模式再传：" >&2
+  echo "  sqlite3 <文件> \"PRAGMA journal_mode=DELETE\"（先确认 -wal 已经落盘、没有未提交内容）" >&2
   exit 1
 fi
 

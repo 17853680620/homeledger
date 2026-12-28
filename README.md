@@ -364,7 +364,7 @@ tar -czf homeledger-backup-$(date +%F).tar.gz data/
 
 - Docker 部署：NAS 上的 `./data` 目录
 - 也可在网页「导出与备份」页（`/export`）直接下载 `.db` 文件（下载前会先把 WAL 落盘，给的是完整快照）
-- **还原**：停服务 → 用备份覆盖 `data/` → 启动
+- **还原**：停服务 → 用备份覆盖 `data/` → **删掉 `homeledger.db-wal` / `homeledger.db-shm`** → 启动（留着旧 WAL 的话 SQLite 会拿它去套新库）
 
 建议配合 NAS 的快照/同步套件（如飞牛的备份、Hyper Backup）做定期异地备份。
 

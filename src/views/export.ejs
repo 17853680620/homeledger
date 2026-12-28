@@ -95,8 +95,9 @@
     <% if (typeof dbSizeBytes === 'number' && dbSizeBytes > 0) { %>
       <br>当前数据库 <%= (dbSizeBytes / 1048576).toFixed(1) %> MB；通过页面上传还原的上限约 <%= (restoreMaxDbBytes / 1048576).toFixed(0) %> MB，超出请停掉容器后按说明手工替换 <span class="mono">homeledger.db</span>。
     <% } %>
-    <br>只能上传「下载 .db 数据库」得到的备份，或停掉容器后整个 <span class="mono">data</span> 目录拷出来的数据库文件：
-    服务运行时直接拷主库文件会漏掉已提交但还没落盘的流水，这种文件会被直接拒绝。
+    <br>只能上传「下载 .db 数据库」得到的备份。停掉容器后拷出来的 <span class="mono">homeledger.db</span> 是 WAL 模式
+    （库头第 18/19 字节 = 2），还原入口会直接拒收 —— 要先用 <span class="mono">sqlite3 homeledger.db "PRAGMA journal_mode=DELETE"</span>
+    转成回滚日志模式（确认 <span class="mono">-wal</span> 已经落盘、没有未提交内容后再转）。服务运行时直接拷主库文件还会漏掉已提交但没落盘的流水。
   </div>
   <div class="field" style="margin-bottom:0">
     <%# 高风险操作：以前只有 aria-label，明眼人看到的就是一个孤零零的文件选择框。补可见 label %>
@@ -112,6 +113,6 @@
     <div>1. 用 Docker Compose 部署时把 <span class="mono">./data</span> 挂到 NAS 的共享文件夹</div>
     <div>2. 在飞牛 NAS 的「备份/快照」里对这个目录设置定时任务</div>
     <div>3. 需要迁移时，把整个 <span class="mono">data</span> 目录拷到新设备的同一位置即可，无需额外导入导出</div>
-    <div>4. 只恢复账目录数据、不要截图时，可以只拷 <span class="mono">homeledger.db</span></div>
+    <div>4. 只恢复账目录数据、不要截图时，可以只拷 <span class="mono">homeledger.db</span>（覆盖后必须删掉原有的 <span class="mono">-wal</span> / <span class="mono">-shm</span>，否则 SQLite 会拿旧 WAL 去套新库）</div>
   </div>
 </div>
