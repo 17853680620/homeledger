@@ -1235,7 +1235,9 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     `HTTP ${livePurge.status}`);
 
   // 报销对：报销入账被彻底删除后，它报销过的支出要回到待报销并断掉 related_id（否则留下指向不存在行的悬空引用）。
-  // 顺序很关键：先软删支出、再软删报销入账 —— 软删报销入账只清「未删除」的支出，回收站里那笔支出还指着它
+  // 顺序很关键：先软删支出、再软删报销入账 —— 软删报销入账时，回收站里那笔支出的报销状态也要清掉
+  //（否则它单独恢复后停在「已报销」，而报销入账还躺在回收站里：收入不在账上、结余少算），
+  // related_id 则留到硬删才断（断早了，恢复报销入账时就找不到它报销过谁）
   const linkOf = (id) => one(db, 'SELECT reimbursed_at, related_id FROM transactions WHERE id = ?', id) || {};
   const rExpP = await createTxn({ type: 'expense', amount: '77.00', is_reimbursable: '1', note: '彻底删除报销支出' });
   const rExpPId = Number((rExpP.json && rExpP.json.id) || 0);
@@ -1246,8 +1248,8 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const beforePurgeR = linkOf(rExpPId);
   await admin.post('/transactions/bulk', { action: 'purge', ids: [rPId], back: '/transactions/trash' });
   const afterPurgeR = linkOf(rExpPId);
-  check('彻底删除报销入账：回收站里那笔支出回到待报销且 related_id 清空（不留悬空引用）',
-    !!beforePurgeR.reimbursed_at && Number(beforePurgeR.related_id) === rPId
+  check('彻底删除报销入账：回收站里那笔支出在软删时就已回到待报销，硬删后 related_id 清空（不留悬空引用）',
+    !beforePurgeR.reimbursed_at && Number(beforePurgeR.related_id) === rPId
     && count('SELECT COUNT(*) AS c FROM transactions WHERE id = ?', rPId) === 0
     && !afterPurgeR.reimbursed_at && afterPurgeR.related_id === null,
     `${JSON.stringify(beforePurgeR)} → ${JSON.stringify(afterPurgeR)}`);

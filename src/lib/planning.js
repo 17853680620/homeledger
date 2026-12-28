@@ -54,6 +54,12 @@ function createBudget(ledgerId, body = {}) {
   // 不填按本位币（原来写死 CNY，本位币不是 CNY 的站点会记出对不上的额度）
   const currency = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
   if (!/^[A-Z]{3,5}$/.test(currency)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  // 只认本位币：已用金额一律按 amount_base_cents 累计，页面与账单小结也按本位币符号显示，
+  // 给外币额度等于拿两种单位相减，进度条与 80% 预警线完全失真。
+  // 开放 API 侧原来自己拦过一遍（openapi.js 的 createOpenBudgetOnce），这里下沉到内核，网页路由与 MCP 共用一份判据。
+  if (currency !== txn.baseCurrency()) {
+    throw new Error(`预算币种只能是本位币（${txn.baseCurrency()}）：已用金额按本位币累计，外币额度会让预警线失真`);
+  }
   // rollover（滚存）建表时就有，但全库从来没读过它：写入与 MCP 工具里的字段都已摘掉，
   // 免得智能体以为「设了就会滚存」。列本身保留（删列要迁移，老数据也不动）。
   const info = run(

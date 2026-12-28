@@ -1124,6 +1124,9 @@ function updateOpenTransactionOnce(req, id, body = {}) {
     is_reimbursable: body.is_reimbursable != null ? (u.isTrue(body.is_reimbursable) ? 1 : 0) : old.is_reimbursable,
     // 标签必须显式回填：内核按「替换」处理，传空会把原有标签清掉
     tags: body.tags != null ? body.tags : (old.tag_names || ''),
+    // 分摊也必须回填：内核只在传了 splits 时才校验「分摊合计 ≤ 这一笔的金额」。
+    // 不传的话把金额改小会让分摊合计反超，之后网页编辑这笔会被 assertSplits 拦住、任何字段都改不动。
+    splits: txn.splitsOf(id),
   });
   auth.audit(req, 'api.txn.update', { ledgerId, entity: 'transaction', entityId: id, detail: `开放API·${req.openAuth.tokenName} 修改` });
   return openTxnShape(txn.getTransaction(id, ledgerId));

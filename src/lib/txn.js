@@ -719,6 +719,14 @@ function markDeleted(id, ledgerId) {
       + ` AND deleted_at IS NULL AND type IN (${expensePh})`,
       nowStr(), ledgerId, id, ...EXPENSE_TYPES
     );
+    // 躺在回收站里的支出也要清（原来只清未删除的）：否则「支出已报销 → 软删支出 → 软删报销入账 → 只恢复支出」
+    // 这条路径下来，支出回到未删除状态却还标着「已报销」，而报销入账还在回收站里 —— 收入不在账上，结余少算。
+    // 回收站里的行不刷 updated_at：变更轮询不该把用户已删的账当成「刚改过」推给智能体。
+    run(
+      `UPDATE transactions SET reimbursed_at = NULL WHERE ledger_id = ? AND related_id = ?`
+      + ` AND deleted_at IS NOT NULL AND type IN (${expensePh})`,
+      ledgerId, id, ...EXPENSE_TYPES
+    );
   }
   // 核销手工台账的还款流水被删：台账余额加回去
   adjustManualDebt(ledgerId, t, Number(t.amount_base_cents));
@@ -757,11 +765,13 @@ function bulkDelete(ids, ledgerId) {
  * 恢复软删的流水（只动本账本、只动确实处于已删除状态的）。
  * 被恢复的报销入账要把它报销过的支出重新标为已报销，否则原支出永远停在待报销
  * @param {Array<number>} ids
- * @returns {{n:number, dangling:number}} 实际恢复的条数；dangling = 其中账户或分类已被删掉的条数
+ * @returns {{n:number, dangling:number, archived:number}} 实际恢复的条数；
+ *   dangling = 其中账户或分类已被删掉的条数；archived = 其中账户或分类已停用（不进总览与净资产）的条数
  */
 function restoreTransactions(ids, ledgerId) {
   let n = 0;
   let dangling = 0;
+  let archived = 0;
   tx(() => {
     const restoredReimburses = [];
     for (const raw of ids || []) {
@@ -779,16 +789,22 @@ function restoreTransactions(ids, ledgerId) {
       adjustGoalProgress(t.goal_id, goalDeltaOf(t));
       // 账户 / 分类在它躺在回收站期间被删了（删除守卫现在只统计未删除的流水，所以这是可能的）：
       // 恢复后是空引用 —— 列表显示「未指定账户」、余额不计入，但不崩、用户也能改回去。
-      // 不阻断恢复（阻断就永远恢复不了了），如实数出来交给调用方提示
-      if ((t.account_id && !get('SELECT 1 AS x FROM accounts WHERE id = ?', t.account_id))
-        || (t.to_account_id && !get('SELECT 1 AS x FROM accounts WHERE id = ?', t.to_account_id))
-        || (t.category_id && !get('SELECT 1 AS x FROM categories WHERE id = ?', t.category_id))) dangling++;
+      // 不阻断恢复（阻断就永远恢复不了了），如实数出来交给调用方提示。
+      // 已停用的账户 / 分类另外计数：钱进了收支与报表，账户却不在总览与净资产里
+      //（记一笔会被闸门拦住、恢复却是放行的），不说一声用户无从发现。
+      const accA = t.account_id ? get('SELECT is_archived FROM accounts WHERE id = ?', t.account_id) : null;
+      const accB = t.to_account_id ? get('SELECT is_archived FROM accounts WHERE id = ?', t.to_account_id) : null;
+      const cat = t.category_id ? get('SELECT is_archived FROM categories WHERE id = ?', t.category_id) : null;
+      if ((t.account_id && !accA) || (t.to_account_id && !accB) || (t.category_id && !cat)) dangling++;
+      else if (Number(accA?.is_archived) || Number(accB?.is_archived) || Number(cat?.is_archived)) archived++;
       n++;
     }
-    // 重标已报销：此时本批要恢复的支出都已回到未删除状态，结果与传入顺序无关
+    // 重标已报销：此时本批要恢复的支出都已回到未删除状态，结果与传入顺序无关。
+    // 不再要求 deleted_at IS NULL：报销入账被单独恢复、它报销的那笔支出还在回收站时也要标上 ——
+    // 否则那笔支出单独恢复后停在「待报销」，而报销收入已经在账上，用户可以再报销一次，同一笔翻倍入账。
     for (const id of restoredReimburses) {
       run(
-        `UPDATE transactions SET reimbursed_at = ?, updated_at = ? WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL
+        `UPDATE transactions SET reimbursed_at = ?, updated_at = ? WHERE ledger_id = ? AND related_id = ?
            AND reimbursed_at IS NULL AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})`,
         nowStr(), nowStr(), ledgerId, id, ...EXPENSE_TYPES
       );
@@ -797,7 +813,7 @@ function restoreTransactions(ids, ledgerId) {
     recalcBalances(ledgerId);
     syncDebts(ledgerId);
   });
-  return { n, dangling };
+  return { n, dangling, archived };
 }
 
 /**
@@ -905,7 +921,9 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
       source: 'manual',
     });
     for (const r of rows) {
-      run('UPDATE transactions SET reimbursed_at = ?, related_id = ?, updated_at = ? WHERE id = ?', nowStr(), txnId, nowStr(), r.id);
+      // 顺带置 is_reimbursable = 1：批量条在任意列表视图都有「报销入账」，勾几笔普通支出就能报销。
+      // 不置的话这些行报销过了却不显示「已报销」、也不进「已报销」筛选，账上多了一笔报销收入而界面零痕迹。
+      run('UPDATE transactions SET reimbursed_at = ?, related_id = ?, is_reimbursable = 1, updated_at = ? WHERE id = ?', nowStr(), txnId, nowStr(), r.id);
     }
     return { txnId, total, count: rows.length };
   });
@@ -997,7 +1015,10 @@ function syncDebts(ledgerId) {
     // 台账的 account_id 跟着流水的账户走，而流水躺在回收站里时账户是可以被硬删的（账户删除守卫只算未删除的流水），
     // 恢复后 account_id 就悬空了；debts.account_id 是 RESTRICT 外键，悬空值会让这里的写入直接失败。
     // 过一遍 pickAccount：悬空与 NULL 对上层完全等价（LEFT JOIN 与 pickAccount 都当它没有账户），不改变对外行为。
-    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty, principal: 0, account_id: pickAccount(ledgerId, t.account_id), earliest: t.txn_date };
+    // 必须 allowArchived：syncDebts 在每一笔流水的增 / 改 / 删 / 恢复 / 彻底删除里都会跑，
+    // 而「停用账户」这道闸门是给记账用的 —— 账本里只要有一笔借贷流水挂在已停用的账户上，
+    // 不放行就会让整本账本的任何流水写操作都抛「账户「X」已停用，不能再记账」（指错对象、回收站也清不掉）。
+    const cur = map.get(key) || { direction: t.type === 'lend' ? 'receivable' : 'payable', counterparty, principal: 0, account_id: pickAccount(ledgerId, t.account_id, { allowArchived: true }), earliest: t.txn_date };
     cur.principal += Number(t.amount_base_cents);
     if (t.txn_date < cur.earliest) cur.earliest = t.txn_date;
     map.set(key, cur);

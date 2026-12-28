@@ -2718,6 +2718,32 @@ console.log(out.join('\n'));
     && txnJs.includes('...INCOME_TYPES, ...EXPENSE_TYPES, ...params'), '');
 }
 
+// 第八十八批：审计复核成立的数据一致性问题（停用账户卡死写操作 / 报销隐形 / 跨批恢复 / 恢复提示 / 预算币种 / 开放 API 分摊）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const planJs = read('src/lib/planning.js');
+  const openJs = read('src/routes/openapi.js');
+  const trJs = read('src/routes/transactions.js');
+
+  ok('syncDebts 放行已停用账户（否则挂着借贷流水的账户一停用，整本账本的写操作全部报错）',
+    txnJs.includes('pickAccount(ledgerId, t.account_id, { allowArchived: true })'), '');
+  ok('报销入账顺带打上「可以报销」标记（否则报销过的支出在界面上完全隐形）',
+    txnJs.includes('is_reimbursable = 1, updated_at = ?'), '');
+  ok('报销联动的两处 SQL 不再漏掉回收站里的支出（跨批恢复不会重复报销，也不会「已报销但收入不在账上」）',
+    txnJs.includes('AND deleted_at IS NOT NULL AND type IN (')
+    && txnJs.includes('AND reimbursed_at IS NULL AND type IN (')
+    && !txnJs.includes('AND related_id = ? AND deleted_at IS NULL'), '');
+  ok('恢复时分别报「已删除」与「已停用」',
+    txnJs.includes('let archived = 0;') && txnJs.includes('return { n, dangling, archived };')
+    && trJs.includes('const { n, dangling, archived } = txn.restoreTransactions(ids, ledgerId);')
+    && trJs.includes('已停用（不计入净资产）'), '');
+  ok('预算币种判据下沉到 createBudget（网页路由原来不拦外币，预警线会失真）',
+    planJs.includes('if (currency !== txn.baseCurrency()) {'), '');
+  ok('开放 API 更新流水时回填分摊（否则把金额改小后网页改不动这笔）',
+    openJs.includes('splits: txn.splitsOf(id),'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);
