@@ -493,7 +493,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('viewport 声明了 interactive-widget=resizes-content', /interactive-widget=resizes-content/.test(layout), '');
   ok('AI 面板的底边与高度跟着 --kb 抬', /\.ai-panel[\s\S]{0,400}?var\(--kb/.test(css), '');
   ok('app.js 在写 --kb（visualViewport 兜底；只写给 AI 面板、值没变不重写）',
-    /initKeyboardOffset[\s\S]{0,900}?setProperty\('--kb'/.test(js)
+    /initKeyboardOffset[\s\S]{0,2000}?setProperty\('--kb'/.test(js)
     && js.includes('if (kb === lastKb) return;')
     && js.includes("if (panel) panel.style.setProperty('--kb', kb + 'px');")
     && !js.includes("document.documentElement.style.setProperty('--kb'"), '');
@@ -3098,7 +3098,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !read('src/views/recurring.ejs').includes('font-size:11px')
     && !read('src/views/subscriptions.ejs').includes('font-size:11px'), '');
   ok('软键盘弹起时收起底栏（原来它正好盖住浏览器滚进视口的输入框）',
-    appJs.includes("document.body.classList.toggle('kb-open', kb > 0);")
+    appJs.includes("document.body.classList.toggle('kb-open', kb > 0 || shrunk);")
     && cssJs.includes('body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }'), '');
   ok('设置页 4 张表与报表的账户余额表不再用 responsive（窄屏原来会删掉「到期 / 时间 / 占账户总额」列）',
     !setView.includes('table class="table responsive"') && !repView.includes('table class="table responsive"'), '');
@@ -4342,6 +4342,36 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adminRoute.includes('auth.ROLE_LABEL[m.role] || m.role') && adminRoute.includes("auth.audit(req, 'scheduler.manual'")
     && util.includes("'scheduler.manual': '手动执行后台任务'") && util.includes("invite: '邀请链接'"), '');
   ok('成员页的只读角色说明与实际能力对齐', membersView.includes('创建<b>只读</b>令牌'), '');
+}
+
+// 第一百四十二批：PWA / 壳 / 离线（第十三轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const asJs = read('public/js/assistant.js');
+  const srv = read('server.js');
+  const layout = read('src/views/layout.ejs');
+  const sw = read('public/sw.js');
+  const offline = read('public/offline.html');
+  ok('非安全上下文（http:// 内网）单独报「需要 HTTPS」，不再引向「没找到麦克风」',
+    appJs.includes("'insecure-context': '语音输入需要 HTTPS 或 localhost")
+    && appJs.includes('if (window.isSecureContext === false) {') && appJs.includes('页面不是安全上下文（http://）'), '');
+  ok('软键盘：布局视口被压缩 + 有输入框聚焦也算键盘弹起（原来在它要解决的场景里恒不生效）',
+    appJs.includes('const baseH = window.innerHeight;')
+    && appJs.includes('const shrunk = baseH - window.innerHeight > 120 && typing();')
+    && appJs.includes("document.body.classList.toggle('kb-open', kb > 0 || shrunk);"), '');
+  ok('离线兜底：根路径 /sw.js + 兜底页 + 注册；只兜底整页导航，不缓存页面与接口',
+    srv.includes("app.get('/sw.js', (req, res) => {") && sw.includes("if (e.request.mode !== 'navigate') return;")
+    && offline.includes('当前离线') && layout.includes("navigator.serviceWorker.register('/sw.js')"), '');
+  ok('断网 / 恢复联网给提示',
+    appJs.includes('function initOfflineHint() {') && appJs.includes("toast('当前离线：链接暂时打不开，页内操作会提示失败', 'warn')"), '');
+  ok('顶栏用户菜单进浮层栈（壳里返回键先关菜单，而不是离开页面）',
+    appJs.includes('unreg = pushOverlay(() => closeDrop(false));'), '');
+  ok('/ai 页（inline 形态）也恢复会话过期前存下的内容',
+    asJs.includes('function restorePending() {') && (asJs.match(/restorePending\(\)/g) || []).length >= 3, '');
+  ok('manifest 与 apple-touch-icon 带版本参数',
+    srv.includes("manifest: APP_VERSION + '-' + assetStamp('manifest.webmanifest'),")
+    && layout.includes('/static/manifest.webmanifest?v=<%= assetV.manifest %>'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

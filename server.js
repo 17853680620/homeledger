@@ -321,6 +321,12 @@ app.use((req, res, next) => {
 });
 
 app.use('/static', express.static(path.join(ROOT, 'public'), { maxAge: '7d' }));
+// Service Worker 必须挂在根路径：放在 /static 下的话作用域只覆盖 /static/，兜不住整页导航。
+// 它只做「断网时给一个说明页」，不缓存任何页面与接口（见 public/sw.js）。
+app.get('/sw.js', (req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(ROOT, 'public', 'sw.js'));
+});
 
 // 探活要真的碰一下数据库：库坏了还一直回 200，监控永远不会报警。
 // 必须排在下面读库的全局中间件（会话、站点设置）之前：库坏了它们会先抛错，这里就回不到 503 而变成 500
@@ -440,6 +446,8 @@ app.use((req, res, next) => {
     // assistant.js 也要带版本参数：静态资源有 7 天缓存，不带的话改完助手脚本后
     // 浏览器与 APK 的 WebView 会继续跑旧版（转账草稿缺转入账户这类修复要等缓存过期才生效）
     assistant: APP_VERSION + '-' + assetStamp('js/assistant.js'),
+    // 清单与图标原来漏在版本戳名单外：改了 manifest / 换图标要等 7 天缓存过期才生效（已装的 PWA 与壳里的 WebView 都一样）
+    manifest: APP_VERSION + '-' + assetStamp('manifest.webmanifest'),
   };
   res.locals.helpers = util;
   res.locals.charts = charts;

@@ -35,6 +35,7 @@
     fab.classList.add('hidden');
     const closeBtn = $('aiClose');
     if (closeBtn) closeBtn.classList.add('hidden');
+    restorePending();
   }
 
   function esc(s) {
@@ -59,9 +60,10 @@
       document.querySelector('.skip-link')]
       .forEach((el) => window.hlSetInert(el, on));
   };
-  function open() {
-    if (inline) return;
-    // 会话过期跳转前存下的内容（见 send 的 401 分支）：登录回来打开面板就恢复，不用重打一遍
+  // 会话过期跳转前存下的内容（见 send 的 401 分支）：登录回来就恢复，不用重打一遍。
+  // 抽成函数：原来只写在 open() 里，而 /ai 页是 inline 形态、open() 第一行就 return ——
+  // 手机上浮动面板打不开，/ai 是唯一入口，那条路径上恢复永远不执行，文字与截图全丢。
+  function restorePending() {
     try {
       const raw = sessionStorage.getItem('hl-ai-pending');
       if (raw) {
@@ -71,6 +73,10 @@
         if (Array.isArray(saved.images) && saved.images.length) { pendingImages.push(...saved.images); renderThumbs(); }
       }
     } catch (err) { /* 读不到就当没有 */ }
+  }
+  function open() {
+    if (inline) return;
+    restorePending();
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;

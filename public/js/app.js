@@ -132,6 +132,9 @@
     'no-speech': '没听清，请再说一次',
     network: '语音识别需要联网',
     'audio-capture': '没找到可用的麦克风',
+    // 用 http:// 内网地址打开时 navigator.mediaDevices 整个不存在（MediaDevices 是 [SecureContext]）：
+    // 原来报「没找到可用的麦克风」，用户会去查麦克风硬件、系统权限、换浏览器 —— 方向全错
+    'insecure-context': '语音输入需要 HTTPS 或 localhost：现在是用 http:// 内网地址打开的，浏览器不提供麦克风。请改用 https 访问，或用 App。',
     // 下面两个是原生插件看门狗报的：系统语音服务没启动 / 启动了但一直不返回内容
     'no-start': '系统语音识别没有启动：这台手机的系统语音服务可能不可用',
     'no-result': '12 秒内没有收到任何识别结果：再点一次 🎤 会自动换一种识别方式（说完再出结果）',
@@ -698,6 +701,11 @@
         streamInFlight = 0;
         streamSawSpeech = false;
         finalSource = 'model'; // 没拿到流式会话时只有模型服务这一条路
+        // 只认显式的 false：老内核没有这个属性时不该被拦（它照样会在下面的 mediaDevices 检查里落到 audio-capture）
+        if (window.isSecureContext === false) {
+          if (cb.onError) cb.onError('insecure-context');
+          return;
+        }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (cb.onError) cb.onError('audio-capture');
           return;
@@ -959,6 +967,8 @@
       } catch (e) {
         lines.push('浏览器录音（getUserMedia）：失败 ' + ((e && e.name) || '') + ' ' + ((e && e.message) || ''));
       }
+    } else if (!window.isSecureContext) {
+      lines.push('页面不是安全上下文（http://）：浏览器不提供麦克风，语音输入整体不可用；请改用 https 或 localhost');
     } else {
       lines.push('浏览器录音（getUserMedia）：这个浏览器不支持');
     }
@@ -1912,20 +1922,31 @@
     const drop = $('#userMenuDrop');
     if (!btn || !drop) return;
     const sync = () => btn.setAttribute('aria-expanded', String(!drop.classList.contains('hidden')));
+    // 进浮层栈：壳里按返回键先关菜单，而不是直接离开页面（窄屏下这个下拉是全站唯一的「设置 / 退出登录」入口，
+    // 展开后误触返回键就整页跳走，正在填的内容静默丢失 —— 未保存守卫只拦链接点击与账本切换，拦不住返回键）
+    let unreg = null;
+    const closeDrop = (refocus) => {
+      drop.classList.add('hidden');
+      sync();
+      if (unreg) { unreg(); unreg = null; }
+      if (refocus) btn.focus();
+    };
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      drop.classList.toggle('hidden');
-      sync();
+      const willOpen = drop.classList.contains('hidden');
+      if (willOpen) {
+        drop.classList.remove('hidden');
+        sync();
+        unreg = pushOverlay(() => closeDrop(false));
+      } else {
+        closeDrop(false);
+      }
     });
     document.addEventListener('click', (e) => {
-      if (!drop.classList.contains('hidden') && !drop.contains(e.target)) { drop.classList.add('hidden'); sync(); }
+      if (!drop.classList.contains('hidden') && !drop.contains(e.target)) closeDrop(false);
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !drop.classList.contains('hidden')) {
-        drop.classList.add('hidden');
-        sync();
-        btn.focus();
-      }
+      if (e.key === 'Escape' && !drop.classList.contains('hidden')) closeDrop(true);
     });
   }
 
@@ -2150,16 +2171,32 @@
    * viewport 的 interactive-widget=resizes-content 只在 Chrome ≥108 生效（那时 innerHeight 会跟着缩，
    * 差值为 0，不会重复抬高）；iOS Safari 与老内核要靠 visualViewport 自己算。
    */
+  /** 断网 / 恢复联网时给一句提示：整页导航离线会进兜底页，页内操作会提示失败，用户不至于以为 App 坏了 */
+  function initOfflineHint() {
+    window.addEventListener('offline', () => toast('当前离线：链接暂时打不开，页内操作会提示失败', 'warn'));
+    window.addEventListener('online', () => toast('已恢复联网', 'success'));
+  }
+
   function initKeyboardOffset() {
     const vv = window.visualViewport;
     if (!vv) return;
     const panel = document.getElementById('aiPanel');
     let lastKb = -1;
+    // 页面刚加载时的布局视口高度（没有键盘）。viewport 的 interactive-widget=resizes-content 会让布局视口
+    // 跟着键盘一起缩，那时 innerHeight - vv.height 恒为 0 —— 只看这个差值永远判不出键盘弹起，
+    // 于是「收起底栏」这条规则在它要解决的那个场景（Chrome / 安卓 WebView）里成了死代码。
+    const baseH = window.innerHeight;
+    const typing = () => {
+      const a = document.activeElement;
+      return !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !/^(checkbox|radio|button|submit|file)$/.test(a.type || '');
+    };
     const sync = () => {
       const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
       // 键盘弹起时收起底栏（CSS 里 body.kb-open .mobile-nav）：底栏是 fixed，布局视口被压缩后
-      // 它紧贴键盘上沿，正好盖住浏览器滚进视口的输入框
-      document.body.classList.toggle('kb-open', kb > 0);
+      // 它紧贴键盘上沿，正好盖住浏览器滚进视口的输入框。
+      // 「布局视口被压缩（> 120px，避开地址栏收起带来的波动）+ 有输入框聚焦」同样算键盘弹起。
+      const shrunk = baseH - window.innerHeight > 120 && typing();
+      document.body.classList.toggle('kb-open', kb > 0 || shrunk);
       // 值没变就别写：--kb 原来写在 :root 上，继承型自定义属性一变就是整棵文档重算样式，而软键盘动画
       // 期间 resize / scroll 会连着触发十几次。现在只写给真正读它的 AI 面板（.ai-panel / .ai-panel-inline
       // 就是 #aiPanel 这一个元素），只读成员页没有面板、也就没人读它
@@ -2320,6 +2357,7 @@
       }
     } catch (err) { /* 没有 sessionStorage 就靠 Clear-Site-Data */ }
     toastBox(); // live region 先注册好，之后的 toast 才播报得出来
+    initOfflineHint();
     initKeyboardOffset();
     initSubmitGuard();
     initSidebar();
