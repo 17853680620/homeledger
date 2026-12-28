@@ -4559,6 +4559,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     smoke.includes('let pagesVisited = 0;') && smoke.includes('只走完了 ${pagesVisited}/${PAGES.length} 个页面'), '');
 }
 
+// 第一百四十八批：关键守卫的用例（乐观锁 / 调度补扣闸门 / 登出 / 调度互斥）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const runAll = read('test/run-all.js');
+  const guards = read('test/verify-guards.js');
+  ok('verify-guards 套件已登记进 run-all，覆盖四个此前零用例的守卫',
+    runAll.includes("'verify-guards.js',")
+    && guards.includes('流水编辑：签名过期时拒绝提交并说明原因')
+    && guards.includes('账户编辑：签名过期时拒绝提交并说明原因')
+    && guards.includes('补扣闸门：90 天前的期数只推进执行日、不入账')
+    && guards.includes('补扣闸门：单轮最多补 12 期')
+    && guards.includes('登出：服务端会话真的销毁了')
+    && guards.includes('调度互斥：已有一轮在跑时再触发报错'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

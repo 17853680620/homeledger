@@ -9,8 +9,9 @@
  *   · 测试请求只会打到上面这个固定的本地实例，且只接受站内相对路径
  *   · 写服务端库只允许这三处（都是构造「HTTP 接口已经拒绝 / 没法用 HTTP 造」的状态），其余一律走 HTTP：
  *       1. 本文件的 forceSetting()：改一条站点设置
- *       2. verify-core.js 的 require('../src/db').run(...)：把周期规则的执行日改到过去，构造积压场景
+ *       2. verify-core.js / verify-guards.js 的 require('../src/db').run(...)：把周期规则的执行日改到过去，构造积压场景
  *       3. verify-core.js 直接调 txnLib.createTransaction(s)：绕开 HTTP 验业务层的单笔 / 批量写入
+ *       4. verify-guards.js 进程内调 scheduler.runDailyAsync()：验调度互斥（同一轮里并发再触发一次）
  *     （另：verify-ai-image / verify-model-list / verify-subscriptions 也 require('../src/db')，
  *      但写的是它们自己的独立库，不碰服务端实例这份）
  */

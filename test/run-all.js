@@ -70,6 +70,7 @@ const SUITES = [
   'verify-outbound-http.js',
   'verify-config.js',
   'verify-log.js',
+  'verify-guards.js',
 ];
 
 function healthz(timeoutMs) {

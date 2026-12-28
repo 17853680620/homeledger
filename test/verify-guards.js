@@ -1,0 +1,212 @@
+'use strict';
+/**
+ * 回归：几个「出错了用户不会知道」的守卫（第十四轮测试审计发现它们零用例，或只被源码字符串钉住）
+ *   ① 乐观锁签名 expect_sig（流水编辑 + 账户编辑）：两个标签页 / 两个成员同时改同一笔，后写不能静默覆盖先写
+ *   ② 调度补扣的两道硬闸门：CATCH_UP_MAX（单轮最多 12 期）与 MAX_CATCHUP_DAYS（90 天前的期数只推进执行日、不入账）
+ *   ③ 登出：服务端会话真的销毁 + Clear-Site-Data + 审计
+ *   ④ 调度互斥：已有一轮在跑时再触发报错，且这一轮不会重复入账
+ *
+ * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
+ */
+const path = require('node:path');
+const { requireAdminPassword, check, summary, makeClient, openDb, one, many, localDate } = require('./lib/harness');
+
+const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥）';
+const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
+const ADMIN_PW = requireAdminPassword();
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null;
+
+(async () => {
+  const t0 = Date.now();
+  console.log(`\n=== ${TITLE} ===\n`);
+  const admin = makeClient();
+  await admin.get('/login');
+  const login = await admin.login(ADMIN_USER, ADMIN_PW);
+  if (!check('管理员登录', login.status === 200 && login.text.includes('总览'), `HTTP ${login.status}`)) {
+    process.exit(summary(TITLE));
+  }
+  // 等启动那一轮调度跑完（与 verify-core 同一口径：先等到启动定时器该触发的时刻，再手动触发一次）
+  await new Promise((r) => setTimeout(r, Math.max(0, 4000 - (Date.now() - t0))));
+  for (let i = 0; i < 40; i++) {
+    const r = await admin.post('/admin/run-scheduler', {});
+    if (!/已有一轮/.test(r.text)) break;
+    await new Promise((res) => setTimeout(res, 250));
+  }
+
+  if (!DATA_DIR) throw new Error('缺少 DATA_DIR：核对落库结果需要服务端数据目录');
+  const db = openDb();
+  const today = localDate();
+  const ledgerId = Number(one(db, 'SELECT id FROM ledgers ORDER BY id LIMIT 1').id);
+  const accId = Number(one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId).id);
+  const catId = Number(one(db, "SELECT id FROM categories WHERE kind = 'expense' AND parent_id IS NOT NULL ORDER BY id LIMIT 1").id);
+  const countOf = (sql, ...p) => Number(one(db, sql, ...p).c);
+
+  /* ------------------------------ ① 流水乐观锁 ------------------------------ */
+  {
+    await admin.post('/transactions', {
+      type: 'expense', amount: '10.00', txn_date: today, account_id: String(accId), category_id: String(catId),
+      merchant: '乐观锁回归', note: 'A 版',
+    });
+    const txnId = Number(one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND merchant = '乐观锁回归' ORDER BY id DESC LIMIT 1", ledgerId).id);
+    check('（前置）流水建得出来', Number.isInteger(txnId) && txnId > 0, `id=${txnId}`);
+
+    const editA = await admin.get(`/transactions/${txnId}/edit`);
+    const sigA = (editA.text.match(/name="expect_sig" value="([^"]+)"/) || [])[1] || '';
+    check('（前置）编辑页带「打开页面时」的内容签名', !!sigA, sigA.slice(0, 24));
+
+    // 另一个会话（B）改同一笔：B 用同一个签名提交 → 成功
+    const b = makeClient();
+    await b.get('/login');
+    await b.login(ADMIN_USER, ADMIN_PW);
+    const postB = await b.post(`/transactions/${txnId}`, {
+      type: 'expense', amount: '20.00', txn_date: today, account_id: String(accId), category_id: String(catId),
+      merchant: '乐观锁回归', note: 'B 版', expect_sig: sigA,
+    });
+    const afterB = one(db, 'SELECT note, amount_cents FROM transactions WHERE id = ?', txnId);
+    check('（前置）B 用当前签名提交成功', postB.status === 200 && String(afterB.note) === 'B 版' && Number(afterB.amount_cents) === 2000,
+      `note=${afterB.note} amount=${afterB.amount_cents} HTTP ${postB.status}`);
+
+    // A 用**旧签名**提交：必须被拒，库里的值还是 B 的
+    const stale = await admin.post(`/transactions/${txnId}`, {
+      type: 'expense', amount: '30.00', txn_date: today, account_id: String(accId), category_id: String(catId),
+      merchant: '乐观锁回归', note: 'A 覆盖版', expect_sig: sigA,
+    });
+    const afterStale = one(db, 'SELECT note, amount_cents FROM transactions WHERE id = ?', txnId);
+    check('流水编辑：签名过期时拒绝提交并说明原因（后写不静默覆盖先写）',
+      stale.status === 400 && /已被别处修改/.test(stale.text) && String(afterStale.note) === 'B 版' && Number(afterStale.amount_cents) === 2000,
+      `HTTP ${stale.status} note=${afterStale.note} amount=${afterStale.amount_cents}`);
+
+    // 不带签名的提交照常写（脚本 / 老页面）
+    const noSig = await admin.post(`/transactions/${txnId}`, {
+      type: 'expense', amount: '40.00', txn_date: today, account_id: String(accId), category_id: String(catId),
+      merchant: '乐观锁回归', note: '无签名版',
+    });
+    const afterNoSig = one(db, 'SELECT note FROM transactions WHERE id = ?', txnId);
+    check('流水编辑：不带签名照常写（口径没变严）', noSig.status === 200 && String(afterNoSig.note) === '无签名版', `note=${afterNoSig.note}`);
+  }
+
+  /* ------------------------------ ① 账户乐观锁 ------------------------------ */
+  {
+    await admin.post('/accounts', { name: '乐观锁账户', type: 'cash', initial_balance: '0' });
+    const lockAccId = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '乐观锁账户'", ledgerId).id);
+    const page = await admin.get('/accounts');
+    const formStart = page.text.indexOf(`action="/accounts/${lockAccId}"`);
+    const block = formStart >= 0 ? page.text.slice(formStart, page.text.indexOf('</form>', formStart)) : '';
+    const sig = (block.match(/name="expect_sig" value="([^"]+)"/) || [])[1] || '';
+    check('（前置）账户编辑表单带内容签名', !!sig, sig.slice(0, 24));
+
+    const b = makeClient();
+    await b.get('/login');
+    await b.login(ADMIN_USER, ADMIN_PW);
+    await b.post(`/accounts/${lockAccId}`, { name: 'B 改过的账户', type: 'cash', initial_balance: '0', include_in_net: '1', expect_sig: sig });
+    const afterB = one(db, 'SELECT name FROM accounts WHERE id = ?', lockAccId);
+    check('（前置）B 用当前签名改账户成功', String(afterB.name) === 'B 改过的账户', `name=${afterB.name}`);
+
+    const stale = await admin.post(`/accounts/${lockAccId}`, {
+      name: 'A 覆盖的账户', type: 'cash', initial_balance: '0', include_in_net: '1', expect_sig: sig,
+    });
+    const afterStale = one(db, 'SELECT name FROM accounts WHERE id = ?', lockAccId);
+    check('账户编辑：签名过期时拒绝提交并说明原因（初始余额不会被静默回滚）',
+      /这个账户刚被别人改过/.test(stale.text) && String(afterStale.name) === 'B 改过的账户', `name=${afterStale.name}`);
+  }
+
+  /* ------------------------------ ② 调度补扣的两道闸门 ------------------------------ */
+  const dbw = require('../src/db');
+  {
+    // MAX_CATCHUP_DAYS = 90：执行日改到 400 天前的月度规则，只有最近 90 天内的期数入账，更早的只推进执行日
+    await admin.post('/recurring', {
+      name: '超期积压', item_type: 'expense', item_amount: '5', item_category_id: catId, item_account_id: accId,
+      frequency: 'monthly', next_run_at: today, auto_post: '1',
+    });
+    const ruleId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '超期积压'").id);
+    dbw.run('UPDATE recurring_rules SET next_run_at = ? WHERE id = ?', localDate(-400), ruleId);
+    const cnt = () => countOf("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%超期积压%'");
+    const before = cnt();
+    await admin.post('/admin/run-scheduler', {});
+    const rows = many(db, "SELECT txn_date FROM transactions WHERE source = 'recurring' AND note LIKE '%超期积压%' ORDER BY txn_date");
+    const posted = rows.length - before;
+    const cutoff = localDate(-90);
+    const allWithinCutoff = rows.every((r) => String(r.txn_date) >= cutoff);
+    const next = String(one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', ruleId).n);
+    check('补扣闸门：90 天前的期数只推进执行日、不入账',
+      posted >= 1 && posted <= 4 && allWithinCutoff && next > today,
+      `入账 ${posted} 期、最早 ${rows[0] ? rows[0].txn_date : '-'}、执行日 ${next}`);
+    check('被跳过的旧期数有通知（钱没记、执行日却推走了）',
+      countOf("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:skipold:%'") >= 1,
+      `skipold 通知 ${countOf("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:skipold:%'")} 条`);
+  }
+  {
+    // CATCH_UP_MAX = 12：执行日改到 40 天前的日更规则，单轮最多补 12 期，下一轮再补 12 期
+    await admin.post('/recurring', {
+      name: '日更积压', item_type: 'expense', item_amount: '3', item_category_id: catId, item_account_id: accId,
+      frequency: 'daily', next_run_at: today, auto_post: '1',
+    });
+    const ruleId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '日更积压'").id);
+    dbw.run('UPDATE recurring_rules SET next_run_at = ? WHERE id = ?', localDate(-40), ruleId);
+    const cnt = () => countOf("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%日更积压%'");
+    const before = cnt();
+    await admin.post('/admin/run-scheduler', {});
+    const first = cnt() - before;
+    await admin.post('/admin/run-scheduler', {});
+    const second = cnt() - before;
+    check('补扣闸门：单轮最多补 12 期，下一轮再补 12 期（停机两年回来不会一次性把余额改乱）',
+      first === 12 && second === 24, `第一轮 ${first}、两轮共 ${second}`);
+  }
+
+  /* ------------------------------ ③ 登出 ------------------------------ */
+  {
+    const c = makeClient();
+    await c.get('/login');
+    const lg = await c.login(ADMIN_USER, ADMIN_PW);
+    check('（前置）第二个会话登录成功', lg.status === 200 && lg.text.includes('总览'), `HTTP ${lg.status}`);
+    // Cookie 里是 express-session 的签名值 `s:<sid>.<签名>`（且 URL 编码），库里存的是未签名的 <sid>
+    const rawSid = (c.cookie.match(/hl\.sid=([^;]+)/) || [])[1] || '';
+    let signed = rawSid;
+    try { signed = decodeURIComponent(rawSid); } catch { /* 解不出来就按原样查 */ }
+    const sid = signed.startsWith('s:') ? signed.slice(2).split('.')[0] : signed;
+    const rowsBefore = countOf('SELECT COUNT(*) AS c FROM sessions WHERE sid = ?', sid);
+    check('（前置）服务端有这条会话', !!sid && rowsBefore === 1, `sid=${sid.slice(0, 8)}… 行数 ${rowsBefore}`);
+
+    const out = await c.post('/logout', {}, { noFollow: true });
+    const csd = String(out.headers['clear-site-data'] || '');
+    check('登出：302 到 /login?loggedout=1 并带 Clear-Site-Data',
+      out.status === 302 && /^\/login\?loggedout=1/.test(String(out.location || '')) && /cache/.test(csd) && /storage/.test(csd),
+      `HTTP ${out.status} location=${out.location} Clear-Site-Data=${csd}`);
+    const rowsAfter = countOf('SELECT COUNT(*) AS c FROM sessions WHERE sid = ?', sid);
+    check('登出：服务端会话真的销毁了（库里的会话行没了，拿旧 sid 也进不来）', rowsAfter === 0, `会话行 ${rowsBefore} → ${rowsAfter}`);
+    const again = await c.req('GET', '/', { noFollow: true });
+    check('登出：之后的请求被重定向回登录页',
+      again.status === 302 && /^\/login/.test(String(again.location || '')), `HTTP ${again.status} location=${again.location}`);
+    check('登出：写审计（销毁成功之后才写）',
+      countOf("SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'logout'") >= 1,
+      `logout 审计 ${countOf("SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'logout'")} 条`);
+  }
+
+  /* ------------------------------ ④ 调度互斥 ------------------------------ */
+  {
+    // 造 60 条今天到期的规则，让一轮跑得够久（互斥才有窗口）
+    for (let i = 0; i < 60; i++) {
+      await admin.post('/recurring', {
+        name: `互斥${i}`, item_type: 'expense', item_amount: '1', item_category_id: catId, item_account_id: accId,
+        frequency: 'monthly', next_run_at: today, auto_post: '1',
+      });
+    }
+    const sch = require('../src/lib/scheduler');
+    const cnt = () => countOf("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%互斥%'");
+    const before = cnt();
+    const first = sch.runDailyAsync();
+    await new Promise((r) => setTimeout(r, 20));
+    let secondErr = null;
+    try { await sch.runDailyAsync(); } catch (e) { secondErr = e; }
+    const r1 = await first;
+    const after = cnt();
+    check('调度互斥：已有一轮在跑时再触发报错', !!secondErr && /已有一轮/.test(String(secondErr.message)),
+      String(secondErr && secondErr.message));
+    check('调度互斥：这一轮只入账一次（60 条规则各一笔）',
+      after - before === 60 && !(r1 && r1.errors && r1.errors.length),
+      `入账 ${after - before} 笔，错误 ${r1 && r1.errors ? r1.errors.length : 0} 条`);
+  }
+
+  db.close();
+  process.exit(summary(TITLE));
+})().catch((e) => { console.error('脚本异常：', e && e.stack ? e.stack : e); process.exit(1); });
