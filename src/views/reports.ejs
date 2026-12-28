@@ -235,13 +235,15 @@
     <% if (!members.length) { %>
       <div class="empty">没有数据</div>
     <% } else { %>
+      <%# 每人一条进度条都要「成员里最大的支出」：原来在循环里重算（M² 次数组分配），提到循环外算一次 %>
+      <% var maxMemberExpense = Math.max.apply(null, members.map(function(x){ return Number(x.expense); }).concat([1])); %>
       <% members.forEach(function(m){ %>
         <div class="mb12">
           <div class="row between small">
             <span><span class="avatar" style="<%= helpers.avatarStyle(m.color) %>;width:20px;height:20px;font-size:10px;display:inline-grid;vertical-align:-5px"><%= helpers.initials(m.name) %></span> <%= m.name %></span>
             <span class="muted"><%= m.cnt %> 笔 · 支出 <b class="amount expense"><%= helpers.fmtAmount(m.expense) %></b></span>
           </div>
-          <div class="mt8"><%- charts.progressBar(m.expense, Math.max.apply(null, members.map(function(x){ return Number(x.expense); }).concat([1])), { color: m.color }) %></div>
+          <div class="mt8"><%- charts.progressBar(m.expense, maxMemberExpense, { color: m.color }) %></div>
         </div>
       <% }); %>
     <% } %>

@@ -126,7 +126,6 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
   const H = compact ? Math.min(height, 190) : height;
   const padL = 58, padR = compact ? 8 : 16, padT = compact ? 28 : 32, padB = compact ? 26 : 30;
   const fs = compact ? 12 : 11;
-  const labelEvery = compact ? 8 : 14;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Number(v) || 0));
@@ -136,6 +135,10 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
   const min = rawMin < 0 ? -niceMax(Math.abs(rawMin)) : 0;
   const span = max - min || 1;
   const n = labels.length;
+  // 圆点 + <title> 是给鼠标悬停看具体数值的：点太多时（一年以上）横轴每个点不到 1px，730 个圆点会糊成
+  // 一条粗线、<title> 也读不出是哪天。只按步长抽样保留圆点与悬停提示；折线本身仍画全部数据点，走势不变。
+  const MAX_DOTS = 90;
+  const dotStep = n > MAX_DOTS ? Math.ceil(n / MAX_DOTS) : 1;
   const xAt = (i) => padL + (n === 1 ? innerW / 2 : (innerW * i) / (n - 1));
   const yAt = (v) => padT + innerH - ((Number(v || 0) - min) / span) * innerH;
 
@@ -166,12 +169,20 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
     }
     s += `<path d="${d}" fill="none" style="stroke:${esc(se.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
     pts.forEach((p, i) => {
+      if (i % dotStep !== 0 && i !== n - 1) return;
       // 数据点的白底要跟着主题走：写死 #fff 的话深色主题下会是一个刺眼的白点
       s += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.8" style="fill:var(--card);stroke:${esc(se.color)}" stroke-width="2"><title>${esc(se.name)} ${esc(labels[i])}：${nf(se.data[i])}${esc(valueUnit)}</title></circle>`;
     });
   });
+  // 横轴标签按可用宽度算步长：原来写死「隔一个画一个」，区间超过约 45 天就必然重叠
+  // （366 个「12-28」挤在 646px 里：间距 1.8px、字宽 30px）。标签宽度按字符数估（月标签 7 字、日标签 5 字）。
+  const labelPx = Math.max(34, (labels[0] || '').length * (compact ? 6.6 : 6.1) + 8);
+  const maxLabels = Math.max(2, Math.floor(innerW / labelPx));
+  const labelStep = Math.max(1, Math.ceil(n / maxLabels));
   labels.forEach((lab, i) => {
-    if (n > labelEvery && i % 2 !== 0 && i !== n - 1) return;
+    const last = i === n - 1;
+    // 末尾那个日期离前一个太近就只留末尾，否则两个日期会叠在一起
+    if (i % labelStep !== 0 && !(last && (n - 1) % labelStep >= Math.ceil(labelStep / 2))) return;
     s += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" font-size="${fs}" style="fill:${C.axis}" text-anchor="middle">${esc(lab)}</text>`;
   });
   let lx = padL;

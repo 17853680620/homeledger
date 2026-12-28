@@ -490,7 +490,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const js = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
   ok('viewport 声明了 interactive-widget=resizes-content', /interactive-widget=resizes-content/.test(layout), '');
   ok('AI 面板的底边与高度跟着 --kb 抬', /\.ai-panel[\s\S]{0,400}?var\(--kb/.test(css), '');
-  ok('app.js 在写 --kb（visualViewport 兜底）', /initKeyboardOffset[\s\S]{0,400}?setProperty\('--kb'/.test(js), '');
+  ok('app.js 在写 --kb（visualViewport 兜底；只写给 AI 面板、值没变不重写）',
+    /initKeyboardOffset[\s\S]{0,900}?setProperty\('--kb'/.test(js)
+    && js.includes('if (kb === lastKb) return;')
+    && js.includes("if (panel) panel.style.setProperty('--kb', kb + 'px');")
+    && !js.includes("document.documentElement.style.setProperty('--kb'"), '');
 }
 
 // 吸顶的日期条不能被顶栏盖住：偏移要等于顶栏实际高度（宽屏 69px = padding 14×2 + 按钮 40 + 边框 1；
@@ -1968,7 +1972,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && formView.includes("b.setAttribute('aria-pressed', String(b.dataset.type === type))")
     && formView.includes('<button type="button" class="cat-item')
     && !formView.includes('role="radio"') && !formView.includes('aria-checked=')
-    && appJs.includes("i.setAttribute('aria-pressed', String(i === item))"), '');
+    && appJs.includes("const item = e.target.closest('.cat-item');")
+    && appJs.includes("item.setAttribute('aria-pressed', 'true');")
+    && appJs.includes("prev.setAttribute('aria-pressed', 'false');"), '');
   ok('抽屉打开时底部导航与 AI 浮层也被锁住（原来只在 main 里设 inert，Tab 会逃出抽屉）',
     appJs.includes("[$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock))"), '');
   ok('数字格式化只限记账表单（搜索页的金额区间原来被改成 1500.00 / 1e3 → 1000.00）',
@@ -3222,6 +3228,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && asstJs.includes('mask.focus({ preventScroll: true });')
     && asstJs.includes('if (!talkBtn.hidden) talkBtn.focus({ preventScroll: true });')
     && layoutView.includes('id="aiText" rows="1" aria-label="输入消费内容"'), '');
+}
+
+// 第一百零七批：前端大列表与图表性能（第七轮审计里复核成立的部分）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const charts = read('src/lib/charts.js');
+  const css = read('public/css/app.css');
+  const appJs = read('public/js/app.js');
+  const asstJs = read('public/js/assistant.js');
+  const layoutView = read('src/views/layout.ejs');
+  const reportsView = read('src/views/reports.ejs');
+
+  ok('折线图的圆点按步长抽样（730 个点不再各画一个圆 + 一个 title），标签步长按可用宽度算',
+    charts.includes('const MAX_DOTS = 90;')
+    && charts.includes('const dotStep = n > MAX_DOTS ? Math.ceil(n / MAX_DOTS) : 1;')
+    && charts.includes('if (i % dotStep !== 0 && i !== n - 1) return;')
+    && charts.includes('const labelStep = Math.max(1, Math.ceil(n / maxLabels));')
+    && !charts.includes('labelEvery'), '');
+  ok('语音波形改写 transform（不再每帧改 height 并重启 height 过渡）',
+    css.includes('transition: transform .09s linear; }')
+    && asstJs.includes("b.style.transform = 'scaleY(' + (h / 8).toFixed(3) + ')';")
+    && asstJs.includes("bars.forEach((b) => { b.style.transform = 'scaleY(1)'; });")
+    && !asstJs.includes("b.style.height = Math.round(h) + 'px';"), '');
+  ok('分类栅格改成事件委托 + 只改上一个与当前两个元素（原来约 200 个监听、每次点击全量重写）',
+    appJs.includes("const item = e.target.closest('.cat-item');")
+    && appJs.includes("const prev = lastCat && lastCat.classList.contains('selected') ? lastCat : form.querySelector('.cat-item.selected');")
+    && !appJs.includes("$$('.cat-item').forEach((item) => {")
+    && css.includes('transition: border-color .13s, color .13s, background-color .13s;'), '');
+  ok('AI 气泡里的截图在成功后换成落盘 URL（data URL 字符串不再永久留在 DOM 里）',
+    asstJs.includes('data.images.length === images.length')
+    && asstJs.includes('if (imgs[i] && sv && sv.url) imgs[i].src = sv.url;'), '');
+  ok('只读成员页不再下载 assistant.js；报表成员对比的最大值提到循环外算一次',
+    layoutView.includes('<% if (ledger && canWrite(ledger.role)) { %><script src="/static/js/assistant.js?v=<%= assetV.assistant %>" defer></script><% } %>')
+    && reportsView.includes('var maxMemberExpense = Math.max.apply(null, members.map(')
+    && !reportsView.includes('progressBar(m.expense, Math.max.apply(null, members.map('), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

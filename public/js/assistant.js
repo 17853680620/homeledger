@@ -365,7 +365,7 @@
         this.state = 'transcribing';
         if (this.timer) { clearInterval(this.timer); this.timer = 0; }
         if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
-        bars.forEach((b) => { b.style.height = '8px'; });
+        bars.forEach((b) => { b.style.transform = 'scaleY(1)'; });
         this.setHint();
       },
       setHint() {
@@ -387,7 +387,9 @@
         bars.forEach((b, i) => {
           const wave = Math.abs(Math.sin(i * 0.7 + t / 140));
           const h = hasLevel ? 8 + this.level * 34 * (0.35 + 0.65 * wave) : 8 + 6 * wave;
-          b.style.height = Math.round(h) + 'px';
+          // 写 transform 而不是 height：合成层属性，不触发布局（原来每帧改 height 且带 height 过渡，
+          // 等于每帧重启一次过渡 → 每帧一次样式重算 + 布局 + 整屏遮罩重绘）
+          b.style.transform = 'scaleY(' + (h / 8).toFixed(3) + ')';
         });
       },
       fail(msg) { this.close(); addBubble('bot error', esc(msg)); },
@@ -774,6 +776,13 @@
       hideTyping();
       // 会话过期：401 的 JSON 里带 redirect，直接跳登录页，别让用户停在失效页面上
       if (!res.ok && data.redirect) { window.location.href = data.redirect; return; }
+      // 成功后把气泡里的 data URL 换成落盘后的 URL：8MB 原图的 data URL 是 10.7MB 的字符串，留在 DOM 里
+      // 一直占内存、不能被回收（一次发 6 张就是 60MB+，连着发几十张上 GB）。只有「存下来的张数与发出的
+      // 一致」才按下标换 —— 有图存失败时 saved 会少几个，按下标换会张冠李戴；失败分支不动（还要重发）。
+      if (res.ok && data.ok && Array.isArray(data.images) && data.images.length === images.length) {
+        const imgs = userBubble.querySelectorAll('img');
+        data.images.forEach((sv, i) => { if (imgs[i] && sv && sv.url) imgs[i].src = sv.url; });
+      }
       if (!res.ok || !data.ok) {
         const msg = data.error || (data.errors && data.errors.join('；')) || (res.ok ? '识别失败，请稍后重试' : httpErrorText(res.status));
         const isCfg = data.code === 'not_configured' || /尚未配置|未配置/.test(msg);

@@ -485,7 +485,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 10px 4px; border-radius: var(--radius-sm); border: 1px solid var(--border);
   background: var(--card); cursor: pointer; font-size: var(--fs-xs); color: var(--text-2);
-  text-align: center; transition: all .13s;
+  /* 只过渡会变的三个属性：transition: all 会把选中态的 font-weight 也拿去动画（字重变化会触发文字重排） */
+  text-align: center; transition: border-color .13s, color .13s, background-color .13s;
   /* 现在是 <button>（aria-pressed 在 link 角色上无效）：补上继承，否则会用浏览器默认字体与行高 */
   font-family: inherit; line-height: inherit;
 }
@@ -1047,7 +1048,9 @@ body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }
   background: var(--primary); vertical-align: -2px; animation: voBlink 1s steps(2) infinite;
 }
 .vo-wave { display: flex; align-items: center; justify-content: center; gap: 4px; height: 48px; margin: 14px 0 8px; }
-.vo-wave i { width: 5px; height: 8px; border-radius: var(--radius-xs); background: var(--primary); transition: height .09s linear; }
+/* 波形：JS 每帧改的是 transform（合成层属性，不触发布局），原来改 height 加上 transition: height
+   等于每帧重启一次过渡 → 每帧一次样式重算 + 布局 + 整屏遮罩重绘。视觉与原来一致（中心向上下伸缩） */
+.vo-wave i { width: 5px; height: 8px; border-radius: var(--radius-xs); background: var(--primary); transition: transform .09s linear; }
 .vo-meta { display: flex; justify-content: center; gap: 10px; font-size: var(--fs-sm); color: var(--muted); }
 .vo-hint { margin-top: 10px; font-size: var(--fs-md); color: var(--muted); }
 /* 手指上滑进取消区：整块变红，提示也换成「松开取消」 */

@@ -384,11 +384,15 @@ function readServerLog() {
       problems.push('[设置页] 切到 #ai 后账号面板仍然可见');
     }
 
-    // 软键盘高度要写进 --kb（AI 面板靠它抬底边）；没弹键盘时应该是 0px
+    // 软键盘高度要写进 --kb（AI 面板靠它抬底边）；没弹键盘时应该是 0px。
+    // 只写在 #aiPanel 上（不写 :root：继承型自定义属性一变就是整棵文档重算样式）
     current = '软键盘偏移变量';
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
-    const kb = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--kb').trim());
-    if (kb !== '0px') problems.push(`[软键盘] --kb 应为 0px（没弹键盘时），实际「${kb || '未写入'}」`);
+    const kb = await page.evaluate(() => {
+      const p = document.getElementById('aiPanel');
+      return p ? getComputedStyle(p).getPropertyValue('--kb').trim() : 'no-panel';
+    });
+    if (kb !== '0px') problems.push(`[软键盘] #aiPanel 的 --kb 应为 0px（没弹键盘时），实际「${kb || '未写入'}」`);
 
     // 无障碍：toast 的 live region 必须常驻（读屏只在已注册的 live region 内容变化时播报）
     current = '无障碍';

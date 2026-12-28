@@ -1011,19 +1011,26 @@
     // 类型切换由模板内联脚本统一处理（主类型 + 更多类型都写 #f-type）。
     // 这里原先还有一份只绑主类型的副本：两套实现互相覆盖，且「更多类型」漏写隐藏域会记错类型。
 
-    // 分类选择
-    $$('.cat-item').forEach((item) => {
-      item.addEventListener('click', (e) => {
-        e.preventDefault();
-        $('#f-category').value = item.dataset.id;
-        // 选中状态原来只有 class：读屏看不出选了哪个分类
-        $$('.cat-item').forEach((i) => {
-          i.classList.toggle('selected', i === item);
-          i.setAttribute('aria-pressed', String(i === item));
-        });
-        const hint = $('#cat-hint');
-        if (hint) hint.textContent = item.dataset.path || item.dataset.name || '';
-      });
+    // 分类选择：约 200 个按钮，原来每个都挂一个监听、点一下再全量重写一遍 class 与 aria-pressed。
+    // 改成在表单上委托一个监听 + 只改「上一个选中项」和「当前项」两个元素。
+    let lastCat = null;
+    form.addEventListener('click', (e) => {
+      const item = e.target.closest('.cat-item');
+      if (!item) return;
+      e.preventDefault();
+      $('#f-category').value = item.dataset.id;
+      // 选中状态原来只有 class：读屏看不出选了哪个分类。
+      // 上一个选中项可能来自服务端预渲染或模板内联脚本（切收支类型时会清空），所以以 DOM 为准
+      const prev = lastCat && lastCat.classList.contains('selected') ? lastCat : form.querySelector('.cat-item.selected');
+      if (prev && prev !== item) {
+        prev.classList.remove('selected');
+        prev.setAttribute('aria-pressed', 'false');
+      }
+      item.classList.add('selected');
+      item.setAttribute('aria-pressed', 'true');
+      lastCat = item;
+      const hint = $('#cat-hint');
+      if (hint) hint.textContent = item.dataset.path || item.dataset.name || '';
     });
 
     // 分账行
@@ -2000,12 +2007,19 @@
   function initKeyboardOffset() {
     const vv = window.visualViewport;
     if (!vv) return;
+    const panel = document.getElementById('aiPanel');
+    let lastKb = -1;
     const sync = () => {
       const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-      document.documentElement.style.setProperty('--kb', kb + 'px');
       // 键盘弹起时收起底栏（CSS 里 body.kb-open .mobile-nav）：底栏是 fixed，布局视口被压缩后
       // 它紧贴键盘上沿，正好盖住浏览器滚进视口的输入框
       document.body.classList.toggle('kb-open', kb > 0);
+      // 值没变就别写：--kb 原来写在 :root 上，继承型自定义属性一变就是整棵文档重算样式，而软键盘动画
+      // 期间 resize / scroll 会连着触发十几次。现在只写给真正读它的 AI 面板（.ai-panel / .ai-panel-inline
+      // 就是 #aiPanel 这一个元素），只读成员页没有面板、也就没人读它
+      if (kb === lastKb) return;
+      lastKb = kb;
+      if (panel) panel.style.setProperty('--kb', kb + 'px');
     };
     vv.addEventListener('resize', sync);
     vv.addEventListener('scroll', sync);

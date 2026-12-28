@@ -235,6 +235,7 @@
 <% } %>
 
 <script src="/static/js/app.js?v=<%= assetV.js %>" defer></script>
-<script src="/static/js/assistant.js?v=<%= assetV.assistant %>" defer></script>
+<%# 只读成员页没有 #aiFab / #aiPanel：assistant.js 开头找不到这两个元素就直接 return，却照样下载解析 44KB %>
+<% if (ledger && canWrite(ledger.role)) { %><script src="/static/js/assistant.js?v=<%= assetV.assistant %>" defer></script><% } %>
 </body>
 </html>
