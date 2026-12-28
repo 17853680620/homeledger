@@ -559,6 +559,9 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_txn_ledger_alive_date ON transactions(le
 // 首页「待报销」卡片：WHERE ledger_id=? AND deleted_at IS NULL AND is_reimbursable=1 AND reimbursed_at IS NULL。
 // 原来只能按 (ledger_id, deleted_at) 扫完整本未删除流水再逐行过滤（20 万行约 204ms），补齐这两列后是索引范围扫。
 db.exec('CREATE INDEX IF NOT EXISTS idx_txn_reimburse ON transactions(ledger_id, deleted_at, is_reimbursable, reimbursed_at);');
+// 明细页 / 搜索页的「总笔数 + 合计」聚合（无关键词时不 JOIN 分类 / 账户表）：覆盖索引让这条聚合不回表。
+// 带 JOIN 时覆盖索引失效 —— 两者必须配套，见 txn.listTransactions 里的 aggFrom。
+db.exec('CREATE INDEX IF NOT EXISTS idx_txn_agg ON transactions(ledger_id, deleted_at, type, amount_base_cents);');
 
 // 以下查询此前都是全表扫描，同样放在补列之后建（幂等，老库升级可重复执行）：
 //   · transactions(ledger_id, updated_at)：开放 API /changes 轮询 WHERE ledger_id=? AND updated_at>=? ORDER BY updated_at

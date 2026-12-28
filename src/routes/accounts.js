@@ -44,16 +44,21 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   const overview = txn.accountOverview(ledgerId);
   const archived = fd.archivedAccounts(ledgerId);
   // 最近 30 天各账户流水：交给余额引擎按实际余额变动算，转账的收款账户才会计入流入，
-  // 也免得手写的类型清单与内核口径各说各话
+  // 也免得手写的类型清单与内核口径各说各话。
+  // 先按（类型, 付款账户, 收款账户）聚合再算：txnEffects 只看这四个字段且是线性的（与账户明细页同一写法），
+  // 行数从「笔数」降到「类型 × 账户组合数」——单月导入几万行的账本不会整段物化进 JS。
   const flowRows = all(
     // 含今天在内共 30 天：写 -30 day 会连今天一起算成 31 天，与卡片上的「近30天」差一天
-    `SELECT type, amount_base_cents, account_id, to_account_id FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-29 day')`,
+    `SELECT type, SUM(amount_base_cents) AS amt, account_id, to_account_id FROM transactions
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-29 day')
+     GROUP BY type, account_id, to_account_id`,
     ledgerId, todayStr()
   );
   const flowMap = new Map();
   for (const t of flowRows) {
-    for (const e of txnEffects(t)) {
+    for (const e of txnEffects({
+      type: t.type, amount_base_cents: Number(t.amt), account_id: t.account_id, to_account_id: t.to_account_id,
+    })) {
       const cur = flowMap.get(e.accountId) || { out: 0, inflow: 0 };
       if (e.delta < 0) cur.out += Math.abs(e.delta);
       else if (e.delta > 0) cur.inflow += e.delta;

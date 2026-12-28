@@ -2806,6 +2806,23 @@ console.log(out.join('\n'));
     && preJs.includes('const id = resolveAcc(cand);'), '');
 }
 
+// 第九十二批：明细聚合无关键词时不 JOIN + 覆盖索引、账户页近 30 天先聚合
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const dbJs = read('src/db.js');
+  const accJs = read('src/routes/accounts.js');
+
+  ok('明细 / 搜索的聚合在无关键词时不 JOIN 分类与账户表（否则覆盖索引失效）',
+    txnJs.includes('const aggFrom = f.keyword') && txnJs.includes(": 'transactions t';")
+    && txnJs.includes('FROM ${aggFrom} WHERE ${sql}'), '');
+  ok('聚合用的覆盖索引已加（与「不 JOIN」配套，单独做哪一样都不提速）',
+    dbJs.includes('idx_txn_agg ON transactions(ledger_id, deleted_at, type, amount_base_cents)'), '');
+  ok('账户页近 30 天先按（类型, 付款账户, 收款账户）聚合再跑余额引擎（与账户明细页同一写法）',
+    accJs.includes('SUM(amount_base_cents) AS amt, account_id, to_account_id FROM transactions')
+    && accJs.includes('GROUP BY type, account_id, to_account_id'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);
