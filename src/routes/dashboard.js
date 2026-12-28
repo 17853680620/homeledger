@@ -52,7 +52,11 @@ router.get('/', auth.requireLogin, (req, res) => {
   // 按日期分组：最近 8 笔常常跨好几天，原来模板把它们全挂在最新一天的标题下，用户会照着错的日期核对金额。
   // groupByDate 内部会补「关联了几张截图」，不用再单独调一次 attachCounts。
   const recentGroups = txn.groupByDate(recent);
-  const todayList = txn.listTransactions(ledgerId, { from: todayStr(), to: todayStr(), pageSize: 100 }).rows;
+  // 今日速览按全量口径取：原来拉 100 行在视图里累加，当天超过 100 笔（批量导入、开放 API 补记）时
+  // 金额与笔数都少算，页面上也没有任何截断提示。listTransactions 的 sum / total 本身就是全量口径。
+  const todayAgg = txn.listTransactions(ledgerId, { from: todayStr(), to: todayStr(), pageSize: 1 });
+  const todayExpense = Number(todayAgg.sum?.expense || 0);
+  const todayCount = Number(todayAgg.total || 0);
 
   const debts = all(
     "SELECT direction, COUNT(*) AS cnt, COALESCE(SUM(balance_cents),0) AS total FROM debts WHERE ledger_id = ? AND status = 'open' GROUP BY direction",
@@ -87,7 +91,8 @@ router.get('/', auth.requireLogin, (req, res) => {
     budgets,
     recent,
     recentGroups,
-    todayList,
+    todayExpense,
+    todayCount,
     debts,
     goals,
     upcoming,
@@ -188,6 +193,8 @@ router.get('/search', auth.requireLogin, (req, res) => {
     memberId: req.query.member_id ? Number(req.query.member_id) : null,
     tagId: req.query.tag_id ? Number(req.query.tag_id) : null,
     source: first(req.query.source) || '',
+    // 报销筛选原来只在明细页有：搜索页传了也被忽略（f 里没这个键），页面照样显示「找到 N 笔」
+    reimbursable: first(req.query.reimbursable) || '',
     from: invalidDates.length ? '' : fromRaw,
     to: invalidDates.length ? '' : toRaw,
     minCents,
@@ -202,7 +209,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   // page / pageSize 是分页不是筛选，不参与判定。
   const hasQuery = Boolean(
     f.keyword || f.type || f.categoryId !== null || f.accountId !== null || f.memberId !== null
-    || f.tagId !== null || f.source || f.from || f.to || f.minCents !== null || f.maxCents !== null
+    || f.tagId !== null || f.source || f.reimbursable || f.from || f.to || f.minCents !== null || f.maxCents !== null
     || f.sort !== 'date_desc'
   );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };

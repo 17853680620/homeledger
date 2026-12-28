@@ -2,7 +2,6 @@
   var expDelta = prev.expense > 0 ? ((cur.expense - prev.expense) / prev.expense) * 100 : 0;
   var incDelta = prev.income > 0 ? ((cur.income - prev.income) / prev.income) * 100 : 0;
   var donutItems = cats.map(function(c){ return { name: c.name, value: c.total / 100, color: c.color }; });
-  var todayExpense = todayList.filter(function(t){ return t.is_expense; }).reduce(function(s,t){ return s + t.amount_base_cents; }, 0);
 %>
 
 <div class="grid grid-4 mb16">
@@ -112,7 +111,7 @@
         </div>
         <div class="right">
           <div class="tiny muted">今日笔数</div>
-          <div class="amount" style="font-size:20px"><%= todayList.length %></div>
+          <div class="amount" style="font-size:20px"><%= todayCount %></div>
         </div>
       </div>
       <div class="row">
@@ -212,6 +211,9 @@
           <span class="amount <%= d.direction === 'receivable' ? 'income' : 'expense' %>"><%= helpers.money(d.total, baseCurrency) %></span>
         </div>
       <% }); %>
+      <%# 这里按台账表合计（含没生成流水的手工台账），净资产里的应收 / 应付只算有流水支撑的部分：
+          两处数字可能对不上，不说明的话用户会以为有一处算错了 %>
+      <div class="tiny muted mt8">按台账记录合计；净资产里的应收 / 应付只算有流水支撑的部分，手工台账不计入。</div>
     </div>
     <% } %>
 

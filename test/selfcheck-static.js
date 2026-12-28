@@ -2200,6 +2200,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     attView.includes('原图无法恢复'), '');
 }
 
+// 第六十四批：报表 / 搜索 / 首页的口径与提示
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const txnJs = read('src/lib/txn.js');
+  const reportsJs = read('src/routes/reports.js');
+  const reportsView = read('src/views/reports.ejs');
+  const dashboardJs = read('src/routes/dashboard.js');
+  const dashboardView = read('src/views/dashboard.ejs');
+  const listPartial = read('src/views/partials/txn-list.ejs');
+  const searchView = read('src/views/search.ejs');
+  const accountsJs = read('src/routes/accounts.js');
+
+  ok('分类排行榜的父分类不再 COALESCE 成「未分类」（不细分 / 未分类原来显示成「未分类/餐饮」「未分类/null」）',
+    !txnJs.includes("COALESCE(pc.name,'未分类') AS parent") && txnJs.includes('pc.name AS parent')
+    && reportsView.includes("(c.name || '未分类')"), '');
+  ok('排行榜截断时说明只显示前 N 项',
+    reportsView.includes('只显示前 30 项') && reportsView.includes('下钻标签只列前 8 个一级分类'), '');
+  ok('「占净资产」列名改成「占账户总额」（分母是全部账户余额绝对值之和）',
+    reportsView.includes('占账户总额') && !reportsView.includes('<th class="num">占净资产</th>'), '');
+  ok('自定义区间非法时给出提示（原来静默退回本月）',
+    reportsJs.includes("rangeInvalid: preset === 'custom'") && reportsView.includes('自定义区间的起止日期没填全'), '');
+  ok('今日速览按全量口径取（原来拉 100 行累加，超出时少算且无提示）',
+    dashboardJs.includes('todayAgg') && dashboardJs.includes('todayCount') && !dashboardJs.includes('todayList')
+    && dashboardView.includes('<%= todayCount %>'), '');
+  ok('日合计标了「本页」（groupByDate 只对当前页求和）',
+    listPartial.includes('只统计本页显示的流水'), '');
+  ok('搜索页保留标签筛选并支持报销筛选',
+    searchView.includes('name="tag_id"') && searchView.includes('name="reimbursable"')
+    && searchView.includes("reimbursable: 'reimbursable'") && dashboardJs.includes("reimbursable: first(req.query.reimbursable) || ''"), '');
+  ok('账户页「近30天」是 30 天（含今天，原来写 -30 day 会变成 31 天）',
+    accountsJs.includes("date(?, '-29 day')") && !accountsJs.includes("date(?, '-30 day')"), '');
+  ok('首页借贷卡片说明台账合计与净资产口径不同',
+    dashboardView.includes('手工台账不计入'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

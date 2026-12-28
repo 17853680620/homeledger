@@ -46,8 +46,9 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
   // 最近 30 天各账户流水：交给余额引擎按实际余额变动算，转账的收款账户才会计入流入，
   // 也免得手写的类型清单与内核口径各说各话
   const flowRows = all(
+    // 含今天在内共 30 天：写 -30 day 会连今天一起算成 31 天，与卡片上的「近30天」差一天
     `SELECT type, amount_base_cents, account_id, to_account_id FROM transactions
-     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-30 day')`,
+     WHERE ledger_id = ? AND deleted_at IS NULL AND txn_date >= date(?, '-29 day')`,
     ledgerId, todayStr()
   );
   const flowMap = new Map();

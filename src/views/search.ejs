@@ -1,7 +1,7 @@
 <%
   // 分页/重置链接要带上全部筛选条件：只带关键词和类型的话翻到第 2 页条件就全丢了
   // （tag_id 原来漏在这里：带标签筛选翻页会把标签条件丢掉）
-  var QS_KEY = { keyword: 'q', type: 'type', categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', source: 'source', from: 'from', to: 'to', minCents: 'min', maxCents: 'max', sort: 'sort', page: 'page' };
+  var QS_KEY = { keyword: 'q', type: 'type', categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', source: 'source', reimbursable: 'reimbursable', from: 'from', to: 'to', minCents: 'min', maxCents: 'max', sort: 'sort', page: 'page' };
   var qs = function(extra){
     var o = Object.assign({}, f, extra || {});
     var parts = [];
@@ -16,6 +16,9 @@
 %>
 <div class="card tight mb16">
   <form method="get" action="/search">
+    <%# 标签筛选是 URL 带进来的（从明细页点标签进来）：表单里原来没有隐藏域，
+        改任何条件再点「搜索」标签条件就被静默丢掉，而翻页链接反而带着它，前后不一致 %>
+    <% if (f.tagId) { %><input type="hidden" name="tag_id" value="<%= f.tagId %>"><% } %>
     <div class="inline-form">
     <div class="field" style="flex:2;min-width:180px">
       <label for="f-q">关键词</label>
@@ -56,6 +59,12 @@
       <option value="api_open" <%= f.source === 'api_open' ? 'selected' : '' %>>开放 API</option>
       <option value="api_open_ai" <%= f.source === 'api_open_ai' ? 'selected' : '' %>>开放 API · AI 识别</option>
     </select></div>
+    <%# 报销筛选原来只在明细页有，搜索页传了 reimbursable 也被忽略（f 里根本没这个键） %>
+    <div class="field"><label for="f-reimbursable">报销</label><select name="reimbursable" id="f-reimbursable">
+      <option value="">全部</option>
+      <option value="yes" <%= f.reimbursable === 'yes' ? 'selected' : '' %>>待报销</option>
+      <option value="done" <%= f.reimbursable === 'done' ? 'selected' : '' %>>已报销</option>
+    </select></div>
     </div>
     <div class="inline-form mt12">
     <div class="field"><label for="f-from">起始日期</label><input type="date" name="from" value="<%= f.from %>" id="f-from"></div>
@@ -72,6 +81,9 @@
     <div class="field"><a class="btn btn-ghost" href="/search">重置</a></div>
     </div>
   </form>
+  <% if (f.tagId) { %>
+    <div class="mt8"><a class="chip primary" href="/search<%= qs({ tagId: '', page: 1 }) %>" title="点击去掉标签筛选">按标签筛选中 ✕</a></div>
+  <% } %>
   <%# 金额区间写法非法：原来被静默丢掉，用户以为筛选生效了、看到的却是全量 %>
   <% if (invalidRange && invalidRange.length) { %>
     <div class="flash warn mt12"><span>金额区间里的<%= invalidRange.join('、') %>不是合法金额，这一项已忽略。</span></div>

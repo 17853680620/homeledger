@@ -56,6 +56,9 @@ function parseRange(q, ledgerId) {
   return {
     start: `${month}-01`, end: u.monthEnd(month), label: u.monthLabel(month), preset: 'month', key: month, month,
     monthInvalid: !!rawMonth && !monthOk,
+    // 选了「自定义」但起止日没填全或不是真实存在的日期：上面的 custom 分支没接住，会落到这里。
+    // 原来静默退回本月、高亮跳回「本月」，而表单里还留着用户填的日期 —— 与月份写法非法同一类问题
+    rangeInvalid: preset === 'custom',
   };
 }
 

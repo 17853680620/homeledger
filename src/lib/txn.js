@@ -1088,7 +1088,10 @@ function categoryBreakdown(ledgerId, start, end, kind = 'expense') {
  */
 function subcategoryBreakdown(ledgerId, start, end, kind = 'expense', topId = null) {
   const types = kind === 'income' ? INCOME_TYPES : EXPENSE_TYPES;
-  let sql = `SELECT c.name AS name, c.icon AS icon, c.color AS color, COALESCE(pc.name,'未分类') AS parent,
+  // parent 只给「真的一级分类」用：挂在一级分类上的流水（不细分）pc.name 为 NULL，
+  // 原来 COALESCE 成「未分类」会显示成「未分类/餐饮」，没选分类的显示成「未分类/null」——
+  // 与同一页环形图（categoryBreakdown）的名字对不上。空值交给展示层处理。
+  let sql = `SELECT c.name AS name, c.icon AS icon, c.color AS color, pc.name AS parent,
               SUM(t.amount_base_cents) AS total, COUNT(*) AS cnt
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id

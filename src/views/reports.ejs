@@ -53,6 +53,10 @@
   <% if (range.monthInvalid) { %>
     <div class="notice warn small mt8">月份写法不对（要「年-月」这样的格式），这一页显示的是本月的数据。</div>
   <% } %>
+  <%# 自定义区间起止日缺失或不是真日期时同理：原来静默退回本月，表单里还留着用户填的日期 %>
+  <% if (range.rangeInvalid) { %>
+    <div class="notice warn small mt8">自定义区间的起止日期没填全，或不是真实存在的日期，这一页显示的是本月的数据。</div>
+  <% } %>
 </div>
 
 <div class="grid grid-4 mb16">
@@ -169,8 +173,13 @@
       <div class="empty">没有数据</div>
     <% } else { %>
       <div class="scroll-x" style="max-height:340px;overflow-y:auto">
-        <%- charts.rankBars(subcats.slice(0, 30).map(function(c){ return { name: c.parent ? c.parent + '/' + c.name : c.name, value: c.total / 100, color: c.color }; }), { valueUnit: '' }) %>
+        <%# 挂在一级分类上的流水（不细分）没有父分类、没选分类的连名字都没有：与环形图同一口径显示 %>
+        <%- charts.rankBars(subcats.slice(0, 30).map(function(c){ return { name: c.parent ? c.parent + '/' + c.name : (c.name || '未分类'), value: c.total / 100, color: c.color }; }), { valueUnit: '' }) %>
       </div>
+      <%# 截断必须说清楚：排行榜只画前 30 项，合计会小于环形图总数；下钻标签只列前 8 个一级分类 %>
+      <% if (subcats.length > 30) { %>
+        <div class="tiny muted mt8">只显示前 30 项，共 <%= subcats.length %> 项（合计会小于左侧总数）</div>
+      <% } %>
       <%# 排行榜里的名字是纯文本（charts.rankBars 产出 span，不是链接），真正能点的是下面这排分类标签 %>
       <div class="tiny muted mt8">点下方分类标签可下钻查看该分类下的二级明细</div>
       <div class="row wrap mt8" style="gap:6px">
@@ -178,6 +187,9 @@
           <a class="chip" href="/reports<%= rangeQs({ top: c.name, top_id: c.top_id }) %>"><%= c.icon %> <%= c.name %></a>
         <% }); %>
       </div>
+      <% if (cats.length > 8) { %>
+        <div class="tiny muted mt8">下钻标签只列前 8 个一级分类，共 <%= cats.length %> 个；其余的可用页面上方的搜索筛选按分类查看</div>
+      <% } %>
     <% } %>
   </div>
 </div>
@@ -266,7 +278,9 @@
 <div class="card">
   <div class="card-head"><h2>账户余额一览</h2><a class="btn btn-sm btn-ghost" href="/accounts">管理 →</a></div>
   <table class="table responsive">
-    <thead><tr><th>账户</th><th>类型</th><th class="num">初始余额</th><th class="num">当前余额</th><th class="num">占净资产</th></tr></thead>
+    <%# 分母是「所有账户余额的绝对值之和」，不是净资产（净资产 = 资产 − 负债 + 应收 − 应付），
+        不计入净资产的账户也在分母里：列名原来写「占净资产」，用户把各行相加凑不出净资产 %>
+    <thead><tr><th>账户</th><th>类型</th><th class="num">初始余额</th><th class="num">当前余额</th><th class="num" title="各账户余额绝对值占全部账户余额绝对值之和的比例">占账户总额</th></tr></thead>
     <tbody>
       <% var netAbs = overview.accounts.reduce(function(s,a){ return s + Math.abs(Number(a.balance_cents)); }, 0) || 1; %>
       <% overview.accounts.forEach(function(a){ %>
