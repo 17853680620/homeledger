@@ -18,7 +18,7 @@
  * 所有金额单位为「分」。
  */
 const { all, get, run, tx, nowStr, todayStr, recalcBalances } = require('../db');
-const { notify, ledgerWriterIds, alreadyNotified, audit } = require('./auth');
+const { notifyAll, ledgerWriterIds, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
 const { notFound } = require('./errors');
@@ -446,17 +446,12 @@ function runDue(today = todayStr()) {
       // 未开启自动续费：只提醒，等用户自己决定
       const key = `sub-hold:${sub.id}:${sub.next_charge_at}`;
       try {
-        if (!alreadyNotified(key)) {
-          for (const uid of ledgerWriterIds(sub.ledger_id)) {
-            notify(uid, {
-              kind: 'warn', ledgerId: sub.ledger_id,
-              title: `订阅到期待确认：${sub.name}`,
-              body: `计划扣费 ${sub.next_charge_at}，金额 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
-              link: '/subscriptions',
-            });
-            stat.notified++;
-          }
-        }
+        stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
+          kind: 'warn', ledgerId: sub.ledger_id,
+          title: `订阅到期待确认：${sub.name}`,
+          body: `计划扣费 ${sub.next_charge_at}，金额 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
+          link: '/subscriptions',
+        });
       } catch (e) {
         // 单条订阅的提醒失败不能带走本轮后面的订阅（原来这里抛出去整个 runDue 就中断了）
         console.error(`[scheduler] 订阅「${sub.name}」到期待确认提醒失败：`, e && e.message);
@@ -497,25 +492,20 @@ function runDue(today = todayStr()) {
       // 键用「失败的那一期」（cursor）而不是进循环前的 sub.next_charge_at：补记中途失败时前几期已经入账，
       // 下一轮读到的 next_charge_at 已经推进，键跟着变 → 同一条「自动扣费失败」会按 30 分钟反复通知
       const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : 'sub-fail'}:${sub.id}:${cursor}`;
-      if (!alreadyNotified(key)) {
-        const base = txn.baseCurrency();
-        const cur = String(sub.currency || base).toUpperCase();
-        for (const uid of ledgerWriterIds(sub.ledger_id)) {
-          notify(uid, {
-            kind: 'warn', ledgerId: sub.ledger_id,
-            title: `订阅待处理：${sub.name}`,
-            body: isFx
-              ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
-              : noAcc
-                ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
-                : archived
-                  ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
-                  : `自动扣费失败，请手动处理 |${key}`,
-            link: '/subscriptions',
-          });
-          stat.notified++;
-        }
-      }
+      const base = txn.baseCurrency();
+      const cur = String(sub.currency || base).toUpperCase();
+      stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
+        kind: 'warn', ledgerId: sub.ledger_id,
+        title: `订阅待处理：${sub.name}`,
+        body: isFx
+          ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
+          : noAcc
+            ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
+            : archived
+              ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
+              : `自动扣费失败，请手动处理 |${key}`,
+        link: '/subscriptions',
+      });
       continue;
     }
     // 停机过久：最多补记 MAX_CATCHUP 期，其余直接推到未来，避免补记一大堆。
@@ -552,17 +542,12 @@ function runDue(today = todayStr()) {
       // 也不会因为今天的键已存在就把后面批次的提醒静默吞掉（周期账单侧踩过这个坑）
       const key = `sub-catchup:${sub.id}:${skippedFrom}~${cursor}`;
       try {
-        if (!alreadyNotified(key)) {
-          for (const uid of ledgerWriterIds(sub.ledger_id)) {
-            notify(uid, {
-              kind: 'warn', ledgerId: sub.ledger_id,
-              title: `订阅补扣有跳期：${sub.name}`,
-              body: `已补记 ${chargedN} 期；${skippedFrom} 起的其余到期期数未补记，下次扣费已推到 ${cursor}，请核对是否需要手动补记 |${key}`,
-              link: '/subscriptions',
-            });
-            stat.notified++;
-          }
-        }
+        stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
+          kind: 'warn', ledgerId: sub.ledger_id,
+          title: `订阅补扣有跳期：${sub.name}`,
+          body: `已补记 ${chargedN} 期；${skippedFrom} 起的其余到期期数未补记，下次扣费已推到 ${cursor}，请核对是否需要手动补记 |${key}`,
+          link: '/subscriptions',
+        });
       } catch (e) {
         // 通知失败同样不能带走后面的订阅
         console.error(`[scheduler] 订阅「${sub.name}」跳期通知失败：`, e && e.message);
@@ -587,33 +572,23 @@ function checkReminders(today = todayStr()) {
     // 这里再发一条「即将扣费」就是两条互相矛盾的提醒（一条说将扣费、一条说不会扣）
     if (sub.auto_renew && days !== null && days >= 0 && days <= ahead) {
       const key = `sub:${sub.id}:${sub.next_charge_at}`;
-      if (!alreadyNotified(key)) {
-        for (const uid of ledgerWriterIds(sub.ledger_id)) {
-          notify(uid, {
-            kind: 'info', ledgerId: sub.ledger_id,
-            title: `订阅即将扣费：${sub.name}`,
-            body: `${days === 0 ? '今天' : days + ' 天后'}（${sub.next_charge_at}）将扣 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
-            link: '/subscriptions',
-          });
-          n++;
-        }
-      }
+      n += notifyAll(ledgerWriterIds(sub.ledger_id), {
+        kind: 'info', ledgerId: sub.ledger_id,
+        title: `订阅即将扣费：${sub.name}`,
+        body: `${days === 0 ? '今天' : days + ' 天后'}（${sub.next_charge_at}）将扣 ${(sub.amount_cents / 100).toFixed(2)} |${key}`,
+        link: '/subscriptions',
+      });
     }
     if (sub.trial_ends_on) {
       const tDays = daysUntil(sub.trial_ends_on, today);
       if (tDays !== null && tDays >= 0 && tDays <= 3) {
         const key = `subtrial:${sub.id}:${sub.trial_ends_on}`;
-        if (!alreadyNotified(key)) {
-          for (const uid of ledgerWriterIds(sub.ledger_id)) {
-            notify(uid, {
-              kind: 'warn', ledgerId: sub.ledger_id,
-              title: `试用即将结束：${sub.name}`,
-              body: `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${(sub.amount_cents / 100).toFixed(2)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消 |${key}`,
-              link: '/subscriptions',
-            });
-            n++;
-          }
-        }
+        n += notifyAll(ledgerWriterIds(sub.ledger_id), {
+          kind: 'warn', ledgerId: sub.ledger_id,
+          title: `试用即将结束：${sub.name}`,
+          body: `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${(sub.amount_cents / 100).toFixed(2)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消 |${key}`,
+          link: '/subscriptions',
+        });
       }
     }
   }

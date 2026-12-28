@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { all, get, run, tx, nowStr, todayStr, recalcBalances, TXN_TYPE_MAP, DATA_DIR } = require('../db');
-const { notify, ledgerWriterIds, notifyAdminIds, alreadyNotified } = require('./auth');
+const { notifyAll, ledgerWriterIds, notifyAdminIds } = require('./auth');
 const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
@@ -188,15 +188,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
       // 每 7 天最多重提一次，直到用户手动「立即记一笔」把执行日推进。
       const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
       const dedupeKey = `recurring:${rule.id}:${rule.next_run_at}:w${week}`;
-      if (alreadyNotified(dedupeKey)) continue;
-      for (const uid of ledgerWriterIds(rule.ledger_id)) {
-        notify(uid, {
-          kind: 'recurring', ledgerId: rule.ledger_id,
-          title: `周期账单待确认：${rule.name}`,
-          body: `计划日期 ${rule.next_run_at} |${dedupeKey}`,
-          link: '/recurring',
-        });
-      }
+      notifyAll(ledgerWriterIds(rule.ledger_id), {
+        kind: 'recurring', ledgerId: rule.ledger_id,
+        title: `周期账单待确认：${rule.name}`,
+        body: `计划日期 ${rule.next_run_at} |${dedupeKey}`,
+        link: '/recurring',
+      });
       continue;
     }
 
@@ -211,16 +208,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
       // 同上：规则没推进执行日，键带「逾期第几周」才会在用户补好账户之前每周重提一次
       const week = Math.floor(Math.max(0, daysBetween(rule.next_run_at, today)) / 7);
       const dedupeKey = `recurring:noaccount:${rule.id}:${rule.next_run_at}:w${week}`;
-      if (!alreadyNotified(dedupeKey)) {
-        for (const uid of ledgerWriterIds(rule.ledger_id)) {
-          notify(uid, {
-            kind: 'recurring', ledgerId: rule.ledger_id,
-            title: `周期账单「${rule.name}」没选好账户，未自动记账`,
-            body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选好账户（转账要选转出与转入两端） |${dedupeKey}`,
-            link: '/recurring',
-          });
-        }
-      }
+      notifyAll(ledgerWriterIds(rule.ledger_id), {
+        kind: 'recurring', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」没选好账户，未自动记账`,
+        body: `计划日期 ${rule.next_run_at}：请到周期账单里给每项明细选好账户（转账要选转出与转入两端） |${dedupeKey}`,
+        link: '/recurring',
+      });
       continue;
     }
     // 账本暂时没有可写成员：等有了再记
@@ -281,16 +274,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
       // 两处都补：进 r.errors（管理员点「立即执行」能点名）+ 站内通知（去重键按执行日，同一执行日只提醒一次）
       if (errors) errors.push({ step: '周期账单', message: `「${rule.name}」入账失败：${msg}` });
       const dedupeKey = `recurring:failed:${rule.id}:${rule.next_run_at}`;
-      if (!alreadyNotified(dedupeKey)) {
-        for (const uid of ledgerWriterIds(rule.ledger_id)) {
-          notify(uid, {
-            kind: 'warn', ledgerId: rule.ledger_id,
-            title: `周期账单「${rule.name}」自动记账失败`,
-            body: `计划日期 ${rule.next_run_at}：${msg}。请到周期账单里检查这条规则的明细（账户 / 分类是否还在） |${dedupeKey}`,
-            link: '/recurring',
-          });
-        }
-      }
+      notifyAll(ledgerWriterIds(rule.ledger_id), {
+        kind: 'warn', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」自动记账失败`,
+        body: `计划日期 ${rule.next_run_at}：${msg}。请到周期账单里检查这条规则的明细（账户 / 分类是否还在） |${dedupeKey}`,
+        link: '/recurring',
+      });
       continue;
     }
     created += posted.n;
@@ -298,16 +287,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
     if (posted.skippedOld > 0) {
       // 跳过的旧期数要说出来：钱没记、执行日却推走了，用户只看到余额少了一截
       const key = `recurring:skipold:${rule.id}:${today}`;
-      if (!alreadyNotified(key)) {
-        for (const uid of ledgerWriterIds(rule.ledger_id)) {
-          notify(uid, {
-            kind: 'warn', ledgerId: rule.ledger_id,
-            title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
-            body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内；需要补请到周期账单里手动处理 |${key}`,
-            link: '/recurring',
-          });
-        }
-      }
+      notifyAll(ledgerWriterIds(rule.ledger_id), {
+        kind: 'warn', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
+        body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内；需要补请到周期账单里手动处理 |${key}`,
+        link: '/recurring',
+      });
     }
     if (periods > 1) {
       // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
@@ -316,16 +301,12 @@ function runDueRecurring(today = todayStr(), errors = null) {
       const from = posted.postedFirst || backlog[0];
       const to = posted.postedLast || backlog[periods - 1];
       const dedupeKey = `recurring:catchup:${rule.id}:${from}~${to}`;
-      if (!alreadyNotified(dedupeKey)) {
-        for (const uid of ledgerWriterIds(rule.ledger_id)) {
-          notify(uid, {
-            kind: 'recurring', ledgerId: rule.ledger_id,
-            title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
-            body: `积压的 ${from} ~ ${to} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
-            link: '/recurring',
-          });
-        }
-      }
+      notifyAll(ledgerWriterIds(rule.ledger_id), {
+        kind: 'recurring', ledgerId: rule.ledger_id,
+        title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
+        body: `积压的 ${from} ~ ${to} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
+        link: '/recurring',
+      });
     }
   }
   return created;
@@ -408,15 +389,11 @@ function checkBudgets() {
     else if (ratio >= alertAt) level = 'warn';
     if (!level) continue;
     const dedupeKey = `budget:${b.id}:${range.key}:${level}`;
-    if (alreadyNotified(dedupeKey)) continue;
     const title = level === 'over'
       ? `预算超支：${b.name}`
       : `预算预警：${b.name}`;
     const body = `已用 ${(used / 100).toFixed(2)} / ${(amount / 100).toFixed(2)}（${ratio.toFixed(0)}%）|${dedupeKey}`;
-    for (const uid of ledgerWriterIds(b.ledger_id)) {
-      notify(uid, { kind: level === 'over' ? 'danger' : 'warn', ledgerId: b.ledger_id, title, body, link: '/budgets' });
-    }
-    alerted++;
+    if (notifyAll(ledgerWriterIds(b.ledger_id), { kind: level === 'over' ? 'danger' : 'warn', ledgerId: b.ledger_id, title, body, link: '/budgets' })) alerted++;
   }
   return alerted;
 }
@@ -435,18 +412,14 @@ function checkDebts() {
     const overdue = d.due_date < today;
     // 键里必须带逾期状态：到期前发过「即将到期」之后，到期日一过就再也发不出「已逾期」了（同一个键已经存在）
     const dedupeKey = `debt:${d.id}:${d.due_date}:${overdue ? 'overdue' : 'soon'}`;
-    if (alreadyNotified(dedupeKey)) continue;
     const who = d.direction === 'receivable' ? `应收 ${d.counterparty}` : `应付 ${d.counterparty}`;
-    for (const uid of ledgerWriterIds(d.ledger_id)) {
-      notify(uid, {
-        kind: overdue ? 'danger' : 'warn',
-        ledgerId: d.ledger_id,
-        title: `${overdue ? '已逾期' : '即将到期'}：${who}`,
-        body: `金额 ${(d.balance_cents / 100).toFixed(2)}，到期日 ${d.due_date} |${dedupeKey}`,
-        link: '/debts',
-      });
-    }
-    n++;
+    if (notifyAll(ledgerWriterIds(d.ledger_id), {
+      kind: overdue ? 'danger' : 'warn',
+      ledgerId: d.ledger_id,
+      title: `${overdue ? '已逾期' : '即将到期'}：${who}`,
+      body: `金额 ${(d.balance_cents / 100).toFixed(2)}，到期日 ${d.due_date} |${dedupeKey}`,
+      link: '/debts',
+    })) n++;
   }
   return n;
 }
@@ -469,16 +442,12 @@ function checkGoals() {
     // 而且过期后还叫「临近」会误导
     const overdue = g.target_date < today;
     const dedupeKey = `goal:${g.id}:${g.target_date}:${overdue ? 'overdue' : 'soon'}`;
-    if (alreadyNotified(dedupeKey)) continue;
-    for (const uid of ledgerWriterIds(g.ledger_id)) {
-      notify(uid, {
-        kind: overdue ? 'warn' : 'info', ledgerId: g.ledger_id,
-        title: `${overdue ? '储蓄目标已过期' : '储蓄目标临近'}：${g.name}`,
-        body: `还差 ${(left / 100).toFixed(2)}，目标日 ${g.target_date} |${dedupeKey}`,
-        link: '/goals',
-      });
-    }
-    n++;
+    if (notifyAll(ledgerWriterIds(g.ledger_id), {
+      kind: overdue ? 'warn' : 'info', ledgerId: g.ledger_id,
+      title: `${overdue ? '储蓄目标已过期' : '储蓄目标临近'}：${g.name}`,
+      body: `还差 ${(left / 100).toFixed(2)}，目标日 ${g.target_date} |${dedupeKey}`,
+      link: '/goals',
+    })) n++;
   }
   return n;
 }
@@ -555,16 +524,12 @@ function checkDueDays(today = todayStr()) {
       const days = daysBetween(today, dueDate);
       if (days < 0 || days > DUE_AHEAD_DAYS) continue;
       const dedupeKey = `card-due:${a.id}:${dueDate.slice(0, 7)}`;
-      if (alreadyNotified(dedupeKey)) continue;
-      for (const uid of ledgerWriterIds(a.ledger_id)) {
-        notify(uid, {
-          kind: days === 0 ? 'danger' : 'warn', ledgerId: a.ledger_id,
-          title: `${days === 0 ? '今天还款' : '还款日临近'}：${a.name}`,
-          body: `${a.name} 还款日 ${dueDate}（${whenText(days)}），${balanceParts(a)} |${dedupeKey}`,
-          link: '/accounts',
-        });
-      }
-      n++;
+      if (notifyAll(ledgerWriterIds(a.ledger_id), {
+        kind: days === 0 ? 'danger' : 'warn', ledgerId: a.ledger_id,
+        title: `${days === 0 ? '今天还款' : '还款日临近'}：${a.name}`,
+        body: `${a.name} 还款日 ${dueDate}（${whenText(days)}），${balanceParts(a)} |${dedupeKey}`,
+        link: '/accounts',
+      })) n++;
     } catch (e) {
       console.error(`[scheduler] 还款日提醒失败（账户 #${a.id}）:`, e.message);
     }
@@ -592,17 +557,13 @@ function checkBillDays(today = todayStr()) {
       const days = daysBetween(today, billDate);
       if (days < 0 || days > BILL_AHEAD_DAYS) continue;
       const dedupeKey = `card-bill:${a.id}:${billDate.slice(0, 7)}`;
-      if (alreadyNotified(dedupeKey)) continue;
       const tail = days === 0 ? '账单已出，记得核对' : '账单明天出，记得留意';
-      for (const uid of ledgerWriterIds(a.ledger_id)) {
-        notify(uid, {
-          kind: 'info', ledgerId: a.ledger_id,
-          title: `账单日提醒：${a.name}`,
-          body: `${a.name} 账单日 ${billDate}（${whenText(days)}），${balanceParts(a)}，${tail} |${dedupeKey}`,
-          link: '/accounts',
-        });
-      }
-      n++;
+      if (notifyAll(ledgerWriterIds(a.ledger_id), {
+        kind: 'info', ledgerId: a.ledger_id,
+        title: `账单日提醒：${a.name}`,
+        body: `${a.name} 账单日 ${billDate}（${whenText(days)}），${balanceParts(a)}，${tail} |${dedupeKey}`,
+        link: '/accounts',
+      })) n++;
     } catch (e) {
       console.error(`[scheduler] 账单日提醒失败（账户 #${a.id}）:`, e.message);
     }
@@ -793,15 +754,12 @@ function notifySchedulerFailure(errors) {
     const list = (errors || []).slice(0, 5).map((e) => `${e.step}：${String(e.message || '').slice(0, 80)}`);
     if (!list.length) return;
     const key = `scheduler:failed:${todayStr()}`;
-    if (alreadyNotified(key)) return;
-    for (const uid of notifyAdminIds(0)) {
-      notify(uid, {
-        kind: 'warn', ledgerId: null,
-        title: '后台定时任务有步骤失败',
-        body: `${list.join('；')}${errors.length > 5 ? ` 等 ${errors.length} 项` : ''}。详情见容器日志，或到设置页点「立即执行」查看 |${key}`,
-        link: '/settings#admin',
-      });
-    }
+    notifyAll(notifyAdminIds(0), {
+      kind: 'warn', ledgerId: null,
+      title: '后台定时任务有步骤失败',
+      body: `${list.join('；')}${errors.length > 5 ? ` 等 ${errors.length} 项` : ''}。详情见容器日志，或到设置页点「立即执行」查看 |${key}`,
+      link: '/settings#admin',
+    });
   } catch (e) {
     console.error('[scheduler] 失败通知发送失败：', e && e.message);
   }

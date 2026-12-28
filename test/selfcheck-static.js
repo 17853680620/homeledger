@@ -3480,6 +3480,31 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && read('test/run-all.js').includes("'verify-notify-period.js',"), '');
 }
 
+// 第一百一十四批：通知去重按人（第七轮定界项里不依赖拍板与青账同步的一条）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const authJs = read('src/lib/auth.js');
+  const schedJs = read('src/lib/scheduler.js');
+  const subsJs = read('src/lib/subscriptions.js');
+  const runnerJs = read('src/lib/notify/runner.js');
+
+  ok('alreadyNotified 支持按人查重，notifyAll 逐人判断并返回新发出去了几条',
+    authJs.includes('function alreadyNotified(dedupeKey, userId = null) {')
+    && authJs.includes('SELECT id FROM notifications WHERE dedupe_key = ? AND user_id = ? LIMIT 1')
+    && authJs.includes('function notifyAll(userIds, payload) {')
+    && authJs.includes('if (key && alreadyNotified(key, uid)) continue;')
+    && authJs.includes('notify, notifyAll, ledgerWriterIds, notifyAdminIds, alreadyNotified,'), '');
+  ok('调度器与订阅的 16 处提醒都改成 notifyAll（循环外的全局查重已清零）',
+    !schedJs.includes('alreadyNotified(') && !subsJs.includes('alreadyNotified(')
+    && schedJs.includes("const { notifyAll, ledgerWriterIds, notifyAdminIds } = require('./auth');")
+    && subsJs.includes("const { notifyAll, ledgerWriterIds, audit } = require('./auth');")
+    && (schedJs.match(/notifyAll\(/g) || []).length === 11
+    && (subsJs.match(/notifyAll\(/g) || []).length === 5, '');
+  ok('放弃一期的通知也按人查重；小结的站内通知本来就把 uid 写进键里，保持不变',
+    runnerJs.includes('auth.notifyAll(auth.notifyAdminIds(ledgerId), {')
+    && runnerJs.includes('const dedupeKey = `digest:${freq}:${data.key}:${uid}`;'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

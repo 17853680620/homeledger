@@ -579,13 +579,39 @@ function notify(userId, { kind = 'info', title, body = null, link = null, ledger
  * 该提醒是否已经推送过。
  * 先查独立列（等值 + 索引）；老数据与回填漏掉的行还把键写在 body 末尾，用 LIKE 兜底 ——
  * 兜底只在列查不到时才跑，且通知量小，全表扫的代价可以接受。
+ * @param {string} dedupeKey
+ * @param {number|null} [userId] 传了就按人查：某个人的写失败（或他被移出账本又加回来、通知行被清掉）
+ *   之后键已经存在，其他人不该因此永远收不到这一条
  */
-function alreadyNotified(dedupeKey) {
+function alreadyNotified(dedupeKey, userId = null) {
   if (!dedupeKey) return false;
+  if (userId !== null && userId !== undefined) {
+    if (get('SELECT id FROM notifications WHERE dedupe_key = ? AND user_id = ? LIMIT 1', dedupeKey, userId)) return true;
+    return !!get("SELECT id FROM notifications WHERE dedupe_key IS NULL AND user_id = ? AND body LIKE '%' || ? || '%' LIMIT 1", userId, dedupeKey);
+  }
   if (get('SELECT id FROM notifications WHERE dedupe_key = ? LIMIT 1', dedupeKey)) return true;
   // 兜底只扫「键还没回填进列」的老行：回填之后新通知的键都在 dedupe_key 列里（上面那查已经覆盖），
   // 再无条件全表 LIKE 一次就是把整张表扫一遍 —— 每 30 分钟对每条规则 / 预算 / 借贷 / 目标 / 账户 / 订阅各查一次
   return !!get("SELECT id FROM notifications WHERE dedupe_key IS NULL AND body LIKE '%' || ? || '%' LIMIT 1", dedupeKey);
+}
+
+/**
+ * 给一批人各发一条带去重键的通知：按人查重，返回真正新发出去了几条。
+ *
+ * 原来这些提醒在循环外用全局键查一次「发过没有」：某个人的 INSERT 失败（SQLITE_BUSY / 磁盘满 / 外键）、
+ * 或他被移出账本又加回来（通知行被清掉）之后，键已经存在，其他人就永远收不到这一条。
+ * 按人查重后每个人各自判断，互不影响。
+ */
+function notifyAll(userIds, payload) {
+  const key = payload.dedupeKey
+    || (payload.body ? (DEDUPE_KEY_RE.exec(String(payload.body)) || [])[1] || null : null);
+  let sent = 0;
+  for (const uid of userIds) {
+    if (key && alreadyNotified(key, uid)) continue;
+    notify(uid, payload);
+    sent += 1;
+  }
+  return sent;
 }
 
 /** 账本内所有可写成员（用于通知与成员统计） */
@@ -635,7 +661,7 @@ module.exports = {
   csrfToken, csrfProtect, configureCsrf, safeNext, sameToken, signState,
   revokeUserTokens,
   ROLE_RANK, ROLE_LABEL, canWrite, canManage,
-  notify, ledgerWriterIds, notifyAdminIds, alreadyNotified,
+  notify, notifyAll, ledgerWriterIds, notifyAdminIds, alreadyNotified,
   tooManyAttempts, recordFailure, clearFailures,
   readCookie, hashToken,
 };

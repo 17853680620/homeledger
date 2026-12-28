@@ -41,18 +41,15 @@ function parseDetail(raw) {
  */
 function notifyGiveUp(freq, key, ledgerId, state) {
   const dedupeKey = `digest-giveup:${freq}:${key}`;
-  if (auth.alreadyNotified(dedupeKey)) return;
   const failed = (state.results || []).filter((r) => !r.ok).map((r) => r.channel).join('、') || '未知渠道';
-  for (const uid of auth.notifyAdminIds(ledgerId)) {
-    auth.notify(uid, {
-      kind: 'warn',
-      ledgerId,
-      title: `账单小结发送失败已放弃（${cfgLib.FREQ_LABEL[freq] || freq}）`,
-      body: `这一期（${key}）连续 ${state.attempts} 次发送失败，已不再重试。失败渠道：${failed}。请到设置里检查通知配置。`,
-      link: '/settings#notify',
-      dedupeKey,
-    });
-  }
+  auth.notifyAll(auth.notifyAdminIds(ledgerId), {
+    kind: 'warn',
+    ledgerId,
+    title: `账单小结发送失败已放弃（${cfgLib.FREQ_LABEL[freq] || freq}）`,
+    body: `这一期（${key}）连续 ${state.attempts} 次发送失败，已不再重试。失败渠道：${failed}。请到设置里检查通知配置。`,
+    link: '/settings#notify',
+    dedupeKey,
+  });
 }
 
 function runState(freq, key, ledgerId) {
