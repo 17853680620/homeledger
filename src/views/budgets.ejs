@@ -61,7 +61,7 @@
 
         <div class="row tiny mt12" style="gap:10px">
           <%# 只读成员点了没反应：JS 只把外层 div 的 hidden 去掉，里面的 form 被只读 CSS 压着（display:none） %>
-          <% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit" data-id="<%= b.id %>">修改</a><% } %>
+          <% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit" data-id="<%= b.id %>" aria-expanded="false">修改</a><% } %>
           <form method="post" action="/budgets/<%= b.id %>/toggle" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <button class="btn btn-sm btn-ghost btn-xs"><%= b.is_active ? '停用' : '启用' %></button>
@@ -223,7 +223,7 @@
     a.addEventListener('click', function(e){
       e.preventDefault();
       var f = document.querySelector('.budget-edit-form[data-id="' + a.dataset.id + '"]');
-      if (f) f.classList.toggle('hidden');
+      if (f) { f.classList.toggle('hidden'); a.setAttribute('aria-expanded', String(!f.classList.contains('hidden'))); }
     });
   });
 })();

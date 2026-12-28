@@ -935,8 +935,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
   ok('只读 CSS 只藏写操作：GET 表单（筛选栏）与包住列表的批量表单都不藏',
     css.includes(':not([method="get"])') && css.includes(':not(.bulk-form-wrap)'), '');
-  ok('窄屏批量条改成单行横向滚动（原来六个控件折六行，线上实测占 25% 屏幕）',
-    /@media \(max-width: 820px\)[\s\S]{0,400}?\.bulk-bar \.row \{ flex-wrap: nowrap; overflow-x: auto/.test(css), '');
+  ok('窄屏批量条换行显示（横向滚动时「删除」在最右端且没有滚动提示，用户以为没有批量删除）',
+    /@media \(max-width: 820px\)[\s\S]{0,400}?\.bulk-bar \.row \{ flex-wrap: wrap; gap: 6px; \}/.test(css), '');
 
   const txView = fs.readFileSync(path.join(ROOT, 'src/views/transactions.ejs'), 'utf8');
   const formIdx = txView.indexOf('id="bulk-form"');
@@ -2263,8 +2263,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !/name="actual_balance" inputmode="decimal"/.test(accountsView)
     && formView.includes("amtEl.inputMode = type === 'adjust' ? '' : 'decimal'"), '');
   ok('抽屉与灯箱的滚动锁同时锁 html（iOS 上只锁 body 拦不住）',
-    appJs.includes("document.documentElement.style.overflow = lock ? 'hidden' : '';")
-    && appJs.includes("document.documentElement.style.overflow = 'hidden';"), '');
+    appJs.includes("document.documentElement.style.overflow = 'hidden';")
+    && appJs.includes("document.documentElement.style.overflow = '';")
+    && appJs.includes('drawerLocked'), '');
   ok('单笔删除后去掉 page 参数再重载（不会停在空页）',
     appJs.includes("u.searchParams.delete('page'); location.replace(u.toString())"), '');
   ok('toast 的位置交给 CSS（内联 style 会盖掉窄屏媒体查询）',
@@ -2278,6 +2279,31 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && css.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); }'), '');
   ok('日历热力底色上限降到 14%（浅色主题下最深格的金额文字对比度不够）',
     chartsJs.includes('0.06 + i * 0.08') && !chartsJs.includes('0.06 + i * 0.16'), '');
+}
+
+// 第六十六批：设置页标签语义、令牌已过期标记、批量条换行、抽屉锁、内联表单 aria-expanded
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const settingsView = read('src/views/settings.ejs');
+  const accountsView = read('src/views/accounts.ejs');
+  const budgetsView = read('src/views/budgets.ejs');
+  const appJs = read('public/js/app.js');
+
+  ok('设置页标签栏有 tablist / tab / tabpanel 语义并同步 aria-selected',
+    settingsView.includes('<div class="tabs" role="tablist">')
+    && (settingsView.match(/role="tab" id="tab-\w+"/g) || []).length === 8
+    && (settingsView.match(/role="tabpanel" aria-labelledby="tab-\w+"/g) || []).length === 8
+    && settingsView.includes("a.setAttribute('aria-selected', String(on))"), '');
+  ok('令牌名称列带「已过期」标记（窄屏隐藏到期列后也能看到）',
+    (settingsView.match(/<td><%= t\.name %><% if \(t\.expires_at/g) || []).length === 3, '');
+  ok('抽屉只在「自己锁过」时解锁（否则 resize 会把灯箱的锁清掉）',
+    appJs.includes('let drawerLocked = false;') && appJs.includes('} else if (drawerLocked) {'), '');
+  ok('内联表单切换同步 aria-expanded（账户编辑 / 余额调整、预算修改）',
+    accountsView.includes('class="acc-edit" data-id="<%= a.id %>" aria-expanded="false"')
+    && accountsView.includes('aria-expanded="false">余额调整</a>')
+    && budgetsView.includes('class="budget-edit" data-id="<%= b.id %>" aria-expanded="false"')
+    && accountsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))")
+    && budgetsView.includes("a.setAttribute('aria-expanded', String(!f.classList.contains('hidden')))"), '');
 }
 
 console.log(out.join('\n'));

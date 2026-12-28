@@ -5,16 +5,16 @@
 </div>
 <% } %>
 
-<div class="tabs">
-  <a href="#account" class="active">账号安全</a>
-  <a href="#ai">AI 记账</a>
-  <a href="#api">开放 API</a>
-  <a href="#mcp">MCP 接入</a>
-  <% if (isAdmin) { %><a href="#notify">通知推送</a><a href="#site">站点设置</a><a href="#admin">系统管理</a><% } %>
-  <a href="#env">运行信息</a>
+<div class="tabs" role="tablist">
+  <a href="#account" role="tab" id="tab-account" aria-controls="panel-account" aria-selected="true" class="active">账号安全</a>
+  <a href="#ai" role="tab" id="tab-ai" aria-controls="ai" aria-selected="false">AI 记账</a>
+  <a href="#api" role="tab" id="tab-api" aria-controls="api" aria-selected="false">开放 API</a>
+  <a href="#mcp" role="tab" id="tab-mcp" aria-controls="mcp" aria-selected="false">MCP 接入</a>
+  <% if (isAdmin) { %><a href="#notify" role="tab" id="tab-notify" aria-controls="notify" aria-selected="false">通知推送</a><a href="#site" role="tab" id="tab-site" aria-controls="site" aria-selected="false">站点设置</a><a href="#admin" role="tab" id="tab-admin" aria-controls="admin" aria-selected="false">系统管理</a><% } %>
+  <a href="#env" role="tab" id="tab-env" aria-controls="env" aria-selected="false">运行信息</a>
 </div>
 
-<div data-tab="account">
+<div  id="panel-account"data-tab="account" role="tabpanel" aria-labelledby="tab-account">
 <div class="grid grid-2">
   <div class="card" id="account">
     <div class="card-head"><h2>个人资料</h2></div>
@@ -73,7 +73,7 @@
 </div>
 </div>
 
-<div class="card" id="ai" data-tab="ai">
+<div class="card" id="ai" data-tab="ai" role="tabpanel" aria-labelledby="tab-ai">
   <div class="card-head">
     <h2>AI 记账</h2>
     <span class="chip <%= aiReady ? 'income' : '' %>"><%= aiReady ? '已配置' : '未配置' %></span>
@@ -164,7 +164,7 @@
   <% } %>
 </div>
 
-<div class="card" id="api" data-tab="api">
+<div class="card" id="api" data-tab="api" role="tabpanel" aria-labelledby="tab-api">
   <div class="card-head">
     <h2>开放 API（小龙虾 / 自动化）</h2>
     <span class="chip"><%= apiTokens.length %> 个令牌</span>
@@ -209,7 +209,7 @@
         <tbody>
           <% for (const t of apiTokens) { %>
             <tr>
-              <td><%= t.name %></td>
+              <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
@@ -246,7 +246,7 @@
   </div>
 </div>
 
-<div class="card" id="mcp" data-tab="mcp">
+<div class="card" id="mcp" data-tab="mcp" role="tabpanel" aria-labelledby="tab-mcp">
   <div class="card-head">
     <h2>MCP 接入（AI 助手）</h2>
     <span class="chip <%= mcp.enabled ? 'income' : '' %>"><%= mcp.enabled ? '已启用' : '未启用' %></span>
@@ -331,7 +331,7 @@
         <tbody>
           <% for (const t of mcpTokens) { %>
             <tr>
-              <td><%= t.name %></td>
+              <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
               <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
               <td class="mono">…<%= t.token_tail %></td>
               <td><%= t.last_used_at ? helpers.fmtDateTime(t.last_used_at) : '从未使用' %></td>
@@ -419,7 +419,7 @@
 </div>
 
 <% if (isAdmin) { %>
-<div class="card" id="notify" data-tab="notify">
+<div class="card" id="notify" data-tab="notify" role="tabpanel" aria-labelledby="tab-notify">
   <div class="card-head">
     <h2>通知推送（账单小结）</h2>
     <span class="chip <%= notify.ready ? 'income' : '' %>"><%= notify.ready ? '已启用' : '未启用' %></span>
@@ -617,7 +617,7 @@
   <% } %>
 </div>
 
-<div class="card" id="site" data-tab="site">
+<div class="card" id="site" data-tab="site" role="tabpanel" aria-labelledby="tab-site">
   <div class="card-head"><h2>站点与安全设置</h2></div>
   <form method="post" action="/settings/site">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
@@ -648,7 +648,7 @@
 <% } %>
 
 <% if (isAdmin && admin) { %>
-<div id="admin" data-tab="admin">
+<div id="admin" data-tab="admin" role="tabpanel" aria-labelledby="tab-admin">
   <div class="grid grid-5 mb16">
     <div class="stat"><div class="label">用户</div><div class="value"><%= admin.stats.users %></div></div>
     <div class="stat"><div class="label">账本</div><div class="value"><%= admin.stats.ledgers %></div></div>
@@ -745,7 +745,7 @@
           <tbody>
             <% for (const t of admin.allTokens) { %>
               <tr>
-                <td><%= t.name %></td>
+                <td><%= t.name %><% if (t.expires_at && new Date(String(t.expires_at).replace(' ', 'T')) < new Date()) { %> <span class="chip" style="color:var(--expense)">已过期</span><% } %></td>
                 <td><%= t.owner %></td>
                 <td><% if (t.scope === 'read') { %><span class="chip">只读</span><% } else { %><span class="chip primary">读写</span><% } %></td>
                 <td class="mono">…<%= t.token_tail %></td>
@@ -794,7 +794,7 @@
 </div>
 <% } %>
 
-<div class="card" id="env" data-tab="env">
+<div class="card" id="env" data-tab="env" role="tabpanel" aria-labelledby="tab-env">
   <div class="card-head"><h2>运行信息</h2></div>
   <div class="grid grid-2">
     <div>
@@ -859,7 +859,11 @@
     var known = tabs.some(function(a){ return a.getAttribute('href') === '#' + name; });
     if (!known) name = 'account';
     panels.forEach(function(el){ el.classList.toggle('hidden', el.getAttribute('data-tab') !== name); });
-    tabs.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + name); });
+    tabs.forEach(function(a){
+      var on = a.getAttribute('href') === '#' + name;
+      a.classList.toggle('active', on);
+      a.setAttribute('aria-selected', String(on));
+    });
     if (updateHash && history.replaceState) history.replaceState(null, '', '#' + name);
   }
 

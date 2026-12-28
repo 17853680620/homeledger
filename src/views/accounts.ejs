@@ -86,8 +86,8 @@
               <a href="/accounts/<%= a.id %>">明细</a>
               <%# 只读成员只留「明细」：编辑 / 余额调整 / 停用 / 删除点了都会跳 403 整页错误 %>
               <% if (canWrite(ledger && ledger.role)) { %>
-              <a href="#" class="acc-edit" data-id="<%= a.id %>">编辑</a>
-              <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>">余额调整</a>
+              <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="false">编辑</a>
+              <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false">余额调整</a>
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <button class="btn btn-sm btn-ghost btn-xs">停用</button>
@@ -218,14 +218,14 @@
     a.addEventListener('click', function(e){
       e.preventDefault();
       var f = document.querySelector('.acc-edit-form[data-id="' + a.dataset.id + '"]');
-      if (f) f.classList.toggle('hidden');
+      if (f) { f.classList.toggle('hidden'); a.setAttribute('aria-expanded', String(!f.classList.contains('hidden'))); }
     });
   });
   document.querySelectorAll('.acc-adjust').forEach(function(a){
     a.addEventListener('click', function(e){
       e.preventDefault();
       var f = document.querySelector('.acc-adjust-form[data-id="' + a.dataset.id + '"]');
-      if (f) f.classList.toggle('hidden');
+      if (f) { f.classList.toggle('hidden'); a.setAttribute('aria-expanded', String(!f.classList.contains('hidden'))); }
     });
   });
   var sel = document.getElementById('new-acc-type');

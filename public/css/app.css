@@ -620,8 +620,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .bulk-bar { position: sticky; bottom: 8px; z-index: 40; }
 @media (max-width: 820px) {
   .bulk-bar { bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 65; }
-  /* 窄屏：整条横向滚动，只占一行。六个控件原来折成六行，线上实测占掉 211px / 844px（25%）的屏幕 */
-  .bulk-bar .row { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  /* 窄屏：换行而不是横向滚动 —— 原来整条横向滚动，「删除」在最右端，没有滚动提示时用户以为没有批量删除 */
+  .bulk-bar .row { flex-wrap: wrap; gap: 6px; }
   .bulk-bar .row > * { flex: 0 0 auto; }
 }
 

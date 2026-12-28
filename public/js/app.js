@@ -1803,6 +1803,7 @@
     // 与 CSS 的断点保持一致（app.css 的 @media (max-width: 820px)）
     const narrow = window.matchMedia('(max-width: 820px)');
     let unregister = null;
+    let drawerLocked = false;
     // 收起时整块 inert：侧栏只是被移出屏幕，不处理的话键盘 Tab 会先落进一串看不见的链接
     const sync = () => {
       const open = document.body.classList.contains('nav-open');
@@ -1817,8 +1818,16 @@
       [$('.mobile-nav'), $('#aiFab'), $('#aiPanel')].forEach((el) => setInert(el, lock));
       // 只有窄屏才锁滚动：抽屉开着时把窗口拉宽，锁不解除的话整页就不能滚了
       // iOS Safari 上只锁 body 拦不住文档滚动（html 也要锁），否则抽屉开着时背景页会跟着滚
-      document.documentElement.style.overflow = lock ? 'hidden' : '';
-      document.body.style.overflow = lock ? 'hidden' : '';
+      // 灯箱等其他浮层也可能持锁：只有抽屉自己锁过才解锁，否则 resize 触发 sync 时会把灯箱的锁清掉
+      if (lock) {
+        document.documentElement.style.overflow = 'hidden';
+        document.body.style.overflow = 'hidden';
+        drawerLocked = true;
+      } else if (drawerLocked) {
+        document.documentElement.style.overflow = '';
+        document.body.style.overflow = '';
+        drawerLocked = false;
+      }
       btn.setAttribute('aria-expanded', String(open));
       btn.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
     };
