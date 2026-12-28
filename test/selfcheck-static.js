@@ -2470,6 +2470,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     !/<label class="check-hit">[^<]*[一-龥]/.test(listPartial), '');
 }
 
+// 第七十四批：侧栏、底栏与页面标题的叫法统一
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const layoutView = read('src/views/layout.ejs');
+  const dashRoutes = read('src/routes/dashboard.js');
+  const adminJs = read('src/routes/admin.js');
+
+  ok('底栏与侧栏同一套叫法（原来底栏写「明细 / 报表」）',
+    layoutView.includes('</svg>账单明细</a>') && layoutView.includes('</svg>报表分析</a>')
+    && !layoutView.includes('</svg>明细</a>') && !layoutView.includes('</svg>报表</a>'), '');
+  ok('页面标题与侧栏一致（原来「搜索与筛选 / 成员与权限 / 导出与备份」）',
+    dashRoutes.includes("title: '搜索筛选', activeNav: 'search',")
+    && adminJs.includes("title: '成员权限', activeNav: 'members',")
+    && adminJs.includes("title: '导出备份', activeNav: 'export',"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

@@ -216,7 +216,7 @@ router.get('/search', auth.requireLogin, (req, res) => {
   );
   const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
   res.render('search', {
-    title: '搜索与筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters,
+    title: '搜索筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters,
     invalidDates, keywordTruncated: kwRaw.length > keyword.length,
     form: fd.txFormData(ledgerId),
     groups: txn.groupByDate(result.rows),

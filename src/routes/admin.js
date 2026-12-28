@@ -786,7 +786,7 @@ router.get('/members', auth.requireLogin, (req, res) => {
   const stats = txn.memberBreakdown(ledgerId, `${todayStr().slice(0, 7)}-01`, `${todayStr().slice(0, 7)}-31`);
   const statMap = new Map(stats.map((s) => [Number(s.id), s]));
   res.render('members', {
-    title: '成员与权限', activeNav: 'members',
+    title: '成员权限', activeNav: 'members',
     members: members.map((m) => ({ ...m, stat: statMap.get(Number(m.user_id)) || { cnt: 0, expense: 0, income: 0 } })),
     invites,
   });
@@ -940,7 +940,7 @@ router.get('/export', auth.requireLogin, (req, res) => {
     "SELECT DISTINCT substr(txn_date,1,4) AS y FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL ORDER BY y DESC",
     ledgerId
   ).map((r) => r.y);
-  res.render('export', { title: '导出与备份', activeNav: 'export', form, years, isAdmin: !!res.locals.user.is_admin });
+  res.render('export', { title: '导出备份', activeNav: 'export', form, years, isAdmin: !!res.locals.user.is_admin });
 });
 
 /** 导出分批大小：每批查这么多行、拼成一块写出，十万级流水也不会把整表读进内存 */
