@@ -3043,6 +3043,44 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && cssJs.includes('font-family: inherit; line-height: inherit;'), '');
 }
 
+// 第一百零三批：可访问性审计的 7 条中等问题（live region / 错误条焦点 / 触控目标 / 字号 / 底栏避让 / 窄屏表格 / 动效偏好）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const cssJs = read('public/css/app.css');
+  const appJs = read('public/js/app.js');
+  const asstJs = read('public/js/assistant.js');
+  const formView = read('src/views/txn-form.ejs');
+  const listView = read('src/views/transactions.ejs');
+  const importView = read('src/views/import.ejs');
+  const setView = read('src/views/settings.ejs');
+  const repView = read('src/views/reports.ejs');
+
+  ok('校验失败的错误条有 role=alert 且自动获得焦点（.flash 自身标记不动：青账契约按正则解析它）',
+    formView.includes('<div role="alert" tabindex="-1" id="form-error">')
+    && formView.includes("document.getElementById('form-error').focus();")
+    && read('src/views/login.ejs').includes('id="form-error"'), '');
+  ok('批量条计数 / 分摊提示 / 导入状态是 live region',
+    listView.includes('role="status" aria-live="polite">已选')
+    && formView.includes('id="split-hint" class="tiny muted" role="status" aria-live="polite"')
+    && importView.includes('id="import-status"') && appJs.includes("$('#import-status')"), '');
+  ok('窄屏触控目标补到 44px（类型切换 / 设置页标签 / 全选本页），日历 gap 收紧',
+    cssJs.includes('.type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }')
+    && cssJs.includes('.check { min-height: 44px; }') && cssJs.includes('.cal-grid { gap: 2px; }'), '');
+  ok('小字号提到 11–12px（日历金额 / 流水行账户标签 / 统计卡说明），4 处内联 11px 去掉',
+    cssJs.includes('.cal-cell .e, .cal-cell .i { font-size: var(--fs-xs); }')
+    && cssJs.includes('.txn-sub { font-size: var(--fs-sm);')
+    && !read('src/views/recurring.ejs').includes('font-size:11px')
+    && !read('src/views/subscriptions.ejs').includes('font-size:11px'), '');
+  ok('软键盘弹起时收起底栏（原来它正好盖住浏览器滚进视口的输入框）',
+    appJs.includes("document.body.classList.toggle('kb-open', kb > 0);")
+    && cssJs.includes('body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }'), '');
+  ok('设置页 4 张表与报表的账户余额表不再用 responsive（窄屏原来会删掉「到期 / 时间 / 占账户总额」列）',
+    !setView.includes('table class="table responsive"') && !repView.includes('table class="table responsive"'), '');
+  ok('波形与分类平滑滚动尊重 prefers-reduced-motion',
+    asstJs.includes("window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;")
+    && formView.includes("? 'auto' : 'smooth',"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

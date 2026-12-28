@@ -33,7 +33,7 @@
             <form method="post" action="/recurring/<%= b.id %>/run" style="display:inline" data-confirm="补记「<%= b.name %>」<%= b.dueFrom %> 这一期（<%= helpers.fmtAmount(b.amount) %>）？">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
               <input type="hidden" name="period" value="<%= b.dueFrom %>">
-              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">补记一期</button>
+              <button class="btn btn-sm" style="padding:2px 8px">补记一期</button>
             </form>
           <% } %>
         </div>
@@ -81,7 +81,7 @@
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <%# 一次性签名：执行过一次后服务端状态变了，重复提交（双击 / 反代重试）会被拦下 %>
             <input type="hidden" name="run_sig" value="<%= r.runSig %>">
-            <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即记一笔</button>
+            <button class="btn btn-sm" style="padding:2px 8px">立即记一笔</button>
           </form>
           <%# 编辑入口：以前只能「删除后重新创建」，会丢掉「已入账 N 笔」的归属（按规则 id 统计）和执行日连续性 %>
           <a class="btn btn-sm btn-ghost btn-xs" href="/recurring/<%= r.id %>/edit">编辑</a>

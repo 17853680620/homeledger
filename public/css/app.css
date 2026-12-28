@@ -407,7 +407,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 .stat .label { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 5px; }
 .stat .value { margin-top: 5px; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.stat .delta { font-size: var(--fs-xs); margin-top: 3px; color: var(--muted); }
+.stat .delta { font-size: var(--fs-sm); margin-top: 3px; color: var(--muted); }
 .stat .delta.up { color: var(--expense); }
 .stat .delta.down { color: var(--income); }
 
@@ -439,7 +439,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-main { flex: 1; min-width: 0; }
 .txn-title { font-size: var(--fs-base); font-weight: 550; display: flex; align-items: center; gap: 6px; }
 .txn-title .note { color: var(--muted); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.txn-sub { font-size: var(--fs-xs); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+.txn-sub { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .txn-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: var(--fs-lg); white-space: nowrap; }
 .txn-act { opacity: 0; transition: opacity .15s; display: flex; gap: 4px; }
 /* 键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开 */
@@ -814,6 +814,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .txn-act { flex: 0 0 100%; justify-content: flex-end; }
   /* 触屏目标放大到 44px：原来 39×30 容易点错（删掉一笔可比点错编辑麻烦得多） */
   .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }
+  /* 记一笔页第一个控件（类型切换）、设置页标签、「全选本页」原来只有 24–39px */
+  .type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }
+  .check { min-height: 44px; }
+  /* 日历格：gap 从 6px 收到 2px，360px 屏上每格能多出约 3px */
+  .cal-grid { gap: 2px; }
   /* 图表换成窄屏版：宽屏 SVG 在这个宽度会被缩到 0.46 倍，坐标轴字看不清 */
   .chart-wide { display: none; }
   .chart-narrow { display: block; }
@@ -822,8 +827,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .txn-day-head { top: calc(72px + env(safe-area-inset-top, 0px)); }
   .stat .value { font-size: var(--fs-xl); }
   /* 日历格：左右内边距收到 2px；带小数的金额（-121.82）在 390px 上仍会被截成「-121…」，窄屏只出整数 */
-  .cal-cell { min-height: 52px; padding: 3px 2px; }
-  .cal-cell .e, .cal-cell .i { font-size: var(--fs-2xs); }
+  .cal-cell { min-height: 56px; padding: 3px 2px; }
+  .cal-cell .e, .cal-cell .i { font-size: var(--fs-xs); }  /* 10px 的金额在 360px 屏上还会被截成「-121…」 */
   .cal-cell .cal-short { display: inline; }
   .cal-cell .cal-full { display: none; }
   /* 卡片标题栏：标题不参与压缩，说明文字放不下就换到下一行（原来「台账明细」会被挤成竖排） */
@@ -982,6 +987,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
      正好盖住列表页右对齐的金额。/ai 页仍内嵌同一个面板，功能不受影响 */
   .ai-fab { display: none; }
 }
+
+/* 软键盘弹起时收起底栏：底栏是 position:fixed; bottom:0，布局视口被键盘压缩后它紧贴键盘上沿，
+   而浏览器把焦点输入框滚进视口时不考虑 fixed 浮层 —— 输入框正好落在底栏后面，用户看不见自己在打什么。
+   打字时底栏本来也用不到（AI 面板已经用 --kb 处理了它自己的浮层）。 */
+body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }
+.mobile-nav { transition: transform .15s ease; }
 
 /* 触屏设备（不只是窄屏）：iPhone 横屏 844px、平板横屏都过了 820px 的断点，整块窄屏规则失效 ——
    退回桌面布局后流水行的编辑 / 删除从 44px 掉回 28px、分页 32px、按钮 26–36px，

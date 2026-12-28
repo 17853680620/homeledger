@@ -164,7 +164,7 @@
   <% if (canWrite(ledger && ledger.role)) { %>
   <div class="card hidden bulk-bar" id="bulk-bar">
     <div class="row wrap">
-      <span class="small">已选 <b id="bulk-count">0</b> 笔：</span>
+      <span class="small" role="status" aria-live="polite">已选 <b id="bulk-count">0</b> 笔：</span>
       <select name="category_id" style="width:auto" aria-label="把所选流水改到哪个分类">
         <option value="">改分类为…</option>
         <%# 一级分类也要能选（后端 case 'category' 的 kind 校验能兜住类型不匹配）；原来只列二级 %>

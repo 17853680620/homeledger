@@ -2,7 +2,11 @@
 <p class="muted small mb16">这是第一次启动，请创建管理员账号</p>
 
 <% if (error) { %>
-  <div class="flash error"><span><%= error %></span></div>
+  <%# 外套一层 role=alert + 焦点：.flash 自身标记是青账契约解析的，不能加属性 %>
+  <div role="alert" tabindex="-1" id="form-error">
+    <div class="flash error"><span><%= error %></span></div>
+  </div>
+  <script nonce="<%= cspNonce %>">document.getElementById('form-error').focus();</script>
 <% } %>
 
 <form method="post" action="/setup">

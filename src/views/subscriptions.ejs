@@ -45,7 +45,7 @@
             <form method="post" action="/subscriptions/<%= b.id %>/charge" style="display:inline" data-confirm="补记「<%= b.name %>」<%= b.dueFrom %> 这一期（<%= helpers.money(b.amount_cents, b.currency) %>）？">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
               <input type="hidden" name="date" value="<%= b.dueFrom %>">
-              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">补记一期</button>
+              <button class="btn btn-sm" style="padding:2px 8px">补记一期</button>
             </form>
           <% } else if (!b.canCharge) { %>
             <a class="btn btn-sm btn-ghost btn-xs" href="/subscriptions/<%= b.id %>/edit">去处理</a>
@@ -144,7 +144,7 @@
               <%# 页面打开时的扣费日：提交时与库里不一致就说明状态已经变了（后台补记过、另一个标签页扣过、
                   或者这次是重放），直接拒绝，免得连扣两期 %>
               <input type="hidden" name="expect_next" value="<%= it.next_charge_at %>">
-              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px">立即扣费一期</button>
+              <button class="btn btn-sm" style="padding:2px 8px">立即扣费一期</button>
             </form>
             <% if (it.status !== 'canceled') { %>
             <form method="post" action="/subscriptions/<%= it.id %>/skip" style="display:inline">

@@ -277,7 +277,9 @@
 
 <div class="card">
   <div class="card-head"><h2>账户余额一览</h2><a class="btn btn-sm btn-ghost" href="/accounts">管理 →</a></div>
-  <table class="table responsive">
+  <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「占账户总额」 %>
+  <div class="scroll-x">
+  <table class="table">
     <%# 分母是「所有账户余额的绝对值之和」，不是净资产（净资产 = 资产 − 负债 + 应收 − 应付），
         不计入净资产的账户也在分母里：列名原来写「占净资产」，用户把各行相加凑不出净资产 %>
     <thead><tr><th>账户</th><th>类型</th><th class="num">初始余额</th><th class="num">当前余额</th><th class="num" title="各账户余额绝对值占全部账户余额绝对值之和的比例">占账户总额</th></tr></thead>
@@ -294,4 +296,5 @@
       <% }); %>
     </tbody>
   </table>
+  </div>
 </div>

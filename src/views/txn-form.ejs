@@ -35,7 +35,12 @@
 %>
 
 <% if (typeof error !== 'undefined' && error) { %>
-  <div class="flash error"><span><%= error %></span></div>
+  <%# 在 .flash 外面套一层：.flash 自身的标记是青账契约用正则解析的，不能加属性；
+      校验失败整页重渲染后焦点回到文档开头，键盘与读屏用户得从头 Tab %>
+  <div role="alert" tabindex="-1" id="form-error">
+    <div class="flash error"><span><%= error %></span></div>
+  </div>
+  <script nonce="<%= cspNonce %>">document.getElementById('form-error').focus();</script>
 <% } %>
 
 <form method="post" action="<%= action %>" id="txn-form">
@@ -184,7 +189,7 @@
           <button type="button" class="btn btn-sm" id="add-split">＋ 添加分摊人</button>
           <button type="button" class="btn btn-sm btn-ghost" id="split-average">按人数均摊</button>
           <%# 实时显示「已分摊 X，还差 / 超出 Y」：超额以前只有提交后服务端才报 %>
-          <span id="split-hint" class="tiny muted"></span>
+          <span id="split-hint" class="tiny muted" role="status" aria-live="polite"></span>
         </div>
       </div>
     </div>
@@ -357,7 +362,11 @@
       e.preventDefault();
       // 按 id 精确匹配：按名字 indexOf 的话，「医疗」会把「医疗保健」也一起滚过去（最后停在后者）
       var target = document.querySelector('.cat-group[data-root-id="' + p.dataset.rootId + '"]');
-      if (target) target.scrollIntoView({ behavior:'smooth', block:'start' });
+      // 开了「减少动态效果」就不用平滑滚动：长距离平滑滚动对前庭敏感用户容易眩晕
+      if (target) target.scrollIntoView({
+        behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth',
+        block: 'start',
+      });
     });
   });
   // 外币必须给汇率：服务端才是权威（会拒绝），这里只是提前把汇率框清空并标为必填，避免提交后才发现

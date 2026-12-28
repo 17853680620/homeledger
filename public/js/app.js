@@ -1164,16 +1164,23 @@
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
       const my = ++seq;
       preview.innerHTML = '<div class="card"><span class="muted">正在解析账单文件…</span></div>';
+      // 状态行写进 live region（#import-status）：整张预览挂 aria-live 会念几百行
+      const statusEl = $('#import-status');
+      if (statusEl) statusEl.textContent = '正在解析账单文件…';
       try {
         const dataUrl = await fileToDataUrl(file);
         const res = await postJson('/api/import/preview', { dataUrl, fileName: file.name });
         if (my !== seq) return; // 期间又选了别的文件：这次的结果作废，别覆盖新选择
         if (!res.ok) throw new Error(res.error);
         state.token = res.token;
+        const statusEl3 = $('#import-status');
+        if (statusEl3) statusEl3.textContent = '解析完成，共 ' + res.count + ' 条';
         renderPreview(res);
       } catch (e) {
         if (my !== seq) return;
         preview.innerHTML = '<div class="flash error">解析失败：' + esc(e.message) + '</div>';
+        const statusEl2 = $('#import-status');
+        if (statusEl2) statusEl2.textContent = '解析失败：' + (e && e.message ? e.message : '未知错误');
       }
     }
 
@@ -1996,6 +2003,9 @@
     const sync = () => {
       const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
       document.documentElement.style.setProperty('--kb', kb + 'px');
+      // 键盘弹起时收起底栏（CSS 里 body.kb-open .mobile-nav）：底栏是 fixed，布局视口被压缩后
+      // 它紧贴键盘上沿，正好盖住浏览器滚进视口的输入框
+      document.body.classList.toggle('kb-open', kb > 0);
     };
     vv.addEventListener('resize', sync);
     vv.addEventListener('scroll', sync);

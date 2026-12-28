@@ -369,6 +369,9 @@
       },
       /** 波形：有音量就跟着音量跳，没有（浏览器语音引擎拿不到音量）就做个「在听」的起伏 */
       draw() {
+        // 系统开了「减少动态效果」就不画波形：它是 JS 每帧改 16 根柱子的内联 height，
+        // CSS 的 transition-duration 拦不住（app.css 里那条 reduced-motion 规则只管 CSS 动画）
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
         const t = Date.now();
         const hasLevel = t - this.levelAt < 400;
         bars.forEach((b, i) => {

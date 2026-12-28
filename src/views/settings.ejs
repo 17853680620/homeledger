@@ -214,7 +214,8 @@
 
   <% if (apiTokens.length) { %>
     <div class="scroll-x">
-      <table class="table responsive">
+      <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
+      <table class="table">
         <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of apiTokens) { %>
@@ -340,7 +341,8 @@
 
   <% if (mcpTokens.length) { %>
     <div class="scroll-x">
-      <table class="table responsive">
+      <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
+      <table class="table">
         <thead><tr><th>名称</th><th>权限</th><th>尾号</th><th>最近使用</th><th>到期</th><th>创建时间</th><th scope="col" class="col-act">操作</th></tr></thead>
         <tbody>
           <% for (const t of mcpTokens) { %>
@@ -613,7 +615,8 @@
     <div class="divider"></div>
     <h3 class="mb8">最近发送记录</h3>
     <div class="scroll-x">
-      <table class="table responsive">
+      <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「时间」—— 那就看不出是哪天发的了 %>
+      <table class="table">
         <thead><tr><th>周期</th><th>期号</th><th>结果</th><th>尝试</th><th>时间</th></tr></thead>
         <tbody>
           <% notify.runs.forEach(function (r) { %>
@@ -754,7 +757,8 @@
       <div class="empty" style="padding:20px">还没有任何令牌</div>
     <% } else { %>
       <div class="scroll-x">
-        <table class="table responsive">
+        <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「到期」—— 没过期的令牌看不出还有几天 %>
+        <table class="table">
           <thead><tr><th>名称</th><th>所属账号</th><th>权限</th><th>尾号</th><th>到期</th><th scope="col" class="col-act">操作</th></tr></thead>
           <tbody>
             <% for (const t of admin.allTokens) { %>
