@@ -12,6 +12,16 @@
     <input type="text" name="site_name" value="<%= form.site_name || '家账簿' %>" maxlength="20" id="f-site_name">
   </div>
   <div class="field">
+    <%# 向导原来从不问本位币（默认 CNY），而记下第一笔流水后设置页就把它置灰了：非人民币用户整本账都按错的币种记 %>
+    <label for="f-site_currency">本位币</label>
+    <select name="site_currency" id="f-site_currency">
+      <% currencies.forEach(function(c){ %>
+        <option value="<%= c %>" <%= (form.site_currency || 'CNY') === c ? 'selected' : '' %>><%= c %></option>
+      <% }); %>
+    </select>
+    <div class="help">记下第一笔流水后就不能再改</div>
+  </div>
+  <div class="field">
     <label for="f-username">管理员用户名</label>
     <input type="text" name="username" value="<%= form.username || '' %>" required id="f-username">
   </div>

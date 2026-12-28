@@ -1937,6 +1937,24 @@
     }, 8000);
   }
 
+  /**
+   * 借贷台账：勾着「同时生成账户流水」时到期日没地方存（只记流水、不写台账表）。
+   * 把到期日输入框置灰并说清原因 —— 原来用户填了到期日会被静默丢掉，永远等不到提醒。
+   */
+  function initDebtForm() {
+    const box = document.getElementById('f-create_txn');
+    const due = document.getElementById('f-due_date');
+    if (!box || !due) return;
+    const hint = document.getElementById('f-due_date-hint');
+    const sync = () => {
+      due.disabled = box.checked;
+      if (box.checked) due.value = '';
+      if (hint) hint.textContent = box.checked ? '生成流水时不能登记到期日：取消勾选才能填' : '';
+    };
+    box.addEventListener('change', sync);
+    sync();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     toastBox(); // live region 先注册好，之后的 toast 才播报得出来
     initKeyboardOffset();
@@ -1947,6 +1965,7 @@
     initUserMenu();
     initAvatarUpload();
     initTxnForm();
+    initDebtForm();
     initCalendar();
     initImportPage();
     initSettings();

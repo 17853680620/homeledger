@@ -421,9 +421,13 @@ function deleteGoal(ledgerId, id) {
 function depositGoal(ledgerId, id, body = {}, userId) {
   const g = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!g) throw notFound('目标不存在');
-  // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义
-  const delta = u.safeCents(body.amount);
-  if (!delta) throw new Error('请填写金额（取出请填负数）');
+  // 存入为正、取出为负：只拦非法值（0、NaN、超出整数范围），负数是合法语义。
+  // 表单显式给了方向就按方向取绝对值（网页上的「存入 / 取出」下拉 —— 手机数字键盘没有负号，
+  // 要用户填负数取钱等于做不到）；没给就沿用原行为，开放 API / 老页面不受影响
+  const raw = u.safeCents(body.amount);
+  const dir = body.direction === 'out' ? -1 : (body.direction === 'in' ? 1 : null);
+  const delta = dir === null ? raw : Math.abs(Number(raw) || 0) * dir;
+  if (!delta) throw new Error(dir === null ? '请填写金额（取出请填负数）' : '请填写大于 0 的金额');
   const current = Number(g.saved_cents);
   // 取出不能超过已存：原来直接 Math.max(0, …) 夹住，超出的部分被静默吞掉，
   // 勾了「生成流水」时还会按全额记一笔支出，进度和流水就对不上了

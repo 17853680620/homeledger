@@ -107,17 +107,20 @@
           <div class="field" style="flex:1;min-width:110px">
             <label for="f-due_date">到期日</label>
             <input type="date" name="due_date" id="f-due_date">
+            <%# 勾着「同时生成账户流水」时到期日没地方存（只记流水、不写台账表）：置灰并说明，别让用户白填 %>
+            <div class="help" id="f-due_date-hint"></div>
           </div>
         </div>
         <div class="field">
           <label for="f-note">备注</label>
           <input type="text" name="note" id="f-note">
         </div>
-        <label class="check mb12"><input type="checkbox" name="create_txn" value="1" checked> 同时生成账户流水（推荐）</label>
+        <label class="check mb12"><input type="checkbox" name="create_txn" value="1" id="f-create_txn" checked> 同时生成账户流水（推荐）</label>
         <button class="btn btn-primary btn-block" type="submit">保存</button>
       </form>
       <div class="notice small mt12">
         勾选「生成流水」时，系统会记一笔「借出 / 借入」，钱会从账户里进出；关闭则只登记台账不影响余额。
+        <br>到期提醒只对纯台账记录生效：勾着「生成流水」时不能登记到期日。
       </div>
     </div>
   </div>

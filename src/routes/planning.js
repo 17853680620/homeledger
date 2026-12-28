@@ -450,6 +450,12 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const accountId = txn.pickAccount(ledgerId, req.body.account_id);
 
   if (req.body.create_txn) {
+    // 勾了「同时生成账户流水」时只记流水、不写台账表，到期日没有地方存：原来静默丢掉，
+    // 用户填了到期日却永远等不到提醒。宁可拒掉并说清怎么做（网页端还会把到期日输入框置灰）
+    if (String(req.body.due_date || '').trim()) {
+      res.flash('error', '勾选「同时生成账户流水」时不能登记到期日：请取消勾选（只登记台账）后再填到期日，或先清空到期日');
+      return res.redirect('/debts');
+    }
     try {
       txn.createTransaction(ledgerId, req.session.userId, {
         type: direction === 'receivable' ? 'lend' : 'borrow',

@@ -2129,6 +2129,40 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     settingsView.includes('for="f-token-name"') && txView.includes('for="f-q"') && txView.includes('for="f-bulk-tag"'), '');
 }
 
+// 第六十一批：表单能力（借贷到期日、储蓄目标方向、初始化本位币、窄屏保存按钮）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const planningJs = read('src/routes/planning.js');
+  const planningLib = read('src/lib/planning.js');
+  const debtsView = read('src/views/debts.ejs');
+  const appJs = read('public/js/app.js');
+  const authJs = read('src/routes/auth.js');
+  const setupView = read('src/views/setup.ejs');
+  const goalsView = read('src/views/goals.ejs');
+  const formView = read('src/views/txn-form.ejs');
+  const css = read('public/css/app.css');
+
+  ok('勾着「同时生成账户流水」时填了到期日会被拒（原来静默丢掉，永远等不到提醒）',
+    planningJs.includes('勾选「同时生成账户流水」时不能登记到期日'), '');
+  ok('借贷页把到期日与勾选框联动置灰并说明原因',
+    debtsView.includes('id="f-create_txn"') && debtsView.includes('id="f-due_date-hint"')
+    && appJs.includes('function initDebtForm()') && appJs.includes('initDebtForm();'), '');
+  ok('储蓄目标支持显式存取方向（手机数字键盘没有负号键）',
+    planningLib.includes("body.direction === 'out'") && goalsView.includes('name="direction"')
+    && goalsView.includes('<option value="out">取出</option>'), '');
+  ok('不带方向时储蓄目标仍按老口径（负数 = 取出）',
+    planningLib.includes('const delta = dir === null ? raw : Math.abs'), '');
+  ok('初始化向导问本位币并落库（记下第一笔流水后就改不了了）',
+    authJs.includes("const SETUP_CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'SGD']")
+    && authJs.includes("setSetting('site.currency', currency)") && setupView.includes('name="site_currency"'), '');
+  ok('向导的本位币走白名单',
+    authJs.includes('if (!SETUP_CURRENCIES.includes(currency)) return fail'), '');
+  ok('窄屏把保存卡排到分类栅格之前，宽屏不变',
+    formView.includes('class="txn-side"') && formView.includes('card txn-save-bar')
+    && css.includes('.txn-side { display: flex; flex-direction: column; gap: 16px; }')
+    && css.includes('.txn-save-bar { order: -1; }'), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

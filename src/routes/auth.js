@@ -231,19 +231,27 @@ function setupDenied(res) {
   });
 }
 
+/**
+ * 初始化向导里可选的本位币（与设置页同一组）。
+ * 原来向导从不问本位币、默认 CNY，而记下第一笔流水后设置页就把它置灰了：
+ * 非人民币用户整本账都按错的币种记，只能删光流水才能改。
+ */
+const SETUP_CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'SGD'];
+
 router.get('/setup', (req, res) => {
   const hasUser = Number(get('SELECT COUNT(*) AS c FROM users')?.c || 0) > 0;
   if (hasUser) return res.redirect('/login');
   if (!setupAllowed(req)) return setupDenied(res);
-  res.render('setup', { title: '初始化', layout: 'layout-blank', error: null, form: {} });
+  res.render('setup', { title: '初始化', layout: 'layout-blank', error: null, form: {}, currencies: SETUP_CURRENCIES });
 });
 
 const setupFlooded = (req, res) => res.status(429).render('setup', {
-  title: '初始化', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。',
+  title: '初始化', layout: 'layout-blank', error: '提交过于频繁，请稍后再试。', currencies: SETUP_CURRENCIES,
   form: {
     username: String(req.body?.username || '').trim(),
     display_name: String(req.body?.display_name || '').trim(),
     site_name: String(req.body?.site_name || '').trim(),
+    site_currency: String(req.body?.site_currency || '').trim().toUpperCase(),
   },
 });
 
@@ -256,11 +264,17 @@ router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
   const password = String(req.body.password || '');
   const password2 = String(req.body.password2 || '');
   const siteName = String(req.body.site_name || '').trim();
-  const fail = (error) => res.status(400).render('setup', { title: '初始化', layout: 'layout-blank', error, form: { username, display_name: displayName, site_name: siteName } });
+  // 只认白名单：乱传会原样写进设置，金额折算与显示就全乱了
+  const currency = String(req.body.site_currency || 'CNY').trim().toUpperCase();
+  const fail = (error) => res.status(400).render('setup', {
+    title: '初始化', layout: 'layout-blank', error, currencies: SETUP_CURRENCIES,
+    form: { username, display_name: displayName, site_name: siteName, site_currency: currency },
+  });
 
   if (!auth.USERNAME_RE.test(username)) return fail(auth.USERNAME_RULE);
   if (password.length < 8) return fail('管理员密码至少 8 位，建议包含字母与数字。');
   if (password !== password2) return fail('两次输入的密码不一致。');
+  if (!SETUP_CURRENCIES.includes(currency)) return fail('本位币不在可选范围内，请重新选择。');
 
   // 哈希异步算；算完再确认一次没人抢先初始化（并发提交时第二个请求必须失败，不能出现两个管理员）
   auth.hashPasswordAsync(password).then((hash) => {
@@ -275,6 +289,8 @@ router.post('/setup', floodGuard(setupFlooded), (req, res, next) => {
       // 站点名也放进同一个事务：原来它在事务外，写失败会留下「管理员建好了但站点名没设」，
       // 而用户看到的是 500 错误页 —— 再访问 /setup 已被「已有用户」挡回登录页，只能靠猜
       if (siteName) setSetting('site.name', siteName.slice(0, 20));
+      // 本位币同理：向导里选了就要落库，不能等用户记完第一笔才发现设置页已经置灰
+      setSetting('site.currency', currency);
       return { userId: Number(info.lastInsertRowid), ledgerId };
     });
     auth.audit(req, 'setup.done', { entity: 'user', entityId: userId });

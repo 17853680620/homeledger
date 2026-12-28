@@ -759,6 +759,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .grid-main { grid-template-columns: minmax(0, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  /* 记一笔：保存卡原来排在近两百项分类栅格之后，窄屏填完金额、选完分类还要再滚一屏才看得到。
+     把这一列改成 flex 并让保存卡排到分类卡之前（分类可以不选，保存不必等滚完栅格）。
+     试过 sticky 吸底：元素被右列这个包含块限制，填表单时它还在视口下方，吸不住 */
+  .txn-side { display: flex; flex-direction: column; gap: 16px; }
+  .txn-save-bar { order: -1; }
 }
 
 /* 窄屏专用控件：桌面端不显示 */

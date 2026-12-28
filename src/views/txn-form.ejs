@@ -189,7 +189,9 @@
       </div>
     </div>
 
-    <div>
+    <%# 窄屏下这一列是 flex（app.css 的 .txn-side），保存卡用 order 排到分类栅格之前：
+        否则手机上填完金额、选完分类，还要再滚过近两百项分类才看得到保存按钮 %>
+    <div class="txn-side">
       <div class="card" id="f-cat-wrap">
         <div class="card-head">
           <h2>分类</h2>
@@ -230,7 +232,8 @@
         <% }); %>
       </div>
 
-      <div class="card">
+      <%# 窄屏下这张卡排在近两百项分类栅格之后，选完分类还要再滚一屏才看得到保存（app.css 里吸在底栏上方） %>
+      <div class="card txn-save-bar">
         <div class="row">
           <button class="btn btn-primary btn-lg" type="submit" id="submit-btn" style="flex:1"><%= mode === 'edit' ? '保存修改' : '保存这一笔' %></button>
           <a class="btn btn-lg" href="<%= back %>">取消</a>
