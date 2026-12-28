@@ -35,6 +35,13 @@ const NEUTRAL_ENV = {
   HOMELEDGER_GITHUB_REPO: '',
   SESSION_SECRET: '',
   TZ: 'Asia/Shanghai',
+  // 宿主环境里的管理员口令 / 注册开关会漏进**套件进程**（服务实例那边显式覆盖了，套件进程没有）：
+  // verify-config 自己起的子实例用 `{...process.env, ...env}`，宿主一旦设了 ADMIN_USER / ADMIN_PASSWORD，
+  // 初始化窗口直接关闭，那 8 条初始化断言全部假红。套件统一用 HL_TEST_ADMIN_*。
+  ADMIN_USER: '',
+  ADMIN_PASSWORD: '',
+  ALLOW_REGISTER: '',
+  REGISTER_INVITE_CODE: '',
 };
 // 管理员口令不写死在源码里：每次跑批随机生成，通过 HL_TEST_ADMIN_PASSWORD 传给服务实例与套件进程
 // （也可用环境变量自行指定，方便单独复跑某个套件）
@@ -210,7 +217,9 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
       // 会变成「0 通过 / - 失败」却仍判绿（本轮实测 verify-config 就出现过计数为空的情况）
       res = {
         suite,
-        ok: code === 0 && !timedOut && !!m && Number(m[1]) > 0,
+        // 失败数也要为 0：今天所有套件的退出码都是「fail ? 1 : 0」，但那是不成文约定 ——
+        // 将来某个套件加了 process.exitCode = 0 或在 summary() 之后 return，汇总会显示「GREEN 12 通过 / 3 失败」。
+        ok: code === 0 && !timedOut && !!m && Number(m[1]) > 0 && Number(m[2]) === 0,
         pass: m ? Number(m[1]) : null,
         fail: m ? Number(m[2]) : null,
         tail: (timedOut ? `TIMEOUT ${SUITE_TIMEOUT_MS}ms  ` : '') + out.trim().split('\n').slice(-3).join(' | '),

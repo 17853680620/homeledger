@@ -74,12 +74,22 @@ const cookieHeader = (setCookie) => [].concat(setCookie || []).map((c) => c.spli
 const keepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 1000 });
 
 /** 单次请求到本地测试实例，不处理重定向 */
+/**
+ * 单次请求上限：服务端卡死（等锁超 busy_timeout、某个 async 路由永不 resolve）时，套件会一直挂到
+ * run-all 的 180 秒超时，报出来只是「TIMEOUT 180000ms」，定位不到是哪个请求。
+ * 超时**不重试**：请求可能已经被服务端处理过。
+ */
+const REQ_TIMEOUT_MS = Number(process.env.HL_TEST_REQ_TIMEOUT_MS || 60000);
+
 function sendOnce(method, urlPath, headers, body, retried = false) {
   return new Promise((resolve, reject) => {
     const req = http.request(localTestUrl(urlPath), { method, headers, agent: keepAliveAgent }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+    });
+    req.setTimeout(REQ_TIMEOUT_MS, () => {
+      req.destroy(new Error(`请求超时 ${REQ_TIMEOUT_MS}ms：${method} ${urlPath}`));
     });
     req.on('error', (err) => {
       // 复用连接池里的空闲连接时，服务端可能刚好已经把它关掉（keepAliveTimeout 到期，或事件循环被长任务

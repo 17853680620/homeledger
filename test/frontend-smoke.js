@@ -162,26 +162,37 @@ function readServerLog() {
     await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: PAGE_TIMEOUT_MS });
     if (await page.locator('nav').count() === 0) problems.push('[登录后] 页面里没有侧栏导航 —— 登录可能没成功');
 
+    let pagesVisited = 0;
     for (const p of PAGES) {
       current = p;
-      const resp = await page.goto(BASE + p, { waitUntil: 'load' });
-      const status = resp ? resp.status() : 0;
-      const finalPath = new URL(page.url()).pathname;
-      if (status !== 200) problems.push(`[${p}] 状态码 ${status}（最终路径 ${finalPath}）`);
-      if (finalPath === '/login') problems.push(`[${p}] 被重定向回登录页 —— 会话丢了`);
-      // 让页面里的异步脚本（图表、列表、通知角标）跑完，否则异常抓不到
-      await page.waitForTimeout(200);
-      // 重复 id：getElementById 只认文档顺序里的第一个，页面脚本会静默改到别的元素上
-      // （新建表单写死 f-*-2、编辑表单用 f-*-<实体 id> 时，库里存在 id=2 的实体就撞了）
-      const dupIds = await page.evaluate(() => {
-        const seen = new Map();
-        for (const el of document.querySelectorAll('[id]')) {
-          if (!el.id) continue;
-          seen.set(el.id, (seen.get(el.id) || 0) + 1);
-        }
-        return [...seen.entries()].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
-      });
-      if (dupIds.length) problems.push(`[${p}] 页面里有重复 id：${dupIds.join('、')}`);
+      // 逐页 try/catch：原来整个主体一个 try，一次 goto 超时就把后面所有页面与两段交互全吞掉，
+      // 报告只显示「FAIL 1 个问题」，看不出「25 个页面只走了 3 个」。
+      try {
+        const resp = await page.goto(BASE + p, { waitUntil: 'load' });
+        const status = resp ? resp.status() : 0;
+        const finalPath = new URL(page.url()).pathname;
+        if (status !== 200) problems.push(`[${p}] 状态码 ${status}（最终路径 ${finalPath}）`);
+        if (finalPath === '/login') problems.push(`[${p}] 被重定向回登录页 —— 会话丢了`);
+        // 让页面里的异步脚本（图表、列表、通知角标）跑完，否则异常抓不到
+        await page.waitForTimeout(200);
+        // 重复 id：getElementById 只认文档顺序里的第一个，页面脚本会静默改到别的元素上
+        // （新建表单写死 f-*-2、编辑表单用 f-*-<实体 id> 时，库里存在 id=2 的实体就撞了）
+        const dupIds = await page.evaluate(() => {
+          const seen = new Map();
+          for (const el of document.querySelectorAll('[id]')) {
+            if (!el.id) continue;
+            seen.set(el.id, (seen.get(el.id) || 0) + 1);
+          }
+          return [...seen.entries()].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
+        });
+        if (dupIds.length) problems.push(`[${p}] 页面里有重复 id：${dupIds.join('、')}`);
+        pagesVisited++;
+      } catch (e) {
+        problems.push(`[${p}] 打开页面时中断：${e.message}`);
+      }
+    }
+    if (pagesVisited !== PAGES.length) {
+      problems.push(`[覆盖面] 只走完了 ${pagesVisited}/${PAGES.length} 个页面`);
     }
 
     /* --- 账户详情页：需要 id，但默认账本自带预设账户，从 /accounts 里取第一条详情链接即可（不用造数据） --- */

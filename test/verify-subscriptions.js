@@ -265,7 +265,16 @@ const baseLiveMonthly = sums.live
 check('月度合计 = 本位币各项月均之和（外币不计入）', sums.monthlyTotal === baseLiveMonthly,
   `${sums.monthlyTotal} vs ${baseLiveMonthly}，外币 ${sums.foreignLiveCount} 项`);
 check('年度合计 = 月度合计 × 12（四舍五入）', Math.abs(sums.annualTotal - sums.monthlyTotal * 12) <= sums.live.length, `${sums.annualTotal}`);
-check('暂停/取消的订阅不计入月度合计', !sums.live.some((x) => x.status === 'paused' || x.status === 'canceled'));
+// 原来只断言「live 里没有暂停/取消」—— 而 live 本身就是按 active/trial 过滤出来的，等于在断言自己的定义。
+// 改成：暂停/取消的订阅确实存在、且月均金额不为 0，而合计只等于在用项之和。
+const pausedOrCanceled = sums.items.filter((x) => x.status === 'paused' || x.status === 'canceled');
+const pausedMonthly = pausedOrCanceled
+  .filter((x) => String(x.currency || 'CNY').toUpperCase() === 'CNY')
+  .reduce((s, x) => s + Number(x.monthly_cents), 0);
+check('暂停/取消的订阅不计入月度合计（它们确实存在且有金额）',
+  pausedOrCanceled.length > 0 && pausedMonthly > 0 && sums.monthlyTotal === baseLiveMonthly
+  && !sums.live.some((x) => x.status === 'paused' || x.status === 'canceled'),
+  `暂停/取消 ${pausedOrCanceled.length} 项、月均 ${pausedMonthly}；合计 ${sums.monthlyTotal} vs 在用 ${baseLiveMonthly}`);
 check('已按状态分组', sums.active.length + sums.trials.length + sums.paused.length + sums.canceled.length === sums.items.length,
   `${sums.active.length}/${sums.trials.length}/${sums.paused.length}/${sums.canceled.length}`);
 const soonItem = sums.items.find((x) => x.id === idSoon);

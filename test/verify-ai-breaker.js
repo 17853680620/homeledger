@@ -79,10 +79,28 @@ const stub = http.createServer((req, res) => {
   const burst = await Promise.all(Array.from({ length: 12 }, (_, i) => chat(`并发测试 ${i} 35 元`)));
   const busy = burst.filter((r) => warnOf(r).includes('繁忙')).length;
   const okCount = burst.filter((r) => r.json && r.json.engine === 'llm').length;
-  check('同时在途超过 8 个 → 多出来的请求快速失败（不排队硬等）', busy >= 1 && okCount <= 8,
+  // 路由上的在途闸门是 aiInflight（2 个名额，比 lib/ai.js 的 MAX_CONCURRENT=8 更严：请求体那时已经读进内存，
+  // 8 个 60MB 并发会把 1GB 的容器 OOM 掉）。所以 HTTP 侧永远到不了 lib/ai.js 那条 8 的守卫 ——
+  // 断言要钉住真实生效的那道闸门（12 个并发 → 2 个进模型、10 个被挡），而不是「busy >= 1 && okCount <= 8」那种恒真条件。
+  check('路由在途闸门（2 个名额）：12 个并发里 10 个被「繁忙」挡掉、只有 2 个进模型', busy === 10 && okCount === 2,
     `繁忙 ${busy} / 成功 ${okCount} / 桩被打 ${hits} 次`);
   check('被挡下的请求一次都没打上游，成功的那几个各打一次', hits === okCount && okCount >= 1,
     `成功 ${okCount}、桩 ${hits}`);
+
+  /* ---------- ①-b 进程内：lib/ai.js 自己的 MAX_CONCURRENT（8）----------
+     路由闸门（2）挡在它前面，HTTP 侧永远触发不到 —— 在套件进程里直接并发调 callModel 把它测掉。 */
+  {
+    const ai = require('../src/lib/ai');
+    const cfg = ai.getAiConfig();
+    const before = hits;
+    const settled = await Promise.allSettled(
+      Array.from({ length: 9 }, (_, i) => ai.callModel([{ role: 'user', content: `进程内并发 ${i}` }], cfg))
+    );
+    const okN = settled.filter((r) => r.status === 'fulfilled').length;
+    const busyN = settled.filter((r) => r.status === 'rejected' && /繁忙/.test(String((r.reason && r.reason.message) || ''))).length;
+    check('进程内：同时在途达到 MAX_CONCURRENT（8）时第 9 个直接快速失败（不打上游）',
+      okN === 8 && busyN === 1 && hits - before === 8, `成功 ${okN} / 繁忙 ${busyN} / 桩被打 ${hits - before} 次`);
+  }
 
   /* ---------- ② 确定性错误（400）不重试、不计入熔断 ---------- */
   mode = '400';

@@ -138,7 +138,8 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   r = await req('GET', '/settings', { cookie });
   check('设置页显示头像图与恢复按钮', r.text.includes('/uploads/avatars/user-1.png') && r.text.includes('id="avatarClear"'));
   // 头像文件需要登录后才能读取（套件的 req 在 cookie 为空串时会回退到已登录会话，匿名请求单独用 fetch）
-  const anonGet = (p) => fetch(BASE + p).then((x) => ({ status: x.status }));
+  // 响应体要读掉：全局 fetch + 进程末尾 process.exit() 在 Windows 上会触发 libuv 断言，把全绿判成红
+  const anonGet = (p) => fetch(BASE + p).then(async (x) => { await x.arrayBuffer(); return { status: x.status }; });
   r = await anonGet('/uploads/avatars/user-1.png');
   check('未登录读取头像返回 401', r.status === 401, `HTTP ${r.status}`);
   r = await req('GET', '/uploads/avatars/user-1.png', { cookie });

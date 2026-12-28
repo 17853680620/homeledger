@@ -2,7 +2,7 @@
 /**
  * 回归：部署相关的配置分支（自托管最容易配错、又从没被测到的几处）
  *
- * 这些分支都需要「按不同环境变量起独立实例」，所以本套件自己 spawn 服务（端口 8101-8105），
+ * 这些分支都需要「按不同环境变量起独立实例」，所以本套件自己 spawn 服务（端口 8101-8106），
  * 不依赖 run-all.js 起的 8099 实例。
  *
  * 覆盖：
@@ -19,6 +19,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const os = require('node:os');
 const http = require('node:http');
 
 const ROOT = path.join(__dirname, '..');
@@ -67,20 +68,39 @@ function healthz(port, timeoutMs) {
 async function withServer(env, fn) {
   const port = Number(env.PORT);
   const dataDir = env.DATA_DIR;
+  // 端口没空出来就起实例：新 server.js 会立刻 EADDRINUSE 崩掉，而 healthz 会打到**上一个实例**返回 200，
+  // 后面的断言就在错误的实例上跑（假红 / 假绿）。这里直接报错，不去猜。
+  if (!(await waitPortFree(port, 10000))) {
+    throw new Error(`端口 ${port} 仍被占用：上一个实例没退干净，本次不跑（否则会在旧实例上断言）`);
+  }
   fs.rmSync(dataDir, { recursive: true, force: true });
+  // 子进程输出落盘：stdio: 'ignore' 的话实例起不来时完全没有线索（run-all.js 也明确说要避免这种写法）
+  const logFile = path.join(os.tmpdir(), `hl-verify-config-${process.pid}-${port}.log`);
+  const logFd = fs.openSync(logFile, 'w');
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
     env: { ...process.env, HOST: '127.0.0.1', ...env },
-    stdio: 'ignore',
+    stdio: ['ignore', logFd, logFd],
   });
+  const readLog = () => {
+    try { return fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-20).join('\n'); } catch { return ''; }
+  };
   try {
     await healthz(port, 30000);
+    // healthz 通了也可能是别的实例在答：确认自己起的这个子进程还活着
+    if (child.exitCode !== null || child.signalCode) {
+      throw new Error(`端口 ${port} 的实例进程已退出（exit=${child.exitCode} signal=${child.signalCode}），healthz 可能打到了别的实例\n${readLog()}`);
+    }
     return await fn(port);
   } finally {
     const exited = new Promise((r) => child.once('exit', () => r(true)));
     child.kill();
     await Promise.race([exited, new Promise((r) => setTimeout(() => r(false), 5000))]);
-    await waitPortFree(port, 10000);
+    if (!(await waitPortFree(port, 10000))) {
+      console.error(`[verify-config] 端口 ${port} 在杀掉实例后仍被占用：下一个实例不会复用它`);
+    }
+    try { fs.closeSync(logFd); } catch { /* 已关闭 */ }
+    try { fs.rmSync(logFile, { force: true }); } catch { /* 留着也无妨 */ }
     try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 目录删不掉不影响结论 */ }
   }
 }
@@ -121,7 +141,7 @@ async function failLogins(req, port, n, xff) {
 }
 
 (async () => {
-  console.log('\n=== 部署配置分支（自起实例 8101-8105）===\n');
+  console.log('\n=== 部署配置分支（自起实例 8101-8106）===\n');
 
   /* ---------- TRUST_PROXY ---------- */
   // 锁定在「第 maxFail 次失败之后」才生效：默认 maxFail=10，所以第 11 次才会被 429 拦下
@@ -210,7 +230,7 @@ async function failLogins(req, port, n, xff) {
 
   /* ---------- 自助注册邀请码闸门 ---------- */
   // 闸门来自环境变量 REGISTER_INVITE_CODE（见 src/routes/auth.js）。这里自己起实例、显式给值，
-  // 所以不依赖宿主环境与 run-all 的 NEUTRAL_ENV；两个实例顺序复用 8105（withServer 收尾会等端口空出来）。
+  // 所以不依赖宿主环境与 run-all 的 NEUTRAL_ENV；两个实例各用各的端口（8105 / 8106），不再顺序复用同一个端口。
   const inviteCode = crypto.randomBytes(12).toString('base64url');
   const regPw = crypto.randomBytes(12).toString('base64url');
   const regName = () => 'u_' + crypto.randomBytes(6).toString('hex');
@@ -247,7 +267,7 @@ async function failLogins(req, port, n, xff) {
   );
 
   await withServer(
-    { PORT: '8105', DATA_DIR: path.join(ROOT, 'data-verify-cfg-f'), ADMIN_USER, ADMIN_PASSWORD: ADMIN_PW, ALLOW_REGISTER: 'true', REGISTER_INVITE_CODE: inviteCode },
+    { PORT: '8106', DATA_DIR: path.join(ROOT, 'data-verify-cfg-f'), ADMIN_USER, ADMIN_PASSWORD: ADMIN_PW, ALLOW_REGISTER: 'true', REGISTER_INVITE_CODE: inviteCode },
     async (port) => {
       const noCodeName = regName();
       const noCode = await register(port, noCodeName, null);

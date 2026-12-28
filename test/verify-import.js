@@ -759,9 +759,11 @@ const xlsxDataUrl = (buf) => 'data:application/vnd.openxmlformats-officedocument
       const before = { txns: txnCnt(), jobs: jobCnt() };
       // openDb 是只读连接：持锁要另开一个可写连接，用完立刻回滚并关掉，否则后面的用例全挂
       const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
-      wdb.exec('BEGIN IMMEDIATE');
+      // 服务端此刻可能正持写锁：没有 busy_timeout 的话 BEGIN IMMEDIATE 立刻抛 SQLITE_BUSY，冒到顶层 → 整套红
+      wdb.exec('PRAGMA busy_timeout = 5000');
       let res;
       try {
+        wdb.exec('BEGIN IMMEDIATE');
         const r = await admin.postJson('/api/import/commit', {
           token: p.token, auto_create_account: true, include_neutral: false, default_account_id: null,
         });

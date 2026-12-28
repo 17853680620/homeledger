@@ -623,7 +623,12 @@ async function callTool(token, name, args) {
   // 签名链接绑定签发时的账本与用户：原图能看；把 l / u 改掉就取不到（原来谁拿到链接都能看）
   {
     const signed = String(attached.data?.path || '');
-    const statusOf = async (url) => (await fetch(new URL(url, BASE))).status;
+    // 响应体要读掉：全局 fetch + 进程末尾 process.exit() 在 Windows 上会触发 libuv 断言，把全绿判成红
+    const statusOf = async (url) => {
+      const r = await fetch(new URL(url, BASE));
+      await r.arrayBuffer();
+      return r.status;
+    };
     const okStatus = await statusOf(signed);
     check('签名链接带上签发时的账本与用户（l / u）', /[?&]l=\d+/.test(signed) && /[?&]u=\d+/.test(signed), signed.slice(0, 140));
     check('签名链接本身能取到原图（不带会话）', okStatus === 200, `HTTP ${okStatus}`);
@@ -1121,8 +1126,11 @@ async function callTool(token, name, args) {
   // openDb 是只读连接：持锁要另开一个可写连接，用完立刻回滚并关掉，否则后面的用例全挂。
   {
     const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
-    wdb.exec('BEGIN IMMEDIATE');
+    // 服务端此刻可能正持写锁（后台那一轮在重算余额）：没有 busy_timeout 的话 BEGIN IMMEDIATE 立刻抛 SQLITE_BUSY，
+    // 冒到顶层 catch → 一条断言都没跑就红。BEGIN 也挪进 try，异常时照样回滚 + 关连接。
+    wdb.exec('PRAGMA busy_timeout = 5000');
     try {
+      wdb.exec('BEGIN IMMEDIATE');
       const busy = await callTool(token, 'record_transaction', { type: 'expense', amount: 1, account: '现金', note: '锁回归' });
       check('数据库故障：MCP 侧映射成可重试的 db_unavailable（不是参数错误）',
         busy.isError && busy.data?.code === 'db_unavailable' && busy.data?.retryable === true,

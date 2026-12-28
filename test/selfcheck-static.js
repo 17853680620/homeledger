@@ -4512,6 +4512,53 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     repView.includes('并含借贷应收 / 应付'), '');
 }
 
+// 第一百四十七批：测试套件加固（第十四轮审计）—— 恒真断言、假红面与覆盖面
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const runAll = read('test/run-all.js');
+  const harness = read('test/lib/harness.js');
+  const cfg = read('test/verify-config.js');
+  const brk = read('test/verify-ai-breaker.js');
+  const chat = read('test/verify-ai-chat.js');
+  const subs = read('test/verify-subscriptions.js');
+  const core = read('test/verify-core.js');
+  const mcp = read('test/verify-mcp.js');
+  const setAdmin = read('test/verify-settings-admin.js');
+  const att = read('test/verify-ai-attachments.js');
+  const imp = read('test/verify-import.js');
+  const smoke = read('test/frontend-smoke.js');
+  ok('run-all 判绿要看失败数；中性环境补齐管理员口令与注册开关',
+    runAll.includes('Number(m[1]) > 0 && Number(m[2]) === 0')
+    && runAll.includes("ADMIN_USER: '',") && runAll.includes("ADMIN_PASSWORD: '',")
+    && runAll.includes("ALLOW_REGISTER: '',") && runAll.includes("REGISTER_INVITE_CODE: '',"), '');
+  ok('harness 的请求有超时（超时不重试）',
+    harness.includes('const REQ_TIMEOUT_MS = Number(process.env.HL_TEST_REQ_TIMEOUT_MS || 60000);')
+    && harness.includes('req.setTimeout(REQ_TIMEOUT_MS, () => {'), '');
+  ok('verify-config 校验自己起的实例（端口空出来才起、healthz 之后确认子进程还活着、输出落盘、端口不复用）',
+    cfg.includes('if (!(await waitPortFree(port, 10000))) {') && cfg.includes('child.exitCode !== null')
+    && cfg.includes("PORT: '8106'") && cfg.includes("stdio: ['ignore', logFd, logFd]"), '');
+  ok('verify-ai-breaker 钉住真实闸门（2 个名额）并补了进程内 MAX_CONCURRENT 用例',
+    brk.includes('busy === 10 && okCount === 2') && brk.includes("require('../src/lib/ai')")
+    && brk.includes('ai.callModel(') && brk.includes('okN === 8 && busyN === 1'), '');
+  ok('verify-ai-chat 的状态徽标断言不再恒真',
+    chat.includes('面板状态徽标与实际 AI 配置一致') && chat.includes('aiLib.isAiUsable()')
+    && !chat.includes("r.text.includes('规则解析') || r.text.includes('已配置模型')"), '');
+  ok('verify-subscriptions 的暂停/取消断言不再断言自己的定义',
+    subs.includes('暂停/取消的订阅不计入月度合计（它们确实存在且有金额）') && subs.includes('pausedMonthly > 0'), '');
+  ok('verify-core：通知计数按规则 id 限定；等启动轮改成轮询',
+    core.includes('`%recurring:${onlyReminderId}:%`') && core.includes('已有一轮')
+    && !core.includes("body LIKE '%recurring:%'"), '');
+  ok('全局 fetch 的响应体都读掉（Windows 上 process.exit 会触发 libuv 断言）',
+    mcp.includes('await r.arrayBuffer();') && setAdmin.includes('await x.arrayBuffer();'), '');
+  ok('三处持锁用例都加了 busy_timeout 且 BEGIN 挪进 try',
+    mcp.includes("wdb.exec('PRAGMA busy_timeout = 5000');") && att.includes("wdb.exec('PRAGMA busy_timeout = 5000');")
+    && imp.includes("wdb.exec('PRAGMA busy_timeout = 5000');"), '');
+  ok('verify-ai-attachments 的落盘断言补上 path 存在与文件名相同',
+    att.includes('baseName(disk[0]) === baseName(imgPath)'), '');
+  ok('前端冒烟逐页 try/catch 并统计覆盖面',
+    smoke.includes('let pagesVisited = 0;') && smoke.includes('只走完了 ${pagesVisited}/${PAGES.length} 个页面'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

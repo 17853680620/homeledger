@@ -154,8 +154,12 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   check('图片已落盘', uploadFiles().length === before + 1, `上传目录 ${before} → ${uploadFiles().length} 个文件`);
   // 开放 API 下发的 path 带签名（?s=…&e=…），比对磁盘文件时只看路径部分
   const imgPath = String(img.path || '').split('?')[0];
-  const disk = uploadFiles().filter((f) => f.includes(imgPath.split('/').pop()));
-  check('落盘文件与返回的 path 一致', disk.length === 1, img.path || '(无 path)');
+  const baseName = (p) => String(p).replace(/\\/g, '/').split('/').pop();
+  const disk = uploadFiles().filter((f) => f.includes(baseName(imgPath)));
+  // 原来只数「文件名包含 basename 的磁盘文件个数」：path 缺失时 baseName('') 是 ''，includes('') 恒真，
+  // 目录里恰好只有一个文件时这条就空过了。补上「path 存在 + 文件名真的相同」。
+  check('落盘文件与返回的 path 一致',
+    !!imgPath && disk.length === 1 && baseName(disk[0]) === baseName(imgPath), img.path || '(无 path)');
 
   /* ③ 带令牌取图 */
   res = await req('GET', `/api/open/attachments/${img.id}`, { headers: H });
@@ -294,9 +298,11 @@ function uploadFiles(dir = path.join(DATA_DIR, 'uploads')) {
   {
     const filesBefore = uploadFiles().length;
     const wdb = new DatabaseSync(path.join(DATA_DIR, 'homeledger.db'));
-    wdb.exec('BEGIN IMMEDIATE');
+    // 服务端此刻可能正持写锁：没有 busy_timeout 的话 BEGIN IMMEDIATE 立刻抛 SQLITE_BUSY，冒到顶层 → 整套红
+    wdb.exec('PRAGMA busy_timeout = 5000');
     let lockRes;
     try {
+      wdb.exec('BEGIN IMMEDIATE');
       lockRes = await post('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'lock.png' }], text: '' });
     } finally {
       try { wdb.exec('ROLLBACK'); } catch { /* 事务已被 SQLite 自动回滚 */ }

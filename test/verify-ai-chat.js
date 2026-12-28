@@ -94,7 +94,14 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   check('已取得页面 CSRF 令牌', !!csrf);
   check('总览页渲染助手 FAB', r.text.includes('id="aiFab"'));
   check('总览页渲染助手面板', r.text.includes('id="aiPanel"') && r.text.includes('id="aiMsgs"'));
-  check('面板带状态提示（已配置或规则解析）', r.text.includes('规则解析') || r.text.includes('已配置模型'));
+  // 徽标是三元：可用 →「已配置模型」；配置齐全但总开关关着 →「模型已关闭 · 规则解析」；没配 →「未配置模型 · 规则解析」。
+  // 原来断言「含『规则解析』或含『已配置模型』」—— 三个分支必然命中其一，恒真（server.js 把 aiUsable / aiConfigured 接反也照样绿）。
+  {
+    const aiLib = require('../src/lib/ai');
+    const expectBadge = aiLib.isAiUsable() ? '已配置模型' : (aiLib.isAiReady() ? '模型已关闭 · 规则解析' : '未配置模型 · 规则解析');
+    const badge = (r.text.match(/id="aiStatus"[^>]*>([^<]*)</) || [])[1] || '';
+    check('面板状态徽标与实际 AI 配置一致', badge === expectBadge, `页面「${badge}」期望「${expectBadge}」`);
+  }
   check('layout 引入 assistant.js', r.text.includes('/static/js/assistant.js'));
   r = await req('GET', '/static/js/assistant.js');
   check('assistant.js 可访问', r.status === 200 && r.text.includes('/api/ai/chat'), `HTTP ${r.status}`);

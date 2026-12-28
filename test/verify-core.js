@@ -30,14 +30,23 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
 (async () => {
   console.log('\n=== 记账内核与规划功能（HTTP 端到端）===\n');
+  const t0 = Date.now();
   const admin = makeClient();
   await admin.get('/login');
   const login = await admin.login(ADMIN_USER, ADMIN_PW);
   if (!check('管理员登录', login.status === 200 && login.text.includes('总览'), `HTTP ${login.status}`)) {
     process.exit(summary('记账内核与规划功能'));
   }
-  // 启动后 3 秒会补跑一次定时任务：等它跑完，后续的条数断言才是确定的
-  await new Promise((r) => setTimeout(r, 3500));
+  // 启动后 3 秒会补跑一次定时任务：等它跑完，后续的条数断言才是确定的。
+  // 原来固定 sleep 3500ms —— 启动轮有 8 个步骤、步骤之间会让出事件循环，CI 容器 IO 一忙就可能没跑完（竞态假红）。
+  // 现在：先等到启动定时器该触发的时刻（套件起跑 4 秒后），再手动触发一次；
+  // 报「已有一轮后台任务在跑」说明启动轮还没结束，等它结束再试（重试期间不会再起新的一轮）。
+  await new Promise((r) => setTimeout(r, Math.max(0, 4000 - (Date.now() - t0))));
+  for (let i = 0; i < 40; i++) {
+    const r = await admin.post('/admin/run-scheduler', {});
+    if (!/已有一轮/.test(r.text)) break;
+    await new Promise((res) => setTimeout(res, 250));
+  }
 
   const db = openDb();
   const today = localDate();
@@ -475,7 +484,13 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await admin.post('/admin/run-scheduler', {});
   check('仅提醒规则不入账', count("SELECT COUNT(*) AS c FROM transactions WHERE source = 'recurring' AND note LIKE '%仅提醒账单%'") === 0);
   check('仅提醒规则不推进执行日', one(db, "SELECT next_run_at AS n FROM recurring_rules WHERE name = '仅提醒账单'").n === today);
-  check('同一执行日只提醒一次', count("SELECT COUNT(*) AS c FROM notifications WHERE body LIKE '%recurring:%'") === 1);
+  // 按规则 id 限定：原来数整张表里所有 `recurring:` 前缀的通知 —— 任何更早建的提醒型规则都会把它带偏，
+  // 而夹具「备注回归」恰好因为 auto_post 传了字符串 '0'（真值）而自动入账、没产生提醒，计数才碰巧是 1。
+  const onlyReminderId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '仅提醒账单'").id);
+  // 模式在 JS 里拼好再绑参：SQLite 里 `'%recurring:' || 数字参数 || ':%'` 拼出来的模式匹配不到（实测数字参数那条是 0、字符串是 1）
+  check('同一执行日只提醒一次',
+    count('SELECT COUNT(*) AS c FROM notifications WHERE body LIKE ?', `%recurring:${onlyReminderId}:%`) === 1,
+    `规则 #${onlyReminderId}`);
   const notifPage = await admin.get('/notifications');
   check('通知正文不把去重键显示给用户',
     notifPage.status === 200 && !/\|(?:budget|debt|goal|recurring|sub-hold|sub|subtrial):/.test(notifPage.text),
