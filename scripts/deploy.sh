@@ -67,10 +67,11 @@ log "启动帮手容器执行 NAS 侧部署（目录 ${SERVICE_DIR}）"
 # 用 `|| RC=$?` 而不是裸命令：裸的 docker run 失败时 set -e 会立刻退出，
 # 下面的清理与失败提示全被跳过。
 RC=0
-# --user 0:0：帮手容器必须以 root 跑。部署目录与里面的 .env / 状态文件属主是 root（.env 是 600 root；
-# 数据目录 root:root，见 deploy/docker-compose.yaml 的 user: "0:0"），镜像默认用户 jenkins(1000) 读不到 .env，
-# 目录一旦被收紧成 700 就连目录都进不去 —— 实测 entrypoint 的 find 直接报
+# --user 0:0：帮手容器必须以 root 跑。部署目录与里面的 .env / 状态文件属主是 root（.env 是 600 root），
+# 镜像默认用户 jenkins(1000) 读不到 .env，目录一旦被收紧成 700 就连目录都进不去 —— 实测 entrypoint 的 find 直接报
 # 「Failed to restore initial working directory: Permission denied」，部署在起容器那一瞬间就失败。
+# （数据目录另说：现网容器本身以 UID 1000 运行、data/ 属主是 1000:1000，见 deploy/README.md 的「容器运行身份」；
+#   帮手容器仍然要 root，因为它要读写部署目录里的 root 属主文件。）
 # （2026-12-25 实测线上部署目录是 drwxr-xr-x root:root、.deploy-state 是 -rw-rw-r--，但别指望这个：
 #   verify_deploy_state.sh 也统一带 --user 0:0，否则目录一收紧，版本一致性就永久红并每次把健康部署回滚掉。）
 #

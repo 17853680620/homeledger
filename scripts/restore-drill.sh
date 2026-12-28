@@ -21,7 +21,8 @@ BACKUP="${1:-}"
 MAGIC="$(head -c 15 "$BACKUP" | tr -d '\0')"
 [ "$MAGIC" = "SQLite format 3" ] || { echo "不是 SQLite 数据库：$BACKUP" >&2; exit 1; }
 
-IMAGE="${2:-$(docker ps --filter name=homeledger --format '{{.Image}}' 2>/dev/null | head -1)}"
+# 精确匹配容器名：`name=homeledger` 是子串匹配，会把 homeledger-drill-* 之类的容器也算进去
+IMAGE="${2:-$(docker ps --filter 'name=^/homeledger$' --format '{{.Image}}' 2>/dev/null | head -1)}"
 [ -n "$IMAGE" ] || { echo "拿不到镜像（线上没有在跑的 homeledger 容器？）：请显式传第二个参数" >&2; exit 1; }
 
 WORK="$(mktemp -d)"

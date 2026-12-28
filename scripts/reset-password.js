@@ -13,7 +13,8 @@
  *     （交互终端下不带 --yes 会问一次 y/N；docker exec / CI 这类非交互环境不带 --yes 直接拒绝）
  *   - 需要 Node 22+（使用内置 node:sqlite），可直接用应用内置的 runtime/node
  *   - 重置后立即生效，并清除该用户的全部登录会话与开放 API 令牌
- *   - 密码会出现在命令行/Shell 历史中，重置完成后建议再从网页端改一次
+ *   - 口令走环境变量 RESET_PASSWORD（不走命令行参数：argv 会进 ps 与 shell history），
+ *     重置完成后建议再从网页端改一次
  */
 const path = require('node:path');
 const fs = require('node:fs');

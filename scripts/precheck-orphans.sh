@@ -33,6 +33,13 @@ const { DatabaseSync } = require('node:sqlite');
 
 const DB_FILE = process.env.PRECHECK_DB || path.join(process.env.DATA_DIR || '/data', 'homeledger.db');
 const SAMPLE_LIMIT = 5;
+/** 本次要部署的代码会补上的外键 [[表, 列, 父表], …]：由 shell 从 src/db.js 的 FOREIGN_KEYS 解析后传进来 */
+const PENDING = (() => {
+  try {
+    const v = JSON.parse(process.env.PRECHECK_PENDING_FKS || '[]');
+    return Array.isArray(v) ? v.filter((x) => Array.isArray(x) && x.length >= 3) : [];
+  } catch { return []; }
+})();
 const log = (msg) => console.log(`[precheck] ${msg}`);
 /** 标识符加引号（名字来自库自身，仍然转义，防止带引号的表名把 SQL 弄坏） */
 const q = (id) => `"${String(id).replace(/"/g, '""')}"`;
@@ -43,6 +50,7 @@ function scan(db) {
   ).all().map((r) => r.name);
   const findings = [];
   const unchecked = [];
+  const covered = new Set();
   let checked = 0;
 
   for (const table of tables) {
@@ -78,6 +86,7 @@ function scan(db) {
         + ` AND NOT EXISTS (SELECT 1 FROM ${q(fk.table)} p WHERE p.${q(parentCol)} = ${q(table)}.${q(fk.from)})`;
       const n = Number(db.prepare(`SELECT COUNT(*) AS c FROM ${q(table)} WHERE ${where}`).get().c);
       checked++;
+      covered.add(label);
       if (!n) continue;
 
       const sample = db.prepare(
@@ -86,7 +95,33 @@ function scan(db) {
       findings.push({ label, parent: fk.table, parentCol, n, sample });
     }
   }
-  return { tables, checked, findings, unchecked };
+
+  // 本次要部署的代码会补上的外键：库里还没有，PRAGMA foreign_key_list 查不到 —— 而这正是本预检要防的
+  // （原来只看库里现有的外键，等于永远空跑）。父列按迁移的口径取父表主键（单列）。
+  for (const [table, from, parent] of PENDING) {
+    const label = `${table}.${from}`;
+    if (covered.has(label)) continue;
+    if (!tables.includes(table)) { unchecked.push(`${label}（表不在库里）`); continue; }
+    if (!tables.includes(parent)) { unchecked.push(`${label}（父表 ${parent} 不在库里）`); continue; }
+    const col = db.prepare(`PRAGMA table_info(${q(table)})`).all().find((c) => c.name === from);
+    if (!col) { unchecked.push(`${label}（列不在库里）`); continue; }
+    if (Number(col.notnull) !== 1) { unchecked.push(`${label}（列可空，按口径不查）`); continue; }
+    const pks = db.prepare(`PRAGMA table_info(${q(parent)})`).all().filter((c) => Number(c.pk) > 0);
+    if (pks.length !== 1) { unchecked.push(`${label}（父表主键不是单列）`); continue; }
+    const parentCol = pks[0].name;
+    const where = `${q(table)}.${q(from)} IS NOT NULL`
+      + ` AND NOT EXISTS (SELECT 1 FROM ${q(parent)} p WHERE p.${q(parentCol)} = ${q(table)}.${q(from)})`;
+    const n = Number(db.prepare(`SELECT COUNT(*) AS c FROM ${q(table)} WHERE ${where}`).get().c);
+    checked++;
+    covered.add(label);
+    if (!n) continue;
+    const sample = db.prepare(
+      `SELECT rowid AS rid FROM ${q(table)} WHERE ${where} ORDER BY rowid LIMIT ${SAMPLE_LIMIT}`
+    ).all().map((r) => Number(r.rid));
+    findings.push({ label: `${label}（本次要新增）`, parent, parentCol, n, sample });
+  }
+  // 库里的外键与「本次要新增」的外键可能撞在同一条上（列可空的两边都会记一条未检查）：去重，日志只念一遍
+  return { tables, checked, findings, unchecked: [...new Set(unchecked)] };
 }
 
 function main() {
@@ -116,9 +151,8 @@ function main() {
   log(`库 ${DB_FILE}：${tables.length} 张表，检查 ${checked} 条 NOT NULL 外键`
     + (unchecked.length ? `；另有 ${unchecked.length} 条未检查：${unchecked.join('、')}` : ''));
   if (checked === 0) {
-    // 不是错误：全新库本来就没有外键。但要说清「这次什么都没查」——
-    // 本预检看的是**库里现有**的外键，新加的外键要等那批迁移跑过才会被检查到。
-    log('⚠️ 库里没有 NOT NULL 外键 → 本次没有可检查项（新加的外键要等迁移跑过才会被检查到）');
+    // 不是错误：全新库本来就没有外键。但要说清「这次什么都没查」
+    log('⚠️ 库里没有 NOT NULL 外键、代码里也没有要补的外键 → 本次没有可检查项');
   }
   if (!findings.length) {
     log('✓ 没有悬空引用');
@@ -140,10 +174,32 @@ JS_FILE="$(mktemp)" || { err "建临时文件失败"; exit 2; }
 trap 'rm -f "$JS_FILE"' EXIT
 printf '%s\n' "$CHECK_JS" > "$JS_FILE" || { err "写临时文件失败"; exit 2; }
 
+# ---- 本次要部署的代码会补哪些外键：从 src/db.js 的 FOREIGN_KEYS 解析 ----
+# 库里的现状（PRAGMA foreign_key_list）查不到「还没迁移的新外键」，而那正是这个预检唯一要防的场景：
+# 原来只看库里现有的外键，等于每次都空跑。解析不出来就传空数组（退回「只查库里现有外键」的老口径）。
+PENDING_FKS="$(node <<'NODE' 2>/dev/null || echo '[]'
+const fs = require('node:fs');
+let out = [];
+try {
+  const src = fs.readFileSync('src/db.js', 'utf8');
+  const m = src.match(/const FOREIGN_KEYS = \[([\s\S]*?)\n\];/);
+  if (m) {
+    for (const line of m[1].split('\n')) {
+      const t = line.match(/\[\s*'([a-z_]+)'\s*,\s*'([a-z_]+)'\s*,\s*'([a-z_]+)'/);
+      if (t) out.push([t[1], t[2], t[3]]);
+    }
+  }
+} catch { out = []; }
+process.stdout.write(JSON.stringify(out));
+NODE
+)"
+[ -n "$PENDING_FKS" ] || PENDING_FKS='[]'
+log "本次要补的外键（来自 src/db.js）：$(printf '%s' "$PENDING_FKS" | grep -o '\[' | wc -l | tr -d ' ') 条"
+
 # ---- 本地验证入口（生产不注入这个变量，永远走下面的 docker 分支） ----
 if [ -n "${PRECHECK_LOCAL_DB:-}" ]; then
   log "本地模式：检查 ${PRECHECK_LOCAL_DB}"
-  PRECHECK_DB="$PRECHECK_LOCAL_DB" node "$JS_FILE"
+  PRECHECK_DB="$PRECHECK_LOCAL_DB" PRECHECK_PENDING_FKS="$PENDING_FKS" node "$JS_FILE"
   exit $?
 fi
 
@@ -169,6 +225,7 @@ RC=0
 # 退出码：0 = 无悬空；1 = 有悬空；2 = 预检做不下去；3 = 容器不存在 / 没在跑（跳过）。
 docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
   -e SERVICE="$SERVICE" \
+  -e PRECHECK_PENDING_FKS="$PENDING_FKS" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "${HELPER_IMAGE}" sh -c '
     set -eu
@@ -185,7 +242,7 @@ docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
       exit 3
     fi
     echo "[precheck] 容器 ${SERVICE} 在运行：docker exec 只读检查库外键悬空行…"
-    exec docker exec -i "${SERVICE}" node -
+    exec docker exec -i -e PRECHECK_PENDING_FKS="$PRECHECK_PENDING_FKS" "${SERVICE}" node -
   ' < "$JS_FILE" || RC=$?
 
 case "$RC" in

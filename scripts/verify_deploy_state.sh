@@ -45,12 +45,7 @@ read_state() {
 }
 
 CUR="$(read_state 2>/dev/null | tr -d '[:space:]')"
-if [ -z "$CUR" ]; then
-  log "❌ 读不到 ${DIR}/.deploy-state（目录不存在 / 还没部署过 / 帮手容器起不来）"
-  exit 2
-fi
-
-log "${SERVICE} 当前版本 = ${CUR}"
+log "${SERVICE} 状态文件 = ${CUR:-<读不到>}"
 
 # TAG 必填：没注入就无法判定「线上是不是本次构建的版本」→ 判失败（无法判定 ≠ 通过）。
 # 判据放在读状态之后：库的 post.always 里这个脚本只是「把目标机当前版本打出来」的只读帮手，
@@ -59,8 +54,23 @@ if [ -z "$TAG" ]; then
   log "❌ 没有注入 TAG → 无法判定线上版本是否等于本次构建（无法判定 ≠ 通过）"
   exit 2
 fi
+
+# 真相是「容器实际跑的是哪个镜像」，.deploy-state 只是它的记录。两者对不上（或读不到状态文件）时以容器为准：
+# 读不到状态文件（目录权限变了 / 帮手容器起不来）原来直接判「无法判定」→ 库把它当部署后失败 → 自动回滚掉
+# 一次健康部署，而回滚读的是 .deploy-state.prev（比当前更旧），线上会被退到上上版。
+# 比 sha 与 smoke.sh 同一口径：同一个提交重复构建时容器仍跑上一个构建号，镜像内容一致。
+IMG="$(docker inspect -f '{{.Config.Image}}' "$SERVICE" 2>/dev/null || true)"
+if [ -n "$IMG" ] && [ "${IMG##*:}" != "$IMG" ] && [ "${IMG##*-}" = "${TAG##*-}" ]; then
+  log "✓ 容器实际跑的就是本次构建的镜像（${IMG}）；状态文件为「${CUR:-读不到}」，以容器为准"
+  exit 0
+fi
+
+if [ -z "$CUR" ]; then
+  log "❌ 读不到 ${DIR}/.deploy-state（目录不存在 / 还没部署过 / 帮手容器起不来），且容器跑的也不是本次构建的镜像（${IMG:-拿不到}）"
+  exit 2
+fi
 if [ "${CUR##*-}" != "${TAG##*-}" ]; then
-  log "❌ 与本次构建不是同一个提交：期望 ${TAG}，实际 ${CUR}"
+  log "❌ 与本次构建不是同一个提交：期望 ${TAG}，实际 ${CUR}（容器跑的是 ${IMG:-拿不到}）"
   exit 1
 fi
 if [ "$CUR" != "$TAG" ]; then

@@ -12,6 +12,27 @@ set -euo pipefail
 log() { printf '[remote-deploy] %s\n' "$*"; }
 err() { printf '[remote-deploy][ERROR] %s\n' "$*" >&2; }
 
+# 原子写状态文件：先写临时文件再 mv（同目录 rename 是原子的）。写到一半被 SIGKILL 时，
+# .deploy-state 会是个半截值 —— 下一次部署把它当「上一版」、自动回滚也会退到错的一版。
+write_state() {
+  local target="$1" value="$2" tmp="${1}.tmp.$$"
+  if printf '%s' "$value" > "$tmp" 2>/dev/null && mv -f "$tmp" "$target" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+# 被 Jenkins 中止 / 超时（SIGTERM）时把现场说清楚：容器可能已经换成新镜像但没走完健康检查，
+# 状态文件还停在旧版。不自动回滚（回滚自己也可能被中断），只打印线上停在哪一版、容器什么状态。
+on_signal() {
+  err "收到信号 ${1}，部署被中止"
+  err "线上状态：状态文件=$(cat "$STATE_FILE" 2>/dev/null || echo '<读不到>')  .prev=$(cat "${STATE_FILE}.prev" 2>/dev/null || echo '<读不到>')"
+  docker inspect -f '容器 {{.Name}} 镜像={{.Config.Image}} 状态={{.State.Status}} 健康={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
+    "$SERVICE" 2>/dev/null || err "docker inspect ${SERVICE} 拿不到"
+  exit 143
+}
+
 : "${IMAGE:?必须注入 IMAGE}"
 : "${TAG:?必须注入 TAG}"
 : "${SERVICE:?必须注入 SERVICE}"
@@ -73,6 +94,13 @@ else
   err "flock 不可用 → 无法保证部署互斥，中止部署（并发重建会打下线服务）"
   exit 1
 fi
+
+# ---------- 信号处理（拿到锁之后再装：被中止时至少把现场说清楚） ----------
+# Jenkins 侧 Abort / 30 分钟超时会发 SIGTERM：这时容器可能已经换成新镜像但没走完健康检查，
+# 状态文件还停在旧版 —— 原来脚本没有 trap，进程直接死掉，构建只发一条「中止」通知，
+# 运维不知道线上停在哪一版、容器是什么状态。
+trap 'on_signal TERM' TERM
+trap 'on_signal INT' INT
 
 # ---------- 记录当前版本（回滚基准） ----------
 PREV_TAG=""
@@ -262,9 +290,11 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       # 写进去等于把「上一版」改成已知坏版本 —— 连续两次失败就会把坏版本再拉回来。
       # 同 tag 重复部署时不要把 .prev 写成与 .deploy-state 相同的值：否则下一次自动回滚会变成「原地重建还报成功」
       if [ "$ROLLBACK_ON_FAIL" = "true" ] && [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
-        printf '%s' "$PREV_TAG" > "${STATE_FILE}.prev"
+        write_state "${STATE_FILE}.prev" "$PREV_TAG" || err "写 ${STATE_FILE}.prev 失败（回滚基准可能停在旧值）"
       fi
-      printf '%s' "$TAG" > "$STATE_FILE"
+      # 状态文件写失败不判部署失败：容器已经健康跑着本次镜像，版本一致性会以容器实际镜像为准
+      # （见 verify_deploy_state.sh）；为它 exit 1 反而会触发一次不必要的回滚
+      write_state "$STATE_FILE" "$TAG" || err "写 ${STATE_FILE} 失败（部署本身已成功，版本一致性会以容器实际镜像为准）"
       log "部署成功 ✓ 版本=${TAG}"
       docker compose ps | sed 's/^/    /'
       exit 0

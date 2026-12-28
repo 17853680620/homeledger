@@ -3404,6 +3404,37 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && server.includes('ensureDbIdentity();'), '');
 }
 
+// 第一百一十一批：部署与回滚（第七轮审计里复核成立的部分）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const verifyState = read('scripts/verify_deploy_state.sh');
+  const remote = read('scripts/remote-deploy.sh');
+  const precheck = read('scripts/precheck-orphans.sh');
+  const drill = read('scripts/restore-drill.sh');
+  const readme = read('deploy/README.md');
+  const resetPw = read('scripts/reset-password.js');
+  const deploySh = read('scripts/deploy.sh');
+
+  ok('版本一致性以容器实际镜像为准（读不到状态文件不再判「无法判定」→ 不会把健康部署回滚到上上版）',
+    verifyState.includes("IMG=\"$(docker inspect -f '{{.Config.Image}}' \"$SERVICE\" 2>/dev/null || true)\"")
+    && verifyState.includes('容器实际跑的就是本次构建的镜像'), '');
+  ok('状态文件原子写（临时文件 + mv），写失败不判部署失败；被中止时打印线上现场',
+    remote.includes('write_state() {') && remote.includes('mv -f "$tmp" "$target"')
+    && remote.includes('write_state "$STATE_FILE" "$TAG" || err')
+    && remote.includes("trap 'on_signal TERM' TERM")
+    && remote.includes('收到信号 ${1}，部署被中止'), '');
+  ok('部署前预检也查「本次要补的外键」（原来只看库里现有的，等于永远空跑）',
+    precheck.includes('PRECHECK_PENDING_FKS')
+    && precheck.includes('const FOREIGN_KEYS = \\[([\\s\\S]*?)\\n\\];')
+    && precheck.includes('本次要新增'), '');
+  ok('还原演练按容器名精确匹配；重置口令脚本的注释与实现一致；部署文档写明现网已是非 root 与 schema 3',
+    drill.includes("--filter 'name=^/homeledger$'")
+    && resetPw.includes('口令走环境变量 RESET_PASSWORD')
+    && readme.includes('现网已经是非 root')
+    && readme.includes('schema 3')
+    && deploySh.includes('现网容器本身以 UID 1000 运行'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
