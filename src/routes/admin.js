@@ -566,7 +566,8 @@ router.post('/settings/ai', auth.requireLogin, auth.requireAdmin, u.asyncRoute(a
     // 留空，或提交的仍是页面上的「已保存」掩码 → 保持原 Key 不变
     keyToSave = before.apiKey;
   } else if (!ai.isHeaderSafe(rawKey)) {
-    res.flash('error', 'API Key 含有非法字符（复制时可能带入了全角符号），已保留原 Key，请重新粘贴');
+    // 这条路径是整张卡片一起提交、一起丢：只说「已保留原 Key」会让人以为别的字段存上了
+    res.flash('error', 'API Key 含有非法字符（复制时可能带入了全角符号）：本次修改没有保存，接口地址 / 模型 / 超时与各个开关都还是原来的值（原 Key 也保持不变），请重新填写后再保存');
     return res.redirect('/settings#ai');
   } else {
     keyToSave = rawKey;

@@ -415,8 +415,13 @@ app.use('/uploads', attachments.serveUploads);
 /* --------------------------------- 全局上下文 -------------------------------- */
 
 app.use((req, res, next) => {
-  // 一次性提示消息
-  if (req.session?.flash) {
+  // 一次性提示消息：只在**接受 HTML 的 GET** 上消费。原来任何请求都会读走并删掉它 —— 表单 POST 之后的 302
+  // 与随后的 GET 之间只要夹一个后台 XHR（语音分片每 250ms、ASR 轮询每 2s），提示就被吃掉了，
+  // 用户以为操作没生效。
+  // 只排除明确要 JSON / SSE 的请求：测试与 curl 不带 Accept，也要能消费提示。
+  const isXhr = /application\/json|text\/event-stream/.test(String(req.headers.accept || ''));
+  const wantsHtml = req.method === 'GET' && !isXhr;
+  if (wantsHtml && req.session?.flash) {
     res.locals.flash = req.session.flash;
     delete req.session.flash;
   } else {

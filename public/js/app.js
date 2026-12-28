@@ -989,6 +989,8 @@
     try { data = await res.json(); } catch (e) { data = null; }
     if (!data || typeof data !== 'object') data = { ok: false, error: httpErrorText(res.status) };
     if (!res.ok && !data.error) data.error = httpErrorText(res.status);
+    // 带上状态码：调用方要能区分「服务端 5xx（结果不确定）」与「参数错误（确定失败）」
+    data.httpStatus = res.status;
     // 会话过期：401 一律跳登录页。原来的判据是「401 的 JSON 里带 redirect」，
     // 但 requireLogin 对非 XHR / Accept 不含 application/json 的请求回的是 302 → 登录页 HTML，
     // body 解析不出 redirect，用户就被困在失效页面上（只看到一句「未登录或会话已过期」），
@@ -1105,7 +1107,9 @@
     const amt = $('#f-amount');
     if (amt) {
       amt.addEventListener('input', () => {
-        const v = amt.value.replace(/[^\d.-]/g, '');
+        // 保留逗号：原来把逗号也剥掉，「12,50」会被静默变成 1250（欧洲式小数点写法正是这么写的）。
+        // 服务端的 cleanAmount 本来就只认「三位一组」的千分位，非法写法让它报错比在这里改写数字安全。
+        const v = amt.value.replace(/[^\d.,-]/g, '');
         // 只在真需要剥离时赋值：每次按键都重写 value 会把光标移到末尾，
         // 中间编辑（把 1500.00 改成 15000.00 要点到 15 后面）被打断
         if (v === amt.value) return;
@@ -1167,7 +1171,9 @@
       // 提交在途时不换文件：commit 的闭包还持有旧预览里的按钮与容器，响应回来会把结果插进
       // 新文件的预览里，或者直接跳转把刚选的第二个文件打断
       const commitBtn = document.querySelector('#imp-commit');
-      if (commitBtn && commitBtn.disabled) return;
+      // 已结算（结果不确定 / 预览已过期 / 已导入）的按钮仍然 disabled，但不能再拦「重新选文件」——
+      // 否则文案让人重新上传、界面却做不到，只能整页刷新（刷新后预览与令牌全丢）
+      if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) return;
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
       const my = ++seq;
       preview.innerHTML = '<div class="card"><span class="muted">正在解析账单文件…</span></div>';
@@ -1329,6 +1335,8 @@
           // 有行没入库时把明细留在页面上：只报条数的话，用户没法照着去账单详情里查真实付款方式
           if (r.failedRows && r.failedRows.length) {
             btn.textContent = '已导入';
+            // 令牌已用掉：按钮留着也只会让人重试（必然失败），标记已结算让「重新选文件」可用
+            btn.dataset.settled = '1';
             preview.insertAdjacentHTML('beforeend', failedRowsCard(r.failedRows, '没有入库的记录', r.failed,
               '这些行没有入库。支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），' +
               '照着订单号查到后可以补记一笔转账，或告诉别人帮你补。'));
@@ -1340,10 +1348,19 @@
           // 网络异常 / 超时属于「结果未知」：服务端可能已经导完（预览令牌是一次性的，重试必然失败）。
           // 这时不能再说「导入失败」并把按钮恢复成「重试导入」—— 点了只会拿到「预览已过期」。
           // 与 AI 确认同一口径：让用户先去明细核对。
-          const unknown = /网络异常|请求超时/.test(String(r.error || ''));
-          if (unknown) {
-            toast('网络异常：这次导入是否完成不确定，请先到「账单明细」核对；确认没导入再重新上传文件', 'warn');
-            btn.textContent = '结果不确定';
+          const unknown = /网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500;
+          // 预览令牌过期 / 被淘汰：重试必然失败，只能重新选文件
+          const expired = /预览已过期/.test(String(r.error || ''));
+          if (unknown || expired) {
+            toast(unknown
+              ? '这次导入是否完成不确定，请先到「账单明细」核对；确认没导入再重新上传文件'
+              : '预览已过期（超过 30 分钟，或同时开了太多预览）：请重新选择文件', 'warn');
+            // 按钮保持禁用并打「已结算」标记：留着可点的按钮只会让人重试（必然失败），
+            // 而 handle() 的在途守卫认的是 disabled —— 不标记的话连「重新选文件」都被它拦死。
+            btn.textContent = unknown ? '结果不确定' : '预览已过期';
+            btn.dataset.settled = '1';
+            const st = $('#import-status');
+            if (st) st.textContent = unknown ? '结果不确定：请先到账单明细核对' : '预览已过期：请重新选择文件';
           } else {
             toast('导入失败：' + r.error, 'error');
             btn.disabled = false; btn.textContent = '重试导入';
@@ -1688,6 +1705,13 @@
             else location.reload();
           }, 500);
         } else {
+          // 网络异常 / 超时 / 5xx 属于「结果不确定」：服务端可能已经删掉了。这时说「删除失败」并恢复按钮，
+          // 用户再点一次只会拿到「记录不存在或已经被删除」，越点越困惑 —— 与导入 / AI 确认同一口径。
+          const unknown = /网络异常|请求超时/.test(String(res.error || '')) || Number(res.httpStatus) >= 500;
+          if (unknown) {
+            toast('这次删除是否完成不确定，请刷新页面核对（别急着再点一次）', 'warn');
+            return;
+          }
           // 只有失败才恢复按钮：成功分支 500ms 后整页重载，这期间再点一次必然撞上「已经删过」
           btn.disabled = false;
           toast('删除失败：' + (res.error || '未知错误'), 'error');
@@ -1706,7 +1730,11 @@
       // 原来对所有 decimal 输入框生效，填 1500 会被改成 1500.00、填 1e3 会被改成 1000.00
       if (!inp.closest('#txn-form')) return;
       // 预填值可能带千分位（「1,500.00」）：直接 parseFloat 会得到 1，离开输入框就把筛选条件改坏
-      const v = parseFloat(String(inp.value || '').replace(/,/g, ''));
+      const raw = String(inp.value || '').trim();
+      // 只在整串是**合法金额**时才补两位小数：原来无脑 parseFloat，「1.2.3」会被改成 1.20 ——
+      // 少打一个点就得到另一个数字并直接入账，服务端专门为「1.2.3」准备的报错永远触发不了。
+      const legal = /^[+-]?\d{1,3}(,\d{3})*(\.\d*)?$|^[+-]?\d+(\.\d*)?$|^[+-]?\.\d+$/.test(raw);
+      const v = legal ? parseFloat(raw.replace(/,/g, '')) : NaN;
       if (!isNaN(v) && inp.dataset.fixed !== '0') inp.value = v.toFixed(2);
     }, true);
   }
@@ -1987,11 +2015,29 @@
           b.dataset.hlGuarded = '1';
           setTimeout(() => { b.disabled = true; }, 0);
         });
+        // 用 form 属性挂在表单外面的提交按钮（回收站的「恢复所选 / 彻底删除所选 / 清空回收站」）也要一起置灰：
+        // 原来只找表单内部的按钮，这三个一个都找不到，点完一个还能再点另一个。
+        if (e.target.id) {
+          document.querySelectorAll('button[form="' + e.target.id + '"]').forEach((b) => {
+            if (b.type !== 'submit' || b.disabled) return;
+            b.dataset.hlGuarded = '1';
+            setTimeout(() => { b.disabled = true; }, 0);
+          });
+        }
       }
     });
     // 后退时页面可能从 bfcache 还原，禁用状态会一直留着（按钮停在「保存中…」点不动）
     window.addEventListener('pageshow', (e) => {
       if (!e.persisted) return;
+      // 登出后按返回键：bfcache 会原样还原上一位用户渲染好的页面（服务端会话已销毁，但还原不需要会话）。
+      // 登出响应带 Clear-Site-Data，登录页也会打标记；这里兜底强制重载，让服务端重新鉴权。
+      try {
+        if (sessionStorage.getItem('hl-logged-out') === '1') {
+          sessionStorage.removeItem('hl-logged-out');
+          window.location.reload();
+          return;
+        }
+      } catch (err) { /* 隐私模式下没有 sessionStorage：靠 Clear-Site-Data 那一层 */ }
       $$('[data-hl-guarded="1"]').forEach((b) => {
         b.disabled = false;
         delete b.dataset.hlGuarded;
@@ -2032,6 +2078,49 @@
   // 设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，页头的提示条就在视口外（CSS 里是 sticky，
   // 跟着滚）。几秒后淡出并恢复成普通块，免得长期占着顶部。只改 style，不动 DOM 结构
   // —— <div class="flash 类型"><span>… 是青账契约用正则解析的标记，加属性或 class 都会让它失配。
+  /**
+   * 未保存提醒：长表单（记一笔 / 编辑 / 预算 / 周期账单 / 订阅 / 账户 / 设置）填到一半点侧栏链接、
+   * 或在顶栏切账本，已填内容会静默丢失。只拦**站内导航**（链接点击与账本切换），不挂 beforeunload ——
+   * 后者在自动化里会弹对话框挂住导航，代价大于收益；关标签页 / 手输地址不在覆盖范围内。
+   * 只跟踪 method=post 的表单：列表页的筛选是 GET，改了再点链接不该弹提示。
+   */
+  function initUnsavedGuard() {
+    let dirty = false;
+    let submitting = false;
+    const inPostForm = (t) => !!(t && t.closest && t.closest('form[method="post"], form[method="POST"]'));
+    const mark = () => { dirty = true; };
+    document.addEventListener('input', (e) => {
+      const t = e.target;
+      if (!inPostForm(t)) return;
+      if (t.type === 'hidden' || t.type === 'file' || t.type === 'checkbox' || t.type === 'radio') return;
+      mark();
+    }, true);
+    document.addEventListener('change', (e) => {
+      const t = e.target;
+      if (!inPostForm(t)) return;
+      if (t.tagName === 'SELECT' || t.type === 'checkbox' || t.type === 'radio') mark();
+    }, true);
+    // 提交后不再拦：表单已经发出去了，这时弹「未保存」只会让人以为没提交
+    document.addEventListener('submit', () => { submitting = true; dirty = false; }, true);
+    document.addEventListener('click', (e) => {
+      if (!dirty || submitting) return;
+      const el = e.target && e.target.closest ? e.target.closest('a[href], [data-auto-submit]') : null;
+      if (!el) return;
+      const href = el.getAttribute('href') || '';
+      if (el.tagName === 'A') {
+        // 锚点、下载、新窗口、跨源链接都不拦
+        if (!href || href.startsWith('#') || el.target === '_blank' || el.hasAttribute('download')) return;
+        if (/^[a-z]+:/i.test(href) && !href.startsWith(location.origin)) return;
+      }
+      if (!window.confirm('这个页面有未保存的输入，离开会丢掉它们。确定继续吗？')) {
+        e.preventDefault();
+        e.stopPropagation();
+      } else {
+        submitting = true;
+      }
+    }, true);
+  }
+
   function initFlash() {
     // 用后代选择器而不是直接子元素：搜索页的三条提示嵌在 .card 里（不是 .content 的直接子元素），
     // 只处理 `.content > .flash` 的话它们会永远保持 sticky、滚动时一直压在结果表上
@@ -2091,6 +2180,12 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    // 刚登出：打一个标记，bfcache 还原上一页时强制重载（见 pageshow 的注释）
+    try {
+      if (location.pathname === '/login' && new URLSearchParams(location.search).has('loggedout')) {
+        sessionStorage.setItem('hl-logged-out', '1');
+      }
+    } catch (err) { /* 没有 sessionStorage 就靠 Clear-Site-Data */ }
     toastBox(); // live region 先注册好，之后的 toast 才播报得出来
     initKeyboardOffset();
     initSubmitGuard();
@@ -2113,5 +2208,6 @@
     initCopy();
     initDataActions();
     initFlash();
+    initUnsavedGuard();
   });
 })();

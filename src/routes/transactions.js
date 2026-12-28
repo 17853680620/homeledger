@@ -270,8 +270,10 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       title: '编辑记录', activeNav: 'transactions', mode: 'edit', form,
       t: { ...t, ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
       splitRows: echo.splitRows, splits: data.splits, images: att.listByTxn(id),
-      // 校验失败（含「已被别处修改」）重渲染时带**当前**的签名：用户看到提示后再保存就是基于最新状态
-      sig: txn.contentSignature(id, ledgerId),
+      // 校验失败重渲染时保留**提交上来的**签名：冲突（已被别处修改）时若换成当前签名，用户看到提示后再点一次
+      // 「保存修改」就会静默覆盖别处刚做的修改（表单里还是他自己那一版，界面上看不出别处改了什么）。
+      // 保留旧签名 → 第二次提交继续被拒，只能刷新页面重新编辑。
+      sig: String(req.body.expect_sig || '').trim() || txn.contentSignature(id, ledgerId),
       back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
     });
   }

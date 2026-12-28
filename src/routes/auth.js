@@ -117,7 +117,11 @@ router.post('/logout', auth.requireLogin, (req, res) => {
     // 审计写在销毁成功之后：先写「已登出」再销毁失败的话，审计与事实相反
     req.auditUserId = uid;
     auth.audit(req, 'logout');
-    res.redirect('/login');
+    // 让浏览器清掉这个源的缓存与本地存储：登出后按返回键，bfcache 会原样还原上一位用户渲染好的账单页
+    // （服务端会话已销毁，但 bfcache 还原不需要会话）。带 loggedout=1 让前端在登录页打一个标记，
+    // 万一浏览器没执行 Clear-Site-Data，pageshow 还原时也会强制重载。
+    res.set('Clear-Site-Data', '"cache", "storage"');
+    res.redirect('/login?loggedout=1');
   });
 });
 

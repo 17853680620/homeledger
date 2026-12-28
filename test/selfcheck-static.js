@@ -143,7 +143,7 @@ const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
 ok('「更多类型」切换会写隐藏域 #f-type（否则会按进入页面时的类型入账）',
   txnFormSrc.includes("getElementById('f-type')") && txnFormSrc.includes('.chip[data-type]'));
 ok('app.js 不再重复绑定类型切换（避免两套实现互相覆盖）', !appJs.includes("$$('.type-tabs [data-type]')"));
-ok('金额输入允许负号（余额调整要能调减）', appJs.includes('replace(/[^\\d.-]/g'));
+ok('金额输入允许负号与千分位逗号（余额调整要能调减；「12,50」这类非法写法交给服务端报错，不在这里被改成 1250）', appJs.includes('replace(/[^\\d.,-]/g'));
 ok('批量删除有二次确认',
   appJs.includes('e.submitter') && /action\s*[!=]==\s*'delete'/.test(appJs) && /confirm\(`?确认删除选中的/.test(appJs));
 const layoutSrc = fs.readFileSync(path.join(viewsDir, 'layout.ejs'), 'utf8');
@@ -1848,8 +1848,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 
   const txnRoute = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
   const formView = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
-  ok('编辑页与失败重渲染都带当前签名；开放 API / MCP 不传就不校验',
-    txnRoute.includes('sig: txn.contentSignature(t.id, ledgerId)') && txnRoute.includes('sig: txn.contentSignature(id, ledgerId)')
+  ok('编辑页带当前签名；失败重渲染保留**提交的**签名（冲突时再点保存继续被拒，不静默覆盖别处的修改）；开放 API / MCP 不传就不校验',
+    txnRoute.includes('sig: txn.contentSignature(t.id, ledgerId)')
+    && txnRoute.includes("sig: String(req.body.expect_sig || '').trim() || txn.contentSignature(id, ledgerId),")
     && formView.includes('name="expect_sig"'), '');
 }
 
@@ -2931,9 +2932,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes("'noGuard' in e.target.dataset")
     && exportView.includes('action="/export/csv" data-no-guard')
     && exportView.includes('action="/backup/db" style="display:inline" data-no-guard'), '');
-  ok('导入提交遇网络异常 / 超时不说「导入失败」、不给「重试导入」',
-    appJs.includes('const unknown = /网络异常|请求超时/.test(String(r.error || \'\'));')
-    && appJs.includes("btn.textContent = '结果不确定';"), '');
+  ok('导入提交遇网络异常 / 超时 / 5xx 不说「导入失败」、不给「重试导入」，且重新选文件不被守卫拦死',
+    appJs.includes("const unknown = /网络异常|请求超时/.test(String(r.error || '')) || Number(r.httpStatus) >= 500;")
+    && appJs.includes("btn.textContent = unknown ? '结果不确定' : '预览已过期';")
+    && appJs.includes("btn.dataset.settled = '1';")
+    && appJs.includes('if (commitBtn && commitBtn.disabled && !commitBtn.dataset.settled) return;'), '');
   ok('AI 面板的软键盘避让没被后面的同名规则覆盖',
     cssJs.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }')
     && !cssJs.includes('.ai-panel-inline { height: 68vh;'), '');
@@ -3866,6 +3869,36 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && setView.includes('<% if (isAdmin) { %><div class="kv"><span class="k">数据库大小</span>'), '');
   ok('还原演练断言外键迁移没有中止，并输出结构版本',
     drill.includes('外键迁移失败|外键迁移未完成') && drill.includes('user_version: q('), '');
+}
+
+// 第一百二十五批：前端状态 / 弱网 / 多标签（第九轮审计：乐观锁冲突、未保存提醒、导入死局、flash 被 XHR 吃掉、bfcache）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const asJs = read('public/js/assistant.js');
+  const server = read('server.js');
+  const authRoutes = read('src/routes/auth.js');
+  ok('flash 只在接受 HTML 的 GET 上消费（后台 XHR 不再把提示吃掉）',
+    server.includes("const wantsHtml = req.method === 'GET' && !isXhr;") && server.includes('const isXhr =') && server.includes('event-stream')
+    && server.includes('if (wantsHtml && req.session?.flash) {'), '');
+  ok('登出清缓存并打标记；bfcache 还原时强制重载（返回键看不到上一位用户的页面）',
+    authRoutes.includes('res.set(\'Clear-Site-Data\', \'"cache", "storage"\');')
+    && authRoutes.includes("res.redirect('/login?loggedout=1')")
+    && appJs.includes("sessionStorage.setItem('hl-logged-out', '1')")
+    && appJs.includes("sessionStorage.removeItem('hl-logged-out')") && appJs.includes('window.location.reload();'), '');
+  ok('postJson 带出 HTTP 状态码；单笔删除遇网络异常 / 5xx 说「结果不确定」',
+    appJs.includes('data.httpStatus = res.status;')
+    && appJs.includes("toast('这次删除是否完成不确定，请刷新页面核对（别急着再点一次）', 'warn')"), '');
+  ok('金额 blur 只格式化合法金额（「1.2.3」不再被改成 1.20）',
+    appJs.includes('const legal = /^[+-]?') && appJs.includes('const v = legal ? parseFloat(raw.replace(/,/g, \'\')) : NaN;'), '');
+  ok('提交守卫按 form 属性分组（回收站三个批量按钮一起置灰）',
+    appJs.includes("document.querySelectorAll('button[form=\"' + e.target.id + '\"]')"), '');
+  ok('未保存提醒：只拦站内导航（链接与切账本），提交后不再拦',
+    appJs.includes('function initUnsavedGuard() {') && appJs.includes('initUnsavedGuard();')
+    && appJs.includes("document.addEventListener('submit', () => { submitting = true; dirty = false; }, true);"), '');
+  ok('AI 面板：确认记入在途时不清空；会话过期跳转前把内容存下来、打开时恢复',
+    asJs.includes("if (msgs.querySelector('.ai-confirm-btn:disabled')) return;")
+    && asJs.includes("sessionStorage.setItem('hl-ai-pending'") && asJs.includes("sessionStorage.getItem('hl-ai-pending')"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

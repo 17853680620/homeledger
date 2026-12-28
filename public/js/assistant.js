@@ -61,6 +61,16 @@
   };
   function open() {
     if (inline) return;
+    // 会话过期跳转前存下的内容（见 send 的 401 分支）：登录回来打开面板就恢复，不用重打一遍
+    try {
+      const raw = sessionStorage.getItem('hl-ai-pending');
+      if (raw) {
+        sessionStorage.removeItem('hl-ai-pending');
+        const saved = JSON.parse(raw) || {};
+        if (saved.text && !textEl.value) { textEl.value = String(saved.text); textEl.style.height = 'auto'; textEl.style.height = Math.min(textEl.scrollHeight, 110) + 'px'; }
+        if (Array.isArray(saved.images) && saved.images.length) { pendingImages.push(...saved.images); renderThumbs(); }
+      }
+    } catch (err) { /* 读不到就当没有 */ }
     panel.classList.remove('hidden');
     fab.classList.add('hidden');
     msgs.scrollTop = msgs.scrollHeight;
@@ -93,6 +103,9 @@
   $('aiClear').addEventListener('click', () => {
     // 有请求在途时不清空：响应回来后答案会孤零零挂在一个空对话里，用户对不上是哪一句的结果
     if (busy) return;
+    // 「确认记入」在途（按钮置灰）时也不清空：请求回来后气泡会被重写成「已记 N 笔」，而那个气泡已经不在文档里了 ——
+    // 用户看不到结果，账却已经记进去了（原来只看 .ai-confirm-btn 存在就弹确认框，点确定照样摘掉）。
+    if (msgs.querySelector('.ai-confirm-btn:disabled')) return;
     // 有未确认的识别结果时先问一句：清空会把「确认记入 / 取消」一起删掉，只能重新识别
     // （重新调模型、重新上传图片）。手机上垃圾桶紧挨着「收起」，很容易点错。
     if (msgs.querySelector('.ai-confirm-btn') && !confirm('清空对话？还没确认记入的识别结果会丢失，需要重新识别。')) return;
@@ -774,8 +787,15 @@
       }, aiTimeoutMs());
       const data = await res.json().catch(() => ({}));
       hideTyping();
-      // 会话过期：401 的 JSON 里带 redirect，直接跳登录页，别让用户停在失效页面上
-      if (!res.ok && data.redirect) { window.location.href = data.redirect; return; }
+      // 会话过期：401 的 JSON 里带 redirect，直接跳登录页，别让用户停在失效页面上。
+      // 跳转前把文字与截图存进 sessionStorage，登录回来打开面板时恢复 —— 否则用户打好的整段文字
+      // 和最多 6 张截图随跳转丢失（截图可能超过 sessionStorage 配额，存不下就只留文字）。
+      if (!res.ok && data.redirect) {
+        try { sessionStorage.setItem('hl-ai-pending', JSON.stringify({ text, images })); }
+        catch (err) { try { sessionStorage.setItem('hl-ai-pending', JSON.stringify({ text, images: [] })); } catch (e2) { /* 存不下就算了 */ } }
+        window.location.href = data.redirect;
+        return;
+      }
       // 成功后把气泡里的 data URL 换成落盘后的 URL：8MB 原图的 data URL 是 10.7MB 的字符串，留在 DOM 里
       // 一直占内存、不能被回收（一次发 6 张就是 60MB+，连着发几十张上 GB）。只有「存下来的张数与发出的
       // 一致」才按下标换 —— 有图存失败时 saved 会少几个，按下标换会张冠李戴；失败分支不动（还要重发）。
