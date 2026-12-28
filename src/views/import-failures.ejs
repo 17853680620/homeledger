@@ -1,0 +1,31 @@
+<div class="row between mb12">
+  <div class="muted small">
+    导入「<%= job.file_name || '—' %>」失败 <b><%= job.failed %></b> 笔
+    <%# 落库只留前 200 条：超出部分不在库里，说清楚免得用户以为漏了 %>
+    <% if (truncated) { %>（库里只留了前 <%= rows.length %> 条，其余见导入时的提示）<% } %>
+  </div>
+  <a class="btn btn-sm" href="/import">← 返回账单导入</a>
+</div>
+
+<% if (!rows.length) { %>
+  <div class="card"><div class="empty">这次导入没有失败明细</div></div>
+<% } else { %>
+  <div class="card">
+    <div class="scroll-x">
+      <table class="table">
+        <thead><tr><th>日期</th><th class="num">金额</th><th>商家</th><th>订单号</th><th>原因</th></tr></thead>
+        <tbody>
+          <% rows.forEach(function(r){ %>
+            <tr>
+              <td class="nowrap muted small"><%= r.txn_date || '—' %></td>
+              <td class="num"><%= (Number(r.amount_cents || 0) / 100).toFixed(2) %></td>
+              <td class="small"><%= r.merchant || '—' %></td>
+              <td class="small mono"><%= r.order_no || '—' %></td>
+              <td class="tiny muted"><%= r.reason || '未知原因' %></td>
+            </tr>
+          <% }); %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+<% } %>

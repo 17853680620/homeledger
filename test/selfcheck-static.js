@@ -2636,6 +2636,27 @@ console.log(out.join('\n'));
     && schedulerJs.includes("if (rel === 'avatars' || rel === attach.TRASH_DIR) continue;"), '');
 }
 
+
+// 第八十四批：导入历史页每条任务只渲染前 20 条失败明细 + 「查看全部」页
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const importView = read('src/views/import.ejs');
+  const adminJs = read('src/routes/admin.js');
+  const failuresView = read('src/views/import-failures.ejs');
+
+  ok('历史页每条任务只渲染前 20 条（20 条任务 × 200 条明细原来会撑出 4000 个 <li>、约 600KB HTML）',
+    importView.includes('var SHOW_FAILED = 20;')
+    && importView.includes('failedRows.slice(0, SHOW_FAILED)')
+    && importView.includes('href="/import/<%= j.id %>/failures"'), '');
+  ok('「查看全部」路由限定账本并带截断说明',
+    adminJs.includes("router.get('/import/:id/failures', auth.requireLogin, auth.requireLedgerWrite,")
+    && adminJs.includes("get('SELECT * FROM import_jobs WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId)")
+    && adminJs.includes('truncated: Number(job.failed) > rows.length,'), '');
+  ok('查看全部页是表格（日期 / 金额 / 商家 / 订单号 / 原因）并有返回链接',
+    failuresView.includes('<th>原因</th>') && failuresView.includes('返回账单导入')
+    && failuresView.includes('r.reason ||'), '');
+}
+
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);
 process.exit(fails ? 1 : 0);

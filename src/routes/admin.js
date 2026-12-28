@@ -871,6 +871,23 @@ router.get('/import', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   res.render('import', { title: '账单导入', activeNav: 'import', jobs, accounts, preview: null, token: null });
 });
 
+/**
+ * 某次导入的全部失败明细。导入历史页每条任务只渲染前 20 条（20 条任务 × 200 条明细 = 4000 个 <li>
+ * 会把页面撑到约 600KB），完整清单在这里看。
+ */
+router.get('/import/:id/failures', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const job = get('SELECT * FROM import_jobs WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
+  if (!job) { res.flash('error', '导入记录不存在'); return res.redirect('/import'); }
+  let rows;
+  try { rows = JSON.parse(job.failed_detail || '[]') || []; } catch { rows = []; }
+  res.render('import-failures', {
+    title: '导入失败明细', activeNav: 'import', job, rows,
+    // 落库只留前 200 条：超出部分不在库里，说清楚免得用户以为漏了
+    truncated: Number(job.failed) > rows.length,
+  });
+});
+
 // 账单文件按 dataURL 传：文件上限 20MB（import-flow.js 的 MAX_FILE_BYTES），base64 后约 27MB。
 // server.js 已把这条路径排除在全局解析器之外（匿名请求不该把几十 MB 读进内存才被拒），
 // 所以这里自己挂一个解析器，且必须排在鉴权之后（与 routes/ai.js 的 bigJson 同一约定）

@@ -59,13 +59,19 @@
               <% if (j.failed_detail) { %>
                 <% var failedRows = []; try { failedRows = JSON.parse(j.failed_detail) || []; } catch (e) { failedRows = []; } %>
                 <% if (failedRows.length) { %>
+                  <%# 每条任务只渲染前 20 条：20 条任务 × 200 条明细 = 4000 个 <li>、约 600KB HTML，
+                      低端手机首屏解析明显变慢。完整清单在 /import/:id/failures %>
+                  <% var SHOW_FAILED = 20; %>
                   <details class="mt4">
                     <summary class="tiny" style="cursor:pointer">查看失败明细（<%= failedRows.length %> 条<%= j.failed > failedRows.length ? '，其余见导入时的提示' : '' %>）</summary>
                     <ul class="tiny muted" style="margin:4px 0 0 16px">
-                      <% failedRows.forEach(function(r){ %>
+                      <% failedRows.slice(0, SHOW_FAILED).forEach(function(r){ %>
                         <li><%= r.txn_date || '—' %> · <%= (Number(r.amount_cents || 0) / 100).toFixed(2) %> · <%= r.merchant || '—' %><%= r.order_no ? ' · 订单 ' + r.order_no : '' %> — <%= r.reason || '未知原因' %></li>
                       <% }); %>
                     </ul>
+                    <% if (failedRows.length > SHOW_FAILED) { %>
+                      <div class="tiny mt4"><a href="/import/<%= j.id %>/failures">查看全部 <%= failedRows.length %> 条</a></div>
+                    <% } %>
                   </details>
                 <% } %>
               <% } %>
