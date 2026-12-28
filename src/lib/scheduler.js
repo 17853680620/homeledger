@@ -16,10 +16,6 @@ const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
 
-/** 始终没有关联到交易的账单截图（识别失败、草稿留档等）保留多少天后清理 */
-const ORPHAN_ATTACHMENT_DAYS = 30;
-/** 开放 API 草稿模式显式要求留档（ai_status='kept'）的图片多留一阵，但一直没关联到交易也要清，否则会无限占盘 */
-const KEPT_ATTACHMENT_DAYS = 90;
 /** 周期账单积压时一次最多补几期：停机两年回来不能一次性补出几十笔把余额改乱 */
 const CATCH_UP_MAX = 12;
 /**
@@ -635,8 +631,8 @@ function cleanup() {
   // 始终没有关联到交易的账单截图（识别失败、没点确认等）：到期后连同文件一起清理，避免越积越多。
   // 开放 API 草稿模式显式要求留档的（ai_status='kept'）多留一阵，但一直没关联上也要清
   step('未关联截图', () => {
-    const cutoff = `${addDays(todayStr(), -ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
-    const keptCutoff = `${addDays(todayStr(), -KEPT_ATTACHMENT_DAYS)} 00:00:00`;
+    const cutoff = `${addDays(todayStr(), -attach.ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
+    const keptCutoff = `${addDays(todayStr(), -attach.KEPT_ATTACHMENT_DAYS)} 00:00:00`;
     for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
       try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
     }

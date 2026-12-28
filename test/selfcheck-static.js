@@ -2163,6 +2163,28 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && css.includes('.txn-save-bar { order: -1; }'), '');
 }
 
+// 第六十二批：未关联截图的清理倒计时、账单截图库的导航入口
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const attLib = read('src/lib/attachments.js');
+  const schedulerJs = read('src/lib/scheduler.js');
+  const aiJs = read('src/routes/ai.js');
+  const attView = read('src/views/attachments.ejs');
+  const layoutView = read('src/views/layout.ejs');
+
+  ok('清理天数只在附件模块定义一份（调度器与页面共用，不会各说各的）',
+    attLib.includes('const ORPHAN_ATTACHMENT_DAYS = 30') && attLib.includes('const KEPT_ATTACHMENT_DAYS = 90')
+    && attLib.includes('ORPHAN_ATTACHMENT_DAYS, KEPT_ATTACHMENT_DAYS,')
+    && schedulerJs.includes('-attach.ORPHAN_ATTACHMENT_DAYS') && !schedulerJs.includes('const ORPHAN_ATTACHMENT_DAYS'), '');
+  ok('截图库按剩余天数给未关联的截图算倒计时',
+    aiJs.includes('AS age_days') && aiJs.includes('cleanupInDays: a.txn_id ? null'), '');
+  ok('截图库页显示「未关联记录，N 天后自动清理」',
+    attView.includes('未关联记录，<%= a.cleanupInDays %> 天后自动清理'), '');
+  ok('侧栏有账单截图入口，截图库页高亮它（原来高亮的是 AI 记账）',
+    layoutView.includes('href="/attachments"') && layoutView.includes("activeNav === 'attachments'")
+    && aiJs.includes("title: '账单截图', activeNav: 'attachments'"), '');
+}
+
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n=== 静态自检：${out.length - fails} 通过 / ${fails} 失败 ===`);

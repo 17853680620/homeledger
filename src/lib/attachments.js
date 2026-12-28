@@ -18,6 +18,14 @@ const crypto = require('node:crypto');
 const { all, get, run, nowStr, todayStr, DATA_DIR, getSetting, setSetting } = require('../db');
 const { uid } = require('./util');
 
+/**
+ * 始终没有关联到交易的账单截图（识别失败、草稿留档等）保留多少天后清理。
+ * 调度器按这两个值清理，截图库页面按它们显示「还剩几天」—— 放在这里两边共用，不会各说各的。
+ */
+const ORPHAN_ATTACHMENT_DAYS = 30;
+/** 开放 API 草稿模式显式要求留档（ai_status='kept'）的图片多留一阵，但一直没关联到交易也要清，否则会无限占盘 */
+const KEPT_ATTACHMENT_DAYS = 90;
+
 const MIME_EXT = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -426,6 +434,7 @@ function uploadsSize(sub = '') {
 
 module.exports = {
   MIME_EXT, MAX_IMAGE_BYTES, MAX_IMAGES,
+  ORPHAN_ATTACHMENT_DAYS, KEPT_ATTACHMENT_DAYS,
   uploadsRoot, webUrl, parseDataUrl, uploadsSize,
   signPath, verifyPath, signedUrl, serveUploads, SIGNED_URL_TTL_SEC,
   saveDataUrlImage, linkImagesToTxns,

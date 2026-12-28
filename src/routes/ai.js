@@ -481,13 +481,21 @@ router.get('/attachments', auth.requireLogin, (req, res) => {
   const pageSize = 36;
   const total = Number(get('SELECT COUNT(*) AS c FROM attachments WHERE ledger_id = ?', ledgerId)?.c || 0);
   const rows = all(
-    `SELECT a.*, t.amount_cents, t.txn_date, t.merchant, t.deleted_at AS txn_deleted_at FROM attachments a
+    `SELECT a.*, t.amount_cents, t.txn_date, t.merchant, t.deleted_at AS txn_deleted_at,
+            CAST(julianday('now', 'localtime') - julianday(a.created_at) AS INTEGER) AS age_days
+     FROM attachments a
      LEFT JOIN transactions t ON t.id = a.txn_id
      WHERE a.ledger_id = ? ORDER BY a.id DESC LIMIT ? OFFSET ?`,
     ledgerId, pageSize, (page - 1) * pageSize
-  );
+  ).map((a) => ({
+    ...a,
+    // 没关联到记录的截图会被调度器清理（见 scheduler 的「未关联截图」）：把还剩几天算给页面，
+    // 原来界面上只写着「未关联记录」，原图会在用户不知情下被永久删掉
+    cleanupInDays: a.txn_id ? null
+      : Math.max(0, (a.ai_status === 'kept' ? att.KEPT_ATTACHMENT_DAYS : att.ORPHAN_ATTACHMENT_DAYS) - Number(a.age_days || 0)),
+  }));
   res.render('attachments', {
-    title: '账单截图', activeNav: 'ai', rows, page,
+    title: '账单截图', activeNav: 'attachments', rows, page,
     pages: Math.max(1, Math.ceil(total / pageSize)), total,
   });
 });

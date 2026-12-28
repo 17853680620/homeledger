@@ -15,6 +15,10 @@
             <b><%= a.amount_cents !== null && a.amount_cents !== undefined ? helpers.fmtAmount(a.amount_cents) : (a.ai_status === 'rule' ? '规则解析' : '未关联记录') %></b>
             <div><%= a.merchant || '—' %></div>
             <div class="tiny"><%= helpers.fmtDate(a.created_at) %> · <%= Math.round((a.size || 0) / 1024) %> KB</div>
+            <%# 没关联到记录的截图会被调度器清理：把倒计时写在图上，别让原图在用户不知情下被永久删掉 %>
+            <% if (!a.txn_id) { %>
+              <div class="tiny" style="color:var(--warn)">未关联记录，<%= a.cleanupInDays %> 天后自动清理</div>
+            <% } %>
             <div class="row mt8" style="gap:8px">
               <%# 记录进了回收站时编辑页打不开（404）：改指回收站，别让用户以为数据丢了 %>
               <% if (a.txn_id && a.txn_deleted_at) { %>
