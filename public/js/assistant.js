@@ -88,6 +88,8 @@
     });
   }
   $('aiClear').addEventListener('click', () => {
+    // 有请求在途时不清空：响应回来后答案会孤零零挂在一个空对话里，用户对不上是哪一句的结果
+    if (busy) return;
     // 有未确认的识别结果时先问一句：清空会把「确认记入 / 取消」一起删掉，只能重新识别
     // （重新调模型、重新上传图片）。手机上垃圾桶紧挨着「收起」，很容易点错。
     if (msgs.querySelector('.ai-confirm-btn') && !confirm('清空对话？还没确认记入的识别结果会丢失，需要重新识别。')) return;
@@ -780,6 +782,10 @@
       }
     } catch (e) {
       hideTyping();
+      // 失败时把文字与截图放回输入区：发之前清空是为了「发送中」界面干净，但失败后用户只能重新
+      // 选图重新打字（最多 6 张 8MB 的截图已经不在待发列表里，气泡里看得见却拿不回来）。
+      if (images.length) { pendingImages.push(...images); renderThumbs(); }
+      if (text && !textEl.value) { textEl.value = text; textEl.style.height = 'auto'; }
       // fetchWithTimeout 主动 abort 时 e.name 是 AbortError，message 是浏览器给的英文原文
       // （「The user aborted a request.」）—— 直接甩给用户看不懂
       const msg = e && e.name === 'AbortError' ? '请求超时，请稍后重试' : '网络异常：' + esc(e.message);

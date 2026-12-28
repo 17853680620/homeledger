@@ -2935,6 +2935,26 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     schJs.includes('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL'), '');
 }
 
+// 第九十九批：前端审计剩下的 7 条 P3
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const asstJs = read('public/js/assistant.js');
+
+  ok('AI 发送失败后把文字与截图放回输入区；清空对话看 busy',
+    asstJs.includes('失败时把文字与截图放回输入区') && asstJs.includes('if (busy) return;'), '');
+  ok('单笔删除：成功不恢复按钮、只有本页删空才去 page',
+    appJs.includes("const pageTotal = document.querySelectorAll('[data-del-txn]').length;")
+    && appJs.includes("if (u.searchParams.has('page') && pageTotal <= 1)")
+    && appJs.includes('// 只有失败才恢复按钮'), '');
+  ok('恢复备份：读文件有兜底 + 在途禁用',
+    appJs.includes('读取备份文件失败：') && appJs.includes('restoreInput.disabled = true;'), '');
+  ok('金额框：只在需要剥离时赋值并保住光标',
+    appJs.includes('if (v === amt.value) return;') && appJs.includes('amt.setSelectionRange(q, q);'), '');
+  ok('批量条：同一表单的其它提交按钮一起置灰；导入：提交在途时不换文件',
+    appJs.includes('同一表单的其它提交按钮也一起置灰') && appJs.includes('提交在途时不换文件'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

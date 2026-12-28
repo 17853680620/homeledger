@@ -1097,7 +1097,15 @@
     // 金额输入：只允许数字与负号（余额调整要能填负数；服务端对非 adjust 类型会取绝对值）
     const amt = $('#f-amount');
     if (amt) {
-      amt.addEventListener('input', () => { amt.value = amt.value.replace(/[^\d.-]/g, ''); });
+      amt.addEventListener('input', () => {
+        const v = amt.value.replace(/[^\d.-]/g, '');
+        // 只在真需要剥离时赋值：每次按键都重写 value 会把光标移到末尾，
+        // 中间编辑（把 1500.00 改成 15000.00 要点到 15 后面）被打断
+        if (v === amt.value) return;
+        const pos = amt.selectionStart;
+        amt.value = v;
+        if (pos != null) { const q = Math.min(pos, v.length); amt.setSelectionRange(q, q); }
+      });
       // 不自动 focus：手机上会弹键盘把面板顶掉一半（用户 2026-12-20 明确要求）
     }
 
@@ -1149,6 +1157,10 @@
     let seq = 0;
     async function handle(file) {
       if (!file) return;
+      // 提交在途时不换文件：commit 的闭包还持有旧预览里的按钮与容器，响应回来会把结果插进
+      // 新文件的预览里，或者直接跳转把刚选的第二个文件打断
+      const commitBtn = document.querySelector('#imp-commit');
+      if (commitBtn && commitBtn.disabled) return;
       if (file.size > 20 * 1024 * 1024) return toast('文件请小于 20MB', 'warn');
       const my = ++seq;
       preview.innerHTML = '<div class="card"><span class="muted">正在解析账单文件…</span></div>';
@@ -1435,9 +1447,20 @@
         if (!confirm('确定要用该备份覆盖当前数据吗？\n当前数据会自动先备份一份，但仍建议你手动下载一份当前数据。')) {
           restoreInput.value = ''; return;
         }
-        const dataUrl = await fileToDataUrl(f);
+        // 读文件与请求期间禁用：并发两次恢复会各自生成安全备份，后者覆盖 restore-pending.db
+        restoreInput.disabled = true;
+        let dataUrl;
+        try { dataUrl = await fileToDataUrl(f); } catch (e) {
+          // 读不出来的文件（被移走 / 网盘占位符 / SAF 授权过期）：原来直接抛未捕获的 rejection，
+          // 界面零反馈，而且输入框没清空，再选同一个文件不触发 change，只能整页刷新。
+          restoreInput.value = '';
+          restoreInput.disabled = false;
+          toast('读取备份文件失败：' + ((e && e.message) || '文件读不出来'), 'error');
+          return;
+        }
         const res = await postJson('/backup/restore', { dataUrl });
         restoreInput.value = '';
+        restoreInput.disabled = false;
         // 服务端成功时返回 { ok: true, message }，里面带着安全备份文件名与 RESTORE-PENDING.txt 的位置：
         // 页面静态提示里没有这些，写死一句「已接收」等于把可执行步骤丢了。
         // 恢复要人工替换文件 + 重启容器，是要照着做几步的操作；3.2 秒的 toast 加 1.5 秒后刷新根本读不完，
@@ -1631,9 +1654,10 @@
         e.preventDefault();
         if (!confirm('删除这笔记录？')) return;
         // 请求期间置灰：双击 / 网络重放会让第二次请求撞上「已经删过」，提示变成看不懂的失败
+        // 本页一共几笔：删的是最后一笔时才需要去掉 page 参数
+        const pageTotal = document.querySelectorAll('[data-del-txn]').length;
         btn.disabled = true;
         const res = await postJson('/transactions/' + btn.dataset.delTxn + '/delete', { _json: '1' });
-        btn.disabled = false;
         if (res.ok) {
           // 只删 DOM 的话，页头的「共 N 笔 / 支出 / 收入 / 结余」、日期小计和批量条的勾选状态全是旧值，
           // 用户会照着错的合计做判断——整页重载最省事也最一致（滚动位置浏览器会还原）
@@ -1642,10 +1666,16 @@
           // 按批量删除的同一口径去掉 page 参数（transactions.js 的批量分支就是这么做的）
           setTimeout(() => {
             const u = new URL(location.href);
-            if (u.searchParams.has('page')) { u.searchParams.delete('page'); location.replace(u.toString()); }
+            // 只有本页删空才去 page：第 2 页删一笔（还剩 39 笔）原来也会被扔回第 1 页 ——
+            // 筛选条件还在、页码丢了，用户得重新翻回去
+            if (u.searchParams.has('page') && pageTotal <= 1) { u.searchParams.delete('page'); location.replace(u.toString()); }
             else location.reload();
           }, 500);
-        } else toast('删除失败：' + (res.error || '未知错误'), 'error');
+        } else {
+          // 只有失败才恢复按钮：成功分支 500ms 后整页重载，这期间再点一次必然撞上「已经删过」
+          btn.disabled = false;
+          toast('删除失败：' + (res.error || '未知错误'), 'error');
+        }
       });
     });
   }
@@ -1932,6 +1962,16 @@
       // 服务端 HTML 里本来就带 disabled 的（回收站的批量按钮、非管理员的 MCP 保存）不能动。
       btn.dataset.hlGuarded = '1';
       setTimeout(() => { btn.disabled = true; }, 0);
+      // 同一表单的其它提交按钮也一起置灰：批量条上有 6 个动作按钮，点完「标记待报销」再点「删除」
+      // 会打出两次 POST（服务端两句都执行），用户只看到后一次的提示。
+      // pageshow 的还原按 data-hl-guarded 遍历，多个标记照样能还原。
+      if (e.target && e.target.querySelectorAll) {
+        e.target.querySelectorAll('button').forEach((b) => {
+          if (b.type !== 'submit' || b.disabled) return;
+          b.dataset.hlGuarded = '1';
+          setTimeout(() => { b.disabled = true; }, 0);
+        });
+      }
     });
     // 后退时页面可能从 bfcache 还原，禁用状态会一直留着（按钮停在「保存中…」点不动）
     window.addEventListener('pageshow', (e) => {
