@@ -2161,7 +2161,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('窄屏把保存卡排到分类栅格之前，宽屏不变',
     formView.includes('class="txn-side"') && formView.includes('card txn-save-bar')
     && css.includes('.txn-side { display: flex; flex-direction: column; gap: 16px; }')
-    && css.includes('.txn-save-bar { order: -1; }'), '');
+    && appJs.includes('function initTxnSaveOrder()') && appJs.includes('side.insertBefore(bar, cat)')
+    && !css.includes('.txn-save-bar { order: -1; }'), '');
 }
 
 // 第六十二批：未关联截图的清理倒计时、账单截图库的导航入口
@@ -2434,6 +2435,22 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('两个页面都把被忽略的项点名提示（原来静默丢掉，页面照样显示「找到 N 笔」）',
     txView.includes('这一项不是合法的筛选值，已忽略') && searchView.includes('这一项不是合法的筛选值，已忽略')
     && txRoutes.includes('form, ignoredFilters,') && dashRoutes.includes('invalidRange, ignoredFilters,'), '');
+}
+
+// 第七十二批：窄屏保存卡改 DOM 顺序（读屏与键盘跟着走，不再只改视觉）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const appJs = read('public/js/app.js');
+  const css = read('public/css/app.css');
+  const formView = read('src/views/txn-form.ejs');
+
+  ok('窄屏把保存卡挪到分类卡之前（DOM 顺序，读屏与 Tab 顺序一致）',
+    appJs.includes('function initTxnSaveOrder()') && appJs.includes('side.insertBefore(bar, cat)')
+    && appJs.includes('window.matchMedia(\'(max-width: 1100px)\')') && appJs.includes('initTxnSaveOrder();'), '');
+  ok('宽屏移回原位（桌面布局不变）',
+    appJs.includes('else if (side.lastElementChild !== bar) {') && appJs.includes('side.appendChild(bar);'), '');
+  ok('不再用 CSS order 只改视觉（那样读屏仍要滑过整个分类栅格）',
+    !css.includes('.txn-save-bar { order: -1; }') && formView.includes('initTxnSaveOrder'), '');
 }
 
 console.log(out.join('\n'));

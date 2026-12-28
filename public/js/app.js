@@ -1966,6 +1966,28 @@
    * 借贷台账：勾着「同时生成账户流水」时到期日没地方存（只记流水、不写台账表）。
    * 把到期日输入框置灰并说清原因 —— 原来用户填了到期日会被静默丢掉，永远等不到提醒。
    */
+  /**
+   * 记一笔：窄屏把保存卡挪到分类栅格之前。
+   * 原来只用 CSS order 改视觉顺序，读屏与键盘仍按 DOM 顺序走 —— 要滑过近两百个可聚焦的分类项才到
+   * 「保存这一笔」。这里直接改 DOM 顺序（表单提交不受影响），宽屏移回原位。
+   */
+  function initTxnSaveOrder() {
+    const side = document.querySelector('.txn-side');
+    const bar = document.querySelector('.txn-save-bar');
+    const cat = document.getElementById('f-cat-wrap');
+    if (!side || !bar || !cat) return;
+    const narrow = window.matchMedia('(max-width: 1100px)');
+    const apply = () => {
+      if (narrow.matches) {
+        if (bar.nextElementSibling !== cat) side.insertBefore(bar, cat);
+      } else if (side.lastElementChild !== bar) {
+        side.appendChild(bar);
+      }
+    };
+    apply();
+    if (narrow.addEventListener) narrow.addEventListener('change', apply);
+  }
+
   function initDebtForm() {
     const box = document.getElementById('f-create_txn');
     const due = document.getElementById('f-due_date');
@@ -1990,6 +2012,7 @@
     initUserMenu();
     initAvatarUpload();
     initTxnForm();
+    initTxnSaveOrder();
     initDebtForm();
     initCalendar();
     initImportPage();
