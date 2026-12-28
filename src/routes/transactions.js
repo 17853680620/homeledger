@@ -7,6 +7,7 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const att = require('../lib/attachments');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -361,7 +362,7 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
         auth.audit(req, 'txn.bulk_reimburse', { entity: 'transaction', entityId: r.txnId, ledgerId, detail: `批量报销 ${r.count} 笔，入账 ${(r.total / 100).toFixed(2)}` });
         res.flash('success', `已标记 ${r.count} 笔为已报销，生成入账 ${(r.total / 100).toFixed(2)}`);
       } catch (e) {
-        res.flash('error', e.message);
+        failFlash(req, res, '批量报销入账', e);
       }
       break;
     }

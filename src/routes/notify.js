@@ -8,6 +8,7 @@ const channels = require('../lib/notify');
 const digest = require('../lib/notify/digest');
 const render = require('../lib/notify/render');
 const runner = require('../lib/notify/runner');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 const admin = [auth.requireLogin, auth.requireAdmin];
@@ -89,7 +90,7 @@ router.post('/settings/notify/send', admin, u.asyncRoute(async (req, res) => {
     auth.audit(req, 'notify.send', { ledgerId, detail: `${cfgLib.FREQ_LABEL[freq]} ${r.key}：${describe(r.results)}` });
     res.flash(r.status === 'failed' ? 'error' : 'success', `${cfgLib.FREQ_LABEL[freq]}（${r.label}）已发送：${describe(r.results)}`);
   } catch (e) {
-    res.flash('error', `发送失败：${e.message}`);
+    failFlash(req, res, '手动发送账单小结', e, '发送失败，请稍后重试');
   }
   res.redirect('/settings#notify');
 }));

@@ -1646,7 +1646,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('给用户看的错误文案不暴露数据库原文', adminRoute.includes('u.userMessage(e,'), '');
 
   const utilJs = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
-  ok('userMessage：数据库错误只给通用提示', utilJs.includes('function userMessage') && utilJs.includes('/SQLITE_/.test(msg)'), '');
+  ok('userMessage：数据库错误只给通用提示（认 code、SQLITE_ 与 node:sqlite 的几种固定原文）',
+    utilJs.includes('function userMessage')
+    && utilJs.includes('const DB_ERROR_TEXT = /SQLITE_|database is locked|database or disk is full')
+    && utilJs.includes("if (DB_ERROR_TEXT.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || '')))"), '');
 
   const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
   ok('通知中心按时间倒序 + 未读数按全表算（与侧栏角标一致）',
@@ -3433,6 +3436,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && readme.includes('现网已经是非 root')
     && readme.includes('schema 3')
     && deploySh.includes('现网容器本身以 UID 1000 运行'), '');
+}
+
+// 第一百一十二批：表单写路由的失败出口（第七轮可观测性审计的高优先级项）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const routeFail = read('src/lib/route-fail.js');
+  const files = ['planning', 'accounts', 'subscriptions', 'transactions', 'admin', 'notify'].map((n) => read(`src/routes/${n}.js`));
+  ok('表单写路由的失败出口：记一行带 uid / ledger 的日志 + 数据库错误只给通用文案',
+    routeFail.includes('function failFlash(req, res, tag, e, fallback')
+    && routeFail.includes('console.error(`[route] ${tag} 失败`, req.method, req.path,')
+    && routeFail.includes("res.flash('error', u.userMessage(e, fallback));"), '');
+  ok('20 处「res.flash(\'error\', e.message)」全部换成 failFlash（6 个路由文件都引入了它）',
+    files.every((f) => f.includes("require('../lib/route-fail')"))
+    && ['planning', 'accounts', 'subscriptions', 'transactions', 'admin'].every((n) => !read(`src/routes/${n}.js`).includes("res.flash('error', e.message);"))
+    && read('src/routes/planning.js').includes("failFlash(req, res, '创建预算', e);")
+    && read('src/routes/planning.js').includes("failFlash(req, res, '周期账单立即记账', e, '立即记账失败，请刷新页面后重试');")
+    && read('src/routes/admin.js').includes("failFlash(req, res, '创建账本', e);")
+    && read('src/routes/notify.js').includes("failFlash(req, res, '手动发送账单小结', e, '发送失败，请稍后重试');"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

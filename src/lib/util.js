@@ -76,10 +76,16 @@ function isTrue(v) {
 /**
  * 给用户看的错误文案。数据库 / 系统错误的原文会带表名、列名、约束名（node:sqlite 不包装），
  * 不该出现在页面上；这类只给通用提示，原文由调用方记进日志。业务校验错误（用户能照着改的）原样返回。
+ *
+ * 判据除了 `code === 'ERR_SQLITE_ERROR'` 与消息里的 `SQLITE_`，还认 node:sqlite 的几种固定原文
+ * （database is locked / database or disk is full / attempt to write a readonly database …）：
+ * 有些路径抛出来的错误对象没有 code，只靠前两条会把原文漏给用户。业务文案不会出现这些字样。
  */
+const DB_ERROR_TEXT = /SQLITE_|database is locked|database or disk is full|attempt to write a readonly database|disk I\/O error|database disk image is malformed/;
+
 function userMessage(e, fallback = '操作失败，请稍后重试') {
   const msg = String((e && e.message) || e || '');
-  if (/SQLITE_/.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || ''))) return `${fallback}（详情已记入日志）`;
+  if (DB_ERROR_TEXT.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || ''))) return `${fallback}（详情已记入日志）`;
   return msg || fallback;
 }
 

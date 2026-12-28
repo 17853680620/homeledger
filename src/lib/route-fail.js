@@ -1,0 +1,26 @@
+'use strict';
+/**
+ * 表单写路由的失败出口：记一行带上下文的日志 + 给用户一句能看懂的话。
+ *
+ * 原来这些 catch 只 `res.flash('error', e.message)`：
+ *   · 服务端零日志 —— 磁盘写满 / 库被锁住时用户看到「操作失败」，而访问日志里只有一串正常的 302；
+ *   · 数据库原文（database is locked / database or disk is full）原样回给用户，还会随 flash 写进 sessions 表。
+ * 业务校验错误（用户能照着改的，中文）照旧原样给；数据库 / 系统错误只给通用文案，原文进日志。
+ */
+const u = require('./util');
+
+/**
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {string} tag 动作名（进日志，例：'创建预算'）
+ * @param {unknown} e 捕获到的错误
+ * @param {string} [fallback] 数据库 / 系统错误时给用户的通用文案
+ */
+function failFlash(req, res, tag, e, fallback = '操作失败，请稍后重试') {
+  console.error(`[route] ${tag} 失败`, req.method, req.path,
+    `uid=${req.session?.userId ?? '-'} ledger=${res.locals?.ledger?.id ?? '-'}`,
+    e && e.stack ? e.stack : e);
+  res.flash('error', u.userMessage(e, fallback));
+}
+
+module.exports = { failFlash };

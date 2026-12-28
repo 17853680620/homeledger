@@ -8,6 +8,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const sch = require('../lib/scheduler');
 const planning = require('../lib/planning');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -70,7 +71,7 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: created.name });
     res.flash('success', `预算「${created.name}」已创建`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '创建预算', e);
   }
   res.redirect('/budgets');
 });
@@ -84,7 +85,7 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     auth.audit(req, 'budget.update', { entity: 'budget', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', '预算已更新');
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '更新预算', e);
   }
   res.redirect('/budgets');
 });
@@ -309,7 +310,7 @@ router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, 
     auth.audit(req, 'recurring.update', { entity: 'recurring', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', `周期账单「${updated.name}」已更新，下次执行 ${updated.next}`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '更新周期账单', e);
   }
   res.redirect('/recurring');
 });
@@ -321,7 +322,7 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: created.name });
     res.flash('success', `周期账单「${created.name}」已创建，下次执行 ${created.next}`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '创建周期账单', e);
   }
   res.redirect('/recurring');
 });
@@ -407,7 +408,7 @@ router.post('/recurring/:id/run', auth.requireLogin, auth.requireLedgerWrite, (r
       return d;
     });
   } catch (e) {
-    res.flash('error', e && e.message ? e.message : '立即记账失败，请刷新页面后重试');
+    failFlash(req, res, '周期账单立即记账', e, '立即记账失败，请刷新页面后重试');
     return res.redirect('/recurring');
   }
   auth.audit(req, 'recurring.run', {
@@ -493,7 +494,7 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
       });
     } catch (e) {
       // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
-      res.flash('error', e.message);
+      failFlash(req, res, '新增借贷', e);
       return res.redirect('/debts');
     }
     res.flash('success', '已记一笔并同步到借贷台账');
@@ -545,7 +546,7 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
     res.flash('success', `已${r.direction === 'receivable' ? '收款' : '还款'} ${u.money(r.amount, txn.baseCurrency())}`);
   } catch (e) {
     // 内核会先校验再写入（日期无效、借贷缺商家等）：把原因说给用户听，不要让页面 500
-    res.flash('error', e.message);
+    failFlash(req, res, '核销借贷', e);
   }
   res.redirect('/debts');
 });
@@ -614,7 +615,7 @@ router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     auth.audit(req, 'goal.update', { entity: 'goal', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', `储蓄目标「${updated.name}」已更新`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '更新储蓄目标', e);
   }
   res.redirect('/goals');
 });
@@ -626,7 +627,7 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     auth.audit(req, 'goal.create', { entity: 'goal', ledgerId, detail: created.name });
     res.flash('success', `储蓄目标「${created.name}」已创建`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '创建储蓄目标', e);
   }
   res.redirect('/goals');
 });
@@ -645,7 +646,7 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
     res.flash('success', r.status === 'done' ? '目标已达成 🎉' : '进度已更新');
   } catch (e) {
     // 内核会先校验再写入（缺账户等）：把原因说给用户听，不要让页面 500
-    res.flash('error', e.message);
+    failFlash(req, res, '更新储蓄目标进度', e);
   }
   res.redirect('/goals');
 });

@@ -9,6 +9,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
 const txn = require('../lib/txn');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -125,7 +126,7 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
       ? '（外币：不会自动记账，到期只提醒，请手动记一笔带汇率的流水）'
       : (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）')));
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '创建订阅', e);
   }
   res.redirect('/subscriptions');
 });
@@ -153,7 +154,7 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
     res.flash('success', '订阅已更新');
     res.redirect('/subscriptions');
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '更新订阅', e);
     res.redirect(`/subscriptions/${id}/edit`);
   }
 });
@@ -189,7 +190,7 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
     txnId = subs.charge(sub, req.session.userId, { date });
   } catch (e) {
     // 外币订阅无法折算入账：把原因说给用户听，不要让页面 500
-    res.flash('error', e.message);
+    failFlash(req, res, '订阅立即扣费', e);
     return res.redirect('/subscriptions');
   }
   if (!txnId) { res.flash('error', '金额为 0，无法记账'); return res.redirect('/subscriptions'); }

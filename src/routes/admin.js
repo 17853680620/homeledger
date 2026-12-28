@@ -22,6 +22,7 @@ const notifyCfg = require('../lib/notify/config');
 const notifyChannels = require('../lib/notify');
 const asrLib = require('../lib/asr');
 const asrStreamLib = require('../lib/asr-stream');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -679,7 +680,7 @@ router.post('/ledgers', auth.requireLogin, (req, res) => {
   // 站点本位币是 USD 时新账本的默认账户会挂着 CNY 标签）。
   let currency;
   try { currency = parseCurrency(req.body.currency, getSetting('site.currency', 'CNY')); }
-  catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
+  catch (e) { failFlash(req, res, '创建账本', e); return res.redirect('/ledgers'); }
   // 建账本 + 加成员 + 建默认账户同生共死：原来三步各自提交，中途失败（SQLITE_BUSY / 磁盘满 / 外键）
   // 会留下「账本行存在但没有任何成员」的孤儿 —— 谁都看不到、也删不掉（列表按成员查），只能进库手工清。
   // createDefaultAccounts 自带 tx，嵌套时是 SAVEPOINT。
@@ -709,7 +710,7 @@ router.post('/ledgers/:id', auth.requireLogin, auth.requireTargetLedgerManage, (
   const newName = String(req.body.name || l.name).slice(0, 30);
   let newCurrency;
   try { newCurrency = parseCurrency(req.body.currency, l.currency); }
-  catch (e) { res.flash('error', e.message); return res.redirect('/ledgers'); }
+  catch (e) { failFlash(req, res, '更新账本', e); return res.redirect('/ledgers'); }
   // kind 走白名单（创建路径有、编辑路径原来没有）；icon / color 走 safeIcon / safeColor ——
   // 原来 icon 没有长度上限（全局 body 4MB，一个图标能存几 MB），而 layout 每次请求都把所有账本的
   // icon 渲染进 <select>，页面体积会被一个字段拖垮（转义过所以不是 XSS）

@@ -7,6 +7,7 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const acc = require('../lib/accounts');
+const { failFlash } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -113,7 +114,7 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId });
     res.flash('success', `账户「${created.name}」已创建`);
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '创建账户', e);
   }
   res.redirect('/accounts');
 });
@@ -127,7 +128,7 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
     auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId });
     res.flash('success', '账户已更新');
   } catch (e) {
-    res.flash('error', e.message);
+    failFlash(req, res, '更新账户', e);
   }
   res.redirect('/accounts');
 });
@@ -207,7 +208,7 @@ router.post('/accounts/:id/adjust', auth.requireLogin, auth.requireLedgerWrite, 
     res.flash('success', `已调整 ${u.signedMoney(r.delta, txn.baseCurrency())}，账面余额已对齐`);
   } catch (e) {
     // 内核会先校验再写入（金额越界、日期无效）：把原因说给用户听，不要让页面 500
-    res.flash('error', e.message);
+    failFlash(req, res, '调整账户余额', e);
   }
   res.redirect('/accounts');
 });
