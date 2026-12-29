@@ -533,6 +533,19 @@ router.post('/recurring/:id/toggle', auth.requireLogin, auth.requireLedgerWrite,
     // **恢复**成启用（自动记账重新生效），而用户以为停用了。没传 to 的调用（脚本 / 测试）保持翻转语义。
     const next = req.body.to === undefined ? (r.is_active ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);
     run('UPDATE recurring_rules SET is_active = ? WHERE id = ?', next, r.id);
+    // 恢复时把已过期的执行日顺延到未来：暂停期间执行日冻结在暂停那一刻，恢复后调度器会把 90 天内、
+    // 单轮最多 12 期一次性补进账户（周付约 3 个月的扣款），而暂停期间根本没发生这些消费。
+    // 与订阅恢复（routes/subscriptions.js 的 toggle）同一口径：顺延、不补记。
+    // 只在「从停用变成启用」时做：对已经启用的规则再点一次 to=1 不能改它的执行日。
+    if (next === 1 && !r.is_active) {
+      const today = todayStr();
+      let d = String(r.next_run_at || '').slice(0, 10);
+      if (d && d < today) {
+        for (let guard = 0; d < today && guard < 5000; guard++) d = sch.advanceDate(d, r);
+        run('UPDATE recurring_rules SET next_run_at = ? WHERE id = ?', d, r.id);
+        res.flash('success', `「${r.name}」已恢复；暂停期间到期的期数不会补记，下次执行日顺延到 ${d}`);
+      }
+    }
     auth.audit(req, 'recurring.toggle', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} ${next ? '启用' : '停用'}` });
   }
   res.redirect('/recurring');
@@ -755,12 +768,20 @@ router.post('/debts/:id/settle', auth.requireLogin, auth.requireLedgerWrite, (re
 router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   // 有核销流水指着这条台账时不能删：删掉后那些流水的 related_id 永久悬空，既不进自动台账也不进净资产
   // （之后对同一个人再记一笔借出，台账会显示「还欠我」，而钱早已到账）。与账户 / 分类删除守卫同一写法。
-  const refs = Number(get(
-    "SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND related_id = ? AND deleted_at IS NULL AND type IN ('repay_receive','repay_pay')",
+  // ⚠️ 回收站里的核销流水也要算：原来只数未删除的，于是用户照着下面这句提示把流水删进回收站后，台账就能删掉，
+  // 之后从回收站恢复那笔流水就成了「钱进了账户、哪本账都不认」的孤儿（恢复路径对 related_id 非空的还款跳过本金校验）。
+  const refRow = get(
+    "SELECT COUNT(*) AS c, SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS trashed"
+    + " FROM transactions WHERE ledger_id = ? AND related_id = ? AND type IN ('repay_receive','repay_pay')",
     Number(res.locals.ledger.id), Number(req.params.id)
-  )?.c || 0);
+  ) || {};
+  const refs = Number(refRow.c || 0);
+  const trashed = Number(refRow.trashed || 0);
   if (refs > 0) {
-    res.flash('error', `这条台账还有 ${refs} 笔核销流水，不能删除（删掉后这些流水既不进自动台账也不进净资产）。请先到账单明细把它们删掉或改掉类型`);
+    res.flash('error', `这条台账还有 ${refs} 笔核销流水，不能删除（删掉后这些流水既不进自动台账也不进净资产）。`
+      + (trashed
+        ? `其中 ${trashed} 笔在回收站里：请先到回收站把它们彻底删除，再删台账。`
+        : '请先到账单明细把它们删掉或改掉类型。'));
     return res.redirect('/debts');
   }
   // note 为 NULL 的台账（手工建、没填备注）也要能删：SQL 里 `note != 'x'` 遇到 NULL 的结果是 NULL 而不是 true，

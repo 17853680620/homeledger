@@ -227,12 +227,18 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
     return res.redirect('/subscriptions');
   }
   let date = today;
+  // 卡片上的「立即扣费一期」不带日期：已过期的订阅要按**最早那期**补记（与积压清单的「补记一期」同一路径）。
+  // 原来一律按今天入账、扣费日却从库里那期推进 —— 扣费日仍停在过去，调度器会把剩下的期数照扣，
+  // 同一期变成「今天一笔 + 计划日一笔」，而 flash 还说「下次扣费日已顺延」。
+  const overdue = !rawDate && !!due && due < today;
   if (rawDate) {
     if (!subs.DAY_RE.test(rawDate) || rawDate !== due || due > today) {
       res.flash('error', '这条订阅的扣费日已经变了（后台可能已经自动补记），请刷新页面后重新操作');
       return res.redirect('/subscriptions');
     }
     date = rawDate;
+  } else if (overdue) {
+    date = due;
   }
   let txnId;
   try {
@@ -246,7 +252,7 @@ router.post('/subscriptions/:id/charge', auth.requireLogin, auth.requireLedgerWr
   // 余额重算已经在 subs.charge 里做过（失败只留痕不抛错）：这里再裸调一次既是第二遍整账全表重扫，
   // 又会在流水已入库之后把整个请求打成 500
   auth.audit(req, 'subscription.charge', { entity: 'subscription', entityId: sub.id, ledgerId, detail: String(sub.amount_cents) });
-  if (rawDate) {
+  if (rawDate || overdue) {
     // 补记一期：把还剩几期说清楚，别让剩下的积压悄悄消失
     const left = subs.dueDates(get('SELECT * FROM subscriptions WHERE id = ?', sub.id), today).length;
     res.flash('success', `已补记 ${date} 这一期（${u.money(sub.amount_cents, sub.currency)}）`

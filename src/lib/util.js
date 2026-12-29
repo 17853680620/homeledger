@@ -641,6 +641,15 @@ function parseIdParam(v, ignored, label) {
   return n;
 }
 
+/**
+ * 分类筛选的字面量「未分类」：下拉里传 none，路由据此走 `category_id IS NULL`。
+ * （parseIdParam 只认正整数，会把 none 当非法值丢掉并点名「已忽略」—— 所以命中 none 时不能走它）
+ */
+function isNoneParam(v) {
+  const raw = Array.isArray(v) ? v[0] : v;
+  return String(raw ?? '').trim().toLowerCase() === 'none';
+}
+
 /** 流水来源给用户看的中文（编辑页原来直接印 ai_chat / api_open_ai 这些英文枚举；搜索页的筛选下拉是另一份） */
 const SOURCE_LABELS = {
   manual: '手动记账', ai_screenshot: 'AI 截图', ai_chat: 'AI 助手', import: '账单导入',
@@ -654,7 +663,7 @@ function sourceLabel(source) {
 module.exports = {
   sourceLabel,
   currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, isSystemError, clip, asyncRoute, safeSize, envBool,
-  parseIdParam,
+  parseIdParam, isNoneParam,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth, MAX_PLAN_AMOUNT_CENTS,
   monthLabel, monthShort, lastMonths, firstWeekday,

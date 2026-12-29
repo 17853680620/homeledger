@@ -487,6 +487,20 @@ function runDue(today = todayStr()) {
     today
   );
   const stat = { charged: 0, renewed: 0, notified: 0 };
+  // 试用已结束、但下次扣费日还在未来的订阅（年付 / 试用结束日早于扣费日）永远不在上面的 due 集合里，
+  // 循环里的转正永远轮不到它们 → 一直停在「试用中」（列表与汇总长期按试用统计，试用结束提醒过期后也不再发）。
+  // 这里单独转正一批；条件带 next_charge_at > today，与 due 集合不重叠，renewed 不会重复计。
+  try {
+    const moved = run(
+      `UPDATE subscriptions SET status = 'active'
+        WHERE status = 'trial' AND trial_ends_on IS NOT NULL AND trial_ends_on < ? AND next_charge_at > ?
+          AND ledger_id IN (SELECT id FROM ledgers WHERE is_archived = 0)`,
+      today, today
+    );
+    if (moved && moved.changes) stat.renewed += Number(moved.changes);
+  } catch (e) {
+    console.error('[scheduler] 试用转正（未到扣费日的）写库失败：', e && e.message);
+  }
   for (const sub of due) {
     // 试用转正独立于扣费：原来绑在「本轮至少扣成功一期」上，外币 / 没选扣费账户 / 账户已停用的订阅
     // 每轮都被 charge 拒绝，永远停在 trial —— 列表与汇总一直按「试用中」统计，「每月固定支出」长期少算。
@@ -713,6 +727,12 @@ function buildSubscription(body, userId, ledgerId) {
     // 其余周期直接取今天 —— 用户只把「扣费日」填成 15 时，订阅会在创建当天就被自动扣一期，首期被压成十几天。
     // 没填扣费日的订阅 anchor_day 为空，firstChargeDate 会退回起始日的日号，行为与原来一致。
     next = firstChargeDate({ cycle, anchor_month: anchorMonth, anchor_day: anchorDay, startFrom: todayStr() });
+    // 「留空」推算出来的首次扣费日正好是今天时再推一期：表单帮助写的是「不会在创建当天就扣一期」，
+    // 而「扣费日」预填的就是今天的日号 → firstChargeDate 直接返回今天，30 分钟内就被自动扣一期。
+    // 真想今天就扣的用户可以显式填「下次扣费日 = 今天」（那条路径原样保留，不受影响）。
+    if (next === todayStr()) {
+      next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay, anchor_month: anchorMonth });
+    }
   }
   let guard = 0;
   while (next < todayStr() && guard++ < 500) next = advance(next, { cycle, cycle_n: cycleN, anchor_day: anchorDay, anchor_month: anchorMonth });

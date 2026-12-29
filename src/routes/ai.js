@@ -164,7 +164,9 @@ router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLim
     if (again) return { replay: again };
     const b = txn.createTransactions(ledgerId, userId, list);
     // 附件关联：数量一致时一一对应，否则全部挂到第一笔
-    const l = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: b.ids });
+    // 没有失败、只是模型把多张图合并成更少的流水时，多出来的图挂到第一笔（allowSurplus）；
+    // 有失败时保持未关联，留给用户改好重试（linkImagesToTxns 的守卫）
+    const l = att.linkImagesToTxns({ ledgerId, imageIds, txnIds: b.ids, allowSurplus: !b.errors.length });
     const ids = b.ids;
     const errs = b.errors.map((e) => {
       const it = items[e.index] || {};
@@ -335,6 +337,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       };
     });
     const guessedCount = items.filter((it) => it.account_guessed).length;
+    const needToAccount = items.some((it) => it.type === 'transfer' && !it.to_account_id);
 
     const autoSave = ai.getAiConfig().autoSave;
     // 自动入库时丢掉把握不足、以及账户是暂填的条目：不确定的账不能自动写进出账本。
@@ -393,7 +396,10 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         }))
         : [],
       // 有暂填账户的条目时把账户清单带上：草稿卡片要靠它渲染下拉，让用户把暂填的账户改对
-      accounts: guessedCount ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
+      // 转账草稿缺转入账户时也要把账户清单带上：草稿卡要渲染一个「转入账户」下拉，
+      // 否则「确认记入」必然被内核拒（转账需要两端账户），用户只能取消整批
+      //（规则引擎是未配模型时的默认路径，「转账 500」这类句子正好落在这条路上）
+      accounts: (guessedCount || needToAccount) ? accountList.map((a) => ({ id: Number(a.id), name: a.name })) : [],
       images: saved,
     });
     if (autoSave && (res.destroyed || res.writableEnded)) {

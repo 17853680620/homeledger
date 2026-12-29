@@ -203,6 +203,10 @@
       <% if (cats.length > 8) { %>
         <div class="tiny muted mt8">下钻标签只列前 8 个一级分类，共 <%= cats.length %> 个；其余的可用页面上方的搜索筛选按分类查看</div>
       <% } %>
+      <% if (String(topId) === '-1') { %>
+        <%# 未分类下钻时给一条去明细的入口：报表只能看到金额，具体是哪几笔得去账单明细看（明细页的分类下拉已支持「未分类」） %>
+        <div class="tiny muted mt8">这些是没有选分类的流水。<a href="/transactions?category_id=none&from=<%= range.start %>&to=<%= range.end %>">到账单明细查看它们 →</a></div>
+      <% } %>
     <% } %>
   </div>
 </div>

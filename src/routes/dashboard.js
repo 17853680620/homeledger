@@ -180,9 +180,13 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const maxRaw = String(req.query.max || '').trim();
   const minCents = minRaw ? u.strictCents(minRaw) : null;
   const maxCents = maxRaw ? u.strictCents(maxRaw) : null;
+  // 下限大于上限时整段丢掉并点名：原来只判「写法非法」，倒置的区间会静默返回 0 笔（两个框原样回显，
+  // 用户看不出哪里不对）；日期区间倒置在下面有判据，金额区间这里补齐同一口径。
+  const amountInverted = minCents !== null && maxCents !== null && minCents > maxCents;
   const invalidRange = [
     minRaw && minCents === null ? `下限「${minRaw}」` : null,
     maxRaw && maxCents === null ? `上限「${maxRaw}」` : null,
+    amountInverted ? '金额区间（下限大于上限）' : null,
   ].filter(Boolean);
   // 重复的查询参数（?type=a&type=b）会被 Express 解析成数组，原样传下去 node:sqlite 绑定直接抛错（整页 500）：
   // 这几个字符串字段一律取第一个值（数字字段过 Number 后变成 NaN，不会参与绑定）
@@ -216,7 +220,9 @@ router.get('/search', auth.requireLogin, (req, res) => {
   const f = {
     keyword,
     type: first(req.query.type) || '',
-    categoryId: u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    // 分类筛选支持字面量 none（未分类），与明细页同一口径（命中 none 时不走 parseIdParam，免得被点名「已忽略」）
+    categoryId: u.isNoneParam(req.query.category_id) ? null : u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    categoryNone: u.isNoneParam(req.query.category_id),
     accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
     memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
     tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
@@ -225,8 +231,8 @@ router.get('/search', auth.requireLogin, (req, res) => {
     reimbursable: first(req.query.reimbursable) || '',
     from: fromOk ? fromRaw : '',
     to: toOk ? toRaw : '',
-    minCents,
-    maxCents,
+    minCents: amountInverted ? null : minCents,
+    maxCents: amountInverted ? null : maxCents,
     sort: req.query.sort || 'date_desc',
     page: Number(req.query.page) || 1,
     pageSize: 30,

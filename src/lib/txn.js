@@ -140,6 +140,8 @@ function buildWhere(ledgerId, f = {}) {
     where.push('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?))');
     params.push(f.categoryId, f.categoryId);
   }
+  // 未分类（category_id 为 NULL）：首页环形图与报表都把它当一等公民显示，明细 / 搜索 / 导出原来没有任何入口能筛出来
+  if (f.categoryNone) { where.push('t.category_id IS NULL'); }
   if (f.accountId) {
     where.push('(t.account_id = ? OR t.to_account_id = ?)');
     params.push(f.accountId, f.accountId);
@@ -787,8 +789,27 @@ function recomputeManualDebt(ledgerId, debtId) {
 
 /** 只打软删标记、不重算余额；返回这次是否真的删了一笔（已删过或不存在返回 false） */
 function markDeleted(id, ledgerId) {
-  const t = get('SELECT id, type, deleted_at, related_id, goal_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const t = get('SELECT id, type, merchant, txn_date, deleted_at, related_id, goal_id, amount_base_cents FROM transactions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!t || t.deleted_at) return false;
+  // 借出 / 借入被删：同对手方的收 / 还款会变成孤儿 —— 借贷台账按剩余流水重建（syncDebts），本金一没整条台账就消失，
+  // 那些收 / 还款既不进台账也不进净资产；之后想从回收站恢复它们还会因找不到本金被拒（永远恢复不了）。
+  // 与「有核销流水的台账不能删」同一类守卫：先处理收 / 还款，再删本金。
+  // （只拦自动台账的收 / 还款：related_id 非空的是手工台账的核销流水，那条台账还在，不会变孤儿。）
+  if (t.type === 'lend' || t.type === 'borrow') {
+    const repayType = t.type === 'lend' ? 'repay_receive' : 'repay_pay';
+    const cp = String(t.merchant || '').trim();
+    const repays = Number(get(
+      `SELECT COUNT(*) AS c FROM transactions
+        WHERE ledger_id = ? AND deleted_at IS NULL AND type = ? AND related_id IS NULL
+          AND TRIM(COALESCE(merchant, '')) = ?`,
+      ledgerId, repayType, cp
+    )?.c || 0);
+    if (repays > 0) {
+      throw invalid(`这笔「${t.type === 'lend' ? '借出' : '借入'}」（${cp || '未填对方'}，${t.txn_date}）下面还有 ${repays} 笔`
+        + `${t.type === 'lend' ? '收回' : '偿还'}：删掉后借贷台账整条会消失，这些流水既不进台账也不进净资产，之后也无法从回收站恢复。`
+        + '请先处理它们（改类型或删除）再删这笔');
+    }
+  }
   run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', nowStr(), nowStr(), id);
   // 报销入账被删：它报销过的支出回到待报销（related_id 保留，恢复时按它重新标记）
   // 相关支出的报销状态变了也要动 updated_at：变更轮询按 updated_at 找改动，漏了智能体就看不到「这笔又回到待报销」
@@ -848,8 +869,9 @@ function bulkDelete(ids, ledgerId) {
  * 恢复软删的流水（只动本账本、只动确实处于已删除状态的）。
  * 被恢复的报销入账要把它报销过的支出重新标为已报销，否则原支出永远停在待报销
  * @param {Array<number>} ids
- * @returns {{n:number, dangling:number, archived:number}} 实际恢复的条数；
- *   dangling = 其中账户或分类已被删掉的条数；archived = 其中账户或分类已停用（不进总览与净资产）的条数
+ * @returns {{n:number, dangling:number, archived:number, skipped:Array<{id:number, merchant:string|null, message:string}>}} 实际恢复的条数；
+ *   dangling = 其中账户或分类已被删掉的条数；archived = 其中账户或分类已停用（不进总览与净资产）的条数；
+ *   skipped = 没能恢复、仍留在回收站里的收 / 还款（本金不在本批里）—— 逐笔带原因，其余的照常恢复
  */
 function restoreTransactions(ids, ledgerId) {
   let n = 0;
@@ -886,7 +908,9 @@ function restoreTransactions(ids, ledgerId) {
       else if (Number(accA?.is_archived) || Number(accB?.is_archived) || Number(cat?.is_archived)) archived++;
       n++;
     }
-    // 收 / 还款的本金校验放在全部恢复之后：同批里「先恢复还款、后恢复本金」也要能过
+    // 收 / 还款的本金校验放在全部恢复之后：同批里「先恢复还款、后恢复本金」也要能过。
+    // （整批一个事务：一笔校验失败就全部回滚 —— 网页端在调用前先用 partitionRestorable 把恢复不了的挑出去，
+    //   剩下的一笔都过不了才会走到这里抛错。）
     for (const t of restoredRepays) {
       try {
         assertRepayHasPrincipal(ledgerId, t.type, t.merchant, t.related_id);
@@ -910,6 +934,42 @@ function restoreTransactions(ids, ledgerId) {
     syncDebts(ledgerId);
   });
   return { n, dangling, archived };
+}
+
+/**
+ * 回收站批量恢复**前**挑出「本批里找不到本金」的收 / 还款：restoreTransactions 是整批一个事务，
+ * 一笔校验失败就全部回滚 —— 用户勾了 5 笔、提示只点名其中 1 笔，回列表一看 5 笔全还在回收站。
+ * 这里按笔判定：能恢复的照常恢复，恢复不了的留在回收站并逐笔给出原因。
+ * 同批里带着本金一起恢复的算「能恢复」（此时本金还没回到未删除状态，直接跑校验会误判）。
+ * @param {Array<number|string>} ids
+ * @returns {{restorable: number[], skipped: Array<{id:number, merchant:string|null, message:string}>}}
+ */
+function partitionRestorable(ids, ledgerId) {
+  const list = (ids || []).map(Number);
+  const principals = new Set();
+  for (const id of list) {
+    const t = get('SELECT type, merchant FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+    if (t && (t.type === 'lend' || t.type === 'borrow')) principals.add(`${t.type}|${String(t.merchant || '').trim()}`);
+  }
+  const restorable = [];
+  const skipped = [];
+  for (const id of list) {
+    const t = get('SELECT id, type, merchant, related_id FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NOT NULL', id, ledgerId);
+    // 不存在 / 不在回收站 / 不是自动台账的收还款：原样交给内核（保持原行为）
+    if (!t || !((t.type === 'repay_receive' || t.type === 'repay_pay') && !t.related_id)) { restorable.push(id); continue; }
+    const need = t.type === 'repay_receive' ? 'lend' : 'borrow';
+    if (principals.has(`${need}|${String(t.merchant || '').trim()}`)) { restorable.push(id); continue; }
+    try {
+      assertRepayHasPrincipal(ledgerId, t.type, t.merchant, t.related_id);
+      restorable.push(id);
+    } catch (e) {
+      skipped.push({
+        id, merchant: t.merchant || null,
+        message: `恢复失败：${e.message}（请把对应的借出 / 借入那笔一起勾上恢复）`,
+      });
+    }
+  }
+  return { restorable, skipped };
 }
 
 /**
@@ -1029,7 +1089,9 @@ function markReimbursed(ids, ledgerId, userId, accountId) {
 
 function applyTags(txnId, ledgerId, tagsInput, replace = false) {
   // 流水必须属于当前账本：否则「批量打标签」能把标签挂到别的账本的流水上
-  if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ?', txnId, ledgerId)) return false;
+  // 回收站里的行也不行：批量分支勾选后另一标签页把那一笔删掉再提交，标签会挂到已删的行上并刷新 updated_at，
+  // 开放 API 的 /changes 会把这笔用户已删的账当「刚改过」推给智能体（其余批量分支都带 deleted_at IS NULL）
+  if (!get('SELECT 1 AS ok FROM transactions WHERE id = ? AND ledger_id = ? AND deleted_at IS NULL', txnId, ledgerId)) return false;
   // 名字长度与「标签管理」页同口径（20 字）；append（新建 / 批量加标签）一次最多 8 个。
   // replace（编辑页整表替换）不能按 8 截断：库里有 9 个以上标签时，编辑往返会把第 9 个及以后的静默丢掉。
   const names = String(tagsInput || '')
@@ -1433,7 +1495,7 @@ module.exports = {
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
   baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf, contentSignature, isPlaceholderText,
-  applyTags, saveSplits, splitsOf,
+  applyTags, saveSplits, splitsOf, partitionRestorable,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,
 };

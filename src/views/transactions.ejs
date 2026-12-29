@@ -8,6 +8,8 @@
     Object.keys(o).forEach(function(k){
       // pageSize 是服务端写死的 40：带上只会污染地址栏，改了也不生效
       if (k === 'pageSize') return;
+      // 未分类筛选：f.categoryNone 是布尔，URL 里要写成 category_id=none（此时 f.categoryId 是 null）
+      if (k === 'categoryNone') { if (o.categoryNone) parts.push('category_id=none'); return; }
       if (o[k] === '' || o[k] === null || o[k] === undefined) return;
       parts.push(encodeURIComponent(QS_KEY[k] || k) + '=' + encodeURIComponent(o[k]));
     });
@@ -17,7 +19,7 @@
   var curMonth = monthNow.getFullYear() + '-' + String(monthNow.getMonth() + 1).padStart(2, '0');
   // 标签页跳转过来时筛选项只存在于 URL 里，页面得自己把名字找出来显示
   var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');
-  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || f.status || (f.sort && f.sort !== 'date_desc'));
+  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.categoryNone || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || f.status || (f.sort && f.sort !== 'date_desc'));
 %>
 
 <div class="card tight mb16">
@@ -73,6 +75,8 @@
     </select></div>
     <div class="field"><select name="category_id" aria-label="按分类筛选">
       <option value="">全部分类</option>
+      <%# 未分类是漏记的自然产物：首页环形图与报表都把它显示成一行，这里原来没有任何入口能筛出这些行 %>
+      <option value="none" <%= f.categoryNone ? 'selected' : '' %>>未分类</option>
       <optgroup label="支出">
         <% form.expenseCats.filter(function(c){ return !c.parent_id; }).forEach(function(c){ %>
           <option value="<%= c.id %>" <%= Number(f.categoryId) === Number(c.id) ? 'selected' : '' %>>📁 <%= c.name %></option>

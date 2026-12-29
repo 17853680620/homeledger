@@ -11,6 +11,7 @@
  *   ⑧ 预算 / 储蓄目标 / 周期账单 / 订阅四个表单的整表乐观锁：签名过期必须拒（原来只有源码字符串断言）
  *   ⑨ 四个表单校验失败后的原样回填：名字与金额原文都要还在（会话草稿 / 400 重渲染两条路径）
  *   ⑩ 开放 API 的账户停用与恢复：方向不能反、restore="false" 不能当真值（全仓唯一「文档写了、测试没有」的路由）
+ *   ⑪ 未分类筛选：明细 / 搜索 / 导出三个入口都能按「未分类」筛（category_id=none），非法值仍然点名忽略
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
@@ -453,6 +454,36 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
         falsy.status === 200 && Number(a3.is_archived) === 1, `HTTP ${falsy.status} is_archived=${a3.is_archived}`);
       await api.req('POST', `/api/open/accounts/${myAcc}/archive`, { json: { restore: '1' }, headers: auth });
     }
+  }
+
+  /* ------------------------------ ⑪ 未分类筛选（明细 / 搜索 / 导出） ------------------------------ */
+  // 首页环形图与报表都把「未分类」显示成一行，明细 / 搜索 / 导出原来没有任何入口能筛出这些行
+  //（线上有 338 笔未分类：报表能看到金额，却没法看到是哪几笔）。
+  {
+    const noteNone = '未分类筛选回归';
+    await admin.post('/transactions', { type: 'expense', amount: '11.11', txn_date: today, account_id: String(myAcc), merchant: noteNone });
+    await admin.post('/transactions', {
+      type: 'expense', amount: '22.22', txn_date: today, account_id: String(myAcc), category_id: String(catId), merchant: `${noteNone} 有分类`,
+    });
+    const noneRow = one(db, 'SELECT id, category_id FROM transactions WHERE ledger_id = ? AND merchant = ?', ledgerId, noteNone);
+    check('（前置）未分类那笔建出来了且 category_id 为空', !!noneRow && !noneRow.category_id, `id=${noneRow && noneRow.id}`);
+
+    const list = await admin.get('/transactions?category_id=none');
+    check('明细页 category_id=none：只出未分类的流水，且不点名「已忽略」',
+      list.status === 200 && list.text.includes(noteNone) && !list.text.includes(`${noteNone} 有分类`)
+        && !/这一项不是合法的筛选值/.test(list.text), `HTTP ${list.status}`);
+
+    const search = await admin.get(`/search?category_id=none&q=${encodeURIComponent(noteNone)}`);
+    check('搜索页 category_id=none：只出未分类的流水',
+      search.status === 200 && search.text.includes(noteNone) && !search.text.includes(`${noteNone} 有分类`), `HTTP ${search.status}`);
+
+    const csv = await admin.get('/export/csv?category_id=none');
+    check('导出 CSV category_id=none：不再 400，且只含未分类行',
+      csv.status === 200 && csv.text.includes(noteNone) && !csv.text.includes(`${noteNone} 有分类`), `HTTP ${csv.status}`);
+
+    const bad = await admin.get('/transactions?category_id=abc');
+    check('非法分类值仍然点名「已忽略」（不能静默丢掉）',
+      bad.status === 200 && /这一项不是合法的筛选值/.test(bad.text), `HTTP ${bad.status}`);
   }
 
   db.close();

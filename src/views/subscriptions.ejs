@@ -293,7 +293,7 @@
             <%# 新建时不再预填今天：填了「扣费日」却留着默认的今天，订阅会在创建当天就被自动扣一期（首期被压成十几天）。
                 留空 = 按上面的扣费日自动推算；编辑时照旧带出库里的值 %>
             <input type="date" name="next_charge_at" value="<%= val('next_charge_at', '') %>" id="f-next_charge_at">
-            <div class="help">留空 = 按上面的扣费日自动推算（不会在创建当天就扣一期）</div>
+            <div class="help">留空 = 按上面的扣费日自动推算（不会在创建当天就扣一期；想今天就扣，把这里填成今天）</div>
             <%# 页面打开后调度器可能已经自动扣过一期：提交时与库里不一致就拒绝保存，避免把刚扣的那期盖回去 %>
             <%# 400 回填时渲染**提交上来的**那份（s.expect_next）；正常打开编辑页时回落到库里的扣费日 %>
             <input type="hidden" name="expect_next" value="<%= s.expect_next !== undefined ? s.expect_next : String(val('next_charge_at', '') || '').slice(0, 10) %>">

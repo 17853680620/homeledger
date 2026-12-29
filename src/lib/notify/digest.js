@@ -89,18 +89,37 @@ function buildDigest(ledgerId, freq, ref = new Date(), periodRef = ref) {
     biggest: biggestExpense(ledgerId, range),
     budgets: budgetsFor(ledgerId, freq, range),
     // 「近期到期」要含逾期：同轮调度里到期的那笔已经被自动入账并把日期推进了，只查 today..horizon 的话
-    // 当天到期的那笔永远看不到（下次扣费是下个月），逾期的也看不见
-    recurring: all(
-      `SELECT name, next_run_at FROM recurring_rules
-        WHERE ledger_id = ? AND is_active = 1 AND next_run_at <= ? ORDER BY next_run_at LIMIT 8`,
-      ledgerId, horizon
-    ),
-    subscriptions: all(
-      `SELECT name, plan, next_charge_at, amount_cents, currency FROM subscriptions
-        WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at <= ?
-        ORDER BY next_charge_at LIMIT 8`,
-      ledgerId, horizon
-    ),
+    // 当天到期的那笔永远看不到（下次扣费是下个月），逾期的也看不见。
+    // 先列**未来 14 天内**到期的（升序）再列逾期的：原来一条查询纯按日期升序取 8 条，
+    // 积压 10 条逾期时真正即将到期的那 2 条永远被挤掉，而正文写的是「各只列最近到期的 8 项」。
+    recurring: (() => {
+      const upcoming = all(
+        `SELECT name, next_run_at FROM recurring_rules
+          WHERE ledger_id = ? AND is_active = 1 AND next_run_at > ? AND next_run_at <= ? ORDER BY next_run_at LIMIT 8`,
+        ledgerId, today, horizon
+      );
+      const overdue = all(
+        `SELECT name, next_run_at FROM recurring_rules
+          WHERE ledger_id = ? AND is_active = 1 AND next_run_at <= ? ORDER BY next_run_at LIMIT 8`,
+        ledgerId, today
+      );
+      return upcoming.concat(overdue).slice(0, 8);
+    })(),
+    subscriptions: (() => {
+      const upcoming = all(
+        `SELECT name, plan, next_charge_at, amount_cents, currency FROM subscriptions
+          WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at > ? AND next_charge_at <= ?
+          ORDER BY next_charge_at LIMIT 8`,
+        ledgerId, today, horizon
+      );
+      const overdue = all(
+        `SELECT name, plan, next_charge_at, amount_cents, currency FROM subscriptions
+          WHERE ledger_id = ? AND status IN ('active','trial') AND next_charge_at <= ?
+          ORDER BY next_charge_at LIMIT 8`,
+        ledgerId, today
+      );
+      return upcoming.concat(overdue).slice(0, 8);
+    })(),
     // 各只列 8 条：积压超过 8 项时用户只看到最旧的 8 个，正文要说出「另有 N 项未列出」
     recurringTotal: Number(get(
       'SELECT COUNT(*) AS c FROM recurring_rules WHERE ledger_id = ? AND is_active = 1 AND next_run_at <= ?', ledgerId, horizon

@@ -56,8 +56,12 @@
 
     <% result.rows.forEach(function(t){ %>
       <div class="txn">
-        <%# aria-label 与 partials/txn-list.ejs 的批量勾选框同一写法：读屏要能听出「选的是哪一笔」 %>
+        <%# aria-label 与 partials/txn-list.ejs 的批量勾选框同一写法：读屏要能听出「选的是哪一笔」。
+            只读成员不能有：原来只包住了顶部那一排，行内勾选框与「恢复」表单没包 —— 点了直接跳 403 整页错误，
+            勾选框点了还毫无反应（页面脚本在没有 #trash-all 时直接退出） %>
+        <% if (canWrite(ledger && ledger.role)) { %>
         <label class="check-hit"><input type="checkbox" class="trash-item" name="ids" value="<%= t.id %>" form="trash-bulk" aria-label="选择 <%= helpers.relDate(t.txn_date) %> 的 <%= t.merchant || t.note || t.category_path %> <%= helpers.money(t.amount_cents, t.currency) %>"></label>
+        <% } %>
         <div class="txn-ico" aria-hidden="true" style="background:var(--card-2)"><%= t.type_icon %></div>
         <div class="txn-main">
           <div class="txn-title">
@@ -74,7 +78,8 @@
         </div>
         <%# 与账单明细同一口径：回收站原来不带收支色与正负号，收入和支出长得一模一样，批量恢复前无法一眼分辨 %>
         <div class="txn-amt amount <%= t.flow === 'in' ? 'income' : t.flow === 'out' ? 'expense' : '' %>"><%= t.flow === 'in' ? '+' : t.flow === 'out' ? '-' : '' %><%= helpers.money(Math.abs(Number(t.amount_cents)), t.currency) %></div>
-        <%# 恢复是这里唯一的主操作：不能沿用列表页「悬停才出现」的写法 %>
+        <%# 恢复是这里唯一的主操作：不能沿用列表页「悬停才出现」的写法；只读成员不给（点了只会跳 403） %>
+        <% if (canWrite(ledger && ledger.role)) { %>
         <div class="txn-act" style="opacity:1">
           <form method="post" action="/transactions/bulk">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
@@ -84,6 +89,7 @@
             <button class="btn btn-sm btn-ghost" type="submit">恢复</button>
           </form>
         </div>
+        <% } %>
       </div>
     <% }); %>
   </div>

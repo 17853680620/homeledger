@@ -1276,8 +1276,7 @@
         '</select></label>' +
         '<span class="spacer"></span>' +
         // 按钮上的条数不能把「已经在账本里」的重复行算进去：全重复的文件原来显示「确认导入 120 条」然后入 0 笔
-        '<button class="btn btn-primary" id="imp-commit">确认导入 '
-        + (Math.max(0, res.count - (res.estimatedDup || 0)) + (res.neutralCount || 0)) + ' 条</button></div>';
+        '<button class="btn btn-primary" id="imp-commit"></button></div>';
       html += '</div>';
 
       if (res.neutralCount) {
@@ -1361,13 +1360,28 @@
       html += '</div>';
       preview.innerHTML = html;
 
+      // 按钮条数只有一处口径（初始渲染与两个开关的 change 回调共用）：
+      //   · 扣掉已经在账本里的重复行（estimatedDup）—— 全重复的文件原来显示「确认导入 120 条」然后入 0 笔
+      //   · 没选默认账户时再扣掉「账单没写付款账户」的行（noAccountCount）—— 只有日期/金额/备注三列的通用 CSV
+      //     原来显示「确认导入 N 条」点下去 0 条入库，而唯一的提示卡片渲染在按钮下方
+      //   · 「不计收支」行按勾选状态算
+      const commitCount = () => {
+        const defAcc = $('#imp-default-acc');
+        const neutralBox = $('#imp-include-neutral');
+        const noDefault = !(defAcc && defAcc.value);
+        const base = Math.max(0, res.count - (res.estimatedDup || 0) - (noDefault ? (res.noAccountCount || 0) : 0));
+        const neutral = neutralBox && !neutralBox.checked ? 0 : (res.neutralCount || 0);
+        return base + neutral;
+      };
+      const paintCommit = () => {
+        const btn = $('#imp-commit');
+        if (btn && !btn.dataset.settled && !btn.disabled) btn.textContent = '确认导入 ' + commitCount() + ' 条';
+      };
+      paintCommit();
       const neutralBox = $('#imp-include-neutral');
-      if (neutralBox) {
-        neutralBox.addEventListener('change', () => {
-          const btn = $('#imp-commit');
-          if (btn) btn.textContent = '确认导入 ' + (res.count + (neutralBox.checked ? res.neutralCount : 0)) + ' 条';
-        });
-      }
+      if (neutralBox) neutralBox.addEventListener('change', paintCommit);
+      const defAccBox = $('#imp-default-acc');
+      if (defAccBox) defAccBox.addEventListener('change', paintCommit);
 
       $('#imp-commit').addEventListener('click', async () => {
         const btn = $('#imp-commit');
@@ -1381,6 +1395,20 @@
           default_account_id: defAcc && defAcc.value ? Number(defAcc.value) : null,
         });
         if (r.ok) {
+          // 一条都没入库、却有失败行：最常见的是「账单没写付款账户、又没选默认账户」。
+          // 服务端这时保留预览令牌（import-flow.js），所以选个默认账户可以直接再点一次，不用重传重解析。
+          // 原来按钮被置成「已导入」并标记已结算，用户只能重传最大 20MB 的文件。
+          if (Number(r.imported) === 0 && Number(r.failed) > 0) {
+            toast('一条都没入库：' + r.failed + ' 行失败（多数是账单没写付款账户）。在上面选一个「默认账户」再点一次即可，预览还在不用重传', 'warn');
+            btn.disabled = false;
+            paintCommit();
+            if (r.failedRows && r.failedRows.length) {
+              preview.insertAdjacentHTML('beforeend', failedRowsCard(r.failedRows, '没有入库的记录', r.failed,
+                '这些行没有入库。选了「默认账户」再点一次就会落到那个账户上（标「猜的」）；' +
+                '支付宝 / 微信 App 的账单详情页能看到真实付款方式（导出文件里常没有这一列），照着订单号查到后可以补记。'));
+            }
+            return;
+          }
           toast('成功导入 ' + r.imported + ' 条，跳过重复 ' + r.skipped + ' 条，失败 ' + r.failed + ' 条', r.failed ? 'warn' : 'success');
           // 导入带来的后果必须当场说清（退款被按收入记、停用账户被自动恢复、自动建了账户、账户是猜的……）：
           // 原来只在导入历史的「说明」列里，跳转之后用户看不到 —— 有 warnings 就留在本页。

@@ -307,13 +307,18 @@ function saveDataUrlImage({ dataUrl, ledgerId, userId, name, kind = 'screenshot'
  * 数量一致时一一对应（一图一笔），否则全部挂到第一笔（一组图说明一笔账）。
  * @returns {Array<{image_id:number, txn_id:number}>}
  */
-function linkImagesToTxns({ ledgerId, imageIds = [], txnIds = [], aiStatus = 'linked' }) {
+function linkImagesToTxns({ ledgerId, imageIds = [], txnIds = [], aiStatus = 'linked', allowSurplus = false }) {
   const ids = imageIds.map(Number).filter(Boolean);
   const txns = txnIds.map(Number).filter(Boolean);
   if (!ids.length || !txns.length) return [];
   // 图比流水多 = 有流水入库失败：原来把剩下的图全挂到第一笔成功的流水上，
   // 失败那几笔的图既丢了、也可能挂错账（对账 / 报销拿错凭证）。保持未关联，留给用户改好重试。
-  if (ids.length > txns.length) return [];
+  // 例外：调用方确认「这一批没有失败、只是模型把多张图合并成更少的流水」（allowSurplus）时跳过这道守卫 ——
+  // 这时全部挂到第一笔（下面 target = txns[0] 的分支），否则明明识别成功、账也记了，
+  // 凭证却全留在未关联里等 30 天被连文件清掉。
+  if (!allowSurplus) {
+    if (ids.length > txns.length) return [];
+  }
   const pairs = [];
   ids.forEach((aid, i) => {
     const target = txns.length === ids.length ? txns[i] : txns[0];

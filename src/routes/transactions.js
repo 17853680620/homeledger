@@ -20,6 +20,12 @@ function assertAmountWritable(data) {
   // 不提「千分位」也不举例：网页的金额框会把非数字字符直接剥掉，用户根本填不进逗号，
   // 看到「可带千分位」只会更困惑（后端解析器本身支持，但那是给脚本 / 开放 API 用的）
   if (data.amount_invalid) throw new Error('金额写法不对：请填纯数字（不要带货币符号或单位）');
+  // 只有「余额调整」可以填负数：内核对其它类型一律取绝对值（-50 会被静默记成支出 50），
+  // 而网页的金额框允许输入负号 —— 用户看到的是「我填了 -50」，账上却是支出 50，全程无提示。
+  // 开放 API 的「非 adjust 一律取正」是既有对外契约，这里只在网页这一层拦。
+  if (data.type !== 'adjust' && Number(data.amount_cents) < 0) {
+    throw new Error('金额不能为负数（只有「余额调整」可以填负数）');
+  }
   if (data.split_invalid && data.split_invalid.length) {
     throw new Error(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填纯数字（不要带货币符号或单位）`);
   }
@@ -134,7 +140,10 @@ router.get('/', auth.requireLogin, (req, res) => {
   const f = {
     type: enumParam(req.query.type, '类型', Object.keys(TXN_TYPE_MAP), ignoredFilters),
     kind: enumParam(req.query.kind, '收支方向', ['expense', 'income'], ignoredFilters),
-    categoryId: u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    // 分类筛选支持字面量 none（未分类）：首页环形图与报表都把「未分类」显示成一行，明细页原来没有入口能筛出来。
+    // 命中 none 时不能走 parseIdParam —— 它只认正整数，会把 none 当非法值点名「已忽略」
+    categoryId: u.isNoneParam(req.query.category_id) ? null : u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
+    categoryNone: u.isNoneParam(req.query.category_id),
     accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
     memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
     tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
@@ -315,6 +324,16 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   }
   try {
     assertAmountWritable(data);
+    // 已报销的支出 / 报销入账那笔本身，改金额会让「已报销」与实际报销收入永久对不上：
+    // 报销入账是独立一行（金额在报销时写死），改支出金额不会同步，反过来改报销入账也一样脱钩。
+    // 只在网页这一层拦（开放 API 的 update_transaction 行为是对外契约，改它要青账同步）。
+    const before = txn.getTransaction(id, ledgerId);
+    if (before && Number(data.amount_cents) !== Number(before.amount_cents)
+      && (before.reimbursed_at || before.type === 'reimburse')) {
+      throw new Error(before.type === 'reimburse'
+        ? '报销入账是报销流程生成的，不能直接改金额；要改请先删除这笔，删除后它报销过的支出会回到待报销'
+        : '这笔已经报销入账，不能直接改金额（报销入账那笔的金额不会跟着变）；要改请先删除对应的报销入账记录');
+    }
     txn.updateTransaction(id, ledgerId, data);
     auth.audit(req, 'txn.update', { entity: 'transaction', entityId: id, ledgerId });
     res.flash('success', '已保存修改');
@@ -436,7 +455,7 @@ router.post('/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (req, res
  */
 router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
-  const ids = [].concat(req.body.ids || []).map(Number).filter(Boolean);
+  let ids = [].concat(req.body.ids || []).map(Number).filter(Boolean);
   const action = req.body.action || '';
   if (!ids.length) {
     res.flash('error', '请先勾选记录');
@@ -524,8 +543,11 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       let n = 0;
       for (const part of chunks) {
         const ph = part.map(() => '?').join(',');
+        // 只更新本来就是「不可报销」的行：changes 会把值没变的行也算上，
+        // 在「待报销」筛选下全选本页再点一次，会提示「已标记 40 笔」而实际一笔都没变（与其它批量分支按实际生效条数报的口径不一致）
         n += run(
-          `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND deleted_at IS NULL AND type IN (${expenseMarks}) AND id IN (${ph})`,
+          `UPDATE transactions SET is_reimbursable = 1, updated_at = ? WHERE ledger_id = ? AND deleted_at IS NULL`
+          + ` AND (is_reimbursable IS NULL OR is_reimbursable = 0) AND type IN (${expenseMarks}) AND id IN (${ph})`,
           nowStr(), ledgerId, ...txn.EXPENSE_TYPES, ...part
         ).changes;
       }
@@ -536,20 +558,31 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       break;
     }
     case 'restore': {
+      // 提前把「本批里找不到本金」的收 / 还款挑出去：内核是整批一个事务，一笔校验失败就全部回滚 ——
+      // 用户勾 5 笔、提示只点名其中 1 笔，回列表一看 5 笔全还在回收站。能恢复的照常恢复，恢复不了的逐笔点名。
+      const plan = txn.partitionRestorable(ids, ledgerId);
+      const skipped = plan.skipped;
+      ids = plan.restorable;
       // 走内核：恢复的同时重算余额与借贷台账，并处理「恢复报销入账时把原支出重新标为已报销」
       // 内核会因业务规则抛错（只恢复还款、没恢复本金）：不兜住就是 500 页面，用户不知道该补哪一笔
       try {
         const { n, dangling, archived } = txn.restoreTransactions(ids, ledgerId);
         auth.audit(req, 'txn.bulk_restore', { entity: 'transaction', ledgerId, detail: `批量恢复 ${n} 笔` });
+        const skipNote = skipped.length
+          ? `另有 ${skipped.length} 笔没能恢复（仍留在回收站）：${skipped.slice(0, 3).map((s) => s.message).join('；')}${skipped.length > 3 ? ' 等' : ''}`
+          : '';
         // 一笔都没恢复（重复提交 / 已被别人恢复）不能提示「已恢复 0 笔」：与改分类、标记待报销同一口径
-        if (!n) { res.flash('error', '没有一笔被恢复：这些记录可能已经恢复过，或不属于当前账本'); break; }
+        if (!n) {
+          res.flash('error', skipNote || '没有一笔被恢复：这些记录可能已经恢复过，或不属于当前账本');
+          break;
+        }
         // 账户 / 分类在回收期间被删掉的：恢复后是空引用，如实告诉用户去补一下（不阻断，否则永远恢复不了）；
         // 已停用的账户 / 分类也要点名：钱进了收支与报表，账户却不在总览与净资产里
         const notes = [
           dangling ? `其中 ${dangling} 笔的账户或分类已被删除` : '',
           archived ? `${archived} 笔的账户或分类已停用（不计入净资产）` : '',
         ].filter(Boolean).join('，');
-        res.flash('success', notes ? `已恢复 ${n} 笔记录；${notes}，请到明细里补选` : `已恢复 ${n} 笔记录`);
+        res.flash('success', `已恢复 ${n} 笔记录${notes ? `；${notes}，请到明细里补选` : ''}${skipNote ? `；${skipNote}` : ''}`);
       } catch (e) {
         failFlash(req, res, '批量恢复', e);
       }

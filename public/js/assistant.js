@@ -524,6 +524,18 @@
     return `<select data-guessed="${index}" aria-label="选择付款账户">${opts}</select>`;
   }
 
+  /**
+   * 转账草稿缺转入账户时的下拉：没有它「确认记入」必然被内核拒（转账需要两端账户），
+   * 用户只能取消整批 —— 规则引擎是未配模型时的默认路径，「转账 500」这类句子正好落在这条路上。
+   * 第一个选项是「请选择」且默认选中：不能默认选中某个账户，否则下拉显示的与实际提交的不是同一个。
+   */
+  function toAccountSelect(accounts, it, index) {
+    const opts = '<option value="" selected disabled>请选择转入账户</option>' + accounts.map((a) => (
+      `<option value="${esc(a.id)}"${String(a.id) === String(it.to_account_id) ? ' selected' : ''}>${esc(a.name)}</option>`
+    )).join('');
+    return `<select data-to-account="${index}" aria-label="选择转入账户">${opts}</select>`;
+  }
+
   /** 「到记一笔补录」的预填链接（/transactions/new 支持 type / amount / date / merchant / note / currency 预填） */
   function manualHref(it) {
     const qs = new URLSearchParams();
@@ -578,9 +590,11 @@
           : '';
         // 下拉单独占一行：塞进上面那个 span 会被 white-space:nowrap + overflow:hidden 裁掉后面的日期
         const picker = guessed ? guessedAccountSelect(accounts, it, i) : '';
+        // 转账缺转入账户：给一个下拉（原来只有一句「（未识别转入账户）」，「确认记入」必然被内核拒 → 死胡同）
+        const toPicker = transfer && !it.to_account_id && accounts.length > 0 ? toAccountSelect(accounts, it, i) : '';
         h += '<div class="ai-record">'
           + `<span class="ico">${income ? ICON_INCOME : transfer ? ICON_TRANSFER : ICON_EXPENSE}</span>`
-          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${foreign}${picker}</div>`
+          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${foreign}${picker}${toPicker}</div>`
           + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents, it.currency)}</span>`
           + '</div>';
       });
@@ -651,6 +665,16 @@
         it.account_name_resolved = picked.name;
       });
     });
+    // 转账的「转入账户」下拉：选完写回 data.items，toDrafts() 才带得上（否则确认时内核拒「转账需要两端账户」）
+    bubble.querySelectorAll('select[data-to-account]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const it = (data.items || [])[Number(sel.dataset.toAccount)];
+        const picked = (data.accounts || []).find((a) => String(a.id) === sel.value);
+        if (!it || !picked) return;
+        it.to_account_id = picked.id;
+        it.to_account_name_resolved = picked.name;
+      });
+    });
   }
 
   /**
@@ -682,6 +706,8 @@
   function bindConfirm(bubble, data) {
     const okBtn = bubble.querySelector('.ai-confirm-btn');
     const noBtn = bubble.querySelector('.ai-cancel-btn');
+    // 命中防重指纹时置位：这批其实已经记进去了（指纹只在有入库时才存），「取消」不能再告诉用户「没有记账」
+    let alreadyCreated = 0;
     if (noBtn) {
       noBtn.addEventListener('click', () => {
         // 确认请求在途时点「取消」不能生效：请求返回后会把这个气泡重写成「已记 N 笔」，
@@ -689,8 +715,14 @@
         if (okBtn && okBtn.disabled) return;
         // 截图在识别前就已经落盘了（txn_id 为空）：取消后它会一直挂在「未关联」里，30 天后被调度器连文件一起清掉 ——
         // 用户以为「取消」就什么都没留下。说清楚它在哪、怎么用。
+        // 已经记进去过（部分失败的 data.created，或命中防重指纹）时不能再说「没有记账」：
+        // 用户照那句话手工再录一遍就是重复入账 —— 正是防重指纹想避免的结果在最后一步被界面推翻。
         const shots = Number(data && data.sentImages) || 0;
-        bubble.innerHTML = esc('好的，没有记账。')
+        const created = Math.max(Number(data && data.created) || 0, alreadyCreated);
+        const text = alreadyCreated > 0
+          ? `这批记录刚才已经记入过（${created} 笔），取消不会撤销它们；要撤销请到「账单明细」删除。`
+          : (created > 0 ? `好的，剩下的没有记账（之前已记入 ${created} 笔）。` : '好的，没有记账。');
+        bubble.innerHTML = esc(text)
           + (shots > 0
             ? '<div class="tiny muted mt4">你发的 ' + shots + ' 张截图还留在「账单截图」里（未关联，30 天后自动清理）。'
               + '要挂到某笔流水上：打开那笔的「编辑」页，用「上传截图」重新选一次；不想要就到「账单截图」页删掉。</div>'
@@ -726,6 +758,11 @@
         // 命中防重指纹：服务端原样回放上次结果、没有再写库。原来的代码只看 ok / created，
         // 于是气泡照样渲染「已记 N 笔」—— 用户以为第二笔记上了，实际被静默吞掉
         if (out.duplicate) {
+          // 命中防重指纹：服务端原样回放上次结果、没有再写库 —— 但**上一次是写成功了的**
+          //（指纹只在有入库时才存）。原来只追加一条警告并把两个按钮重新启用，用户点「取消」会被告知
+          //「好的，没有记账。」，而账其实已经记进去了 → 照那句话手工再录一遍就是重复入账。
+          // 这里把「已经记入 N 笔」交给取消按钮（见 bindConfirm 的 alreadyCreated），文案如实。
+          alreadyCreated = Number(out.created) || 0;
           const warn = document.createElement('div');
           warn.className = 'ai-warn';
           warn.textContent = '⚠ ' + ((out.warnings && out.warnings[0])

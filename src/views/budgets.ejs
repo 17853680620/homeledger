@@ -34,29 +34,39 @@
 <div class="grid grid-main">
   <div>
     <% budgets.forEach(function(b){ %>
+      <%# 收入型预算（每月收入目标）达标是好事：原来与支出型走同一套文案，达成时写「已超支」并标红 ——
+          与账单小结（digest.js 的 over: !income && used > amount）和调度通知同一处口径，这里一并对齐 %>
+      <% var incomeBudget = b.trigger_type === 'income'; %>
       <div class="card">
         <div class="row between mb8">
           <div>
             <h2><%= b.scope === 'overall' ? '🎯' : b.scope === 'category' ? (b.category_icon || '🏷️') : '💳' %> <%= b.name %>
               <% if (!b.is_active) { %><span class="chip">已停用</span><% } %>
             </h2>
-            <div class="tiny muted mt8"><%= b.scopeLabel %> · <%= b.periodLabel %> · <%= b.rangeLabel %><%= b.trigger_type === 'income' ? ' · 统计收入' : '' %><%= b.scope === 'account' ? ' · 只算从该账户付出去的支出（转入不算）' : '' %></div>
+            <div class="tiny muted mt8"><%= b.scopeLabel %> · <%= b.periodLabel %> · <%= b.rangeLabel %><%= incomeBudget ? ' · 统计收入' : '' %><%= b.scope === 'account' ? ' · 只算从该账户付出去的支出（转入不算）' : '' %></div>
           </div>
           <div class="right">
-            <div class="amount <%= b.ratio >= 100 ? 'expense' : '' %>" style="font-size:19px"><%= helpers.fmtAmount(b.used) %></div>
+            <div class="amount <%= b.ratio >= 100 ? (incomeBudget ? 'income' : 'expense') : '' %>" style="font-size:19px"><%= helpers.fmtAmount(b.used) %></div>
             <div class="tiny muted">/ <%= helpers.fmtAmount(b.amount_cents) %></div>
           </div>
         </div>
         <%- charts.progressBar(b.used, b.amount_cents, { height: 9 }) %>
         <div class="row between mt8 tiny">
-          <span class="<%= b.ratio >= 100 ? 'amount expense' : 'muted' %>">
-            <% if (b.ratio >= 100) { %>
+          <span class="<%= b.ratio >= 100 ? (incomeBudget ? 'amount income' : 'amount expense') : 'muted' %>">
+            <% if (incomeBudget) { %>
+              <% if (b.ratio >= 100) { %>
+                已达成，超出 <%= helpers.fmtAmount(b.used - Number(b.amount_cents)) %>（<%= b.ratio.toFixed(0) %>%）
+              <% } else { %>
+                还差 <%= helpers.fmtAmount(b.remain) %>（已入 <%= b.ratio.toFixed(0) %>%）
+              <% } %>
+            <% } else if (b.ratio >= 100) { %>
               已超支 <%= helpers.fmtAmount(b.used - Number(b.amount_cents)) %>（<%= b.ratio.toFixed(0) %>%）
             <% } else { %>
               还剩 <%= helpers.fmtAmount(b.remain) %>（已用 <%= b.ratio.toFixed(0) %>%）
             <% } %>
           </span>
-          <span class="muted">剩余每天可用 <%= helpers.fmtAmount(b.dailyAllowance) %></span>
+          <%# 「剩余每天可用」对收入型预算没有意义（那是「还能花多少」，收入型该问「还差多少」） %>
+          <% if (!incomeBudget) { %><span class="muted">剩余每天可用 <%= helpers.fmtAmount(b.dailyAllowance) %></span><% } %>
         </div>
 
         <div class="row tiny mt12" style="gap:10px">

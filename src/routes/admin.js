@@ -1200,7 +1200,9 @@ router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req
       to: dateOf(req.query.to, '结束日期'),
       type: typeOf(req.query.type),
       accountId: idOf(req.query.account_id, 'account_id'),
-      categoryId: idOf(req.query.category_id, 'category_id'),
+      // 导出也认「未分类」（字面量 none，与明细 / 搜索同一口径）：原来传 none 会被 idOf 判成非法直接 400
+      categoryId: u.isNoneParam(req.query.category_id) ? null : idOf(req.query.category_id, 'category_id'),
+      categoryNone: u.isNoneParam(req.query.category_id),
       sort: 'date_asc',
     };
   } catch (e) {
@@ -1882,7 +1884,10 @@ router.post('/admin/run-scheduler', auth.requireLogin, auth.requireAdmin, (req, 
       detail: `手动执行后台任务：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`
         + (errors.length ? `；${errors.length} 步失败` : ''),
     });
-    const summary = `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`;
+    const summary = `已执行：周期账单 ${r.recurring} 笔，预算预警 ${r.budgets}，借贷提醒 ${r.debts}，目标提醒 ${r.goals}`
+      // runDaily 末尾还会跑 extraJobs（server.js 装配的账单小结调度）：到点 / 漏发的那一期会真的发出去，
+      // 页面与提示原来都不提，管理员点一下「立即执行」邮箱就可能收到一期小结却不知道是这次触发的
+      + '；账单小结也检查了一遍（到点或漏发的会发出）';
     // 失败要说出来：只报计数的话，「0 笔」和「这一步挂了」在页面上长得一模一样
     if (errors.length) {
       res.flash('error', `${summary}；有 ${errors.length} 步失败：${errors.map((x) => `${x.step}（${x.message}）`).join('、')}`);

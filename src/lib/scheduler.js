@@ -504,12 +504,18 @@ function checkBudgets() {
     if (ratio >= 100) level = 'over';
     else if (ratio >= alertAt) level = 'warn';
     if (!level) continue;
-    const dedupeKey = `budget:${b.id}:${range.key}:${level}`;
-    const title = level === 'over'
-      ? `预算超支：${b.name}`
-      : `预算预警：${b.name}`;
-    const body = `已用 ${fmtAmount(used)} / ${fmtAmount(amount)}（${ratio.toFixed(0)}%）|${dedupeKey}`;
-    if (notifyAll(ledgerWriterIds(b.ledger_id), { kind: level === 'over' ? 'danger' : 'warn', ledgerId: b.ledger_id, title, body, link: '/budgets' })) alerted++;
+    // 收入型预算达标是好事：原来与支出型走同一分支，标题写「预算超支」、级别 danger（红色）——
+    // 用户会以为账错了。账单小结里已经按 trigger_type 修过同一个问题（digest.js 的 over: !income && used > amount），
+    // 通知与预算页（budgets.ejs）这里一并对齐。
+    const income = String(b.trigger_type) === 'income';
+    const dedupeKey = `budget:${b.id}:${range.key}:${income ? 'income:' : ''}${level}`;
+    const title = income
+      ? (level === 'over' ? `收入目标已达成：${b.name}` : `收入目标接近达成：${b.name}`)
+      : (level === 'over' ? `预算超支：${b.name}` : `预算预警：${b.name}`);
+    const body = income
+      ? `已入 ${fmtAmount(used)} / 目标 ${fmtAmount(amount)}（${ratio.toFixed(0)}%）|${dedupeKey}`
+      : `已用 ${fmtAmount(used)} / ${fmtAmount(amount)}（${ratio.toFixed(0)}%）|${dedupeKey}`;
+    if (notifyAll(ledgerWriterIds(b.ledger_id), { kind: income ? 'info' : (level === 'over' ? 'danger' : 'warn'), ledgerId: b.ledger_id, title, body, link: '/budgets' })) alerted++;
   }
   return alerted;
 }

@@ -182,7 +182,11 @@ function commitImport({ ledgerId, userId, token, autoCreateAccount = true, inclu
     defaultAccountId,
     parseStats: cached.parse || null,
   });
-  previewCache.delete(key);
+  // 一条都没写进库时**保留**预览令牌：最常见的原因是「账单没写付款账户、又没选默认账户」，整批行都失败。
+  // 这时用户选个默认账户再点一次就能导入，不用重传最大 20MB 的文件重新解析 ——
+  // 原来无条件作废，前端把按钮置成「已导入」，用户只能重传。
+  // （有入库才作废：重放同一份令牌会把已入库的行靠去重跳过，但没必要留这个口子。）
+  if (Number(r.imported) > 0) previewCache.delete(key);
   return { ...r, fileName: cached.fileName, source: cached.source };
 }
 

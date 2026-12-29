@@ -88,7 +88,13 @@ router.post('/settings/notify/send', admin, u.asyncRoute(async (req, res) => {
   try {
     const r = await runner.sendNow({ freq, ledgerId, cfg });
     auth.audit(req, 'notify.send', { ledgerId, detail: `${cfgLib.FREQ_LABEL[freq]} ${r.key}：${describe(r.results)}` });
-    res.flash(r.status === 'failed' ? 'error' : 'success', `${cfgLib.FREQ_LABEL[freq]}（${r.label}）已发送：${describe(r.results)}`);
+    // 一个渠道都没有时不能说「已发送」并用成功样式：statusOf([]) 回的是 inapp（只落站内），
+    // 与 describe([]) 拼出来的「没有可用的渠道」自相矛盾；部分失败也要让人看得见该去查哪个渠道。
+    const noChannel = !Array.isArray(r.results) || r.results.length === 0;
+    const kind = r.status === 'failed' || noChannel ? 'error' : (r.status === 'partial' ? 'warn' : 'success');
+    res.flash(kind, noChannel
+      ? `${cfgLib.FREQ_LABEL[freq]}（${r.label}）没有发出去：没有可用的渠道（先到下面启用并填好至少一个）`
+      : `${cfgLib.FREQ_LABEL[freq]}（${r.label}）${r.status === 'partial' ? '部分发送' : '已发送'}：${describe(r.results)}`);
   } catch (e) {
     failFlash(req, res, '手动发送账单小结', e, '发送失败，请稍后重试');
   }
