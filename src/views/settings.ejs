@@ -488,13 +488,18 @@
           <% if (notify.ledgerGone) { %>
             <option value="" selected disabled>原先选的账本已删除或已归档，请重新选择</option>
           <% } %>
-          <option value="0" <%= !notify.ledgerGone && !Number(notify.cfg.ledgerId) ? 'selected' : '' %>>自动（第一个未归档账本）</option>
+          <%# 0 = 不发送（resolveLedgerId 对 0 直接返回 0：早先兜底到「全站第一个账本」会把别人家账本的收支 / 净资产
+              发到配置里的邮箱 / 飞书 / Webhook）。这个选项原来写着「自动（第一个未归档账本）」，与实现相反 ——
+              新装用户照字面选它，账单小结永远发不出去、页面上也没有任何提示 %>
+          <option value="0" <%= !notify.ledgerGone && !Number(notify.cfg.ledgerId) ? 'selected' : '' %>>不发送账单小结（未选账本）</option>
           <% notify.ledgers.forEach(function (l) { %>
             <option value="<%= l.id %>" <%= Number(l.id) === Number(notify.cfg.ledgerId) ? 'selected' : '' %>><%= l.name %></option>
           <% }); %>
         </select>
         <% if (notify.ledgerGone) { %>
           <div class="tiny" style="color:var(--expense)">原先选的账本已删除或已归档，账单小结已停止自动发送。请重新选择一个账本。</div>
+        <% } else if (!Number(notify.cfg.ledgerId)) { %>
+          <div class="tiny muted">现在是「不发送」：账单小结不会发出去，选一个账本后才会按下面的周期发送。</div>
         <% } %>
       </div>
       <div class="field" style="flex:0 0 150px">
