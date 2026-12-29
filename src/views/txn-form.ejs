@@ -302,6 +302,29 @@
       <input type="file" id="f-attach" accept="image/*" multiple hidden>
       <span class="tiny muted" id="f-attach-status" role="status"></span>
     </div>
+    <%# 本账本里未关联的截图（AI 取消掉的草稿、部分入库失败剩下的）：原来界面上没有任何办法把它们挂到已有记录上，
+        只能重新上传一份，30 天后它们还会被连文件清掉。这里给「关联到这一笔」。 %>
+    <% var unlinkedList = (typeof unlinked !== 'undefined' && unlinked) ? unlinked : []; %>
+    <% if (unlinkedList.length) { %>
+      <div class="mt12">
+        <div class="tiny muted mb8">本账本还有 <%= unlinkedList.length %> 张未关联的截图（30 天后自动清理）：要挂到这一笔就点「关联到这一笔」</div>
+        <div class="gallery">
+          <% unlinkedList.forEach(function(img){ %>
+            <figure>
+              <img src="<%= img.url %>" alt="未关联的账单截图" data-zoom="<%= img.url %>" loading="lazy">
+              <figcaption>
+                <div class="tiny"><%= helpers.fmtDateTime(img.created_at) %></div>
+                <form method="post" action="/transactions/<%= t.id %>/attachments/link" class="mt4">
+                  <input type="hidden" name="_csrf" value="<%= csrf %>">
+                  <input type="hidden" name="attachment_id" value="<%= img.id %>">
+                  <button class="btn btn-sm" type="submit">关联到这一笔</button>
+                </form>
+              </figcaption>
+            </figure>
+          <% }); %>
+        </div>
+      </div>
+    <% } %>
   </div>
   <script nonce="<%= cspNonce %>">
   (function(){

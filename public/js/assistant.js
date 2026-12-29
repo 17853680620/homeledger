@@ -578,7 +578,8 @@
         const flow = transfer
           ? [accountText, esc(it.to_account_name_resolved || '（未识别转入账户）')].filter(Boolean).join(' → ')
           : [esc(it.category_path || '未分类'), accountText].filter(Boolean).join(' · ');
-        const sub = [flow, it.txn_date ? esc(it.txn_date) : ''].filter(Boolean).join(' · ');
+        // 草稿阶段的日期由下面那行行内编辑框负责：这里不能再印一份，否则改了日期副标题还写着旧值
+        const sub = [flow, (!data.needs_confirm && it.txn_date) ? esc(it.txn_date) : ''].filter(Boolean).join(' · ');
         // 把握不足的条目要显眼：它照样能确认记入，但用户得先对照原图核对金额
         const shaky = it.low_confidence
           ? '<span class="ai-warn" style="display:inline-block;margin-top:4px">⚠ 识别把握不足，请对照原图核对</span>'
@@ -592,9 +593,17 @@
         const picker = guessed ? guessedAccountSelect(accounts, it, i) : '';
         // 转账缺转入账户：给一个下拉（原来只有一句「（未识别转入账户）」，「确认记入」必然被内核拒 → 死胡同）
         const toPicker = transfer && !it.to_account_id && accounts.length > 0 ? toAccountSelect(accounts, it, i) : '';
+        // 草稿阶段给金额与日期的行内编辑：模型认错日期 / 金额时原来只能取消整批重发（截图还要重传）
+        // 或先入账再去明细改。已入账的结果（needs_confirm 为假）不给改
+        const editRow = data.needs_confirm
+          ? '<div class="ai-edit-row">'
+            + `<label>金额 <input type="text" inputmode="decimal" data-amt="${i}" value="${esc((Number(it.amount_cents) / 100).toFixed(2))}" aria-label="金额"></label>`
+            + `<label>日期 <input type="date" data-date="${i}" value="${esc(String(it.txn_date || '').slice(0, 10))}" aria-label="日期"></label>`
+            + '</div>'
+          : '';
         h += '<div class="ai-record">'
           + `<span class="ico">${income ? ICON_INCOME : transfer ? ICON_TRANSFER : ICON_EXPENSE}</span>`
-          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${foreign}${picker}${toPicker}</div>`
+          + `<div class="m"><b>${esc(title)}</b><span>${sub}</span>${shaky}${foreign}${picker}${toPicker}${editRow}</div>`
           + `<span class="amt ${income ? 'income' : transfer ? '' : 'expense'}">${income ? '+' : transfer ? '' : '−'}${fmtCents(it.amount_cents, it.currency)}</span>`
           + '</div>';
       });
@@ -673,6 +682,30 @@
         if (!it || !picked) return;
         it.to_account_id = picked.id;
         it.to_account_name_resolved = picked.name;
+      });
+    });
+    // 金额 / 日期的行内编辑：改完写回 data.items，toDrafts() 才带得上
+    bubble.querySelectorAll('input[data-amt]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const it = (data.items || [])[Number(inp.dataset.amt)];
+        if (!it) return;
+        const cents = Math.round(Number(String(inp.value).replace(/[^\d.-]/g, '')) * 100);
+        // 非法就原样退回：别把草稿改成 0 元（内核会拒，用户还不知道是这里改坏的）
+        if (!Number.isFinite(cents) || cents <= 0) {
+          inp.value = (Number(it.amount_cents) / 100).toFixed(2);
+          return;
+        }
+        it.amount_cents = cents;
+        const rec = inp.closest('.ai-record');
+        const amt = rec ? rec.querySelector('.amt') : null;
+        if (amt) amt.textContent = (it.type === 'income' ? '+' : it.type === 'transfer' ? '' : '−') + fmtCents(cents, it.currency);
+      });
+    });
+    bubble.querySelectorAll('input[data-date]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const it = (data.items || [])[Number(inp.dataset.date)];
+        if (!it || !inp.value) return;
+        it.txn_date = inp.value;
       });
     });
   }

@@ -768,6 +768,14 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .ai-record .amt { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ai-record .amt.income { color: var(--income); }
 .ai-record .amt.expense { color: var(--expense); }
+/* 草稿卡的金额 / 日期行内编辑：模型认错时不用取消整批重发（截图还要重传），改完直接确认 */
+.ai-edit-row { display: flex; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+.ai-edit-row label { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-2xs); color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
+.ai-edit-row input {
+  font: inherit; font-size: var(--fs-xs); padding: 3px 6px; max-width: 132px;
+  border: 1px solid var(--border); border-radius: var(--radius-xs);
+  background: var(--card); color: var(--text);
+}
 .ai-warn { font-size: var(--fs-xs); color: var(--warn); margin-top: 7px; line-height: 1.5; }
 /* 这行带「查看明细 →」链接，是用户要读的结论而不是脚注，给 11px 而不是最小的 10px */
 .ai-meta { font-size: var(--fs-xs); color: var(--muted); margin-top: 7px; display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }

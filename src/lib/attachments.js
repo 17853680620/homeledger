@@ -363,6 +363,20 @@ function listByTxn(txnId) {
   ).map((r) => ({ ...r, url: webUrl(r.rel_path) }));
 }
 
+/**
+ * 本账本里还没挂到任何流水上的截图（AI 取消掉的草稿、部分入库失败剩下的），最新的在前。
+ * 编辑页据此列出「关联到这一笔」—— 原来这些截图在界面上没有任何办法挂到已有记录上，
+ * 只能重新上传一份，30 天后它们还会被连文件清掉。
+ */
+function listUnlinked(ledgerId, limit = 12) {
+  return all(
+    `SELECT id, file_name, rel_path, mime, size, ai_status, created_at
+     FROM attachments WHERE ledger_id = ? AND txn_id IS NULL AND kind = 'screenshot'
+     ORDER BY id DESC LIMIT ?`,
+    Number(ledgerId), Math.max(1, Math.min(50, Number(limit) || 12))
+  ).map((r) => ({ ...r, url: webUrl(r.rel_path) }));
+}
+
 /** { txnId: count } —— 轻量，只数数量 */
 function countByTxnIds(txnIds = []) {
   const ids = txnIds.map(Number).filter(Boolean);
@@ -514,7 +528,7 @@ module.exports = {
   uploadsRoot, webUrl, parseDataUrl, uploadsSize,
   signPath, verifyPath, signedUrl, serveUploads, SIGNED_URL_TTL_SEC,
   saveDataUrlImage, linkImagesToTxns,
-  listByTxnIds, listByTxn, countByTxnIds, attachCounts,
+  listByTxnIds, listByTxn, listUnlinked, countByTxnIds, attachCounts,
   getById, resolveFile, removeById, detachByTxnIds, unlinkRel,
   TRASH_DIR, TRASH_KEEP_DAYS, purgeTrash,
 };

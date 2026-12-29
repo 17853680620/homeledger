@@ -899,11 +899,14 @@ router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (r
   try {
     const r = planning.depositGoal(ledgerId, Number(req.params.id), req.body, req.session.userId);
     auth.audit(req, 'goal.deposit', { entity: 'goal', entityId: Number(req.params.id), ledgerId, detail: `${r.name} 已存 ${r.saved}` });
-    // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」
+    // 只在「刚达成」时通知：已达成的目标再存一笔不该重复发「目标已达成」。
+    // 去重键与调度器的补发（scheduler.js 的 checkGoals：改低目标金额、改关联流水那两条路径写 status 的地方在内核，
+    // 没法在那里发通知）共用，所以同一个人不会收到两条。
     if (r.justDone) {
-      for (const uid of auth.ledgerWriterIds(ledgerId)) {
-        auth.notify(uid, { kind: 'success', ledgerId, title: `🎉 储蓄目标达成：${r.name}`, link: '/goals' });
-      }
+      auth.notifyAll(auth.ledgerWriterIds(ledgerId), {
+        kind: 'success', ledgerId, title: `🎉 储蓄目标达成：${r.name}`, link: '/goals',
+        dedupeKey: `goal:done:${Number(req.params.id)}`,
+      });
     }
     res.flash('success', r.status === 'done' ? '目标已达成 🎉' : '进度已更新');
   } catch (e) {

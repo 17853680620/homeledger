@@ -16,6 +16,7 @@ const { addDays, pad, fmtAmount, daysInMonth } = require('./util');
 const txn = require('./txn');
 const attach = require('./attachments');
 const backupSweep = require('./backup-sweep');
+const { notifyGoalDone } = require('./notify/goal-done');
 
 /**
  * 让出事件循环一轮。整轮任务原来一口气跑完：积压多时（几十条规则 × 每条整本账重算，
@@ -576,6 +577,9 @@ function checkGoals() {
       link: '/goals',
     })) n++;
   }
+  // 目标达成通知的补发（改低目标金额 / 改删关联流水那两条路径写 status 的地方在内核，没法在那里发通知）：
+  // 单独一个模块，done 且还没发过的发一条，与「存入」那条共用同一个去重键，不会重复
+  n += notifyGoalDone();
   return n;
 }
 

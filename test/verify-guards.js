@@ -13,6 +13,7 @@
  *   ⑩ 开放 API 的账户停用与恢复：方向不能反、restore="false" 不能当真值（全仓唯一「文档写了、测试没有」的路由）
  *   ⑪ 未分类筛选：明细 / 搜索 / 导出三个入口都能按「未分类」筛（category_id=none），非法值仍然点名忽略
  *   ⑫ 连续记账（默认账户 = 上次用过的、「保存并再记一笔」回到空白表单）与通知中心「只看未读」
+ *   ⑬ 目标达成通知的三条路径（存入当场发 / 改低目标金额由调度器补发 / 不重复）与未关联截图的「关联到这一笔」
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
@@ -518,6 +519,51 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     check('通知中心支持「只看未读」视图',
       allN.status === 200 && unreadN.status === 200 && allN.text.includes('只看未读') && unreadN.text.includes('只看未读（已开启）'),
       `HTTP ${allN.status}/${unreadN.status}`);
+  }
+
+  /* ------------------------------ ⑬ 目标达成通知的补发 + 未关联截图关联 ------------------------------ */
+  {
+    // 改低目标金额达成：把 status 翻成 done 的地方在内核（planning.updateGoal），原来不发「目标达成」通知
+    await admin.post('/goals', { name: '改低目标达成', target_amount: '1000', saved_amount: '500' });
+    const gId = Number(one(db, "SELECT id FROM goals WHERE ledger_id = ? AND name = '改低目标达成'", ledgerId).id);
+    await admin.post(`/goals/${gId}`, { name: '改低目标达成', icon: '🎯', target_amount: '400', saved_amount: '500' });
+    const st = one(db, 'SELECT status FROM goals WHERE id = ?', gId);
+    check('（前置）改低目标金额后目标变成已达成', String(st.status) === 'done', `status=${st.status}`);
+    await admin.post('/admin/run-scheduler', {});
+    const n = countOf('SELECT COUNT(*) AS c FROM notifications WHERE dedupe_key = ?', `goal:done:${gId}`);
+    check('改低目标金额达成后由调度器补发「目标达成」通知', n >= 1, `通知 ${n} 条`);
+
+    // 存入达成：路由当场发，与补发共用同一个去重键 → 同一个人不会收到两条
+    await admin.post('/goals', { name: '存入达成', target_amount: '100', saved_amount: '0' });
+    const g2 = Number(one(db, "SELECT id FROM goals WHERE ledger_id = ? AND name = '存入达成'", ledgerId).id);
+    await admin.post(`/goals/${g2}/deposit`, { amount: '100' });
+    const n2 = countOf('SELECT COUNT(*) AS c FROM notifications WHERE dedupe_key = ?', `goal:done:${g2}`);
+    check('存入达成当场发「目标达成」通知', n2 === 1, `通知 ${n2} 条`);
+    await admin.post('/admin/run-scheduler', {});
+    const n3 = countOf('SELECT COUNT(*) AS c FROM notifications WHERE dedupe_key = ?', `goal:done:${g2}`);
+    check('调度器补发不会给已经通知过的人再发一条', n3 === 1, `通知 ${n3} 条`);
+  }
+  {
+    // 未关联截图：AI 出草稿后不确认，截图留在「未关联」里；编辑页给「关联到这一笔」
+    //（原来界面上没有任何办法把它们挂到已有记录上，30 天后连文件被清掉）
+    const DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+    const scan = await admin.postJson('/api/ai/chat', { images: [{ dataUrl: DATA_URL, name: 'unlinked.png' }], text: '' });
+    const img = (scan.json && scan.json.images && scan.json.images[0]) || null;
+    check('（前置）AI 出草稿后截图已落盘且未关联', !!img && Number(img.id) > 0, JSON.stringify((scan.json && scan.json.images) || null).slice(0, 120));
+    if (img) {
+      const txnId = Number(one(db, "SELECT id FROM transactions WHERE ledger_id = ? AND merchant = '连续记账回归 2' ORDER BY id DESC LIMIT 1", ledgerId).id);
+      const edit = await admin.get(`/transactions/${txnId}/edit`);
+      check('编辑页列出未关联截图与「关联到这一笔」',
+        edit.status === 200 && edit.text.includes('关联到这一笔') && edit.text.includes(`/transactions/${txnId}/attachments/link`),
+        `HTTP ${edit.status}`);
+      const link = await admin.post(`/transactions/${txnId}/attachments/link`, { attachment_id: String(img.id) });
+      const row = one(db, 'SELECT txn_id FROM attachments WHERE id = ?', img.id);
+      check('关联后截图挂到这一笔上', Number(row.txn_id) === txnId, `txn_id=${row.txn_id} HTTP ${link.status}`);
+      // 已经被挂上的图不能再挂到别处（linkImagesToTxns 只认未关联或同目标）
+      const again = await admin.post(`/transactions/${txnId}/attachments/link`, { attachment_id: String(img.id) });
+      const row2 = one(db, 'SELECT txn_id FROM attachments WHERE id = ?', img.id);
+      check('重复关联同一笔是幂等的（不会报错也不会改挂）', Number(row2.txn_id) === txnId, `txn_id=${row2.txn_id} HTTP ${again.status}`);
+    }
   }
 
   db.close();

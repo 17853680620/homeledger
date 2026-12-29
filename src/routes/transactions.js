@@ -324,6 +324,8 @@ router.get('/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     title: '编辑记录', activeNav: 'transactions', mode: 'edit', form, t: { ...t, categoryMismatch: categoryMismatch(ledgerId, t.type, t.category_id) },
     splitRows: txn.splitsOf(t.id),
     images: att.listByTxn(t.id),
+    // 本账本里未关联的截图：给「关联到这一笔」入口（原来它们只能重新上传，30 天后连文件被清掉）
+    unlinked: att.listUnlinked(ledgerId, 12),
     // 乐观锁：保存时与库里的当前内容比对，不一致说明打开页面后别处改过
     sig: txn.contentSignature(t.id, ledgerId),
     back: auth.safeNext(req.query.back || req.body.back) || '/transactions',
@@ -382,6 +384,34 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: u.userMessage(e, '保存失败，请稍后重试'),
     });
   }
+});
+
+/**
+ * 把本账本里「未关联的截图」挂到这一笔上（编辑页的「关联到这一笔」）。
+ * 原来这些截图（AI 取消掉的草稿、部分入库失败剩下的）在界面上没有任何办法挂到已有记录上，
+ * 只能重新上传一份，30 天后还会被连文件清掉。
+ */
+router.post('/:id(\\d+)/attachments/link', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
+  const ledgerId = Number(res.locals.ledger.id);
+  const id = Number(req.params.id);
+  const aid = Number(req.body.attachment_id || 0);
+  const back = `/transactions/${id}/edit`;
+  const t = txn.getTransaction(id, ledgerId);
+  if (!t) { res.flash('error', '记录不存在或已被删除'); return res.redirect('/transactions'); }
+  if (!aid) { res.flash('error', '没有选截图'); return res.redirect(back); }
+  try {
+    // linkImagesToTxns 只认「未关联或已经挂在同一笔」的图：别的流水上的截图不会被改挂
+    const pairs = att.linkImagesToTxns({ ledgerId, imageIds: [aid], txnIds: [id] });
+    if (!pairs.length) {
+      res.flash('error', '这张截图没能挂上：它可能已经被挂到别的流水上，或不属于当前账本');
+      return res.redirect(back);
+    }
+    auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: '关联已有的未关联截图' });
+    res.flash('success', '已关联 1 张截图');
+  } catch (e) {
+    failFlash(req, res, '关联截图', e);
+  }
+  res.redirect(back);
 });
 
 /**
