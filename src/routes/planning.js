@@ -16,6 +16,18 @@ const { failFlash, logRouteFail } = require('../lib/route-fail');
  * 目标**不含** saved_cents —— 进度只能走「更新进度」（那里已有 expect_saved），编辑页不提交这个字段，
  * 把它算进签名的话存一笔钱就会让已打开的编辑页失效。
  */
+/** 校验失败时把提交上来的值原样回填（存在会话里，跳回列表页时渲染一次就清；口径与账户第 163 批一致） */
+function echoBudget(body) {
+  const last = (k) => [].concat(body[k] === undefined ? [] : body[k]).pop();
+  const str = (k) => (body[k] === undefined ? '' : String(body[k]));
+  return {
+    name: str('name'), amount: str('amount'), period: str('period'), alert_pct: str('alert_pct'),
+    scope: str('scope'), trigger_type: str('trigger_type'),
+    category_id: last('category_id'), account_id: last('account_id'), is_active: last('is_active'),
+    start_date: str('start_date'), end_date: str('end_date'),
+  };
+}
+
 const budgetSig = (b) => auth.signState('budget', [
   b.id, b.name, b.scope, b.category_id, b.account_id, b.period, b.amount_cents, b.currency,
   b.trigger_type, b.rollover, b.alert_pct, b.start_date, b.end_date, b.is_active,
@@ -94,6 +106,10 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 校验失败留下的草稿：渲染一次就清（只给「刚失败的那一次提交」用）
+  const draft = req.session?.budgetDraft || null;
+  const editDraft = req.session?.budgetEditDraft || null;
+  if (req.session) { delete req.session.budgetDraft; delete req.session.budgetEditDraft; }
   const budgets = all(
     `SELECT b.*, c.name AS category_name, c.icon AS category_icon, a.name AS account_name
      FROM budgets b LEFT JOIN categories c ON c.id = b.category_id LEFT JOIN accounts a ON a.id = b.account_id
@@ -121,7 +137,7 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
     .reduce((s, b) => s + Number(b.amount_cents), 0);
   res.render('budgets', {
     title: '预算管理', activeNav: 'budgets', budgets, form: fd.txFormData(ledgerId),
-    overall, totalBudget, month,
+    overall, totalBudget, month, draft, editDraft,
   });
 });
 
@@ -144,6 +160,7 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: created.name });
     res.flash('success', `预算「${created.name}」已创建`);
   } catch (e) {
+    if (req.session) req.session.budgetDraft = echoBudget(req.body);
     failFlash(req, res, '创建预算', e);
   }
   res.redirect('/budgets');
@@ -166,6 +183,9 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
     auth.audit(req, 'budget.update', { entity: 'budget', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', '预算已更新');
   } catch (e) {
+    // 签名冲突那条分支在上面自己跳走（那里**不能**留草稿：那道守卫的意思就是「刷新后重新填」）；
+    // 这里是校验失败，留草稿并沿用提交上来的签名
+    if (req.session) req.session.budgetEditDraft = { id, ...echoBudget(req.body), sig: String(req.body.expect_sig || '') };
     failFlash(req, res, '更新预算', e);
   }
   res.redirect('/budgets');

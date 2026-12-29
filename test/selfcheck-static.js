@@ -4895,7 +4895,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     planRoute159.includes("const budgetSig = (b) => auth.signState('budget', [")
     && planRoute159.includes("const goalSig = (g) => auth.signState('goal', [")
     && planRoute159.includes('if (req.body.expect_sig !== undefined) {')
-    && budgetsView159.includes('name="expect_sig" value="<%= b.sig %>"')
+    && budgetsView159.includes('name="expect_sig" value="<%= d.sig || b.sig %>"')
     && goalsView159.includes('name="expect_sig" value="<%= edit.sig %>"'), '');
   ok('记一笔 / 编辑：表单带打开时的账本，切了就明说',
     txnForm159.includes('name="ledger_id"') && txnRoute159.includes("code: 'ledger_switched'"), '');
@@ -4978,6 +4978,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && accRoute163.includes('delete req.session.accDraft; delete req.session.accEditDraft;')
     && accView163.includes('var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {};')
     && accView163.includes('d.initial_balance !== undefined'), '');
+}
+
+// 第一百六十四批：预算校验失败原样回填（会话草稿，渲染一次就清）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const planRoute164 = read('src/routes/planning.js');
+  const budgetsView164 = read('src/views/budgets.ejs');
+  ok('预算校验失败留会话草稿、列表渲染一次就清；行内编辑表单按 id 匹配草稿',
+    planRoute164.includes('function echoBudget(body) {')
+    && planRoute164.includes('req.session.budgetDraft = echoBudget(req.body);')
+    && planRoute164.includes('req.session.budgetEditDraft = { id, ...echoBudget(req.body)')
+    && planRoute164.includes('delete req.session.budgetDraft; delete req.session.budgetEditDraft;')
+    && budgetsView164.includes('var d = (editDraft && Number(editDraft.id) === Number(b.id)) ? editDraft : {};')
+    && budgetsView164.includes("cur('amount', (b.amount_cents/100).toFixed(2))"), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
