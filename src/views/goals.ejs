@@ -66,38 +66,41 @@
 
   <div>
     <div class="card sticky-side write-only">
+      <%# 校验失败时把提交上来的值原样回填（draft）：模式仍按 edit 判，值取 edit || draft %>
+      <% const v = edit || draft || {}; %>
       <div class="card-head"><h2><%= edit ? '编辑储蓄目标' : '新建储蓄目标' %></h2></div>
       <form method="post" action="<%= edit ? '/goals/' + edit.id : '/goals' %>">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <% if (error) { %><div class="flash error" role="alert"><span><%= error %></span></div><% } %>
         <%# 乐观锁：编辑时带着打开页面时的内容签名提交，对不上说明别处改过 %>
         <% if (edit && edit.sig) { %><input type="hidden" name="expect_sig" value="<%= edit.sig %>"><% } %>
         <div class="row" style="gap:8px">
-          <div class="field" style="flex:0 0 70px"><label for="f-icon">图标</label><input type="text" name="icon" value="<%= edit ? edit.icon : '🎯' %>" id="f-icon"></div>
-          <div class="field" style="flex:1"><label for="f-name">目标名称</label><input type="text" name="name" required id="f-name" value="<%= edit ? edit.name : '' %>"></div>
+          <div class="field" style="flex:0 0 70px"><label for="f-icon">图标</label><input type="text" name="icon" value="<%= v.icon || '🎯' %>" id="f-icon"></div>
+          <div class="field" style="flex:1"><label for="f-name">目标名称</label><input type="text" name="name" required id="f-name" value="<%= v.name || '' %>"></div>
         </div>
-        <div class="field"><label for="f-target_amount">目标金额</label><input type="text" name="target_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-target_amount" value="<%= edit ? (Number(edit.target_cents) / 100).toFixed(2) : '' %>"></div>
+        <div class="field"><label for="f-target_amount">目标金额</label><input type="text" name="target_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required id="f-target_amount" value="<%= v.target_amount_raw !== undefined ? v.target_amount_raw : (v.target_cents ? (Number(v.target_cents) / 100).toFixed(2) : '') %>"></div>
         <%# 已存金额只能走卡片的「更新进度」（它会一并记流水）：编辑时不提交这个字段 %>
         <% if (!edit) { %>
-        <div class="field"><label for="f-saved_amount">已存金额</label><input type="text" name="saved_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-saved_amount"></div>
+        <div class="field"><label for="f-saved_amount">已存金额</label><input type="text" name="saved_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= v.saved_amount_raw || '' %>" id="f-saved_amount"></div>
         <% } else { %>
         <%# 编辑时这一栏只是读数（没有控件）：<label> 没有 for 也没有包控件，改成普通文字 %>
-        <div class="field"><div class="field-label">已存金额</div><div class="muted"><%= helpers.fmtAmount(edit.saved_cents) %>（<span class="hide-narrow">在左边卡片上</span><span class="hide-wide">在上方卡片上</span>用「更新进度」改）</div></div>
+        <div class="field"><div class="field-label">已存金额</div><div class="muted"><%= helpers.fmtAmount(v.saved_cents || 0) %>（<span class="hide-narrow">在左边卡片上</span><span class="hide-wide">在上方卡片上</span>用「更新进度」改）</div></div>
         <% } %>
         <div class="field">
           <label for="f-account_id">扣钱账户（可选）</label>
           <select name="account_id" id="f-account_id">
             <option value="">不指定</option>
             <%# 引用了已停用 / 已删除的账户时下拉里没有它：补一个「当前值」选项，否则保存后账户被静默换掉 %>
-            <% if (edit && edit.account_id && !form.accounts.some(function(a){ return Number(a.id) === Number(edit.account_id); })) { %>
-              <option value="<%= edit.account_id %>" selected><%= edit.account_name || '原账户' %>（当前值）</option>
+            <% if (v.account_id && !form.accounts.some(function(a){ return Number(a.id) === Number(v.account_id); })) { %>
+              <option value="<%= v.account_id %>" selected><%= v.account_name || '原账户' %>（当前值）</option>
             <% } %>
-            <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= edit && Number(edit.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
+            <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= v.account_id && Number(v.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.icon %> <%= a.name %></option><% }); %>
           </select>
           <%# 原来叫「存入账户」，听起来像钱存进去的账户，实际是扣钱的那个（勾了「记一笔流水」时记成支出） %>
           <div class="help">勾选「记一笔流水」时，钱从这个账户扣（存入记支出、取出记收入）；只是把钱挪到自己的另一个账户，请用「转账」记。</div>
         </div>
-        <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date" value="<%= edit && edit.target_date ? String(edit.target_date).slice(0, 10) : '' %>"></div>
-        <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note" value="<%= edit && edit.note ? edit.note : '' %>"></div>
+        <div class="field"><label for="f-target_date">目标日期（可选）</label><input type="date" name="target_date" id="f-target_date" value="<%= v.target_date ? String(v.target_date).slice(0, 10) : '' %>"></div>
+        <div class="field"><label for="f-note">备注</label><input type="text" name="note" id="f-note" value="<%= v.note || '' %>"></div>
         <div class="row" style="gap:8px">
           <button class="btn btn-primary btn-block" type="submit"><%= edit ? '保存修改' : '创建目标' %></button>
           <% if (edit) { %><a class="btn btn-block" href="/goals">取消</a><% } %>

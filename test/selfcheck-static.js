@@ -4953,6 +4953,19 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && subView.includes('s.amount_raw !== undefined'), '');
 }
 
+// 第一百六十二批：储蓄目标校验失败原样回填
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const planRoute162 = read('src/routes/planning.js');
+  const goalsView162 = read('src/views/goals.ejs');
+  ok('储蓄目标校验失败原样回填（echoGoal + 400 重渲染，金额保留用户输入的原文）',
+    planRoute162.includes('function echoGoal(body) {')
+    && planRoute162.includes("logRouteFail(req, res, '创建储蓄目标', e);")
+    && planRoute162.includes('function renderGoalsPage(req, res, edit = null, error =')
+    && goalsView162.includes('<% const v = edit || draft || {}; %>')
+    && goalsView162.includes('v.target_amount_raw !== undefined'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

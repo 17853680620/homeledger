@@ -24,6 +24,17 @@ const goalSig = (g) => auth.signState('goal', [
   g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.status, g.note,
 ].join('|'));
 
+/** 校验失败时把提交上来的值原样回填（原来 flash + 重定向，填好的名称 / 金额 / 账户 / 日期 / 备注全丢） */
+function echoGoal(body) {
+  return {
+    icon: body.icon, name: body.name,
+    target_amount_raw: body.target_amount === undefined ? '' : String(body.target_amount),
+    target_cents: u.parseAmountToCents(body.target_amount || '') || 0,
+    saved_amount_raw: body.saved_amount === undefined ? '' : String(body.saved_amount),
+    account_id: body.account_id, target_date: body.target_date, note: body.note,
+  };
+}
+
 /**
  * 周期账单编辑表单的乐观锁签名。编辑是整表覆盖：另一个标签页改了名称 / 频率 / 明细时，后保存的会把先保存的
  * 静默改回去。**不含 next_run_at** —— 后台调度器会自动推进执行日，那一道由 updateRecurring 里的 expect_next
@@ -663,7 +674,7 @@ router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (re
 /* -------------------------------- 储蓄目标 -------------------------------- */
 
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这个目标） */
-function renderGoalsPage(req, res, edit = null) {
+function renderGoalsPage(req, res, edit = null, error = '', draft = null) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -685,7 +696,7 @@ function renderGoalsPage(req, res, edit = null) {
     };
   });
   res.render('goals', {
-    title: edit ? '编辑储蓄目标' : '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId), edit,
+    title: edit ? '编辑储蓄目标' : '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId), edit, error, draft,
   });
 }
 
@@ -718,10 +729,20 @@ router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     const updated = planning.updateGoal(ledgerId, id, req.body);
     auth.audit(req, 'goal.update', { entity: 'goal', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', `储蓄目标「${updated.name}」已更新`);
+    return res.redirect('/goals');
   } catch (e) {
-    failFlash(req, res, '更新储蓄目标', e);
+    // 签名保留**提交上来的**那份：改完再点保存不会被误判成「别处改过」
+    logRouteFail(req, res, '更新储蓄目标', e);
+    res.status(400);
+    const cur = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId) || {};
+    const accId = Number(req.body.account_id || 0);
+    return renderGoalsPage(req, res, {
+      ...echoGoal(req.body), id,
+      saved_cents: cur.saved_cents,
+      account_name: accId ? (get('SELECT name FROM accounts WHERE id = ?', accId) || {}).name : null,
+      sig: String(req.body.expect_sig || '') || undefined,
+    }, u.userMessage(e, '更新储蓄目标失败，请稍后重试'));
   }
-  res.redirect('/goals');
 });
 
 router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
@@ -730,10 +751,12 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     const created = planning.createGoal(ledgerId, req.body);
     auth.audit(req, 'goal.create', { entity: 'goal', ledgerId, detail: created.name });
     res.flash('success', `储蓄目标「${created.name}」已创建`);
+    return res.redirect('/goals');
   } catch (e) {
-    failFlash(req, res, '创建储蓄目标', e);
+    logRouteFail(req, res, '创建储蓄目标', e);
+    res.status(400);
+    return renderGoalsPage(req, res, null, u.userMessage(e, '创建储蓄目标失败，请稍后重试'), echoGoal(req.body));
   }
-  res.redirect('/goals');
 });
 
 router.post('/goals/:id/deposit', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
