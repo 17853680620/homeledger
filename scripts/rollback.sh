@@ -30,10 +30,14 @@ SERVICE_DIR="${DEPLOY_ROOT}/${SERVICE}"
 NAS_HOST_JENKINS_HOME="${NAS_HOST_JENKINS_HOME:-/volume1/docker/jenkins/jenkins_home}"
 JOB_NAME="${JOB_NAME:-${SERVICE}}"
 # 暂存目录：**容器内路径**写（容器看不到 /volume1），**宿主路径**给帮手容器挂载
-STAGE_IN_CONTAINER="${WORKSPACE:-/var/jenkins_home/workspace/${JOB_NAME}}/.stage-rollback"
-STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/${JOB_NAME}/.stage-rollback"
+# ⚠️ 宿主路径必须按**实际工作区**的名字拼，不能按 job 名（主工作区被占用时 Jenkins 会开 `homeledger@2`，
+#    详见 deploy.sh 同一处的说明）
+WORKSPACE_DIR="${WORKSPACE:-/var/jenkins_home/workspace/${JOB_NAME}}"
+STAGE_IN_CONTAINER="${WORKSPACE_DIR}/.stage-rollback"
+STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/$(basename "${WORKSPACE_DIR}")/.stage-rollback"
 
 mkdir -p "$STAGE_IN_CONTAINER"
+log "暂存目录：容器内 ${STAGE_IN_CONTAINER} ↔ 宿主 ${STAGE_ON_HOST}"
 cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
 cp "${SCRIPT_DIR}/check-rollback-schema.sh" "${STAGE_IN_CONTAINER}/check-rollback-schema.sh"
 # 构建被中止时也要清暂存目录（下面那行 rm -rf 只在正常 / 失败路径跑得到）

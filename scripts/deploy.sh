@@ -36,14 +36,20 @@ COMPOSE_SRC="${SRC_DIR}/docker-compose.yaml"
 NAS_HOST_JENKINS_HOME="${NAS_HOST_JENKINS_HOME:-/volume1/docker/jenkins/jenkins_home}"
 JOB_NAME="${JOB_NAME:-${SERVICE}}"
 # 暂存目录：**容器内路径**写（容器看不到 /volume1），**宿主路径**给帮手容器挂载
-STAGE_IN_CONTAINER="${WORKSPACE:-/var/jenkins_home/workspace/${JOB_NAME}}/.stage"
-STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/${JOB_NAME}/.stage"
+# ⚠️ 宿主路径必须按**实际工作区**的名字拼，不能按 job 名：主工作区被占用时（上一个构建被超时强杀、锁没释放）
+#    Jenkins 会给这次构建开 `homeledger@2` 这种第二个工作区，按 job 名拼出来的宿主路径指向一个不存在的目录，
+#    帮手容器挂到空目录 → `cp /staging/remote-deploy.sh` 直接失败（2026-12-29 构建 337 就是这么红的：
+#    预检通过、Harbor 登录成功、然后 0.5 秒后报「NAS 部署失败」）。
+WORKSPACE_DIR="${WORKSPACE:-/var/jenkins_home/workspace/${JOB_NAME}}"
+STAGE_IN_CONTAINER="${WORKSPACE_DIR}/.stage"
+STAGE_ON_HOST="${NAS_HOST_JENKINS_HOME}/workspace/$(basename "${WORKSPACE_DIR}")/.stage"
 
 [ -f "$COMPOSE_SRC" ] || { err "缺少 ${COMPOSE_SRC}"; exit 1; }
 log "目标目录=${SERVICE_DIR}  镜像=${IMAGE}:${TAG}"
 
 # ---------- 暂存：compose + remote-deploy.sh + README ----------
 mkdir -p "$STAGE_IN_CONTAINER"
+log "暂存目录：容器内 ${STAGE_IN_CONTAINER} ↔ 宿主 ${STAGE_ON_HOST}"
 cp "$COMPOSE_SRC" "${STAGE_IN_CONTAINER}/docker-compose.yaml"
 cp "${SCRIPT_DIR}/remote-deploy.sh" "${STAGE_IN_CONTAINER}/remote-deploy.sh"
 # 回滚前的库结构判据：自动回滚（remote-deploy.sh 的 rollback）要与手动回滚（rollback.sh）用同一套
