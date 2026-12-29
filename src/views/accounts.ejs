@@ -108,25 +108,27 @@
             </div>
 
             <% if (canWrite(ledger && ledger.role)) { %>
-            <div class="acc-edit-form hidden mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+            <%# 校验失败留下的草稿（会话里存一次，渲染完就清）：这一行有草稿就用草稿的值，签名沿用提交上来的那份 %>
+              <% var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {}; %>
+              <div class="acc-edit-form hidden mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <%# 打开页面时的内容签名：整表覆盖的表单必须带它，否则过期提交会把别人刚改的初始余额静默回滚 %>
-                <input type="hidden" name="expect_sig" value="<%= a.sig %>">
+                <input type="hidden" name="expect_sig" value="<%= d.sig || a.sig %>">
                 <div class="row wrap" style="gap:10px">
-                  <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= a.id %>">名称</label><input type="text" name="name" value="<%= a.name %>" maxlength="30" id="f-name-<%= a.id %>"></div>
-                  <div class="field" style="flex:1;min-width:100px"><label for="f-icon-<%= a.id %>">图标</label><input type="text" name="icon" value="<%= a.icon %>" id="f-icon-<%= a.id %>"></div>
+                  <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= a.id %>">名称</label><input type="text" name="name" value="<%= d.name !== undefined ? d.name : a.name %>" maxlength="30" id="f-name-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:100px"><label for="f-icon-<%= a.id %>">图标</label><input type="text" name="icon" value="<%= d.icon !== undefined ? d.icon : a.icon %>" id="f-icon-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:120px"><label for="f-type-<%= a.id %>">类型</label><select name="type" id="f-type-<%= a.id %>">
-                    <% ACCOUNT_TYPES.forEach(function(t2){ %><option value="<%= t2.key %>" <%= a.type === t2.key ? 'selected' : '' %>><%= t2.label %></option><% }); %>
+                    <% ACCOUNT_TYPES.forEach(function(t2){ %><option value="<%= t2.key %>" <%= (d.type !== undefined ? d.type : a.type) === t2.key ? 'selected' : '' %>><%= t2.label %></option><% }); %>
                   </select></div>
-                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
-                  <div class="field" style="flex:1;min-width:110px"><label for="f-credit_limit-<%= a.id %>">额度</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= a.credit_limit ? (a.credit_limit/100).toFixed(2) : '' %>" id="f-credit_limit-<%= a.id %>"></div>
-                  <div class="field" style="flex:1;min-width:90px"><label for="f-bill_day-<%= a.id %>">账单日</label><input type="number" name="bill_day" min="1" max="31" value="<%= a.bill_day || '' %>" id="f-bill_day-<%= a.id %>"></div>
-                  <div class="field" style="flex:1;min-width:90px"><label for="f-due_day-<%= a.id %>">还款日</label><input type="number" name="due_day" min="1" max="31" value="<%= a.due_day || '' %>" id="f-due_day-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:110px"><label for="f-initial_balance-<%= a.id %>">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= d.initial_balance !== undefined ? d.initial_balance : (a.initial_cents/100).toFixed(2) %>" id="f-initial_balance-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:110px"><label for="f-credit_limit-<%= a.id %>">额度</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= d.credit_limit !== undefined ? d.credit_limit : (a.credit_limit ? (a.credit_limit/100).toFixed(2) : '') %>" id="f-credit_limit-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:90px"><label for="f-bill_day-<%= a.id %>">账单日</label><input type="number" name="bill_day" min="1" max="31" value="<%= d.bill_day !== undefined ? d.bill_day : (a.bill_day || '') %>" id="f-bill_day-<%= a.id %>"></div>
+                  <div class="field" style="flex:1;min-width:90px"><label for="f-due_day-<%= a.id %>">还款日</label><input type="number" name="due_day" min="1" max="31" value="<%= d.due_day !== undefined ? d.due_day : (a.due_day || '') %>" id="f-due_day-<%= a.id %>"></div>
                 </div>
                 <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
                 <div class="row">
-                  <label class="check"><input type="checkbox" name="include_in_net" value="1" <%= a.include_in_net ? 'checked' : '' %>> 计入净资产</label>
+                  <label class="check"><input type="checkbox" name="include_in_net" value="1" <%= (d.include_in_net !== undefined ? d.include_in_net : a.include_in_net) ? 'checked' : '' %>> 计入净资产</label>
                   <span class="spacer"></span>
                   <button class="btn btn-sm btn-primary" type="submit">保存</button>
                 </div>
@@ -190,34 +192,34 @@
     <div class="row wrap" style="gap:12px">
       <div class="field" style="flex:2;min-width:150px">
         <label for="f-new-name">账户名称</label>
-        <input type="text" name="name" required maxlength="30" id="f-new-name">
+        <input type="text" name="name" required maxlength="30" value="<%= draft ? draft.name : '' %>" id="f-new-name">
       </div>
       <div class="field" style="flex:2;min-width:150px">
         <label for="new-acc-type">账户类型</label>
         <select name="type" id="new-acc-type">
-          <% ACCOUNT_TYPES.forEach(function(t){ %><option value="<%= t.key %>"><%= t.icon %> <%= t.label %></option><% }); %>
+          <% ACCOUNT_TYPES.forEach(function(t){ %><option value="<%= t.key %>" <%= draft && draft.type === t.key ? 'selected' : '' %>><%= t.icon %> <%= t.label %></option><% }); %>
         </select>
       </div>
-      <div class="field" style="flex:1;min-width:90px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="💵" id="f-new-icon"></div>
-      <div class="field" style="flex:1;min-width:120px"><label for="f-new-initial_balance">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" id="f-new-initial_balance"></div>
+      <div class="field" style="flex:1;min-width:90px"><label for="f-new-icon">图标</label><input type="text" name="icon" value="<%= draft && draft.icon ? draft.icon : '💵' %>" id="f-new-icon"></div>
+      <div class="field" style="flex:1;min-width:120px"><label for="f-new-initial_balance">初始余额</label><input type="text" name="initial_balance" pattern="[\-0-9.,\s¥￥$元圆块]*" title="只能填金额（可带负号）" value="<%= draft ? draft.initial_balance : '' %>" id="f-new-initial_balance"></div>
       <div class="field" style="flex:1;min-width:120px"><label for="f-currency">币种</label><select name="currency" id="f-currency">
-        <% ['CNY','USD','EUR','HKD','JPY','GBP','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= c === baseCurrency ? 'selected' : '' %>><%= c %></option><% }); %>
+        <% ['CNY','USD','EUR','HKD','JPY','GBP','SGD'].forEach(function(c){ %><option value="<%= c %>" <%= c === (draft && draft.currency ? draft.currency : baseCurrency) ? 'selected' : '' %>><%= c %></option><% }); %>
       </select>
       <%# 币种不参与任何计算（余额 / 额度 / 流水一律按站点本位币）：不说明的话，填了 USD 又填初始余额的人会以为那是美元 %>
       <div class="help">只是标签：余额与额度一律按站点本位币（<%= baseCurrency %>）统计</div></div>
     </div>
     <div class="row wrap" style="gap:12px">
-      <div class="field" style="flex:1;min-width:130px"><label for="f-new-credit_limit">额度（信用卡 / 消费信贷）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" id="f-new-credit_limit"></div>
-      <div class="field" style="flex:1;min-width:100px"><label for="f-new-bill_day">账单日</label><input type="number" name="bill_day" min="1" max="31" id="f-new-bill_day"></div>
-      <div class="field" style="flex:1;min-width:100px"><label for="f-new-due_day">还款日</label><input type="number" name="due_day" min="1" max="31" id="f-new-due_day"></div>
-      <div class="field" style="flex:2;min-width:150px"><label for="f-new-note">备注</label><input type="text" name="note" maxlength="200" id="f-new-note"></div>
+      <div class="field" style="flex:1;min-width:130px"><label for="f-new-credit_limit">额度（信用卡 / 消费信贷）</label><input type="text" name="credit_limit" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= draft ? draft.credit_limit : '' %>" id="f-new-credit_limit"></div>
+      <div class="field" style="flex:1;min-width:100px"><label for="f-new-bill_day">账单日</label><input type="number" name="bill_day" min="1" max="31" value="<%= draft ? draft.bill_day : '' %>" id="f-new-bill_day"></div>
+      <div class="field" style="flex:1;min-width:100px"><label for="f-new-due_day">还款日</label><input type="number" name="due_day" min="1" max="31" value="<%= draft ? draft.due_day : '' %>" id="f-new-due_day"></div>
+      <div class="field" style="flex:2;min-width:150px"><label for="f-new-note">备注</label><input type="text" name="note" maxlength="200" value="<%= draft ? draft.note : '' %>" id="f-new-note"></div>
     </div>
     <p class="tiny muted mt8">账单日与还款日：信用卡、消费信贷等需要按期还款的账户都可以填；填了之后，临近账单日与还款日会收到站内提醒。</p>
     <div class="row">
       <%# 没勾选的 checkbox 根本不提交：字段消失后服务端会落成默认的 1，取消「计入净资产」就失效了。
           同名隐藏域保证「未勾选」也显式传 0（服务端取数组最后一个值） %>
       <input type="hidden" name="include_in_net" value="0">
-      <label class="check"><input type="checkbox" name="include_in_net" value="1" checked> 计入净资产</label>
+      <label class="check"><input type="checkbox" name="include_in_net" value="1" <%= !draft || draft.include_in_net ? 'checked' : '' %>> 计入净资产</label>
       <span class="spacer"></span>
       <button class="btn btn-primary" type="submit">创建账户</button>
     </div>

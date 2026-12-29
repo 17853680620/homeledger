@@ -4329,7 +4329,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('账户编辑带乐观锁签名（整表覆盖的表单：过期提交会静默回滚别人刚改的初始余额）',
     accRoute.includes('function accountSig(a) {')
     && accRoute.includes("if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== accountSig(before)) {")
-    && accView.includes('name="expect_sig" value="<%= a.sig %>"'), '');
+    && accView.includes('name="expect_sig" value="<%= d.sig || a.sig %>"'), '');
   ok('账户的创建 / 修改 / 删除审计带名称与变更内容',
     accRoute.includes('detail: created.name') && accRoute.includes("detail: changes.join('；') || '信息更新'")
     && accRoute.includes('detail: row.name'), '');
@@ -4964,6 +4964,20 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && planRoute162.includes('function renderGoalsPage(req, res, edit = null, error =')
     && goalsView162.includes('<% const v = edit || draft || {}; %>')
     && goalsView162.includes('v.target_amount_raw !== undefined'), '');
+}
+
+// 第一百六十三批：账户校验失败原样回填（会话草稿，渲染一次就清）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const accRoute163 = read('src/routes/accounts.js');
+  const accView163 = read('src/views/accounts.ejs');
+  ok('账户校验失败留会话草稿、列表渲染一次就清；行内编辑表单按 id 匹配草稿',
+    accRoute163.includes('function echoAcc(body) {')
+    && accRoute163.includes('req.session.accDraft = echoAcc(req.body);')
+    && accRoute163.includes('req.session.accEditDraft = { id, ...echoAcc(req.body)')
+    && accRoute163.includes('delete req.session.accDraft; delete req.session.accEditDraft;')
+    && accView163.includes('var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {};')
+    && accView163.includes('d.initial_balance !== undefined'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

@@ -46,7 +46,32 @@ function typeFixCandidates(ledgerId) {
 
 /* ---------------------------------- 账户 ---------------------------------- */
 
+/**
+ * 校验失败时把提交上来的值原样回填：存在会话里，跳回列表页时渲染一次就清。
+ * （账户的编辑表单是列表里的行内表单，400 重渲染要把整页渲染抽出来；会话草稿改动面小得多。）
+ * 金额保留用户输入的原文 —— 归一后的分值再格式化会把「1,234.5」改成「1234.50」，写错的值也会被洗掉。
+ */
+function echoAcc(body) {
+  const inet = [].concat(body.include_in_net === undefined ? [] : body.include_in_net).pop();
+  return {
+    name: body.name === undefined ? '' : String(body.name),
+    icon: body.icon === undefined ? '' : String(body.icon),
+    type: body.type === undefined ? '' : String(body.type),
+    currency: body.currency === undefined ? '' : String(body.currency),
+    initial_balance: body.initial_balance === undefined ? '' : String(body.initial_balance),
+    credit_limit: body.credit_limit === undefined ? '' : String(body.credit_limit),
+    bill_day: body.bill_day === undefined ? '' : String(body.bill_day),
+    due_day: body.due_day === undefined ? '' : String(body.due_day),
+    note: body.note === undefined ? '' : String(body.note),
+    include_in_net: inet ? 1 : 0,
+  };
+}
+
 router.get('/accounts', auth.requireLogin, (req, res) => {
+  // 校验失败留下的草稿：渲染一次就清（只给「刚失败的那一次提交」用）
+  const draft = req.session?.accDraft || null;
+  const editDraft = req.session?.accEditDraft || null;
+  if (req.session) { delete req.session.accDraft; delete req.session.accEditDraft; }
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -95,6 +120,7 @@ router.get('/accounts', auth.requireLogin, (req, res) => {
     title: '账户管理', activeNav: 'accounts',
     accounts, archived, groups, overview, allZero,
     typeFixes: typeFixCandidates(ledgerId),
+    draft, editDraft,
   });
 });
 
@@ -125,6 +151,7 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId, detail: created.name });
     res.flash('success', `账户「${created.name}」已创建`);
   } catch (e) {
+    if (req.session) req.session.accDraft = echoAcc(req.body);
     failFlash(req, res, '创建账户', e);
   }
   res.redirect('/accounts');
@@ -155,6 +182,9 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
     auth.audit(req, 'account.update', { entity: 'account', entityId: id, ledgerId, detail: changes.join('；') || '信息更新' });
     res.flash('success', '账户已更新');
   } catch (e) {
+    // 签名冲突那条分支在上面自己跳走（那里**不能**留草稿：那道守卫的意思就是「刷新后重新填」）；
+    // 这里是校验失败，留草稿并沿用提交上来的签名 —— 改对再点保存时别人若改过这一行，照样会被拒
+    if (req.session) req.session.accEditDraft = { id, ...echoAcc(req.body), sig: String(req.body.expect_sig || '') };
     failFlash(req, res, '更新账户', e);
   }
   res.redirect('/accounts');
