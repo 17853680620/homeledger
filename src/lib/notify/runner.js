@@ -97,10 +97,13 @@ function recordRun(freq, key, ledgerId, status, results, late = false, aiText = 
   // 一次失败就等于这一期静默丢失。
   const delivered = !!prev && (prev.status === 'sent' || prev.status === 'inapp');
   const finalStatus = delivered && status !== 'sent' && status !== 'inapp' ? prev.status : status;
+  // 状态保住了「已送达」，明细也要留住上一次真正送达的渠道结果：否则设置页会同时显示「已送达」
+  // 和这次手动重发的失败渠道（状态与明细互相矛盾，运维以为邮箱一直坏着）
+  const keepPrevResults = finalStatus !== status && prevDetail.results.length > 0;
   run(
     'INSERT OR REPLACE INTO digest_runs (freq, period_key, ledger_id, status, attempts, detail, created_at) VALUES (?,?,?,?,?,?,?)',
     freq, key, ledgerId, finalStatus, (prev ? Number(prev.attempts) || 0 : 0) + 1,
-    JSON.stringify({ results, late: late || wasLate, aiText: aiText || prevDetail.aiText || undefined }), nowStr()
+    JSON.stringify({ results: keepPrevResults ? prevDetail.results : results, late: late || wasLate, aiText: aiText || prevDetail.aiText || undefined }), nowStr()
   );
 }
 
@@ -237,6 +240,11 @@ async function runDueDigests(now = new Date()) {
       if (state.status === 'partial') {
         only = state.results.filter((r) => !r.ok).map((r) => r.channel);
         // 记录里看不出哪几个渠道失败：宁可这一轮不发，也不能给已成功的渠道发第二封
+        if (!only.length) continue;
+        // 失败渠道已经被管理员关掉（或记录里的渠道名已不存在）：dispatch 会把它过滤掉 → 结果与上次一模一样
+        // 还是 partial，attempts 照涨、每轮白跑一次汇总与 AI 点评，三轮后还会发一条「放弃这一期」。
+        // 这一轮直接不发：attempts 不变，已成功的渠道也不会收到第二封
+        only = only.filter((ch) => cfg[ch] && cfg[ch].enabled);
         if (!only.length) continue;
       }
       // 单个周期抛错（账本在两次 await 之间被归档、查重 SELECT 抖动）不能带走本轮剩下的周期

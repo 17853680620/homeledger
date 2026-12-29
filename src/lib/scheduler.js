@@ -340,7 +340,8 @@ async function runDueRecurring(today = todayStr(), errors = null) {
         let current = rule;
         // cutoff 之前的期数只推进执行日、不入账（见 MAX_CATCHUP_DAYS）
         const cutoff = addDays(today, -MAX_CATCHUP_DAYS);
-        for (let guard = 0; current.next_run_at <= today && periods < CATCH_UP_MAX && guard < 5000; guard++) {
+        let guard = 0;
+        for (; current.next_run_at <= today && periods < CATCH_UP_MAX && guard < 5000; guard++) {
           if (current.next_run_at < cutoff) {
             skippedOld++;
             advanceRuleWithoutPosting(current);
@@ -356,8 +357,11 @@ async function runDueRecurring(today = todayStr(), errors = null) {
           if (!next || !next.is_active) break;
           current = next;
         }
+        // guard 触顶（积压超过 5000 期：周付约 96 年，多半是起始日填成了很久以前）时执行日还停在过去，
+        // 这一轮只推进了一部分 —— 通知不能说「已推到最近 N 天内」
+        const guardHit = guard >= 5000 && current.next_run_at <= today && periods < CATCH_UP_MAX;
         if (periods) recalcBalances(rule.ledger_id);
-        return { n, periods, skippedOld, postedFirst, postedLast };
+        return { n, periods, skippedOld, postedFirst, postedLast, guardHit };
       });
     } catch (e) {
       // 单条规则失败不能带走同轮其它规则：原来这里抛出去整个 runDueRecurring 就中断了，
@@ -385,7 +389,11 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       notifyAll(ledgerWriterIds(rule.ledger_id), {
         kind: 'warn', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
-        body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内；需要补请到周期账单里手动处理 |${key}`,
+        body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），`
+          + (posted.guardHit
+            ? '积压太多，本轮只推进了一部分，后续轮次会继续处理'
+            : `执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内`)
+          + `；需要补请到周期账单里手动处理 |${key}`,
         link: '/recurring',
       });
     }
@@ -731,7 +739,12 @@ function cleanup() {
     if (inRestoreGrace()) return;
     const cutoff = `${addDays(todayStr(), -attach.ORPHAN_ATTACHMENT_DAYS)} 00:00:00`;
     const keptCutoff = `${addDays(todayStr(), -attach.KEPT_ATTACHMENT_DAYS)} 00:00:00`;
-    for (const a of all("SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)", cutoff, keptCutoff)) {
+    const ORPHAN_CLEAN_BATCH = 300;
+    // 一次最多清 ORPHAN_CLEAN_BATCH 行：还原后或积压几千张时，单轮几千次同步 unlink 会逼近 /healthz 的 15 秒超时；
+    // 剩下的下一轮（30 分钟后）接着清
+    for (const a of all(
+      "SELECT id, ledger_id FROM attachments WHERE txn_id IS NULL AND ((ai_status != 'kept' AND created_at < ?) OR created_at < ?)"
+      + ' ORDER BY created_at, id LIMIT ?', cutoff, keptCutoff, ORPHAN_CLEAN_BATCH)) {
       try { attach.removeById(a.ledger_id, a.id); } catch (e) { console.error('[scheduler] 清理未关联截图失败:', e.message); }
     }
   });

@@ -235,9 +235,6 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     rate: 1,
     status: 'cleared',
   };
-  if (req.query.from_ai) {
-    prefill.note = req.query.note || prefill.note;
-  }
   res.render('txn-form', {
     title: '记一笔', activeNav: 'new', mode: 'create', form, t: { ...prefill, categoryMismatch: categoryMismatch(ledgerId, prefill.type, prefill.category_id) },
     splitRows: [], splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions',

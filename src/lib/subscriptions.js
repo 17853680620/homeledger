@@ -32,6 +32,9 @@ const STATUS_LABEL = { trial: '试用中', active: '生效中', paused: '已暂�
 const STATUS_KIND = { trial: 'primary', active: 'income', paused: 'warn', canceled: '' };
 /** 单次补记上限：NAS 停机久了不至于一次性生成几十笔 */
 const MAX_CATCHUP = 6;
+/** 积压期数的统一封顶：dueDates / chargesInMonth 与 runDue 的跳期循环必须同一口径，
+ *  否则页面说「已过期 500 期」、后台却按 2000 期去跳 */
+const MAX_BACKLOG_PERIODS = 2000;
 
 // 白名单按「自己的键」判：CYCLE_MONTHS 是普通对象，cycle=constructor 会取到原型上的函数，
 // 乘出来是 NaN → advance() 写出 NaN-NaN-NaN，这条订阅的 next_charge_at 从此永久卡死
@@ -105,7 +108,7 @@ function advance(dateStr, sub = {}) {
 function chargesInMonth(sub, month) {
   let d = String(sub.next_charge_at || '').slice(0, 10);
   let n = 0;
-  for (let guard = 0; d && d.slice(0, 7) <= month && guard < 500; guard++) {
+  for (let guard = 0; d && d.slice(0, 7) <= month && guard < MAX_BACKLOG_PERIODS; guard++) {
     if (d.slice(0, 7) === month) n++;
     d = advance(d, sub);
   }
@@ -118,6 +121,9 @@ function chargesInMonth(sub, month) {
  */
 function canAutoCharge(sub) {
   if (!Number(sub.auto_renew)) return false;
+  // 金额为 0 的订阅 charge() 什么都不写（没有钱可扣）：算成「会自动扣」的话，
+  // 「本月待扣」与「即将扣费」提醒都在骗用户
+  if (!(Math.abs(Number(sub.amount_cents) || 0) > 0)) return false;
   const base = String(txn.baseCurrency()).toUpperCase();
   if (String(sub.currency || base).toUpperCase() !== base) return false;
   if (!sub.account_id) return false;
@@ -128,8 +134,8 @@ function canAutoCharge(sub) {
 function dueDates(sub, today) {
   const dates = [];
   let d = String(sub.next_charge_at || '').slice(0, 10);
-  // 坏数据（推进后日期不变）不至于把循环拖死：与 scheduler.duePeriods 同样用 500 期封顶
-  for (let guard = 0; d && d <= today && guard < 500; guard++) {
+  // 坏数据（推进后日期不变）不至于把循环拖死：与 runDue 的跳期循环同一封顶
+  for (let guard = 0; d && d <= today && guard < MAX_BACKLOG_PERIODS; guard++) {
     dates.push(d);
     d = advance(d, sub);
   }
@@ -297,14 +303,16 @@ function backlog(ledgerId, today = todayStr()) {
   return rows.map((sub) => {
     const dates = dueDates(sub, today);
     const currency = String(sub.currency || base).toUpperCase();
-    // 与 charge() 抛出的三种拒绝原因一一对应：外币不能折算（FX_UNSUPPORTED）、没选扣费账户（NO_ACCOUNT）、
-    // 扣费账户已停用（ACCOUNT_ARCHIVED）。原来只判前两种：账户停用后清单还写着「后台会自动补记」，
-    // 点「补记一期」才报错 —— 用户以为会补，实际一期都补不上。
+    // 与 charge() 抛出的四种拒绝原因一一对应：外币不能折算（FX_UNSUPPORTED）、没选扣费账户（NO_ACCOUNT）、
+    // 扣费账户已停用（ACCOUNT_ARCHIVED）、金额为 0（ZERO_AMOUNT）。原来只判前两种：账户停用后清单还写着
+    // 「后台会自动补记」，点「补记一期」才报错 —— 用户以为会补，实际一期都补不上。
     const acc = sub.account_id
       ? get('SELECT id, name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(sub.account_id), Number(sub.ledger_id))
       : null;
     const blocked = currency !== base ? 'fx'
-      : (!acc ? 'no_account' : (Number(acc.is_archived) ? 'archived' : null));
+      : (!acc ? 'no_account'
+        : (Number(acc.is_archived) ? 'archived'
+          : (Math.abs(Number(sub.amount_cents) || 0) > 0 ? null : 'zero')));
     const autoRenew = !!Number(sub.auto_renew);
     return {
       id: Number(sub.id),
@@ -328,7 +336,9 @@ function backlog(ledgerId, today = todayStr()) {
           ? '没选扣费账户：后台自动补记会失败并提醒（扣出来的流水不会改变任何账户余额）。请先编辑订阅补上账户。'
           : blocked === 'archived'
             ? `扣费账户「${acc.name}」已停用：后台自动补记会失败并提醒。请到账户管理恢复该账户，或给订阅换一个扣费账户。`
-            : '',
+            : blocked === 'zero'
+              ? '金额为 0：没有钱可扣，后台不会自动补记（会提醒你一次）。请编辑订阅填上金额，或关掉「到期自动记账」改成仅提醒。'
+              : '',
       // 后台会不会自己补：未开自动记账的只提醒；开了的按 MAX_CATCHUP 补，超出的期数会跳到下一次并提醒
       autoNote: blocked ? ''
         : autoRenew
@@ -519,7 +529,14 @@ function runDue(today = todayStr()) {
       // 也没有任何自愈路径。这是全库唯一一处「流水入库与余额重算不同生共死」的写路径。
       tx(() => {
         while (cursor <= today && guard < MAX_CATCHUP) {
-          charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
+          const txnId = charge({ ...sub, next_charge_at: cursor }, sub.created_by_user_id, { date: cursor, silent: true });
+          if (!txnId) {
+            // 金额为 0：charge 什么都没写。原来的写法照样计数并推进扣费日 ——
+            // 用户被告知「已扣 N 期」，库里一笔流水都没有，被跳过的期间也静默消失
+            const err = new Error(`订阅「${sub.name}」金额为 0，无法自动扣费；请编辑订阅填上金额，或关掉「到期自动记账」改成仅提醒`);
+            err.code = 'ZERO_AMOUNT';
+            throw err;
+          }
           stat.charged++;
           charged = true;
           chargedN++;
@@ -534,13 +551,14 @@ function runDue(today = todayStr()) {
       const isFx = !!e && e.code === 'FX_UNSUPPORTED';
       const noAcc = !!e && e.code === 'NO_ACCOUNT';
       const archived = !!e && e.code === 'ACCOUNT_ARCHIVED';
-      if (!isFx && !noAcc && !archived) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
+      const zero = !!e && e.code === 'ZERO_AMOUNT';
+      if (!isFx && !noAcc && !archived && !zero) console.error(`[scheduler] 订阅「${sub.name}」自动扣费失败:`, e && e.message);
       // 整批已回滚（见上面那个 tx）：不再有「前面几期已入账、余额要补算」的中间态。
       // stat.charged / chargedN 也要跟着退回去，否则本轮统计会虚高
       if (charged) { stat.charged -= chargedN; charged = false; chargedN = 0; }
       // 键用「失败的那一期」（cursor）而不是进循环前的 sub.next_charge_at：补记中途失败时前几期已经入账，
       // 下一轮读到的 next_charge_at 已经推进，键跟着变 → 同一条「自动扣费失败」会按 30 分钟反复通知
-      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : 'sub-fail'}:${sub.id}:${cursor}`;
+      const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : zero ? 'sub-zero' : 'sub-fail'}:${sub.id}:${cursor}`;
       const base = txn.baseCurrency();
       const cur = String(sub.currency || base).toUpperCase();
       stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
@@ -552,7 +570,9 @@ function runDue(today = todayStr()) {
             ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
             : archived
               ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
-              : `自动扣费失败，请手动处理 |${key}`,
+              : zero
+                ? `这条订阅金额为 0，没有自动扣费：请编辑订阅填上金额，或关掉「到期自动记账」改成仅提醒 |${key}`
+                : `自动扣费失败，请手动处理 |${key}`,
         link: '/subscriptions',
       });
       continue;
@@ -564,10 +584,10 @@ function runDue(today = todayStr()) {
       skippedFrom = cursor;
       // 独立计数器：原来与扣费循环共用 guard，扣费用掉几次之后跳期提前触顶，
       // 会把一个仍在过去的日期写回库里（通知却说「下次扣费已推到 X」）
-      for (let hop = 0; cursor <= today && hop < 2000; hop++) cursor = advance(cursor, sub);
+      for (let hop = 0; cursor <= today && hop < MAX_BACKLOG_PERIODS; hop++) cursor = advance(cursor, sub);
       if (cursor <= today) {
-        // 积压超过 2000 期（周付约 38 年）：不能把过去日期写回去，否则下一轮又从头扫同一段
-        console.error(`[scheduler] 订阅「${sub.name}」积压超过 2000 期，跳期没有推完（停在 ${cursor}）`);
+        // 积压超过 MAX_BACKLOG_PERIODS 期（周付约 38 年）：不能把过去日期写回去，否则下一轮又从头扫同一段
+        console.error(`[scheduler] 订阅「${sub.name}」积压超过 ${MAX_BACKLOG_PERIODS} 期，跳期没有推完（停在 ${cursor}）`);
         cursor = u.addDays(today, 1);
       }
     }

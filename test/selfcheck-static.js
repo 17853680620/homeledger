@@ -1959,9 +1959,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('试用转正在扣费之前独立判定（原来绑在「本轮扣成功一期」上，外币 / 无账户订阅永远停在试用）',
     subs.includes("UPDATE subscriptions SET status = 'active' WHERE id = ? AND status = 'trial'")
     && subs.includes('sub.status === \'trial\' && sub.trial_ends_on'), '');
-  ok('订阅跳期用独立计数器，触顶不把过去日期写回库',
-    subs.includes('for (let hop = 0; cursor <= today && hop < 2000; hop++)')
-    && subs.includes('积压超过 2000 期'), '');
+  ok('订阅跳期用独立计数器，触顶不把过去日期写回库（封顶与 dueDates / chargesInMonth 同一常量）',
+    subs.includes('for (let hop = 0; cursor <= today && hop < MAX_BACKLOG_PERIODS; hop++)')
+    && subs.includes('积压超过 ${MAX_BACKLOG_PERIODS} 期')
+    && subs.includes('const MAX_BACKLOG_PERIODS = 2000;'), '');
   ok('错误 toast 停留 8 秒且可悬停暂停、点击关闭（3.2 秒来不及读）',
     appJs.includes("const life = type === 'error' ? 8000 : 3200;") && appJs.includes("el.addEventListener('mouseenter', disarm)"), '');
   ok('部署预检用注入的服务名而不是硬编码 homeledger',
@@ -2426,7 +2427,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     schedulerJs.includes("step('AI 防重指纹'"), '');
   ok('周期账单补扣通知用真正入账的首末计划日（有跳期时不再把被跳过的期数说成已补入）',
     schedulerJs.includes('let postedFirst = null;') && schedulerJs.includes('postedLast = planned;')
-    && schedulerJs.includes('return { n, periods, skippedOld, postedFirst, postedLast };')
+    && schedulerJs.includes('return { n, periods, skippedOld, postedFirst, postedLast, guardHit };')
     && schedulerJs.includes('const from = posted.postedFirst || backlog[0];')
     && schedulerJs.includes('`recurring:catchup:${rule.id}:${from}~${to}`'), '');
 }
@@ -2961,9 +2962,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && !subJs.includes('const step = CYCLE_MONTHS[c] * Math.max(1, Number(cycle_n) || 1);'), '');
   ok('本月已扣按流水聚合（原来只算每条订阅最后一期 + 当前金额）',
     subJs.includes("AND source = 'subscription' AND txn_date BETWEEN ? AND ?"), '');
-  ok('积压清单识别已停用的扣费账户（与 charge 的三种拒绝原因一一对应）',
-    subJs.includes("(Number(acc.is_archived) ? 'archived' : null)")
-    && subJs.includes("blocked === 'archived'"), '');
+  ok('积压清单识别已停用 / 金额为 0 的订阅（与 charge 的四种拒绝原因一一对应）',
+    subJs.includes("(Number(acc.is_archived) ? 'archived'")
+    && subJs.includes("? null : 'zero'")
+    && subJs.includes("blocked === 'archived'") && subJs.includes("blocked === 'zero'"), '');
   ok('旧通知清理保留带去重键的行（否则「同一期只提醒一次」失效）',
     schJs.includes('DELETE FROM notifications WHERE is_read = 1 AND dedupe_key IS NULL'), '');
 }
@@ -4789,6 +4791,32 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('还原文档改准：只收「下载 .db」的备份、停容器拷的库要先转模式、步骤补上删 -wal/-shm',
     expView.includes('PRAGMA journal_mode=DELETE') && expView.includes('覆盖后必须删掉原有的')
     && readme.includes('删掉 `homeledger.db-wal`') && drill.includes('PRAGMA journal_mode=DELETE'), '');
+}
+
+// 第一百五十六批：调度 / 通知 / 订阅的小尾巴（第十六轮审计）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const runner = read('src/lib/notify/runner.js');
+  const subs156 = read('src/lib/subscriptions.js');
+  const sch156 = read('src/lib/scheduler.js');
+  const txnRoute = read('src/routes/transactions.js');
+  ok('金额为 0 的订阅不再被记成已扣：runDue 抛 ZERO_AMOUNT、提醒点名、积压清单与 canAutoCharge 同口径',
+    subs156.includes("err.code = 'ZERO_AMOUNT';")
+    && subs156.includes("zero ? 'sub-zero' : 'sub-fail'")
+    && subs156.includes('这条订阅金额为 0，没有自动扣费')
+    && subs156.includes("blocked === 'zero'")
+    && subs156.includes('if (!(Math.abs(Number(sub.amount_cents) || 0) > 0)) return false;'), '');
+  ok('小结：保住「已送达」状态时明细也留住；partial 重试先按渠道还开着过滤',
+    runner.includes('const keepPrevResults = finalStatus !== status && prevDetail.results.length > 0;')
+    && runner.includes('results: keepPrevResults ? prevDetail.results : results')
+    && runner.includes('only = only.filter((ch) => cfg[ch] && cfg[ch].enabled);'), '');
+  ok('周期账单跳期触顶不再谎称「已推到最近 N 天内」',
+    sch156.includes('const guardHit = guard >= 5000 && current.next_run_at <= today && periods < CATCH_UP_MAX;')
+    && sch156.includes('积压太多，本轮只推进了一部分，后续轮次会继续处理'), '');
+  ok('未关联截图分批清理（单轮不超过 ORPHAN_CLEAN_BATCH 行）',
+    sch156.includes('const ORPHAN_CLEAN_BATCH = 300;')
+    && sch156.includes("+ ' ORDER BY created_at, id LIMIT ?', cutoff, keptCutoff, ORPHAN_CLEAN_BATCH"), '');
+  ok('记一笔页的 from_ai 死代码已删', !txnRoute.includes('from_ai'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
