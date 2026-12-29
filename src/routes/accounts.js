@@ -16,7 +16,7 @@ const router = express.Router();
  * 过期页面提交会把别人刚改的字段静默回滚 —— 初始余额一改，账户余额跟着回退，而提交的人只看到「账户已更新」。
  */
 function accountSig(a) {
-  return auth.signState('account', [a.id, a.name, a.type, a.icon, a.initial_cents, a.credit_limit, a.bill_day, a.due_day, a.include_in_net].join('|'));
+  return auth.signState('account', [a.id, a.name, a.type, a.icon, a.initial_cents, a.credit_limit, a.bill_day, a.due_day, a.include_in_net]);
 }
 
 /**

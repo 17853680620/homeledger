@@ -18,6 +18,7 @@ const asrStream = require('../lib/asr-stream');
 const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const att = require('../lib/attachments');
+const u = require('../lib/util');
 const { aiErrorResponse } = require('../lib/ai-error');
 const { aiLimit, asrStreamLimit, aiInflight, asrStreamInflight } = require('../lib/ratelimit');
 
@@ -262,6 +263,7 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       saveWarnings.push(`一次最多识别 ${images.length} 张，多出来的 ${allImages.length - images.length} 张没有处理。`);
     }
     let saveError = '';
+    let saveSystemError = false;
     for (const img of images) {
       // 兼容两种入参：纯 dataURL 字符串与 { dataUrl } 对象（与 analyzeBill / 开放 API 同一口径）
       const dataUrl = typeof img === 'string' ? img : String((img && (img.dataUrl || img.url)) || '');
@@ -269,12 +271,20 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
         saved.push(att.saveDataUrlImage({ dataUrl, ledgerId, userId: req.session.userId, name: img && img.name }));
         kept.push({ dataUrl });
       } catch (e) {
-        saveError = saveError || e.message;
-        saveWarnings.push(`有图片保存失败（${e.message}），识别继续。`);
+        // 系统错误（库被锁 / 磁盘满）不能把原文回给客户端（表名列名、"database is locked" 会进 200 的 warnings
+        // 和 400 的 error），也不能按 400 报 —— 调用方会当成「参数错了、别重试」。原文只进日志。
+        const sys = u.isSystemError(e);
+        if (sys) { saveSystemError = true; console.error('[ai] 保存截图失败：', e && e.stack ? e.stack : e); }
+        const reason = sys ? '服务器内部错误' : e.message;
+        saveError = saveError || reason;
+        saveWarnings.push(`有图片保存失败（${reason}），识别继续。`);
       }
     }
     if (!saved.length && !text) {
       // 一张都没存下来、又没有文字可识别：没有可做的事，按保存失败原样报错（伪装成图片的脚本就是这样被拦下的）
+      if (saveSystemError) {
+        return res.status(503).json({ ok: false, code: 'db_unavailable', retryable: true, error: '数据库暂时不可用，请稍后重试' });
+      }
       return res.status(400).json({ ok: false, error: saveError || '图片保存失败' });
     }
 

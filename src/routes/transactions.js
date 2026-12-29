@@ -7,7 +7,7 @@ const txn = require('../lib/txn');
 const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const att = require('../lib/attachments');
-const { failFlash } = require('../lib/route-fail');
+const { failFlash, logRouteFail } = require('../lib/route-fail');
 const { bigInflight } = require('../lib/ratelimit');
 
 const router = express.Router();
@@ -265,12 +265,16 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     // 数据库故障（锁 / 磁盘满 / 约束冲突）是服务端问题：原来原样把 e.message 回给用户（表名、列名、
     // "database is locked" 都漏出去），状态码也固定 400 —— 调用方会当成「参数错了、别重试」
     const FALLBACK = '保存失败，请稍后重试';
+    const sys = u.isSystemError(e);
+    // 系统 / 编程错误必须留痕：userMessage 会告诉用户「详情已记入日志」，而这里原来一行日志都不写
+    if (sys) logRouteFail(req, res, '记一笔', e);
     const msg = u.userMessage(e, FALLBACK);
-    const dbDown = msg !== String((e && e.message) || e || '');
     if (wantsJson) {
-      if (dbDown) return res.status(503).json({ ok: false, code: 'db_unavailable', retryable: true, error: '数据库暂时不可用，请稍后重试' });
+      if (sys) return res.status(503).json({ ok: false, code: 'db_unavailable', retryable: true, error: '数据库暂时不可用，请稍后重试' });
       return res.status(400).json({ ok: false, error: msg });
     }
+    // 系统 / 编程错误不回填表单（那不是用户能改的问题，让他对着表单反复重试没有意义），按 500 给通用文案
+    if (sys) return res.status(500).render('error', { title: '出错了', message: '服务器内部错误，请稍后重试' });
     const form = fd.txFormData(ledgerId);
     const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
@@ -316,6 +320,11 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     res.flash('success', '已保存修改');
     res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
+    // 系统 / 编程错误：留痕 + 500 通用文案（原来回 400、还告诉用户「详情已记入日志」而实际没写日志）
+    if (u.isSystemError(e)) {
+      logRouteFail(req, res, '保存修改', e);
+      return res.status(500).render('error', { title: '出错了', message: '服务器内部错误，请稍后重试' });
+    }
     const t = txn.getTransaction(id, ledgerId);
     // 记录已被别处删掉：再渲染表单只会得到 action=/transactions/undefined 的假页面
     if (!t) return res.status(404).render('error', { title: '记录不存在', message: '该笔记录可能已被删除。' });
@@ -390,6 +399,11 @@ router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite
         const row = att.getById(ledgerId, s.id);
         if (row && row.txn_id == null) att.removeById(ledgerId, s.id, { trash: false });
       } catch { /* 删不掉也不能盖掉原始错误 */ }
+    }
+    // 数据库故障按 503 + 可重试回（与 POST /transactions 同一口径）：回 400 会被前端与脚本当成「参数错了、别重试」
+    if (u.isSystemError(e)) {
+      logRouteFail(req, res, '补挂截图', e);
+      return res.status(503).json({ ok: false, code: 'db_unavailable', retryable: true, error: '数据库暂时不可用，请稍后重试' });
     }
     return res.status(400).json({ ok: false, error: u.userMessage(e, '上传失败，请稍后重试') });
   }

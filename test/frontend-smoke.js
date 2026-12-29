@@ -382,6 +382,25 @@ function readServerLog() {
       if (confirmed !== revokeForms) problems.push(`[误操作] ${revokeForms} 个吊销表单里有 ${revokeForms - confirmed} 个没有二次确认`);
     }
 
+    // 记一笔页的父分类快选必须按内容定宽：被 `.type-tabs button` 的 flex:1 挤进 62px 时，
+    // 四字分类名（医疗健康 / 美容护理…）的文字会溢出并压到相邻 chip 上 —— 只有量尺寸才抓得到
+    current = '父分类快选不溢出';
+    for (const w of [1280, 390]) {
+      await page.setViewportSize({ width: w, height: 800 });
+      await page.goto(`${BASE}/transactions/new`, { waitUntil: 'load' });
+      const chips = await page.evaluate(() => [...document.querySelectorAll('.cat-section:not(.hidden) .cat-parent')]
+        .map((el) => ({ text: el.textContent.trim(), over: el.scrollWidth - el.clientWidth })));
+      if (chips.length === 0) {
+        problems.push(`[分类快选] ${w}px 下没找到父分类 chip，这条断言没跑起来`);
+      } else {
+        const bad = chips.filter((c) => c.over > 1);
+        if (bad.length) {
+          problems.push(`[分类快选] ${w}px 下 ${bad.length} 个父分类 chip 文字溢出（${bad.slice(0, 3).map((c) => c.text).join('、')}）`);
+        }
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     // 只差 hash 的跳转不会重载页面（浏览器前进后退、别处点 /settings#ai）：
     // 不监听 hashchange 的话地址栏变了而面板还停在上一个标签
     current = '设置页 hash 切换';

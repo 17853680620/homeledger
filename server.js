@@ -78,10 +78,12 @@ ensureDbIdentity();
 
 // 时区自检：TZ 写错（POSIX 风格如 CST-8、大小写错）时 Node 会静默当成 UTC，日界整体偏移且没有任何提示 ——
 // 23:59 记一笔会落到另一天，周期账单 / 订阅补扣窗口、预算周期与所有「今天 / 明天」提醒全部错位。
+// TZ 没设或写成空值（compose 不写死 TZ、交给 .env 时常见）同样会静默落到 UTC：原来要求 want 非空才告警，
+// 恰好漏掉这一种。
 {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   const want = String(process.env.TZ || '').trim();
-  if (!tz || tz === 'Etc/Unknown' || (want && tz === 'UTC' && !/^(UTC|Etc\/UTC|GMT|Z)$/i.test(want))) {
+  if (!tz || tz === 'Etc/Unknown' || (tz === 'UTC' && !/^(UTC|Etc\/UTC|GMT|Z)$/i.test(want))) {
     console.warn(`[warn] 时区解析成了「${tz || '空'}」（TZ=${want || '未设'}）：记账的「今天」按 UTC 算，跨日会错位。请把 TZ 写成 IANA 名称（如 Asia/Shanghai）`);
   }
 }
@@ -351,8 +353,15 @@ app.get('/healthz', (req, res) => {
       fs.unlinkSync(probe);
     }
     // checks 只给运维看（HTTP 状态仍是 200，Docker 不会把容器判成不健康）：模型熔断中、还剩几秒，
-    // 外部监控与 `curl /healthz` 都能看到 —— 原来熔断状态是模块私有变量，界面上与日志里都查不到
-    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', fk: db.fkMigrationState() } });
+    // 外部监控与 `curl /healthz` 都能看到 —— 原来熔断状态是模块私有变量，界面上与日志里都查不到。
+    // disk：数据目录剩余空间百分比。写临时文件只能发现「已经写不进去」，剩多少要靠外部监控提前告警
+    //（导入 / 还原 / 备份都会整库拷贝，磁盘满会让全站不可写）。
+    let disk = null;
+    try {
+      const st = fs.statfsSync(db.DATA_DIR);
+      disk = { freePct: Math.round((Number(st.bavail) / Number(st.blocks)) * 100) };
+    } catch { /* 老版本 Node 或不支持的文件系统：不给这一项，不影响探活 */ }
+    res.json({ ok: true, app: 'homeledger', time: db.nowStr(), checks: { ai: require('./src/lib/ai').breakerState(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', fk: db.fkMigrationState(), disk } });
   } catch (e) {
     // 探活失败要留痕：外部监控只看到 503，运维得知道是磁盘满、权限还是库坏了（只记 code + message，不记路径）。
     // Docker HEALTHCHECK 每 30 秒打一次：同一分钟内只记一条，别把日志刷满。

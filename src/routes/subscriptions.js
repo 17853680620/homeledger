@@ -82,7 +82,7 @@ const subSig = (row) => auth.signState('subscription', [
   row.id, row.name, row.icon, row.plan, row.vendor_url, row.amount_cents, row.currency, row.cycle, row.cycle_n,
   row.anchor_month, row.anchor_day, row.account_id, row.category_id, row.auto_renew,
   row.trial_ends_on, row.reminder_days, row.status, row.note,
-].join('|'));
+]);
 
 /** 校验失败时把提交上来的值原样回填：金额保留用户输入的原文（amount_raw），其余按表单字段名原样给 */
 function echoSub(body) {

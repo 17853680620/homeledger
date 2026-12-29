@@ -1275,7 +1275,9 @@
         (res.accounts || []).map((a) => '<option value="' + Number(a.id) + '">' + esc(a.name) + '</option>').join('') +
         '</select></label>' +
         '<span class="spacer"></span>' +
-        '<button class="btn btn-primary" id="imp-commit">确认导入 ' + (res.count + (res.neutralCount || 0)) + ' 条</button></div>';
+        // 按钮上的条数不能把「已经在账本里」的重复行算进去：全重复的文件原来显示「确认导入 120 条」然后入 0 笔
+        '<button class="btn btn-primary" id="imp-commit">确认导入 '
+        + (Math.max(0, res.count - (res.estimatedDup || 0)) + (res.neutralCount || 0)) + ' 条</button></div>';
       html += '</div>';
 
       if (res.neutralCount) {

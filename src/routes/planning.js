@@ -33,12 +33,12 @@ function echoBudget(body) {
 const budgetSig = (b) => auth.signState('budget', [
   b.id, b.name, b.scope, b.category_id, b.account_id, b.period, b.amount_cents,
   b.alert_pct, b.start_date, b.end_date, b.is_active,
-].join('|'));
+]);
 // **不含 saved_cents 与 status**：进度只能走「更新进度」（那里已有 expect_saved），编辑表单不提交这两项，
 // 而存入 / 删改关联流水会自动改它们 —— 签进去只会让已打开的编辑页被误拒。
 const goalSig = (g) => auth.signState('goal', [
   g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.note,
-].join('|'));
+]);
 
 /** 校验失败时把提交上来的值原样回填（原来 flash + 重定向，填好的名称 / 金额 / 账户 / 日期 / 备注全丢） */
 function echoGoal(body) {
@@ -58,7 +58,7 @@ function echoGoal(body) {
  */
 const recurringSig = (r) => auth.signState('recurring', [
   r.id, r.name, r.frequency, r.interval_n, r.auto_post, r.payload,
-].join('|'));
+]);
 
 /**
  * 校验失败时把提交上来的值原样回填（原来 flash + 重定向：名称、频率、全部明细行全丢，用户要重填一遍）。
@@ -354,8 +354,9 @@ function postedOf(counts, rule) {
  * 不带签名的请求（脚本、老页面）照常放行，不影响兼容性。
  */
 function runSignature(rule) {
-  return auth.signState('recurring.run',
-    `${rule.id}|${String(rule.next_run_at || '').slice(0, 10)}|${rule.last_run_at || ''}|${Number(rule.posted || 0)}`);
+  return auth.signState('recurring.run', [
+    rule.id, String(rule.next_run_at || '').slice(0, 10), rule.last_run_at || '', Number(rule.posted || 0),
+  ]);
 }
 
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
@@ -446,6 +447,13 @@ router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, 
 
 router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
+  // 网页端必须显式填「下次执行日」：内核对空值默认今天，而表单原来也预填今天 ——
+  // 点一下「房租」快选、填个金额就创建，30 分钟内就被自动记一笔（订阅页已经为同一个坑改过）。
+  // 开放 API 仍允许省略：那边 auto_post 被强制关掉，省略时只是今天起提醒，不会立刻入账。
+  if (!String(req.body.next_run_at || '').trim()) {
+    res.status(400);
+    return renderRecurringPage(req, res, null, '请填写「下次执行日」：那是第一次自动记账的日期', echoRecurring(req.body));
+  }
   try {
     const created = planning.createRecurring(ledgerId, req.body, req.session.userId);
     auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: created.name });
@@ -463,8 +471,11 @@ router.post('/recurring/:id/toggle', auth.requireLogin, auth.requireLedgerWrite,
   const ledgerId = Number(res.locals.ledger.id);
   const r = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (r) {
-    run('UPDATE recurring_rules SET is_active = ? WHERE id = ?', r.is_active ? 0 : 1, r.id);
-    auth.audit(req, 'recurring.toggle', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} ${r.is_active ? '停用' : '启用'}` });
+    // 按表单表达的意图执行（幂等），不再「读后翻转」：双击 / 两个标签页都点「暂停」时，第二个请求原来会把规则
+    // **恢复**成启用（自动记账重新生效），而用户以为停用了。没传 to 的调用（脚本 / 测试）保持翻转语义。
+    const next = req.body.to === undefined ? (r.is_active ? 0 : 1) : (String(req.body.to) === '0' ? 0 : 1);
+    run('UPDATE recurring_rules SET is_active = ? WHERE id = ?', next, r.id);
+    auth.audit(req, 'recurring.toggle', { entity: 'recurring', entityId: r.id, ledgerId, detail: `${r.name} ${next ? '启用' : '停用'}` });
   }
   res.redirect('/recurring');
 });

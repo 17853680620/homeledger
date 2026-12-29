@@ -34,6 +34,16 @@ services:
       #   1) 先手动建好并授权：mkdir -p data && sudo chown -R 1000:1000 data
       #   2) 或在本文件加一行 user: "0:0"（容器以 root 运行，与 deploy/docker-compose.yaml 一致）
       - ./data:/data
+    # Docker 默认 json-file 不轮转 → 日志无限增长（应用每个请求记一行），跑久了会把系统分区写满；
+    # 20m × 5 份封顶，与 deploy/docker-compose.yaml（线上）同一口径
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    # 上限不是预留：平时不占，只是「不许超过」，跑飞了被内核 OOM 杀掉而不是拖垮宿主
+    mem_limit: 1g
+    cpus: 2.0
 
 # 说明：
 # 1. 所有数据（SQLite 数据库 + 账单截图附件）都在 ./data 目录下，

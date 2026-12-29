@@ -2067,7 +2067,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     authJs.includes('function signState(scope, payload)') && authJs.includes('crypto.createHmac(\'sha256\', csrfSecret())')
     && /csrfToken, csrfProtect, configureCsrf, safeNext, sameToken, signState,/.test(authJs), '');
   ok('签名覆盖执行日 / 上次执行时间 / 已入账笔数（执行过一次必然对不上）',
-    /rule\.id\}\|\$\{String\(rule\.next_run_at[\s\S]{0,40}rule\.last_run_at[\s\S]{0,40}rule\.posted/.test(planningJs), '');
+    /rule\.id, String\(rule\.next_run_at[\s\S]{0,60}rule\.last_run_at[\s\S]{0,40}rule\.posted/.test(planningJs), '');
+  ok('状态签名按字段数组签（字段里带竖线也撞不出同一个签名）',
+    authJs.includes('Array.isArray(payload)') && authJs.includes("JSON.stringify(payload.map((p) => String(p ?? '')))")
+    && !planningJs.includes("].join('|'));"), '');
   ok('立即记账路由校验 run_sig（带了就必须匹配，不带照常放行）',
     planningJs.includes("const runSig = String(req.body.run_sig || '').trim()")
     && planningJs.includes('if (!auth.sameToken(runSig, runSignature({ ...r, posted })))')
@@ -3515,8 +3518,14 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && schedJs.includes("const { notifyAll, ledgerWriterIds, notifyAdminIds } = require('./auth');")
     && subsJs.includes("const { notifyAll, ledgerWriterIds, audit } = require('./auth');")
     // 调度器那几处改走 safeNotify（同一个 notifyAll，包一层 try/catch），订阅侧多了一处重算失败通知
-    && (schedJs.match(/notifyAll\(/g) || []).length === 10
+    && (schedJs.match(/notifyAll\(/g) || []).length === 7
     && (subsJs.match(/notifyAll\(/g) || []).length === 6, '');
+  ok('周期账单的入账失败 / 跳过旧期 / 补扣通知走 safeNotify（通知写不进去不能带走同轮后面的规则）',
+    (schedJs.match(/safeNotify\(/g) || []).length === 8
+    && schedJs.includes("}, '周期账单入账失败');") && schedJs.includes("}, '周期账单跳过旧期');")
+    && schedJs.includes("}, '周期账单补扣');")
+    // 订阅扣费失败那条通知包了 try/catch（原来裸调：alreadyNotified 查询抛错会让 runDue 中断，后面的订阅这一轮不扣费）
+    && subsJs.includes('的失败通知写入失败'), '');
   ok('放弃一期的通知也按人查重；小结的站内通知本来就把 uid 写进键里，保持不变',
     runnerJs.includes('auth.notifyAll(auth.notifyAdminIds(ledgerId), {')
     && runnerJs.includes('const dedupeKey = `digest:${ledgerId}:${freq}:${data.key}:${uid}`;'), '');

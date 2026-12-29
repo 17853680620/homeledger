@@ -89,6 +89,9 @@ const ANON_SESSION_MS = 2 * 60 * 60 * 1000;
  */
 const ABSOLUTE_SESSION_MS = 90 * 24 * 60 * 60 * 1000;
 
+/** 距过期还有这么久就不写库续期（见 SqliteSessionStore.touch）：把「每请求一次 UPDATE」降到「快到期才写」 */
+const TOUCH_RENEW_WINDOW_MS = 10 * 60 * 1000;
+
 class SqliteSessionStore extends session.Store {
   constructor() {
     super();
@@ -142,11 +145,21 @@ class SqliteSessionStore extends session.Store {
         // 这个版本之前建的会话没有 createdAt：补一个并连同 data 一起写回去，否则绝对上限对它们永远不生效
         sess.createdAt = Date.now();
         run('UPDATE sessions SET expires_at = ?, data = ? WHERE sid = ?', this._expiry(sess), JSON.stringify(sess), sid);
-      } else {
-        run('UPDATE sessions SET expires_at = ? WHERE sid = ?', this._expiry(sess), sid);
+        return cb(null);
       }
+      // 距过期还很久就不写库：rolling 让每个响应都调 touch，原来每个请求一次 UPDATE（一次 fsync），
+      // 导入这类长事务持写锁时还要等满 busy_timeout。窗口 10 分钟：30 天滑动续期照旧，
+      // 只是把「每次请求都写」降到「快到期才写」，只要有请求就不会该续没续。
+      const row = get('SELECT expires_at FROM sessions WHERE sid = ?', sid);
+      if (row && Number(row.expires_at) - Date.now() > TOUCH_RENEW_WINDOW_MS) return cb(null);
+      run('UPDATE sessions SET expires_at = ? WHERE sid = ?', this._expiry(sess), sid);
       return cb(null);
-    } catch (e) { return cb(e); }
+    } catch (e) {
+      // 续期失败不能打断已经渲染好的响应：express-session 会把 err 交给 next，而响应已经写完了
+      // （只会多一条「headers already sent」）。只记日志，本次不续期 —— 会话按上一次成功续期的时间过期。
+      console.error('[session] 续期失败（本次不续期）：', e && e.message);
+      return cb(null);
+    }
   }
   destroy(sid, cb) {
     try { run('DELETE FROM sessions WHERE sid = ?', sid); return cb(null); } catch (e) { return cb(e); }
@@ -466,14 +479,18 @@ function anonCsrfSign(tsHex, nonceHex) {
  * 给「带状态的表单提交」签名：同一份状态只能提交一次（服务端状态变了签名就对不上）。
  * 密钥与 CSRF 同源（csrfSecret），不额外引入配置。
  * @param {string} scope 用途标识，不同用途的签名互不通用
- * @param {string} payload 被签名的状态（调用方自己拼）
+ * @param {string[]|string} payload 被签名的状态。**字段里可能带分隔符的一律传数组**：
+ *   数组逐字段 JSON 序列化后再签，「name=A|B, plan=C」与「name=A, plan=B|C」算不出同一个签名。
+ *   （早先是对调用方 join('|') 好的整串转义 —— 转义之后分隔符与字段里的竖线长得一样，碰撞照旧，
+ *   乐观锁能被绕过：A 打开编辑页、B 把 name 改成「a|b」而 icon 改成「c」，A 提交时签名仍然对得上。）
+ *   传字符串只用于字段全是数字 / 日期 / 白名单值的场景（如 runSignature）。
  */
 function signState(scope, payload) {
-  // 调用方都用 .join('|') 拼字段：不转义的话「name=A|B, plan=C」与「name=A, plan=B|C」会算出同一个签名，
-  // 「这一行被别人改过」就被漏掉、后写静默覆盖先写。字段里没有这两个字符时签名与原来完全一样（不会让已打开的表单失效）。
-  const safe = String(payload ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+  const body = Array.isArray(payload)
+    ? JSON.stringify(payload.map((p) => String(p ?? '')))
+    : String(payload ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   return crypto.createHmac('sha256', csrfSecret())
-    .update(`${scope}\u0002${safe}`)
+    .update(`${scope}\u0002${body}`)
     .digest('hex').slice(0, 24);
 }
 

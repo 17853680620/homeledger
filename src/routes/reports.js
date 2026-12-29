@@ -72,8 +72,12 @@ router.get('/reports', auth.requireLogin, (req, res) => {
   const sum = txn.summary(ledgerId, range.start, range.end);
   const cats = txn.categoryBreakdown(ledgerId, range.start, range.end, kind);
   // 重复参数（?top_id=1&top_id=2）会被 Express 解析成数组，Number(数组) 是 NaN、node:sqlite 绑成 NULL，
-  // 结果子分类整块空白且没有任何提示；非法值一律按「没传」处理
-  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, u.parseIdParam(req.query.top_id));
+  // 结果子分类整块空白且没有任何提示；非法值一律按「没传」处理。
+  // 「未分类」那一行的 top_id 是 -1（COALESCE(pc.id, c.id, -1)），而 parseIdParam 只认正整数 ——
+  // 不特判的话点它等于不筛选，卡片标题写着「下钻：未分类」、内容却是全部分类的排行。
+  const rawTopId = Array.isArray(req.query.top_id) ? req.query.top_id[0] : req.query.top_id;
+  const topIdParam = String(rawTopId ?? '').trim() === '-1' ? -1 : u.parseIdParam(req.query.top_id);
+  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, topIdParam);
   const trend = txn.monthlyTrend(ledgerId, 12);
   const days = txn.dailyBreakdown(ledgerId, range.start, range.end);
   // 区间超过两年时走势按月降采样：按天画几千个点，单页 SVG 会到几十万字节、浏览器渲染卡顿。

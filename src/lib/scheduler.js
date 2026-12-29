@@ -165,13 +165,18 @@ function postRule(rule, items, userId) {
 }
 
 /**
- * 手动「立即记一笔」：以今天为交易日入账，执行日直接顺延到今天之后的下一个周期
- * （规则可能积压了好几期，不应要求用户连点好几次才追上）
+ * 手动「立即记一笔」：以今天为交易日入账，执行日推进一期（积压的规则走 postRulePeriod，一次一期、不丢账）
+ *
+ * 下一期从**库里这一期**（rule.next_run_at）推进，不是从今天推进 —— 与 subscriptions.charge 同一口径。
+ * 从今天推进的话，还没到期的规则（执行日 2027-03-15、今天 2026-12-29）会被改到今天之后的下一个周期
+ * （2027-01-29）：执行日凭空提前、调度器按新日期多记几期用户从没排过的账；年付更会跳掉一期。
+ * 今天到期（next_run_at = 今天）时两种算法结果相同。
  * @returns {{count:number, next:string}} 入账笔数与新的执行日
  */
 function postRuleNow(rule, items, userId) {
   const today = todayStr();
-  let next = today;
+  // 至少推进一期（把库里的这一期视为已记），再推进到今天之后（执行日是过去时不会被留在过去）
+  let next = advanceDate(String(rule.next_run_at || today).slice(0, 10), rule);
   for (let guard = 0; next <= today && guard < 500; guard++) next = advanceDate(next, rule);
   const count = tx(() => {
     const n = insertRuleItems(rule, items, userId, today);
@@ -373,12 +378,13 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       // 两处都补：进 r.errors（管理员点「立即执行」能点名）+ 站内通知（去重键按执行日，同一执行日只提醒一次）
       if (errors) errors.push({ step: '周期账单', message: `「${rule.name}」入账失败：${msg}` });
       const dedupeKey = `recurring:failed:${rule.id}:${rule.next_run_at}`;
-      notifyAll(ledgerWriterIds(rule.ledger_id), {
+      // 通知写不进去（DB 抖动）也不能带走同轮后面的规则：用 safeNotify（只记日志），别让这里抛出
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'warn', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」自动记账失败`,
         body: `计划日期 ${rule.next_run_at}：${msg}。请到周期账单里检查这条规则的明细（账户 / 分类是否还在） |${dedupeKey}`,
         link: '/recurring',
-      });
+      }, '周期账单入账失败');
       continue;
     }
     created += posted.n;
@@ -386,7 +392,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
     if (posted.skippedOld > 0) {
       // 跳过的旧期数要说出来：钱没记、执行日却推走了，用户只看到余额少了一截
       const key = `recurring:skipold:${rule.id}:${today}`;
-      notifyAll(ledgerWriterIds(rule.ledger_id), {
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'warn', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
         body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），`
@@ -395,7 +401,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
             : `执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内`)
           + `；需要补请到周期账单里手动处理 |${key}`,
         link: '/recurring',
-      });
+      }, '周期账单跳过旧期');
     }
     if (periods > 1) {
       // 去重键沿用 recurring: 前缀（通知页按这个前缀剥掉末尾的键，不能写成 recurring-catchup: 否则会显示给用户）。
@@ -404,12 +410,12 @@ async function runDueRecurring(today = todayStr(), errors = null) {
       const from = posted.postedFirst || backlog[0];
       const to = posted.postedLast || backlog[periods - 1];
       const dedupeKey = `recurring:catchup:${rule.id}:${from}~${to}`;
-      notifyAll(ledgerWriterIds(rule.ledger_id), {
+      safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'recurring', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」补扣了 ${periods} 期`,
         body: `积压的 ${from} ~ ${to} 共 ${periods} 期已按各自计划日期补入 |${dedupeKey}`,
         link: '/recurring',
-      });
+      }, '周期账单补扣');
     }
   }
   return created;

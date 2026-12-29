@@ -561,20 +561,25 @@ function runDue(today = todayStr()) {
       const key = `${isFx ? 'sub-fx' : noAcc ? 'sub-noacc' : archived ? 'sub-archived' : zero ? 'sub-zero' : 'sub-fail'}:${sub.id}:${cursor}`;
       const base = txn.baseCurrency();
       const cur = String(sub.currency || base).toUpperCase();
-      stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
-        kind: 'warn', ledgerId: sub.ledger_id,
-        title: `订阅待处理：${sub.name}`,
-        body: isFx
-          ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
-          : noAcc
-            ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
-            : archived
-              ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
-              : zero
-                ? `这条订阅金额为 0，没有自动扣费：请编辑订阅填上金额，或关掉「到期自动记账」改成仅提醒 |${key}`
-                : `自动扣费失败，请手动处理 |${key}`,
-        link: '/subscriptions',
-      });
+      // 通知写不进去（DB 抖动：alreadyNotified 的查询会抛）不能带走同轮后面的订阅 —— 只记日志
+      try {
+        stat.notified += notifyAll(ledgerWriterIds(sub.ledger_id), {
+          kind: 'warn', ledgerId: sub.ledger_id,
+          title: `订阅待处理：${sub.name}`,
+          body: isFx
+            ? `该订阅是外币（${cur}），系统不会自动折算入账，请手动处理 |${key}`
+            : noAcc
+              ? `这条订阅没有选扣费账户，没有自动扣费：请编辑订阅补上账户 |${key}`
+              : archived
+                ? `扣费账户已停用，没有自动扣费：请到账户管理恢复该账户，或给订阅换一个扣费账户 |${key}`
+                : zero
+                  ? `这条订阅金额为 0，没有自动扣费：请编辑订阅填上金额，或关掉「到期自动记账」改成仅提醒 |${key}`
+                  : `自动扣费失败，请手动处理 |${key}`,
+          link: '/subscriptions',
+        });
+      } catch (ne) {
+        console.error(`[scheduler] 订阅「${sub.name}」的失败通知写入失败：`, ne && ne.message);
+      }
       continue;
     }
     // 停机过久：最多补记 MAX_CATCHUP 期，其余直接推到未来，避免补记一大堆。
