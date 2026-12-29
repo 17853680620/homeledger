@@ -226,8 +226,11 @@ docker logs --tail 50 hl-healthz-probe
 docker exec -e PROBE_TEST_SEND=1 hl-healthz-probe node --no-warnings probe/healthz-probe.js
 ```
 
-⚠️ **这个容器不能崩**：部署脚本的健康检查遍历 compose 里的所有容器，探针 crash-loop 会被判成部署失败而回滚一次正常发布。
-脚本里兜住了未捕获异常与未处理的 Promise 拒绝；真要改它，先确认它还能常驻。
+⚠️ **这个容器不能崩、也不能是 unhealthy**：部署脚本的健康检查遍历 compose 里的所有容器（`healthy` 或 `running` 才算过），
+探针 crash-loop 或被判 unhealthy 都会让一次正常发布被回滚。**镜像自带的 HEALTHCHECK 必须关掉**（`healthcheck: disable: true`）——
+它打的是容器自己的 5111，而探针不监听端口，继承下来就恒 unhealthy（2026-12-29 第 333 次构建就是这么红的，
+回滚后线上仍是上一版，孤儿探针容器要手工 `docker rm -f hl-healthz-probe` 清掉）。
+脚本里还兜住了未捕获异常与未处理的 Promise 拒绝；真要改它，先确认它还能常驻。
 
 ⚠️ 容器名**故意不叫 homeledger**：`precheck-orphans.sh` / `restore-drill.sh` / `swap-db.sh` 都按 `^homeledger$` 精确匹配容器，
 带前缀的名字会被它们误认成应用容器。

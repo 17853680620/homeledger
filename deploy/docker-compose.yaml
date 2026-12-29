@@ -45,7 +45,8 @@ services:
   # 为什么单独一个容器而不是应用里的定时任务：应用容器挂了它还在跑，能把「挂了」喊出去；
   # 而 /healthz 的 checks 里的磁盘剩余空间、外键迁移状态、时区，是「服务还活着但已经在错」，
   # 应用自己不会喊。告警走部署目录 .env 里的 ALERT_WEBHOOK_URL（wxpush），没有就只记日志不发。
-  # ⚠️ 这个容器不能崩：部署脚本的健康检查会遍历 compose 里的所有容器，探针 crash-loop 会被判成部署失败而回滚。
+  # ⚠️ 这个容器不能崩、也不能是 unhealthy：部署脚本的健康检查会遍历 compose 里的所有容器，
+  #    探针 crash-loop 或被判 unhealthy 都会让一次正常发布被回滚（2026-12-29 第 333 次构建就是这么红的）。
   hl-healthz-probe:
     image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
     container_name: hl-healthz-probe
@@ -58,6 +59,9 @@ services:
       - PROBE_INTERVAL_SEC=300
       - PROBE_DISK_LOW=10
     command: ["node", "--no-warnings", "probe/healthz-probe.js"]
+    # 必须关掉：镜像自带的 HEALTHCHECK 打的是自己的 5111（应用才监听），探针不监听 → 恒 unhealthy
+    healthcheck:
+      disable: true
     depends_on:
       - homeledger
     logging:
