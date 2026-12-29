@@ -245,6 +245,15 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const data = readForm(req.body);
   const wantsJson = req.body._json === '1' || (req.headers.accept || '').includes('application/json');
+  // 表单是在哪个账本里打开的：另一个标签页切了账本后提交，账户 / 分类下拉里的选项全是另一个账本的。
+  // 内核会拦下（assertAccounts），但报错只说「支出需要选择账户」，用户不知道自己明明选过
+  const formLedger = Number(req.body.ledger_id || 0);
+  if (formLedger && formLedger !== ledgerId) {
+    const msg = '当前账本已经切换（这个表单是在另一个账本里打开的）：请切回原账本，或刷新页面重新填写';
+    if (wantsJson) return res.status(409).json({ ok: false, code: 'ledger_switched', retryable: false, error: msg });
+    res.flash('error', msg);
+    return res.redirect(auth.safeNext(req.body.back) || '/transactions');
+  }
   try {
     assertAmountWritable(data);
     const id = txn.createTransaction(ledgerId, req.session.userId, data);
@@ -294,6 +303,12 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
   const data = readForm(req.body);
+  // 同上：表单是在另一个账本里打开的（那个账本里多半根本没有这一笔）
+  const formLedger = Number(req.body.ledger_id || 0);
+  if (formLedger && formLedger !== ledgerId) {
+    res.flash('error', '当前账本已经切换（这个表单是在另一个账本里打开的）：请切回原账本，或刷新页面重新填写');
+    return res.redirect('/transactions');
+  }
   try {
     assertAmountWritable(data);
     txn.updateTransaction(id, ledgerId, data);

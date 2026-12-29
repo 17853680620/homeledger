@@ -443,7 +443,12 @@ function updateGoal(ledgerId, id, body = {}) {
 function deleteGoal(ledgerId, id) {
   const g = get('SELECT name FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!g) return null;
-  run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  tx(() => {
+    // transactions.goal_id 没有外键（这张表只有 user_id 与 subscription_id 两条）：不摘掉的话删完目标，
+    // 那些「存入并生成流水」的存款会一直指着一个不存在的目标。口径与 subscription_id 的 SET NULL 一样
+    run('UPDATE transactions SET goal_id = NULL WHERE goal_id = ? AND ledger_id = ?', id, ledgerId);
+    run('DELETE FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  });
   return { id: Number(id), name: g.name };
 }
 

@@ -74,7 +74,19 @@ if (fk.length) { console.error(`✗ 有 ${fk.length} 处外键不一致（表 ${
 const core = db.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = ? AND name IN (?,?,?)").get("table", "users", "ledgers", "transactions");
 if (Number(core.c) !== 3) { console.error("✗ 缺核心表：这不是家账簿的备份"); process.exit(1); }
 const ver = Number(db.prepare("PRAGMA user_version").get()?.user_version || 0);
-console.log(`✓ 预检通过（结构版本 user_version=${ver}）`);
+// 结构版本要比：这个脚本自称「按还原入口的口径预检」，而还原入口（src/routes/admin.js 的 inspectDb）
+// 会拒收比当前镜像新的备份。原来这里只打印版本不比较 —— 演练通过、真还原时被拒，演练就白做了。
+// 只读镜像里的 db.js 文本取 SCHEMA_VERSION，不 require（require 会真的执行迁移）。
+let imgVer = 0;
+try {
+  const m = require("node:fs").readFileSync("/app/src/db.js", "utf8").match(/const SCHEMA_VERSION = (\d+)/);
+  imgVer = m ? Number(m[1]) : 0;
+} catch (e) { /* 读不到镜像里的 db.js：只打印版本，不拦 */ }
+if (imgVer && ver > imgVer) {
+  console.error(`✗ 备份的结构版本（${ver}）比这个镜像新（${imgVer}）：还原入口会拒收，请换更新的镜像演练`);
+  process.exit(1);
+}
+console.log(`✓ 预检通过（结构版本 user_version=${ver}，镜像 ${imgVer}）`);
 '
 
 echo "镜像：$IMAGE"

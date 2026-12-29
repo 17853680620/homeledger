@@ -10,6 +10,20 @@ const sch = require('../lib/scheduler');
 const planning = require('../lib/planning');
 const { failFlash } = require('../lib/route-fail');
 
+/**
+ * 预算 / 储蓄目标编辑表单的乐观锁签名。两个表单都是**整表覆盖**：过期页面提交会把别人刚改的字段静默回滚，
+ * 而提交的人只看到「已更新」。口径与 accounts.js 的 accountSig 一样：表单带 expect_sig，服务端比对不一致就拒。
+ * 目标**不含** saved_cents —— 进度只能走「更新进度」（那里已有 expect_saved），编辑页不提交这个字段，
+ * 把它算进签名的话存一笔钱就会让已打开的编辑页失效。
+ */
+const budgetSig = (b) => auth.signState('budget', [
+  b.id, b.name, b.scope, b.category_id, b.account_id, b.period, b.amount_cents, b.currency,
+  b.trigger_type, b.rollover, b.alert_pct, b.start_date, b.end_date, b.is_active,
+].join('|'));
+const goalSig = (g) => auth.signState('goal', [
+  g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.status, g.note,
+].join('|'));
+
 const router = express.Router();
 
 /**
@@ -35,7 +49,7 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
     const used = sch.budgetUsedInRange(b, range.start, range.end);
     const amount = Number(b.amount_cents);
     return {
-      ...b, used, rangeLabel: range.label,
+      ...b, used, rangeLabel: range.label, sig: budgetSig(b),
       ratio: amount > 0 ? (used / amount) * 100 : 0,
       remain: amount - used,
       dailyAllowance: Math.max(0, Math.round((amount - used) / Math.max(1, remainingDays(b, range)))),
@@ -83,6 +97,14 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
 router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 整表覆盖：两个标签页同时编辑同一条预算时，后保存的会把先保存的字段静默改回去
+  if (req.body.expect_sig !== undefined) {
+    const before = get('SELECT * FROM budgets WHERE id = ? AND ledger_id = ?', id, ledgerId);
+    if (before && String(req.body.expect_sig) !== budgetSig(before)) {
+      res.flash('error', '这条预算在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
+      return res.redirect('/budgets');
+    }
+  }
   try {
     // 表单的「状态」下拉选「停用」时不提交值：显式补成 0/1，lib 里 undefined 是「保持原值」
     const updated = planning.updateBudget(ledgerId, id, { ...req.body, is_active: req.body.is_active ? 1 : 0 });
@@ -616,7 +638,7 @@ router.get('/goals/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, 
   if (!row) { res.flash('error', '储蓄目标不存在'); return res.redirect('/goals'); }
   // 引用了已停用 / 已删除的账户时下拉里没有它：把名字给页面渲染「（当前值）」兜底选项，否则保存后账户被静默换掉
   const accName = row.account_id ? (get('SELECT name FROM accounts WHERE id = ?', row.account_id) || {}).name : null;
-  renderGoalsPage(req, res, { ...row, account_name: accName || null });
+  renderGoalsPage(req, res, { ...row, account_name: accName || null, sig: goalSig(row) });
 });
 
 // 编辑保存：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着
@@ -624,6 +646,14 @@ router.get('/goals/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, 
 router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 整表覆盖：两个标签页同时编辑同一个目标时，后保存的会把先保存的字段静默改回去
+  if (req.body.expect_sig !== undefined) {
+    const before = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId);
+    if (before && String(req.body.expect_sig) !== goalSig(before)) {
+      res.flash('error', '这个储蓄目标在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
+      return res.redirect('/goals');
+    }
+  }
   try {
     const updated = planning.updateGoal(ledgerId, id, req.body);
     auth.audit(req, 'goal.update', { entity: 'goal', entityId: id, ledgerId, detail: updated.name });

@@ -1400,7 +1400,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('手工台账只收本位币（外币核销没法折算，原来按本位币静默入账）',
     planRoute.includes('手工台账只支持本位币'), '');
   ok('目标编辑页带上当前账户名（渲染「当前值」兜底选项）',
-    planRoute.includes('renderGoalsPage(req, res, { ...row, account_name: accName || null });'), '');
+    planRoute.includes('renderGoalsPage(req, res, { ...row, account_name: accName || null, sig: goalSig(row) });'), '');
 
   const subRoute = fs.readFileSync(path.join(ROOT, 'src/routes/subscriptions.js'), 'utf8');
   ok('订阅编辑页带上当前账户 / 分类名（渲染「当前值」兜底选项）',
@@ -4876,6 +4876,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('登出标记跨标签页（localStorage + 时间戳）',
     appJs158.includes("localStorage.setItem('hl-logged-out', String(Date.now()))")
     && appJs158.includes('at > performance.timeOrigin'), '');
+}
+
+// 第一百五十九批：第十七轮审计剩下的条目
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const planRoute159 = read('src/routes/planning.js');
+  const planLib159 = read('src/lib/planning.js');
+  const budgetsView159 = read('src/views/budgets.ejs');
+  const goalsView159 = read('src/views/goals.ejs');
+  const txnForm159 = read('src/views/txn-form.ejs');
+  const txnRoute159 = read('src/routes/transactions.js');
+  const authLib159 = read('src/lib/auth.js');
+  const admin159 = read('src/routes/admin.js');
+  const drill159 = read('scripts/restore-drill.sh');
+  const dbSrc159 = read('src/db.js');
+  ok('预算 / 储蓄目标编辑带乐观锁签名（整表覆盖不再静默回滚）',
+    planRoute159.includes("const budgetSig = (b) => auth.signState('budget', [")
+    && planRoute159.includes("const goalSig = (g) => auth.signState('goal', [")
+    && planRoute159.includes('if (req.body.expect_sig !== undefined) {')
+    && budgetsView159.includes('name="expect_sig" value="<%= b.sig %>"')
+    && goalsView159.includes('name="expect_sig" value="<%= edit.sig %>"'), '');
+  ok('记一笔 / 编辑：表单带打开时的账本，切了就明说',
+    txnForm159.includes('name="ledger_id"') && txnRoute159.includes("code: 'ledger_switched'"), '');
+  ok('权限拒绝按内容协商（要 JSON 的调用方拿结构化错误）',
+    authLib159.includes('function deny(req, res, status, title, message, code =')
+    && authLib159.includes("return deny(req, res, 403, '无权限', '仅管理员可访问该页面');"), '');
+  ok('/api/ai/test 与 /api/ai/models 失败按状态码回',
+    admin159.includes("res.status(502).json({ ok: false, code: 'upstream_unavailable', retryable: true, error: r.error })")
+    && admin159.includes("code: 'invalid_request', retryable: false, error: `接口地址不能用"), '');
+  ok('删目标摘掉流水的 goal_id；删账本清掉 ai_confirms',
+    planLib159.includes('UPDATE transactions SET goal_id = NULL WHERE goal_id = ? AND ledger_id = ?')
+    && admin159.includes('DELETE FROM ai_confirms WHERE ledger_id = ?'), '');
+  ok('还原演练比较备份与镜像的结构版本',
+    drill159.includes('const SCHEMA_VERSION = (\\d+)') && drill159.includes('比这个镜像新'), '');
+  ok('splits 的结清列补了「历史遗留」注释', dbSrc159.includes('历史遗留：结清状态从未实现'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

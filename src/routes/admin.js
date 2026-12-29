@@ -684,19 +684,21 @@ router.post('/api/ai/test', auth.requireLogin, auth.requireAdmin, aiLimit, u.asy
   // 拿它就能探测任意内网地址并把响应回显出来。出站闸门在这里也必须过一遍。
   if (baseUrl) {
     try { await u.assertSafeOutboundUrl(baseUrl); } catch (e) {
-      return res.json({ ok: false, error: `接口地址不能用：${e.message}` });
+      return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: `接口地址不能用：${e.message}` });
     }
     override.baseUrl = baseUrl.replace(/\/+$/, '');
   }
   if (model) override.model = model;
   if (key && !ai.isMaskedSecret(key)) {
     if (!ai.isHeaderSafe(key)) {
-      return res.json({ ok: false, error: 'API Key 含有非法字符（复制时可能带入了全角符号或中文标点），请重新粘贴' });
+      return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: 'API Key 含有非法字符（复制时可能带入了全角符号或中文标点），请重新粘贴' });
     }
     override.apiKey = key;
   }
   const r = await ai.testConnection({ ...saved, ...override, timeoutMs: 30000 });
-  res.json(r.ok ? { ok: true, message: '连接成功，模型响应正常', raw: r.raw } : { ok: false, error: r.error });
+  // 失败不再用 200 + {ok:false}：按状态码判断的脚本 / 监控会把「模型不可达」当成成功
+  if (r.ok) return res.json({ ok: true, message: '连接成功，模型响应正常', raw: r.raw });
+  return res.status(502).json({ ok: false, code: 'upstream_unavailable', retryable: true, error: r.error });
 }));
 
 /**
@@ -704,17 +706,23 @@ router.post('/api/ai/test', auth.requireLogin, auth.requireAdmin, aiLimit, u.asy
  * 允许带上页面上还没保存的 base_url / api_key，方便「先填地址 → 拉列表 → 选模型 → 保存」
  */
 router.post('/api/ai/models', auth.requireLogin, auth.requireAdmin, aiLimit, async (req, res) => {
+  let baseUrl;
   try {
-    const baseUrl = String(req.body.base_url || '').trim();
+    baseUrl = String(req.body.base_url || '').trim();
     // 同 /api/ai/test：地址来自请求体、不写库，出站闸门在这里也要过一遍
     if (baseUrl) await u.assertSafeOutboundUrl(baseUrl);
+  } catch (e) {
+    return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: `接口地址不能用：${u.userMessage(e, '接口地址不能用')}` });
+  }
+  try {
     const out = await ai.listModels({
       baseUrl,
       apiKey: String(req.body.api_key == null ? '' : req.body.api_key).trim(),
     });
     res.json({ ok: true, ...out });
   } catch (e) {
-    res.json({ ok: false, error: u.userMessage(e, '拉取模型列表失败，请检查接口地址与 Key') });
+    // 同 /api/ai/test：失败不再用 200 + {ok:false}
+    res.status(502).json({ ok: false, code: 'upstream_unavailable', retryable: true, error: u.userMessage(e, '拉取模型列表失败，请检查接口地址与 Key') });
   }
 });
 
@@ -854,6 +862,9 @@ function deleteLedgerCascade(id) {
     // （删账本这个动作本身的审计写在事务之后，ledger_id 传空，不受影响）
     run('DELETE FROM ai_drafts WHERE ledger_id = ?', id);
     run('DELETE FROM digest_runs WHERE ledger_id = ?', id);
+    // AI 防重指纹也是账本域的表（这张表没有外键）：不删的话删完账本会留下指向已删账本的孤儿行，
+    // 要等 7 天后被调度器按 created_at 清掉
+    run('DELETE FROM ai_confirms WHERE ledger_id = ?', id);
     run('DELETE FROM ledgers WHERE id = ?', id);
   });
   const root = path.resolve(attachments.uploadsRoot());

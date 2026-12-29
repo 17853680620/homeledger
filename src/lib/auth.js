@@ -360,8 +360,20 @@ function requireLogin(req, res, next) {
   next();
 }
 
+/**
+ * 拒绝请求。要 JSON 的调用方（前端 postJson / 脚本 / 智能体）拿结构化错误：原来这几个中间件一律回整页 HTML，
+ * 前端只能显示一句与原因无关的「服务器返回异常（403 / 400）」，脚本也解析不出 code / retryable。
+ * 与 requireLogin 的内容协商同一口径。
+ */
+function deny(req, res, status, title, message, code = 'forbidden') {
+  if (req.xhr || (req.headers.accept || '').includes('application/json')) {
+    return res.status(status).json({ ok: false, code, retryable: false, error: message });
+  }
+  return res.status(status).render('error', { title, message });
+}
+
 function requireAdmin(req, res, next) {
-  if (!res.locals.user?.is_admin) return res.status(403).render('error', { title: '无权限', message: '仅管理员可访问该页面' });
+  if (!res.locals.user?.is_admin) return deny(req, res, 403, '无权限', '仅管理员可访问该页面');
   next();
 }
 
@@ -379,13 +391,13 @@ const canManage = (role) => (ROLE_RANK[role] || 0) >= ROLE_RANK.admin;
 /** 校验对当前账本的写权限 */
 function requireLedgerWrite(req, res, next) {
   const m = res.locals.ledger;
-  if (!m) return res.status(400).render('error', { title: '没有账本', message: '请先创建一个账本' });
-  if (!canWrite(m.role)) return res.status(403).render('error', { title: '只读权限', message: '你在该账本中只有只读权限，无法进行此操作' });
+  if (!m) return deny(req, res, 400, '没有账本', '请先创建一个账本', 'no_ledger');
+  if (!canWrite(m.role)) return deny(req, res, 403, '只读权限', '你在该账本中只有只读权限，无法进行此操作');
   next();
 }
 function requireLedgerManage(req, res, next) {
   const m = res.locals.ledger;
-  if (!m || !canManage(m.role)) return res.status(403).render('error', { title: '权限不足', message: '需要账本管理员及以上权限' });
+  if (!m || !canManage(m.role)) return deny(req, res, 403, '权限不足', '需要账本管理员及以上权限');
   next();
 }
 
@@ -398,7 +410,7 @@ function requireTargetLedgerManage(req, res, next) {
   const id = Number(req.params.id);
   const m = id && membership(req.session?.userId, id);
   if (!m || !canManage(m.role)) {
-    return res.status(403).render('error', { title: '权限不足', message: '需要该账本的管理员及以上权限' });
+    return deny(req, res, 403, '权限不足', '需要该账本的管理员及以上权限');
   }
   next();
 }

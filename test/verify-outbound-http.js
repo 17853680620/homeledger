@@ -42,12 +42,14 @@ const META_HOST = '169.254.169.254';
   /* ------------------------------ /api/ai/test 与 /api/ai/models ------------------------------ */
   {
     const t = await admin.postJson('/api/ai/test', { base_url: META });
-    check('/api/ai/test 拒绝云元数据地址',
-      t.status === 200 && t.json && t.json.ok === false && /接口地址不能用/.test(String(t.json.error || '')),
+    check('/api/ai/test 拒绝云元数据地址（400 + invalid_request）',
+      t.status === 400 && t.json && t.json.ok === false && t.json.code === 'invalid_request'
+      && /接口地址不能用/.test(String(t.json.error || '')),
       `HTTP ${t.status} ${JSON.stringify(t.json).slice(0, 140)}`);
     const m = await admin.postJson('/api/ai/models', { base_url: META });
-    check('/api/ai/models 拒绝云元数据地址',
-      m.status === 200 && m.json && m.json.ok === false && /不能用/.test(String(m.json.error || '')),
+    check('/api/ai/models 拒绝云元数据地址（400 + invalid_request）',
+      m.status === 400 && m.json && m.json.ok === false && m.json.code === 'invalid_request'
+      && /不能用/.test(String(m.json.error || '')),
       `HTTP ${m.status} ${JSON.stringify(m.json).slice(0, 140)}`);
   }
 
@@ -57,9 +59,10 @@ const META_HOST = '169.254.169.254';
     const snap = () => ['ai.base_url', 'ai.model', 'ai.api_key', 'ai.enabled', 'ai.asr_stream_url'].map(setting).join('|');
     const before = snap();
     // 私网放行：连一个不存在的本地端口，请求会真的发出去并立刻失败（比等超时快）
-    const r = await admin.postJson('/api/ai/test', { base_url: 'http://127.0.0.1:1/', model: '不该被存', api_key: 'sk-不该被存' });
-    check('/api/ai/test 试连后不写库（设置项逐字节不变）',
-      r.status === 200 && snap() === before && r.json && r.json.ok === false,
+    // Key 必须是纯 ASCII：含中文的话会在发请求前就被拦（400），那就测不到「试连后不写库」了
+    const r = await admin.postJson('/api/ai/test', { base_url: 'http://127.0.0.1:1/', model: 'not-saved', api_key: 'sk-not-saved' });
+    check('/api/ai/test 试连后不写库（设置项逐字节不变；连不上回 502 + upstream_unavailable）',
+      r.status === 502 && snap() === before && r.json && r.json.ok === false && r.json.code === 'upstream_unavailable',
       `HTTP ${r.status} ${r.json ? JSON.stringify(r.json).slice(0, 100) : ''} / ${snap() === before ? '未变' : '变了'}`);
   }
 

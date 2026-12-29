@@ -284,6 +284,7 @@ CREATE TABLE IF NOT EXISTS splits (
   user_id      INTEGER,
   member_name  TEXT NOT NULL,
   share_cents  INTEGER NOT NULL,
+  -- 历史遗留：结清状态从未实现（saveSplits 不写、页面与接口都不读），与 budgets.rollover 一样先留着不删
   is_settled   INTEGER NOT NULL DEFAULT 0,
   settled_at   TEXT,
   created_at   TEXT NOT NULL

@@ -48,6 +48,9 @@
   <input type="hidden" name="type" id="f-type" value="<%= cur %>">
   <input type="hidden" name="category_id" id="f-category" value="<%= t.categoryMismatch ? '' : (t.category_id || '') %>">
   <input type="hidden" name="back" value="<%= back %>">
+  <%# 表单是在哪个账本里打开的：另一个标签页切了账本后提交，账户 / 分类下拉里的选项全是另一个账本的，
+      内核会拦下但报错只说「支出需要选择账户」，用户不知道自己明明选过 %>
+  <input type="hidden" name="ledger_id" value="<%= ledger ? ledger.id : '' %>">
   <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一笔），
       后写覆盖先写会悄悄丢掉先写的那次修改 —— 服务端会拒绝并提示刷新 %>
   <% if (mode === 'edit' && sig) { %>
