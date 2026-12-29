@@ -3,7 +3,7 @@
 > 这份文件是给 ZCode 的**常驻指令**：在这个仓库里怎么干活、动手前先做什么、哪些不能碰、改完怎么验证、怎么上线、怎么跟用户配合。
 > 优先级：用户当前明确指令 > 本文件 > 用户级 `~/.zcode/AGENTS.md` > 技能与 hook 注入的条文。
 > 本文件只写**这个项目独有**的约定；通用工程纪律（安全红线、代码风格、Git 基本约定）在用户级 `AGENTS.md`。
-> 功能清单 / 部署步骤 / 完整目录树看 `README.md`；部署目录与回滚细节看 `deploy/README.md`。
+> 人读文档：`README.md` 是入口（定位 + 30 秒上手 + 文档索引），细节在 `docs/` 八篇（deployment / features / ai / open-api-and-mcp / security / development / pipeline / faq）；部署目录与回滚细节看 `deploy/README.md`（由流水线同步进部署目录、被脚本与静态自检按章节名引用）。
 
 ---
 
@@ -26,7 +26,7 @@
 
 ## 3. 动手前必须做的
 
-1. 读相关代码 + `README.md` 相关章节 + 本文件；改 EJS 视图先看 `test/selfcheck-static.js` 里对应的护栏断言。
+1. 读相关代码 + `docs/` 里对应那一篇 + 本文件；改 EJS 视图先看 `test/selfcheck-static.js` 里对应的护栏断言。
 2. `git status` / `git log -5`：本地 main 上**可能有别人未推送的提交**（共享工作区），只推自己的改动要用 git plumbing 造「只含我改动」的 tree。
 3. 先定边界：这次必须改什么、明确不碰什么、不顺带重构。
 4. 需求有歧义：低风险给默认方案 + 指出分歧继续做；不可逆 / 动线上数据 / 改流水线 / 删用户数据 → 先确认。
@@ -92,6 +92,12 @@
 - `*.sh` / `Jenkinsfile` / `deploy/*.yaml` / `packaging/fpk/cmd-main` 必须 LF（`.gitattributes` 锁）。
 - `data*` 目录不进仓库、不进镜像（`.gitignore` + `.dockerignore`，有静态断言）。
 - 流水线必须始终保持「真能部署 + 真能跑回归」：不要为了让某个闸门变绿而关掉检查。
+
+**文档**
+
+- 人读文档要跟着改：改了用户可见功能 / 部署方式 / 目录结构 / 流水线 / 安全口径，就同步 `docs/` 对应那一篇；`README.md` 只放定位、30 秒上手与索引，**不要往里堆细节**。
+- `docs/` 里有三句被静态自检钉住：`security.md` 的「加一个单引号做转义」、`open-api-and-mcp.md` 的「幂等键的窗口是 **24 小时**」、`deployment.md` 的「删掉 `homeledger.db-wal`」。改这些句子前先看 `test/selfcheck-static.js`，改完跑 `npm run test:static`。
+- `deploy/README.md` 由流水线同步进部署目录，脚本与静态自检都按章节名引用它 —— 内容可以改，**不要改章节名**。
 
 ## 6. 改完必须验证（本机就能跑，不需要 Docker）
 

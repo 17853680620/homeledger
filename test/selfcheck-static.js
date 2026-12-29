@@ -3756,12 +3756,12 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && adm.includes('accountId: idOf(req.query.account_id'), '');
   ok('导出分块写入有超时（既不发 FIN 也不报错的连接不再永久挂住）',
     adm.includes('timer = setTimeout(done, 120000);'), '');
-  ok('导出页 / 导入页 / README 的文案与代码对齐（7 列、本年至今、按账户口径、判重口径、转义范围）',
+  ok('导出页 / 导入页 / 安全说明文档的文案与代码对齐（7 列、本年至今、按账户口径、判重口径、转义范围）',
     exportView.includes('流水号、汇率、是否可报销、报销时间、AA 分摊、附件数、订单号')
     && exportView.includes('默认导出本年至今（不含未来日期的流水）')
     && exportView.includes('「转入该账户」的流水也会算进来')
     && read('src/views/import.ejs').includes('「日期 + 金额 + 商家（或备注）+ 订单号 + 收支方向」判重')
-    && read('README.md').includes('加一个单引号做转义'), '');
+    && read('docs/security.md').includes('加一个单引号做转义'), '');
 }
 
 // 第一百二十二批：日期 / 时区与金额精度（第八轮审计：跨月跨年边界、夏令时、金额上限与口径）
@@ -4154,13 +4154,13 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('过期幂等键进每天的清理任务', sch.includes("step('过期幂等键'"), '');
 }
 
-// 第一百三十四批：语音识别的错误带 code / retryable、流式语音上游断开留墓碑、README 写明幂等窗口
+// 第一百三十四批：语音识别的错误带 code / retryable、流式语音上游断开留墓碑、文档写明幂等窗口
 {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   const aiErr = read('src/lib/ai-error.js');
   const asr = read('src/lib/asr.js');
   const asrStream = read('src/lib/asr-stream.js');
-  const readme = read('README.md');
+  const readme = read('docs/open-api-and-mcp.md');
   ok('语音识别的上游错误带机器可读的 code 与 retryable（限流 429 / 超时 504 / 上游 5xx 502，原来全是 400）',
     aiErr.includes("asrCode === 'asr_rate_limited'") && aiErr.includes('status: 504') && aiErr.includes('retryable: true')
     && asr.includes("err.code = res.status === 429 ? 'asr_rate_limited'")
@@ -4168,7 +4168,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && aiErr.includes('retryable: r.retryable'), '');
   ok('流式语音上游中途断开时把已识别的文本存进墓碑（原来 finish 只会拿到「会话已结束」，这一轮说话全丢）',
     asrStream.includes('if (!s.closing && !s.why) rememberFinished(s.id, s);'), '');
-  ok('README 写明幂等键的 24 小时窗口', readme.includes('幂等键的窗口是 **24 小时**'), '');
+  ok('文档写明幂等键的 24 小时窗口', readme.includes('幂等键的窗口是 **24 小时**'), '');
 }
 
 // 第一百三十五批：AI 提示词与模型输出的健壮性（第十二轮审计）
@@ -4785,7 +4785,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const appJs = read('public/js/app.js');
   const sweep = read('src/lib/backup-sweep.js');
   const expView = read('src/views/export.ejs');
-  const readme = read('README.md');
+  const readme = read('docs/deployment.md');
   const drill = read('scripts/restore-drill.sh');
   ok('导出的类型标签还原成精确类型；指纹里的商家把占位符当空；没有记录时不做整表扫描',
     imp.includes("手续费: 'fee'") && imp.includes("退款: 'refund'") && imp.includes("报销入账: 'reimburse'")
