@@ -65,8 +65,13 @@
               还剩 <%= helpers.fmtAmount(b.remain) %>（已用 <%= b.ratio.toFixed(0) %>%）
             <% } %>
           </span>
-          <%# 「剩余每天可用」对收入型预算没有意义（那是「还能花多少」，收入型该问「还差多少」） %>
-          <% if (!incomeBudget) { %><span class="muted">剩余每天可用 <%= helpers.fmtAmount(b.dailyAllowance) %></span><% } %>
+          <%# 「剩余每天可用」对收入型预算没有意义（那是「还能花多少」，收入型该问「还差多少」）；
+              区间已结束（dailyAllowance 为 null）时也不能显示 —— 原来会把全部剩余额度写成「每天可用」 %>
+          <% if (!incomeBudget) { %>
+            <% if (b.dailyAllowance === null) { %><span class="muted">本周期已结束</span>
+            <% } else if (b.notStarted) { %><span class="muted">还没开始（共 <%= b.daysLeft %> 天）</span>
+            <% } else { %><span class="muted">剩余每天可用 <%= helpers.fmtAmount(b.dailyAllowance) %></span><% } %>
+          <% } %>
         </div>
 
         <div class="row tiny mt12" style="gap:10px">

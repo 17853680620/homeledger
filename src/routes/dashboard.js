@@ -251,7 +251,9 @@ router.get('/search', auth.requireLogin, (req, res) => {
     title: '搜索筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters, unsupported,
     invalidDates, keywordTruncated: kwRaw.length > keyword.length,
     form: fd.txFormData(ledgerId),
-    groups: txn.groupByDate(result.rows),
+    // 按金额排序时同一天的行会散开，按日分组会出现多个「同一天」的小计头（看着像重复入账）：
+    // 与账单明细页同一写法，不分组（txn-list 对没有日期的分组不渲染日期头，每行自己带日期）
+    groups: String(f.sort).startsWith('amount') ? txn.flatGroup(result.rows) : txn.groupByDate(result.rows),
   });
 });
 
@@ -279,10 +281,19 @@ router.post('/notifications/read-all', auth.requireLogin, (req, res) => {
 
 router.post('/notifications/:id/read', auth.requireLogin, (req, res) => {
   const id = Number(req.params.id);
-  const n = get('SELECT link FROM notifications WHERE id = ? AND user_id = ?', id, req.session.userId);
+  const n = get('SELECT link, ledger_id FROM notifications WHERE id = ? AND user_id = ?', id, req.session.userId);
   // 不存在 / 别人的通知原来静默无操作：点「标为已读」没有任何反馈，用户会以为按钮坏了
   if (!n) { res.flash('error', '这条通知不存在，或者已经被处理过'); return res.redirect('/notifications'); }
   run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', id, req.session.userId);
+  // 通知带着账本（账单小结、预算预警、到期提醒都是某个账本的）：当前账本不是它就先切过去，
+  // 否则点「查看」看到的是另一个账本的报表 —— 日期区间是小结的、数字却是别家的，用户会以为账对不上。
+  // 只在仍是成员时切（被移出账本的人不能靠一条旧通知切回去）。
+  if (n.ledger_id && Number(n.ledger_id) !== Number(req.session.ledgerId || 0)
+    && auth.membership(req.session.userId, n.ledger_id)) {
+    req.session.ledgerId = Number(n.ledger_id);
+    const name = get('SELECT name FROM ledgers WHERE id = ?', n.ledger_id);
+    if (name) res.flash('info', `已切换到账本「${name.name}」`);
+  }
   // link 是库里的值（现在都是硬编码站内路径，但以后出现用户可控的 link 就是开放重定向）：只放行站内相对路径
   res.redirect(auth.safeNext(n.link) || '/notifications');
 });

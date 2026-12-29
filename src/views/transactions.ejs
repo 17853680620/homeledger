@@ -50,11 +50,13 @@
   </div>
 
   <form method="get" action="/transactions" class="inline-form">
-    <%# 上方快捷 chip 的条件（月/区间/只看支出/待报销/来源）必须随表单一起提交：
-        否则点完「本月」再用搜索框或排序，条件会被静默清空 %>
+    <%# 上方快捷 chip 的条件（月/只看支出/待报销/来源）必须随表单一起提交：
+        否则点完「本月」再用搜索框或排序，条件会被静默清空。
+        区间改成可见的日期框：原来只有五个固定 chip，「上个月」这种最常见的复盘区间在明细页根本选不了，
+        只能去搜索页（那边又不能批量操作）。服务端在区间存在时会丢掉月份，避免两个条件取交集。 %>
     <input type="hidden" name="month" value="<%= f.month %>">
-    <input type="hidden" name="from" value="<%= f.from %>">
-    <input type="hidden" name="to" value="<%= f.to %>">
+    <div class="field"><label class="tiny muted" for="f-from">起始日期</label><input type="date" name="from" id="f-from" value="<%= f.from %>"></div>
+    <div class="field"><label class="tiny muted" for="f-to">结束日期</label><input type="date" name="to" id="f-to" value="<%= f.to %>"></div>
     <input type="hidden" name="kind" value="<%= f.kind %>">
     <input type="hidden" name="source" value="<%= f.source %>">
     <input type="hidden" name="reimbursable" value="<%= f.reimbursable %>">

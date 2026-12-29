@@ -532,13 +532,18 @@ function checkDebts() {
   let n = 0;
   for (const d of soon) {
     const overdue = d.due_date < today;
-    // 键里必须带逾期状态：到期前发过「即将到期」之后，到期日一过就再也发不出「已逾期」了（同一个键已经存在）
-    const dedupeKey = `debt:${d.id}:${d.due_date}:${overdue ? 'overdue' : 'soon'}`;
+    const dueToday = d.due_date === today;
+    // 键里必须带状态：到期前发过「即将到期」之后，到期日一过就再也发不出「已逾期」了（同一个键已经存在）；
+    // 到期当天单独一档（与账户还款日提醒 checkDueDays 的「今天还款」对齐）—— 当天是最关键的一次提醒，
+    // 原来当天也说「即将到期」，用户以为还有时间，错过就变成「已逾期」
+    const dedupeKey = dueToday
+      ? `debt:${d.id}:${d.due_date}:today`
+      : `debt:${d.id}:${d.due_date}:${overdue ? 'overdue' : 'soon'}`;
     const who = d.direction === 'receivable' ? `应收 ${d.counterparty}` : `应付 ${d.counterparty}`;
     if (notifyAll(ledgerWriterIds(d.ledger_id), {
-      kind: overdue ? 'danger' : 'warn',
+      kind: overdue || dueToday ? 'danger' : 'warn',
       ledgerId: d.ledger_id,
-      title: `${overdue ? '已逾期' : '即将到期'}：${who}`,
+      title: `${overdue ? '已逾期' : (dueToday ? '今天到期' : '即将到期')}：${who}`,
       body: `金额 ${fmtAmount(d.balance_cents)}，到期日 ${d.due_date} |${dedupeKey}`,
       link: '/debts',
     })) n++;

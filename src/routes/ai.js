@@ -110,6 +110,16 @@ function chatFingerprint(ledgerId, userId, text, images) {
 router.post('/api/ai/confirm', auth.requireLogin, auth.requireLedgerWrite, aiLimit, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const userId = req.session.userId;
+  // 草稿是「识别时那个账本」的：面板收起后切了账本再点「确认记入」，旧账本的 account_id 在新账本里查不到，
+  // 内核只会报「请选择账户」—— 草稿上明明显示着账户名，用户不知道自己错在哪。
+  // 客户端带上识别时的 ledger_id（见 buildBody），对不上就明说。
+  const draftLedger = Number(req.body.ledger_id || 0);
+  if (draftLedger && draftLedger !== ledgerId) {
+    return res.status(409).json({
+      ok: false, code: 'ledger_switched', retryable: false,
+      error: '这份草稿属于另一个账本（你在这期间切换了账本）：请切回原账本后再确认，或重新识别一次',
+    });
+  }
   const items = Array.isArray(req.body.items) ? req.body.items : [];
   // image_ids 是客户端直传的裸数组：items 有 50 笔上限、images 有 6 张上限，唯独它没有。
   // 传几十万个 id 会让 linkImagesToTxns 逐个 UPDATE 几十万次，confirmFingerprint 还要对它们做
@@ -364,6 +374,8 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
       ok: usable.length === 0 || errs.length < usable.length,
       engine: result.engine,
       model: result.model || null,
+      // 草稿属于哪个账本：确认时带上，切换过账本就明说（见 /api/ai/confirm 的守卫）
+      ledger_id: ledgerId,
       items: usable,
       auto_saved: autoSave,
       needs_confirm: !autoSave && usable.length > 0,

@@ -342,6 +342,16 @@ function groupByDate(rows) {
   return groups;
 }
 
+/**
+ * 不按日分组的整页一组（按金额排序时用：同一天的行会散开，按日分组会出现多个「同一天」的小计头，
+ * 看着像重复入账）。groupByDate 里顺带做的 attachCounts 这里也要补上 ——
+ * 否则这一页所有行的 📎 标记全消失，用户以为截图没挂上。视图对没有日期的分组不渲染日期头，每行自己带日期。
+ */
+function flatGroup(rows) {
+  attach.attachCounts(rows);
+  return [{ date: '', items: rows, income: 0, expense: 0 }];
+}
+
 function getTransaction(id, ledgerId) {
   const t = get(`${TXN_SELECT} WHERE t.id = ? AND t.ledger_id = ? AND t.deleted_at IS NULL`, id, ledgerId);
   return decorate(t);
@@ -1495,7 +1505,7 @@ module.exports = {
   insertTxnRow,
   createTransaction, createTransactions, updateTransaction, softDelete, bulkDelete, restoreTransactions, purgeTransactions, markReimbursed,
   baseCurrency, assertCurrencyRate, typeKind, isValidDate, chunkOf, contentSignature, isPlaceholderText,
-  applyTags, saveSplits, splitsOf, partitionRestorable,
+  applyTags, saveSplits, splitsOf, partitionRestorable, flatGroup,
   summary, categoryBreakdown, subcategoryBreakdown, monthlyTrend, memberBreakdown,
   dailyBreakdown, accountOverview, netWorthTrend, syncDebts, debtNetAt,
 };

@@ -72,6 +72,8 @@
         <span class="small">支出 <b class="amount expense"><%= helpers.fmtAmount(selectedSum.expense) %></b></span>
         <span class="small">收入 <b class="amount income"><%= helpers.fmtAmount(selectedSum.income) %></b></span>
         <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new?date=<%= selected %>">＋ 补记</a><% } %>
+        <%# 看这一天全部流水的入口（批量操作 / 筛选都在明细页）：原来日历右侧只能看不能动，改一笔要自己记住日期去明细页翻 %>
+        <a class="btn btn-sm btn-ghost" href="/transactions?from=<%= selected %>&to=<%= selected %>">看这一天的明细</a>
       </div>
       <% if (selectedTotal > selectedRows.length) { %>
         <div class="notice mb12">这天共 <%= selectedTotal %> 笔，下面只列出前 <%= selectedRows.length %> 笔；上方合计是全部 <%= selectedTotal %> 笔的。</div>
@@ -103,6 +105,12 @@
               <%# 外币行显示的是原币金额，与上方按本位币算的合计对不上：标出币种（与交易列表同一写法） %>
               <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %></div><% } %>
             </div>
+            <%# 行内「编辑」：原来右侧只能看不能动，发现一笔记错了要自己记住日期再去明细页翻出来改 %>
+            <% if (ledger && canWrite(ledger.role)) { %>
+              <div class="txn-act" style="opacity:1">
+                <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit?back=<%= encodeURIComponent('/calendar?month=' + month + '&date=' + selected) %>">编辑</a>
+              </div>
+            <% } %>
           </div>
         <% }); %>
       <% } %>

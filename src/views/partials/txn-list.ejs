@@ -40,7 +40,7 @@
         <div class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
           <%# 只读成员不显示勾选框：批量条里的操作全是写操作，点了只会跳 403 整页错误 %>
           <% if (showCheckbox && canWrite(ledger && ledger.role)) { %>
-            <label class="check-hit"><input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"></label>
+            <label class="check-hit"><input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date || t.txn_date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"></label>
           <% } %>
           <div class="txn-ico" aria-hidden="true" style="background:<%= t.category_color ? t.category_color + '18' : 'var(--card-2)' %>"><%= t.category_icon || t.type_icon %></div>
           <div class="txn-main">
@@ -51,6 +51,8 @@
               <% } else if (t.note) { %><span class="note"><%= t.note %></span><% } %>
             </div>
             <div class="txn-sub">
+              <%# 按金额排序时整页一组、没有日期头：每行自己带日期，否则整页看不到任何日期 %>
+              <% if (!g.date) { %><span class="nowrap"><%= t.txn_date %></span><span>·</span><% } %>
               <% if (t.type === 'transfer' || t.type === 'invest_buy' || t.type === 'invest_sell') { %>
                 <span><%= t.account_name || '—' %></span><span>→</span><span><%= t.to_account_name || '—' %></span>
               <% } else { %>

@@ -748,6 +748,8 @@
             items: drafts,
             image_ids: (data.images || []).map((i) => i.id),
             source: 'ai_chat',
+            // 识别时的账本：切过账本再确认会得到 409 + 「这份草稿属于另一个账本」，而不是一句莫名其妙的「请选择账户」
+            ledger_id: data.ledger_id || null,
           }),
         });
         const out = await res.json().catch(() => ({}));

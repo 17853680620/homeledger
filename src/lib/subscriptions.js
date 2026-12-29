@@ -673,10 +673,16 @@ function checkReminders(today = todayStr()) {
       const tDays = daysUntil(sub.trial_ends_on, today);
       if (tDays !== null && tDays >= 0 && tDays <= 3) {
         const key = `subtrial:${sub.id}:${sub.trial_ends_on}`;
+        // 不会自动扣的订阅不能承诺「之后将按 X 扣费」：与上面「即将扣费」同一条门禁（canAutoCharge），
+        // 否则用户被告知会扣、实际不会（仅提醒 / 外币 / 没选账户 / 账户已停用），到期才发现要手动处理
+        const auto = canAutoCharge(sub);
         n += notifyAll(ledgerWriterIds(sub.ledger_id), {
           kind: 'warn', ledgerId: sub.ledger_id,
           title: `试用即将结束：${sub.name}`,
-          body: `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${subAmountText(sub)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消 |${key}`,
+          body: (auto
+            ? `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用，之后将按 ${subAmountText(sub)} ${cycleLabel(sub.cycle, sub.cycle_n)}扣费，不想续就先去取消`
+            : `${tDays === 0 ? '今天' : tDays + ' 天后'}结束试用；这条订阅不会自动扣费（未开自动续费 / 外币 / 没选扣费账户 / 账户已停用），到期请手动记一笔`)
+            + ` |${key}`,
           link: '/subscriptions',
         });
       }

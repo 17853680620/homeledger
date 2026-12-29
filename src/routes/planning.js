@@ -131,11 +131,15 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
     const range = sch.budgetPeriodRange(b, new Date());
     const used = sch.budgetUsedInRange(b, range.start, range.end);
     const amount = Number(b.amount_cents);
+    const days = remainingDays(b, range);
     return {
       ...b, used, rangeLabel: range.label, sig: budgetSig(b),
       ratio: amount > 0 ? (used / amount) * 100 : 0,
       remain: amount - used,
-      dailyAllowance: Math.max(0, Math.round((amount - used) / Math.max(1, remainingDays(b, range)))),
+      // 区间已结束时为 null（视图显示「本周期已结束」而不是一个荒谬的「每天可用」）
+      daysLeft: days,
+      notStarted: todayStr() < range.start,
+      dailyAllowance: days > 0 ? Math.max(0, Math.round((amount - used) / days)) : null,
       scopeLabel: b.scope === 'overall' ? '总预算' : b.scope === 'category' ? `分类 · ${b.category_name || '未指定'}` : `账户 · ${b.account_name || '未指定'}`,
       periodLabel: { monthly: '每月', yearly: '每年', weekly: '每周', custom: '自定义' }[b.period] || '每月',
     };
@@ -155,9 +159,12 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
 
 function remainingDays(b, range) {
   const today = todayStr();
-  if (today < range.start) return 30;
-  if (today > range.end) return 1;
-  const d1 = new Date(`${today}T00:00:00`);
+  // 区间已结束：返回 0，调用方据此不显示「剩余每天可用」（原来返回 1，把全部剩余额度显示成「每天可用」，
+  // 用户照着这个数安排消费会严重误判）
+  if (today > range.end) return 0;
+  // 区间还没开始：按整个区间长度算（原来固定返回 30，一年期的自定义预算会被按 30 天摊）
+  const from = today < range.start ? range.start : today;
+  const d1 = new Date(`${from}T00:00:00`);
   // 区间终点可能是「这个月 31 号」的占位写法（SQL 用字符串比较没问题，但 2 月 / 30 天月份不存在 31 号）：
   // 直接喂给 new Date 会按日历进位（2026-02-31 → 03-03），剩余天数被多算、「剩余每天可用」被系统性算少。夹到当月最后一天。
   const endStr = txn.isValidDate(range.end) ? range.end : u.monthEnd(String(range.end).slice(0, 7));

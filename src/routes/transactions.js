@@ -162,7 +162,11 @@ router.get('/', auth.requireLogin, (req, res) => {
     pageSize: 40,
   };
   const result = txn.listTransactions(ledgerId, f);
+  // 显式的日期区间优先于月份：筛选表单里的日期框现在可见了，点完「本月」再填一个区间时两个都会提交，
+  // 交集常常是空的（用户以为「这段时间没有账」）。区间存在时把月份丢掉。
+  if (from || to) f.month = '';
   const form = fd.txFormData(ledgerId);
+  if (String(f.sort).startsWith('amount')) att.attachCounts(result.rows);
   // 标签名按 id 直接查：form.tags 只取使用次数前 100 个，标签多了以后被筛的那个可能不在里面，
   // 筛选条原来会显示成「#123」而不是标签名
   const tagName = f.tagId ? String(get('SELECT name FROM tags WHERE id = ? AND ledger_id = ?', f.tagId, ledgerId)?.name || '') : '';
@@ -170,7 +174,8 @@ router.get('/', auth.requireLogin, (req, res) => {
     title: '账单明细', activeNav: 'transactions',
     f, result, tagName,
     // 按金额排序时同一天的行会散开，按日分组会出现多个「同一天」的小计头（各带一个不同的本页合计，看着像重复入账）。
-    // 这时不分组：整页一组（txn-list 对没有日期的分组不渲染日期头）。
+    // 这时不分组：整页一组（txn-list 对没有日期的分组不渲染日期头，每行自己带日期）。
+    // groupByDate 里顺带做的 attachCounts（📎 标记）这里要补上，否则这一页的截图标记全消失。
     groups: String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }] : txn.groupByDate(result.rows),
     form, ignoredFilters, unsupported,
   });
@@ -602,14 +607,15 @@ router.post('/bulk', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     default:
       res.flash('error', '未知操作');
   }
-  // 删除 / 彻底删除 / 恢复之后列表变短：带着原页码回去可能落在空页上（还提示「还没有记录」），所以去掉页码
+  // 删除 / 彻底删除 / 恢复之后列表变短：带着原页码回去可能落在空页上（还提示「还没有记录」），所以去掉页码。
+  // 改分类 / 报销入账 / 标记待报销**保留页码**：它们常常不改变结果集（当前没有按分类 / 报销筛选时），
+  // 原来一律回第 1 页，翻页批量处理时每次都要重新翻回去；真离开了结果集也不会落在空页
+  //（listTransactions 会把越界页码夹到最后一页）。
   let backTo = auth.safeNext(req.body.back) || '/transactions';
-  // 改分类 / 报销入账 / 标记可报销同样会让被改的行离开当前筛选结果集（?category_id=X 下改分类、
-  // ?reimbursable=yes 下报销入账），带着原页码回去一样会落在空页上
   if (['delete', 'purge', 'restore', 'category', 'reimburse', 'reimbursable'].includes(action)) {
     try {
       const u = new URL(backTo, 'http://localhost');
-      u.searchParams.delete('page');
+      if (['delete', 'purge', 'restore'].includes(action)) u.searchParams.delete('page');
       backTo = u.pathname + u.search + u.hash;
     } catch { /* back 不是能解析的路径时原样回去 */ }
   }

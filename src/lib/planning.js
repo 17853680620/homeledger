@@ -230,7 +230,13 @@ function createRecurring(ledgerId, body = {}, userId) {
   let next = rawNext || todayStr();
   // 若首次执行日已过，自动推到下一个周期
   let guard = 0;
-  while (next < todayStr() && guard++ < 400) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });
+  while (next < todayStr() && guard++ < 5000) next = sch.advanceDate(next, { frequency, interval_n: intervalN, day_of_month: dayOfMonth });
+  // 推了 5000 期还在过去（按天 / 按周的规则填了十几年前）：这样的规则一创建就是积压状态，
+  // 调度器会把 90 天内、单轮最多 12 期一次性补进账户（按天就是 12 笔），用户完全没有预期。
+  // 原来守卫只有 400 期 —— 按天填两年前就会落进这个坑。直接拒绝，让用户填一个合理的第一期。
+  if (next < todayStr()) {
+    throw new Error('首次执行日太久远了：按这个周期推算仍然落在过去，规则一创建就会进入补扣（最多一次补 12 期）。请填今天或之后的日期');
+  }
 
   const info = run(
     `INSERT INTO recurring_rules (ledger_id, name, payload, frequency, interval_n, day_of_month, next_run_at,
@@ -281,11 +287,16 @@ function updateRecurring(ledgerId, id, body = {}, userId) {
   }
   // 显式改了执行日、但没传锚点日：按新的执行日重算。否则下一次推进会跳回旧日号 ——
   // 用户把执行日从 31 号改成 15 号，15 号入账后推进又回到 30/31，表单上「每月几号按下次执行日算」成了假话。
+  // 频率变成月付 / 年付时同样要重算：周付规则（创建于 1 号、day_of_month 存的是 1）改成月付而执行日不动时，
+  // 原来沿用旧日号 —— 下一期记完后执行日从 29 号跳回 1 号，账单周期错位。
   const nextChanged = !keepNext && next !== String(old.next_run_at || '').slice(0, 10);
+  const freqChanged = frequency !== old.frequency;
   const dayOfMonth = body.day_of_month === undefined
     ? (nextChanged && (frequency === 'monthly' || frequency === 'yearly')
         ? Math.max(1, Math.min(31, Number(next.slice(8, 10)) || 1))
-        : (old.day_of_month == null ? null : Number(old.day_of_month)))
+        : (freqChanged && (frequency === 'monthly' || frequency === 'yearly')
+            ? Math.max(1, Math.min(31, Number(next.slice(8, 10)) || 1))
+            : (old.day_of_month == null ? null : Number(old.day_of_month))))
     : (body.day_of_month ? Math.max(1, Math.min(31, Number(body.day_of_month) || 1)) : null);
   run(
     `UPDATE recurring_rules SET name=?, payload=?, frequency=?, interval_n=?, day_of_month=?,
