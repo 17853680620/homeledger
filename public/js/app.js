@@ -2396,6 +2396,19 @@
     sync();
   }
 
+  /** 登录页的「显示密码」：手机上输错一个字符看不出来，又没有别的补救办法（登录页也加载 app.js） */
+  function initPasswordToggle() {
+    const btn = document.getElementById('pw-toggle');
+    const input = document.getElementById('f-password');
+    if (!btn || !input) return;
+    btn.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      btn.textContent = show ? '隐藏密码' : '显示密码';
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     // 刚登出：打一个标记，bfcache 还原上一页时强制重载（见 pageshow 的注释）
     try {
@@ -2407,6 +2420,7 @@
     initOfflineHint();
     initKeyboardOffset();
     initSubmitGuard();
+    initPasswordToggle();
     initSidebar();
     initNavDrawer();
     initNativeBack();

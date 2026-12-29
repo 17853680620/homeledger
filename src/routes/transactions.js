@@ -231,12 +231,16 @@ router.get('/new', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const type = Object.hasOwn(TXN_TYPE_MAP, req.query.type) ? req.query.type : 'expense';
   const form = fd.txFormData(ledgerId);
+  // 默认账户：显式参数 > **上次用过的账户**（本账本、仍在用）> 第一个账户。
+  // 原来永远回到第一个账户：连着记五六笔时每笔都要重新选账户，而多数人固定用一两个账户。
+  const lastAccId = Number((req.session && req.session.lastTxnAccountId) || 0);
+  const lastAcc = lastAccId ? form.accounts.find((a) => Number(a.id) === lastAccId) : null;
   const prefill = {
     type,
     amount: req.query.amount || '',
     txn_date: req.query.date || todayStr(),
     category_id: req.query.category_id || '',
-    account_id: req.query.account_id || (form.accounts[0] ? form.accounts[0].id : ''),
+    account_id: req.query.account_id || (lastAcc ? lastAcc.id : (form.accounts[0] ? form.accounts[0].id : '')),
     // AI 文字记账识别出转账时带着转入账户过来预选；转账必须两个账户都选好，否则内核会拦
     to_account_id: req.query.to_account_id || '',
     note: req.query.note || '',
@@ -272,7 +276,17 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     assertAmountWritable(data);
     const id = txn.createTransaction(ledgerId, req.session.userId, data);
     auth.audit(req, 'txn.create', { entity: 'transaction', entityId: id, ledgerId, detail: `${data.type} ${(data.amount_cents / 100).toFixed(2)}` });
+    // 记住这次用的账户：下次打开「记一笔」默认选它（原来永远回到第一个账户，连着记时每笔都要重选）
+    if (req.session && data.account_id) req.session.lastTxnAccountId = Number(data.account_id);
     if (wantsJson) return res.json({ ok: true, id, redirect: '/transactions' });
+    // 「保存并再记一笔」：直接回到空白表单，带上刚用的账户 / 类型 / 日期
+    if (req.body.again) {
+      const qs = new URLSearchParams({
+        account_id: String(data.account_id || ''), type: String(data.type || 'expense'), date: String(data.txn_date || todayStr()),
+      });
+      res.flash('success', '已记一笔 ✓，可以继续记下一笔');
+      return res.redirect('/transactions/new?' + qs.toString());
+    }
     res.flash('success', '已记一笔 ✓');
     res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {

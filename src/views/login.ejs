@@ -18,7 +18,11 @@
   </div>
   <div class="field">
     <label for="f-password">密码</label>
-    <input type="password" name="password" autocomplete="current-password" required id="f-password">
+    <%# 手机上输错一个字符看不出来、又没有别的补救办法：加一个「显示密码」开关（app.js 绑定，登录页也加载它） %>
+    <div class="row" style="gap:8px;align-items:center">
+      <input type="password" name="password" autocomplete="current-password" required id="f-password" style="flex:1;min-width:0">
+      <button class="btn btn-sm" type="button" id="pw-toggle" aria-pressed="false" aria-controls="f-password">显示密码</button>
+    </div>
   </div>
   <button class="btn btn-primary btn-block btn-lg" type="submit">登录</button>
 </form>

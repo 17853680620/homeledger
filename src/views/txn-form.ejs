@@ -251,6 +251,13 @@
           <button class="btn btn-primary btn-lg" type="submit" id="submit-btn" style="flex:1"><%= mode === 'edit' ? '保存修改' : '保存这一笔' %></button>
           <a class="btn btn-lg" href="<%= back %>">取消</a>
         </div>
+        <% if (mode === 'create') { %>
+        <%# 连着记好几笔时不用每次跳回列表再点「记一笔」：保存后直接回到空白表单，
+            带上刚用的账户 / 类型 / 日期（服务端记住上次用的账户，见 routes/transactions.js 的 GET /new） %>
+        <div class="row mt8">
+          <button class="btn btn-block" type="submit" name="again" value="1" id="submit-again-btn">保存并再记一笔</button>
+        </div>
+        <% } %>
         <% if (mode === 'edit') { %>
         <div class="mt12">
           <div class="kv"><span class="k">创建时间</span><span class="v mono"><%= helpers.fmtDateTime(t.created_at) %></span></div>

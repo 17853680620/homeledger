@@ -12,6 +12,7 @@
  *   ⑨ 四个表单校验失败后的原样回填：名字与金额原文都要还在（会话草稿 / 400 重渲染两条路径）
  *   ⑩ 开放 API 的账户停用与恢复：方向不能反、restore="false" 不能当真值（全仓唯一「文档写了、测试没有」的路由）
  *   ⑪ 未分类筛选：明细 / 搜索 / 导出三个入口都能按「未分类」筛（category_id=none），非法值仍然点名忽略
+ *   ⑫ 连续记账（默认账户 = 上次用过的、「保存并再记一笔」回到空白表单）与通知中心「只看未读」
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
@@ -484,6 +485,39 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     const bad = await admin.get('/transactions?category_id=abc');
     check('非法分类值仍然点名「已忽略」（不能静默丢掉）',
       bad.status === 200 && /这一项不是合法的筛选值/.test(bad.text), `HTTP ${bad.status}`);
+  }
+
+  /* ------------------------------ ⑫ 连续记账与通知筛选 ------------------------------ */
+  {
+    const accs = many(db, 'SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 ORDER BY id', ledgerId).map((r) => Number(r.id));
+    const firstAcc = accs[0];
+    const otherAcc = accs.length > 1 ? accs[1] : firstAcc;
+    // 先用「非列表第一个」的账户记一笔，让会话记住它
+    await admin.post('/transactions', {
+      type: 'expense', amount: '3.21', txn_date: today, account_id: String(otherAcc), category_id: String(catId), merchant: '连续记账回归',
+    });
+    const page = await admin.get('/transactions/new');
+    const selOf = (text) => (text.match(/<select[^>]*name="account_id"[^>]*>([\s\S]*?)<\/select>/) || [])[1] || '';
+    const selectedOf = (text) => Number((selOf(text).match(/<option value="(\d+)"[^>]*selected/) || [])[1] || 0);
+    const selected = selectedOf(page.text);
+    check('记一笔默认选中上次用过的账户（不是列表第一个）',
+      selected === otherAcc && (otherAcc === firstAcc || selected !== firstAcc),
+      `选中=${selected} 上次用的=${otherAcc} 列表第一个=${firstAcc}`);
+
+    const again = await admin.post('/transactions', {
+      type: 'expense', amount: '3.22', txn_date: today, account_id: String(otherAcc), category_id: String(catId),
+      merchant: '连续记账回归 2', again: '1',
+    });
+    check('「保存并再记一笔」回到空白表单并带上刚用的账户',
+      again.status === 200 && selectedOf(again.text) === otherAcc && !/value="3\.22"/.test(again.text),
+      `HTTP ${again.status} 选中=${selectedOf(again.text)}`);
+  }
+  {
+    const allN = await admin.get('/notifications');
+    const unreadN = await admin.get('/notifications?unread=1');
+    check('通知中心支持「只看未读」视图',
+      allN.status === 200 && unreadN.status === 200 && allN.text.includes('只看未读') && unreadN.text.includes('只看未读（已开启）'),
+      `HTTP ${allN.status}/${unreadN.status}`);
   }
 
   db.close();

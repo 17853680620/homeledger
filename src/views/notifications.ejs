@@ -1,13 +1,17 @@
 <div class="row between mb12">
-  <div class="muted small">共 <%= total %> 条通知，未读 <%= unread %> 条<% if (total > rows.length) { %>（只显示最近 <%= rows.length %> 条）<% } %></div>
-  <form method="post" action="/notifications/read-all">
-    <input type="hidden" name="_csrf" value="<%= csrf %>">
-    <button class="btn btn-sm" type="submit">全部标为已读</button>
-  </form>
+  <div class="muted small">共 <%= total %> 条通知，未读 <%= unread %> 条<% if (!onlyUnread && total > rows.length) { %>（只显示最近 <%= rows.length %> 条）<% } %></div>
+  <div class="row" style="gap:8px">
+    <%# 通知只增不减（带去重键的删了同一期会重新提醒），已读的越积越多会把要处理的挤到后面：给一个只看未读的视图 %>
+    <a class="chip <%= onlyUnread ? 'primary' : '' %>" <%- onlyUnread ? 'aria-current="true"' : '' %> href="/notifications<%= onlyUnread ? '' : '?unread=1' %>"><%= onlyUnread ? '只看未读（已开启）' : '只看未读' %></a>
+    <form method="post" action="/notifications/read-all">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn btn-sm" type="submit">全部标为已读</button>
+    </form>
+  </div>
 </div>
 
 <% if (!rows.length) { %>
-  <div class="card"><div class="empty">还没有通知<div class="small mt8">预算超支、账单到期、借贷到期时会在这里提醒你</div></div></div>
+  <div class="card"><div class="empty"><%= onlyUnread ? '没有未读的通知' : '还没有通知' %><div class="small mt8">预算超支、账单到期、借贷到期时会在这里提醒你</div></div></div>
 <% } else { %>
   <div class="card">
     <% rows.forEach(function(n){ %>

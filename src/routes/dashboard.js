@@ -260,18 +260,21 @@ router.get('/search', auth.requireLogin, (req, res) => {
 /* --------------------------------- 通知中心 -------------------------------- */
 
 router.get('/notifications', auth.requireLogin, (req, res) => {
+  // 「只看未读」：通知只增不减（带去重键的行不能删 —— 删了同一期会重新提醒，要真删得加一列「已归档」，
+  // 属 schema 变更），已读的越积越多会把要处理的挤到后面去；有个只看未读的视图就够用了
+  const onlyUnread = req.query.unread === '1';
   // 按时间倒序而不是「未读优先」：未读优先 + 硬截 200 条时，被挤出去的是最旧的已读通知，
   // 页面却写着「只显示最近 200 条」—— 用户以为按时间看得到，实际永远看不到
   const rows = all(
     `SELECT n.*, l.name AS ledger_name FROM notifications n LEFT JOIN ledgers l ON l.id = n.ledger_id
-     WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 200`,
+     WHERE n.user_id = ?${onlyUnread ? ' AND n.is_read = 0' : ''} ORDER BY n.id DESC LIMIT 200`,
     req.session.userId
   );
   // 列表硬截 200 条：把真实总数一起给页面，截断了要说清楚（否则「共 N 条」是假的，200 条以外的通知用户永远看不到）
   const total = Number(get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?', req.session.userId)?.c || 0);
   // 未读数按全表算：按当前这 200 条算会和侧栏角标（也是全表 COUNT）对不上
   const unread = Number(get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', req.session.userId)?.c || 0);
-  res.render('notifications', { title: '通知中心', activeNav: 'notifications', rows, total, unread });
+  res.render('notifications', { title: '通知中心', activeNav: 'notifications', rows, total, unread, onlyUnread });
 });
 
 router.post('/notifications/read-all', auth.requireLogin, (req, res) => {
