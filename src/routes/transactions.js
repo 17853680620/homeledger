@@ -253,13 +253,21 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
     res.flash('success', '已记一笔 ✓');
     res.redirect(auth.safeNext(req.body.back) || '/transactions');
   } catch (e) {
-    if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
+    // 数据库故障（锁 / 磁盘满 / 约束冲突）是服务端问题：原来原样把 e.message 回给用户（表名、列名、
+    // "database is locked" 都漏出去），状态码也固定 400 —— 调用方会当成「参数错了、别重试」
+    const FALLBACK = '保存失败，请稍后重试';
+    const msg = u.userMessage(e, FALLBACK);
+    const dbDown = msg !== String((e && e.message) || e || '');
+    if (wantsJson) {
+      if (dbDown) return res.status(503).json({ ok: false, code: 'db_unavailable', retryable: true, error: '数据库暂时不可用，请稍后重试' });
+      return res.status(400).json({ ok: false, error: msg });
+    }
     const form = fd.txFormData(ledgerId);
     const echo = echoForm(req.body, data);
     res.status(400).render('txn-form', {
       title: '记一笔', activeNav: 'new', mode: 'create', form,
       t: { ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
-      splitRows: echo.splitRows, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
+      splitRows: echo.splitRows, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: msg,
     });
   }
 });
@@ -309,7 +317,7 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       // 「保存修改」就会静默覆盖别处刚做的修改（表单里还是他自己那一版，界面上看不出别处改了什么）。
       // 保留旧签名 → 第二次提交继续被拒，只能刷新页面重新编辑。
       sig: String(req.body.expect_sig || '').trim() || txn.contentSignature(id, ledgerId),
-      back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: e.message,
+      back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: u.userMessage(e, '保存失败，请稍后重试'),
     });
   }
 });

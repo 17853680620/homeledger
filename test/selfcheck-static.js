@@ -3892,8 +3892,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('登出清缓存并打标记；bfcache 还原时强制重载（返回键看不到上一位用户的页面）',
     authRoutes.includes('res.set(\'Clear-Site-Data\', \'"cache", "storage"\');')
     && authRoutes.includes("res.redirect('/login?loggedout=1')")
-    && appJs.includes("sessionStorage.setItem('hl-logged-out', '1')")
-    && appJs.includes("sessionStorage.removeItem('hl-logged-out')") && appJs.includes('window.location.reload();'), '');
+    && appJs.includes("localStorage.setItem('hl-logged-out', String(Date.now()))")
+    && appJs.includes("localStorage.getItem('hl-logged-out')") && appJs.includes('performance.timeOrigin')
+    && appJs.includes('window.location.reload();'), '');
   ok('postJson 带出 HTTP 状态码；单笔删除遇网络异常 / 5xx 说「结果不确定」',
     appJs.includes('data.httpStatus = res.status;')
     && appJs.includes("toast('这次删除是否完成不确定，请刷新页面核对（别急着再点一次）', 'warn')"), '');
@@ -4832,6 +4833,49 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     mcp.includes('async (args, ctx) => {') && mcp.includes('runOpenAiBill(req, args, ctx && ctx.signal)'), '');
   ok('AI 面板响应只在一条都没留下时才附 low_confidence（不再与 items 重复）',
     aiRoute.includes('low_confidence: usable.length ? [] : (result.low_confidence || []),'), '');
+}
+
+// 第一百五十八批：第十七轮审计（会话 / 前端状态 / HTTP 错误处理 / 缓存头 / 静态资源版本戳）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const authLib = read('src/lib/auth.js');
+  const server158 = read('server.js');
+  const openapi158 = read('src/routes/openapi.js');
+  const txnRoute = read('src/routes/transactions.js');
+  const reports158 = read('src/routes/reports.js');
+  const admin158 = read('src/routes/admin.js');
+  const appJs158 = read('public/js/app.js');
+  const layout158 = read('src/views/layout.ejs');
+  const blank158 = read('src/views/layout-blank.ejs');
+  const flow158 = read('src/lib/import-flow.js');
+  ok('匿名 CSRF 令牌复用已有的有效 cookie（多标签页 / 后退不再 403）',
+    authLib.includes('const existing = readCookie(req, ANON_CSRF_COOKIE);')
+    && authLib.includes('if (existing && verifyAnonCsrf(existing, existing)) return existing;'), '');
+  ok('会话失效后的表单提交有提示，next 不再指向 POST 路径',
+    authLib.includes("res.flash('error', '登录已过期，请重新登录后重新填写')")
+    && authLib.includes("const isForm = !['GET', 'HEAD'].includes(req.method);")
+    && authLib.includes("safeNext(req.get ? req.get('referer') : ''"), '');
+  ok('导入预览区分「账本已切换」与「过期」',
+    flow158.includes('当前账本已经切换（这份预览属于另一个账本）') && flow158.includes('这份预览不是你上传的'), '');
+  ok('body-parser 家族按客户端错误回；早期错误给自带页面（不吐裸卡片）',
+    server158.includes("if (errType === 'request.aborted') return res.destroy();")
+    && server158.includes('请求无法处理（编码或格式不受支持）')
+    && server158.includes('res.locals.assetV === undefined'), '');
+  ok('开放 API：解析错误不回显请求体片段；未知路径回 JSON 404',
+    openapi158.includes("code: 'not_found', retryable: false, error: '接口不存在'")
+    && openapi158.includes("console.warn('[openapi] 请求体无法解析:'"), '');
+  ok('记一笔 / 编辑失败不把数据库原文给用户，数据库故障回 503 可重试',
+    txnRoute.includes('const msg = u.userMessage(e, FALLBACK);')
+    && txnRoute.includes("code: 'db_unavailable', retryable: true"), '');
+  ok('报表 top_id 走 parseIdParam（重复参数不再让子分类整块空白）',
+    reports158.includes('u.parseIdParam(req.query.top_id)'), '');
+  ok('备份下载与两个导出标 private, no-store',
+    (admin158.match(/res\.setHeader\('Cache-Control', 'private, no-store'\)/g) || []).length === 3, '');
+  ok('主布局与登录 / 注册 / 初始化页的图标、清单都带版本戳',
+    layout158.includes('icon-512.png?v=<%= assetV.manifest %>') && blank158.includes('manifest.webmanifest?v='), '');
+  ok('登出标记跨标签页（localStorage + 时间戳）',
+    appJs158.includes("localStorage.setItem('hl-logged-out', String(Date.now()))")
+    && appJs158.includes('at > performance.timeOrigin'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

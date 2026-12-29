@@ -2096,10 +2096,26 @@ router.get('/attachments/:id', (req, res) => {
   res.sendFile(found.abs);
 });
 
+// 没匹配到任何开放 API 路由：回 JSON 404。落到 app 级兜底的话给的是一整页 HTML —— 智能体与脚本拿不到
+// code / retryable，路径拼错与方法写错在响应上完全无法区分
+router.use((req, res) => {
+  res.status(404).json({ ok: false, code: 'not_found', retryable: false, error: '接口不存在' });
+});
+
 // 读端点（GET）没有各自的 try/catch：数据库故障会冒到 server.js 的兜底，给的是没有 code / retryable 的裸 500 ——
 // 智能体在最该重试的场景里判不出来。统一接住并交给 sendApiError → 503 + db_unavailable + retryable:true
 router.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
+  // 请求体解析失败 / 超限是客户端错误：与 server.js 的兜底同一形状。原来直接交给 sendApiError ——
+  // 400 会把 V8 的解析原文（里面带请求体片段，可能含令牌 / 金额 / 备注）回给调用方，413 的 code 也变成 invalid_request
+  const type = err && err.type;
+  if (type === 'entity.parse.failed') {
+    console.warn('[openapi] 请求体无法解析:', req.method, req.path);
+    return res.status(400).json({ ok: false, code: 'invalid_request', retryable: false, error: '请求体不是合法的 JSON' });
+  }
+  if (type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, code: 'payload_too_large', retryable: false, error: '请求体过大' });
+  }
   sendApiError(res, err);
 });
 

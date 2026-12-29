@@ -71,7 +71,9 @@ router.get('/reports', auth.requireLogin, (req, res) => {
 
   const sum = txn.summary(ledgerId, range.start, range.end);
   const cats = txn.categoryBreakdown(ledgerId, range.start, range.end, kind);
-  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, req.query.top_id || null);
+  // 重复参数（?top_id=1&top_id=2）会被 Express 解析成数组，Number(数组) 是 NaN、node:sqlite 绑成 NULL，
+  // 结果子分类整块空白且没有任何提示；非法值一律按「没传」处理
+  const subcats = txn.subcategoryBreakdown(ledgerId, range.start, range.end, kind, u.parseIdParam(req.query.top_id));
   const trend = txn.monthlyTrend(ledgerId, 12);
   const days = txn.dailyBreakdown(ledgerId, range.start, range.end);
   // 区间超过两年时走势按月降采样：按天画几千个点，单页 SVG 会到几十万字节、浏览器渲染卡顿。

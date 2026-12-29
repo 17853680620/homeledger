@@ -563,6 +563,16 @@ app.use((err, req, res, _next) => {
   if (err && err.type === 'entity.too.large') {
     return res.status(413).json({ ok: false, code: 'payload_too_large', retryable: false, error: '请求体过大' });
   }
+  // body-parser 家族还有几类客户端错误（charset / encoding 不支持、请求体长度对不上、verify 失败）：
+  // 原来它们落进下面的 500 分支 —— 状态码错、每次都打完整堆栈（匿名扫描器刷一次就能灌日志）。
+  // 客户端中途断开（request.aborted）没有响应可写，直接收掉连接。
+  const errType = err && err.type;
+  if (errType === 'request.aborted') return res.destroy();
+  if (typeof errType === 'string' && /^(?:charset|encoding|entity\.verify|request)\./.test(errType)) {
+    const status = Number(err.status) === 415 ? 415 : 400;
+    console.warn('[warn] 请求无法处理:', req.method, req.path, 'type=' + errType);
+    return res.status(status).json({ ok: false, code: 'invalid_request', retryable: false, error: '请求无法处理（编码或格式不受支持）' });
+  }
   // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息。
   // 带上方法 / 路径 / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因
   console.error('[error]', req.method, req.path,
@@ -571,6 +581,15 @@ app.use((err, req, res, _next) => {
   const message = '服务器内部错误，请稍后重试';
   if ((req.headers.accept || '').includes('application/json') || req.xhr) {
     return res.status(500).json({ ok: false, code: 'internal_error', retryable: true, error: message });
+  }
+  // 请求若在 locals / 布局包装装上之前就挂了，res.render 还是原始的：直接渲染 error 只会吐出一张
+  // 没有 <html>、没有 CSS、没有导航的裸卡片。给一份自带的最小页面。
+  if (!res.locals || res.locals.assetV === undefined) {
+    return res.status(500).type('html').send('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+      + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>出错了</title></head>'
+      + '<body style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:40px">'
+      + '<h1 style="font-size:20px;margin:0 0 8px">出错了</h1><p>服务器内部错误，请稍后重试。</p>'
+      + '<p><a href="/">回到总览</a></p></body></html>');
   }
   res.status(500).render('error', { title: '出错了', message });
 });

@@ -1198,6 +1198,7 @@ router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req
   const { sql, params } = txn.buildWhere(ledgerId, f);
   const name = `账单_${ledger.name}_${f.from || '全部'}_${f.to || '全部'}_不含回收站.csv`;
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Cache-Control', 'private, no-store');
   // RFC 6266：只有 filename* 会被浏览器解码，filename 按字面用 —— 中文名塞进 filename= 会被存成一串 %E8%B4%A6…
   res.setHeader('Content-Disposition', `attachment; filename="homeledger-export.csv"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.setHeader('X-Export-Scope', 'active-only');
@@ -1280,6 +1281,7 @@ router.get('/export/json', auth.requireLogin, auth.requireLedgerWrite, async (re
       .join(',\n');
     // 响应头放在第一次写之前：前面若抛错（读库失败），还能干净地交给错误处理页
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, no-store');
     // 同 CSV：filename 给 ASCII 兜底，中文名走 filename*（RFC 6266）
     res.setHeader('Content-Disposition', `attachment; filename="homeledger-export.json"; filename*=UTF-8''${encodeURIComponent(name)}`);
     res.setHeader('X-Export-Scope', 'active-only');
@@ -1442,6 +1444,9 @@ router.post('/backup/db', auth.requireLogin, auth.requireAdmin, backupInflight, 
     auth.audit(req, 'backup.download', { detail: `${bytes} 字节 sha256=${sha256 || '未算出'}` });
     // 客户端停止读取但不关连接时，别让这个名额与临时副本被长期占着
     res.setTimeout(10 * 60 * 1000, () => { try { res.destroy(); } catch { /* 已结束 */ } });
+    // 整库备份里有 password_hash / session.secret / api_tokens.token_hash：express 的 res.download 默认给
+    // `public, max-age=0`，共享代理可以合法地把它存下来。显式标成不缓存。
+    res.setHeader('Cache-Control', 'private, no-store');
     res.download(target, `homeledger-${todayStr()}.db`, (err) => {
       try { fs.unlinkSync(target); } catch { /* ignore */ }
       if (err && !res.headersSent) next(err);

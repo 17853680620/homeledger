@@ -342,7 +342,20 @@ function requireLogin(req, res, next) {
     if (req.xhr || (req.headers.accept || '').includes('application/json')) {
       return res.status(401).json({ ok: false, error: '未登录', redirect: '/login' });
     }
-    return res.redirect('/login?next=' + encodeURIComponent(req.originalUrl));
+    // 会话失效后从还开着的页面提交（另一个标签页改了密码 / 账号被禁用 / 登出 / 30 天到期）：
+    // 原来一句提示都没有就跳登录页，填好的金额、分摊、标签全部丢；而且 next 用的是 req.originalUrl ——
+    // 那是 POST 路径，登录后 GET 它会 404 或落到别的页面。
+    const isForm = !['GET', 'HEAD'].includes(req.method);
+    if (isForm && typeof res.flash === 'function') res.flash('error', '登录已过期，请重新登录后重新填写');
+    let back = '/';
+    if (!isForm) {
+      back = safeNext(req.originalUrl) || '/';
+    } else {
+      // 表单提交没有「回到这一页」可言：回提交前那一页（同源 Referer），没有就回首页
+      const ref = safeNext(req.get ? req.get('referer') : '', req.get ? req.get('host') : null);
+      if (ref) back = ref;
+    }
+    return res.redirect('/login?next=' + encodeURIComponent(back));
   }
   next();
 }
@@ -505,6 +518,10 @@ function csrfToken(req, res) {
     return req.session.csrf;
   }
   if (!ANON_CSRF_PATHS.test(req.path || '')) return req.session?.csrf || '';
+  // 已经下发过、且仍然有效的匿名令牌直接复用：每次 GET 都重签会把 cookie 覆盖掉，另一个标签页
+  // （或后退回来的那一页）手里的表单令牌立刻失效 → 403「安全令牌校验失败」，用户名密码要重打
+  const existing = readCookie(req, ANON_CSRF_COOKIE);
+  if (existing && verifyAnonCsrf(existing, existing)) return existing;
   const token = issueAnonCsrf();
   if (typeof res?.cookie === 'function') {
     res.cookie(ANON_CSRF_COOKIE, token, {

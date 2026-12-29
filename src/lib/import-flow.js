@@ -156,8 +156,16 @@ function commitImport({ ledgerId, userId, token, autoCreateAccount = true, inclu
   const key = String(token || '');
   const cached = previewCache.get(key);
   // 预览是「谁上传谁提交」：同账本的其他成员拿到 token 也不该替别人提交
-  if (!cached || cached.ledgerId !== ledgerId || cached.userId !== userId) {
+  if (!cached) {
     throw new Error('预览已过期，请重新上传文件');
+  }
+  // 账本 / 提交人对不上与「过期」不是一回事：多标签页切了账本时令牌其实还在，说成过期会让人白等 30 分钟
+  // 或重传重解析（前端按「预览已过期」把按钮永久置灰，切回原账本也点不动）
+  if (cached.ledgerId !== ledgerId) {
+    throw new Error('当前账本已经切换（这份预览属于另一个账本）：请切回原账本后再确认导入');
+  }
+  if (cached.userId !== userId) {
+    throw new Error('这份预览不是你上传的（同一账本的其他成员上传的）：请重新上传文件');
   }
   // 过期时间在这里也守一道：清扫是每 5 分钟一次，光靠它会多出几分钟的宽限
   if (Date.now() - cached.createdAt > PREVIEW_TTL_MS) {

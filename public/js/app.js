@@ -2166,12 +2166,14 @@
       // 登出后按返回键：bfcache 会原样还原上一位用户渲染好的页面（服务端会话已销毁，但还原不需要会话）。
       // 登出响应带 Clear-Site-Data，登录页也会打标记；这里兜底强制重载，让服务端重新鉴权。
       try {
-        if (sessionStorage.getItem('hl-logged-out') === '1') {
-          sessionStorage.removeItem('hl-logged-out');
+        // 标记放 localStorage（sessionStorage 按标签页隔离，别的标签页根本看不到）+ 登出时刻：
+        // 只有「这次登出发生在我这一页渲染之后」才强制重载，重新登录后渲染的页面不会被误伤
+        const at = Number(localStorage.getItem('hl-logged-out') || 0);
+        if (at && at > performance.timeOrigin) {
           window.location.reload();
           return;
         }
-      } catch (err) { /* 隐私模式下没有 sessionStorage：靠 Clear-Site-Data 那一层 */ }
+      } catch (err) { /* 隐私模式下没有 localStorage：靠 Clear-Site-Data 那一层 */ }
       $$('[data-hl-guarded="1"]').forEach((b) => {
         b.disabled = false;
         delete b.dataset.hlGuarded;
@@ -2368,7 +2370,7 @@
     // 刚登出：打一个标记，bfcache 还原上一页时强制重载（见 pageshow 的注释）
     try {
       if (location.pathname === '/login' && new URLSearchParams(location.search).has('loggedout')) {
-        sessionStorage.setItem('hl-logged-out', '1');
+        localStorage.setItem('hl-logged-out', String(Date.now()));
       }
     } catch (err) { /* 没有 sessionStorage 就靠 Clear-Site-Data */ }
     toastBox(); // live region 先注册好，之后的 toast 才播报得出来
