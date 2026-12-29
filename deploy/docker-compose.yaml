@@ -40,3 +40,29 @@ services:
     # host-gateway = 容器所在网络的网关（也就是宿主机），**不依赖 NAS 的局域网 IP 变不变**
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # 外部健康探针（独立容器，随应用一起部署）。
+  # 为什么单独一个容器而不是应用里的定时任务：应用容器挂了它还在跑，能把「挂了」喊出去；
+  # 而 /healthz 的 checks 里的磁盘剩余空间、外键迁移状态、时区，是「服务还活着但已经在错」，
+  # 应用自己不会喊。告警走部署目录 .env 里的 ALERT_WEBHOOK_URL（wxpush），没有就只记日志不发。
+  # ⚠️ 这个容器不能崩：部署脚本的健康检查会遍历 compose 里的所有容器，探针 crash-loop 会被判成部署失败而回滚。
+  hl-healthz-probe:
+    image: ${IMAGE:?IMAGE 必须由流水线注入}:${TAG:?TAG 必须由流水线注入}
+    container_name: hl-healthz-probe
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PROBE_URL=http://homeledger:5111/healthz
+      - PROBE_PUBLIC_URL=${PROBE_PUBLIC_URL:-https://ledger.zhanghaiqiang.top/healthz}
+      - PROBE_INTERVAL_SEC=300
+      - PROBE_DISK_LOW=10
+    command: ["node", "--no-warnings", "probe/healthz-probe.js"]
+    depends_on:
+      - homeledger
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    mem_limit: 128m

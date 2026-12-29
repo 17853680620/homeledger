@@ -202,3 +202,33 @@ Jenkins 中止构建（或撞 30 分钟超时）时，它杀掉的是 `docker ru
   需要人工确认后再决定是否回滚。信号真的传到脚本时，它会把现场（状态文件 / 容器镜像与健康）打进构建日志并以 143 退出。
 - 脚本会忽略 SIGPIPE：客户端被杀后它的 stdout 没人读，日志写不出去也不会让部署在半截死掉。
 
+## 运行时健康探针（`hl-healthz-probe`）
+
+`deploy/docker-compose.yaml` 里的第二个服务，随应用一起部署（同一个镜像，命令换成 `node probe/healthz-probe.js`）。
+它每 5 分钟打一次 `/healthz`，异常时发微信（wxpush），恢复时再发一条。
+
+**为什么是独立容器**：应用容器挂了、或者反代 / 隧道断了，只有外部探针看得见；而 `/healthz` 的 `checks` 里的
+数据目录剩余空间、外键迁移状态、时区，是「服务还活着但已经在错」（磁盘写满 / 迁移中止 / 时区落到 UTC），应用自己不会喊。
+
+判据（都是 `/healthz` 的 `checks`）：`ok` 不为 true、HTTP 非 200、响应不是 JSON、`disk.freePct` 低于
+`PROBE_DISK_LOW`（默认 10）、`fk.failed`、`tz` 为空 / UTC / Etc/Unknown；另外应用本身正常但 `PROBE_PUBLIC_URL`
+不通时也报（公网入口坏了）。**同一个问题连续两次才发**（部署重启、网络抖动都会让单次探针失败），异常持续时最多每
+`PROBE_REMIND_SEC`（默认 6 小时）重提一次，恢复时发一条「已恢复」。
+
+告警地址来自部署目录 `.env` 的 `ALERT_WEBHOOK_URL`（没有就只记日志、不发）；`ALERT_WX_BASE_URL` 可选，
+默认 `https://wxpush.zhanghaiqiang.top`（不带的话 go-wxpush 会把详情页指到它自带的第三方域名）。
+
+```sh
+# 看探针在做什么 / 有没有发出去
+docker logs --tail 50 hl-healthz-probe
+
+# 验证推送通道（发一条自测消息就退出，不影响正在跑的探针）
+docker exec -e PROBE_TEST_SEND=1 hl-healthz-probe node --no-warnings probe/healthz-probe.js
+```
+
+⚠️ **这个容器不能崩**：部署脚本的健康检查遍历 compose 里的所有容器，探针 crash-loop 会被判成部署失败而回滚一次正常发布。
+脚本里兜住了未捕获异常与未处理的 Promise 拒绝；真要改它，先确认它还能常驻。
+
+⚠️ 容器名**故意不叫 homeledger**：`precheck-orphans.sh` / `restore-drill.sh` / `swap-db.sh` 都按 `^homeledger$` 精确匹配容器，
+带前缀的名字会被它们误认成应用容器。
+
