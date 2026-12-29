@@ -639,10 +639,11 @@ module.exports = ({
 
     server.registerTool('record_transactions', TOOL_CONFIGS.record_transactions, async (args) => runTool(() => createOpenTransactions(req, args)));
 
-    server.registerTool('recognize_bill', TOOL_CONFIGS.recognize_bill, async (args) => {
+    server.registerTool('recognize_bill', TOOL_CONFIGS.recognize_bill, async (args, ctx) => {
       let out;
       try {
-        out = await runOpenAiBill(req, args);
+        // 客户端取消 / 连接断开时 ctx.signal 会 abort：传下去，别让上游模型调用照跑（白烧一次视觉模型的钱）
+        out = await runOpenAiBill(req, args, ctx && ctx.signal);
       } catch (e) {
         return failResult(e);
       }

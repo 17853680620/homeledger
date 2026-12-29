@@ -716,6 +716,12 @@ async function runOpenAiBillInner(req, body, signal) {
     draftImages = draft.imageIds;
     engine = 'draft';
   } else {
+    // 视觉模型按次计费、每次最多 6 张图：真正调模型的识别请求单独一档限流（每令牌 10 次 / 分钟），
+    // 泄露的写令牌不能按通用档的 120 次 / 分钟烧模型。放在这里而不是入口：参数错、确认草稿（confirm + draft_id）
+    // 都不会调模型，不该占这一档
+    if (!rateLimit.hit(`open-bill:${req.openAuth.tokenId}`, 10, 60 * 1000)) {
+      throw apiErr('rate_limited', 429, '账单识别请求过于频繁，请稍后重试');
+    }
     const result = await ai.analyzeBill({ images, text, ledgerId, signal });
     items = result.items;
     engine = result.engine;

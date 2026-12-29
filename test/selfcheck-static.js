@@ -4819,6 +4819,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('记一笔页的 from_ai 死代码已删', !txnRoute.includes('from_ai'), '');
 }
 
+// 第一百五十七批：AI 侧三条（识别限流档 / MCP 传 signal / low_confidence 不重复）
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const openapi = read('src/routes/openapi.js');
+  const mcp = read('src/routes/mcp.js');
+  const aiRoute = read('src/routes/ai.js');
+  ok('识别请求单独一档限流（每令牌 10 次 / 分钟，只数真正调模型的；确认草稿不占档）',
+    openapi.includes('open-bill:') && openapi.includes('10, 60 * 1000')
+    && openapi.includes("throw apiErr('rate_limited', 429,") && openapi.includes('const result = await ai.analyzeBill('), '');
+  ok('MCP 的 recognize_bill 把 ctx.signal 传给上游模型调用',
+    mcp.includes('async (args, ctx) => {') && mcp.includes('runOpenAiBill(req, args, ctx && ctx.signal)'), '');
+  ok('AI 面板响应只在一条都没留下时才附 low_confidence（不再与 items 重复）',
+    aiRoute.includes('low_confidence: usable.length ? [] : (result.low_confidence || []),'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;
