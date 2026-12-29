@@ -8,7 +8,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const sch = require('../lib/scheduler');
 const planning = require('../lib/planning');
-const { failFlash, logRouteFail } = require('../lib/route-fail');
+const { failFlash, failSystem } = require('../lib/route-fail');
 
 /**
  * 预算 / 储蓄目标编辑表单的乐观锁签名。两个表单都是**整表覆盖**：过期页面提交会把别人刚改的字段静默回滚，
@@ -19,31 +19,35 @@ const { failFlash, logRouteFail } = require('../lib/route-fail');
 /** 校验失败时把提交上来的值原样回填（存在会话里，跳回列表页时渲染一次就清；口径与账户第 163 批一致） */
 function echoBudget(body) {
   const last = (k) => [].concat(body[k] === undefined ? [] : body[k]).pop();
-  const str = (k) => (body[k] === undefined ? '' : String(body[k]));
+  const str = (k, n = 200) => u.clip(body[k], n) ?? '';
   return {
-    name: str('name'), amount: str('amount'), period: str('period'), alert_pct: str('alert_pct'),
-    scope: str('scope'), trigger_type: str('trigger_type'),
+    name: str('name', 60), amount: str('amount', 32), period: str('period', 16), alert_pct: str('alert_pct', 8),
+    scope: str('scope', 16), trigger_type: str('trigger_type', 16),
     category_id: last('category_id'), account_id: last('account_id'), is_active: last('is_active'),
-    start_date: str('start_date'), end_date: str('end_date'),
+    start_date: str('start_date', 32), end_date: str('end_date', 32),
   };
 }
 
+// 只签编辑表单真的会覆盖的字段：currency / trigger_type / rollover 只有新建表单提交，编辑时内核按「没传就保留」处理，
+// 签进去只会多一条误拒面（别的入口改过它们时，这个表单保存会被拒，而它本来就不会覆盖它们）。
 const budgetSig = (b) => auth.signState('budget', [
-  b.id, b.name, b.scope, b.category_id, b.account_id, b.period, b.amount_cents, b.currency,
-  b.trigger_type, b.rollover, b.alert_pct, b.start_date, b.end_date, b.is_active,
+  b.id, b.name, b.scope, b.category_id, b.account_id, b.period, b.amount_cents,
+  b.alert_pct, b.start_date, b.end_date, b.is_active,
 ].join('|'));
+// **不含 saved_cents 与 status**：进度只能走「更新进度」（那里已有 expect_saved），编辑表单不提交这两项，
+// 而存入 / 删改关联流水会自动改它们 —— 签进去只会让已打开的编辑页被误拒。
 const goalSig = (g) => auth.signState('goal', [
-  g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.status, g.note,
+  g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.note,
 ].join('|'));
 
 /** 校验失败时把提交上来的值原样回填（原来 flash + 重定向，填好的名称 / 金额 / 账户 / 日期 / 备注全丢） */
 function echoGoal(body) {
   return {
-    icon: body.icon, name: body.name,
-    target_amount_raw: body.target_amount === undefined ? '' : String(body.target_amount),
+    icon: u.clip(body.icon, 8), name: u.clip(body.name, 60),
+    target_amount_raw: u.clip(body.target_amount, 32) ?? '',
     target_cents: u.parseAmountToCents(body.target_amount || '') || 0,
-    saved_amount_raw: body.saved_amount === undefined ? '' : String(body.saved_amount),
-    account_id: body.account_id, target_date: body.target_date, note: body.note,
+    saved_amount_raw: u.clip(body.saved_amount, 32) ?? '',
+    account_id: body.account_id, target_date: u.clip(body.target_date, 32), note: u.clip(body.note, 200),
   };
 }
 
@@ -68,24 +72,29 @@ function echoRecurring(body) {
   const accs = arr('item_account_id');
   const toAccs = arr('item_to_account_id');
   const notes = arr('item_note');
-  const n = Math.max(types.length, amounts.length, cats.length, accs.length, toAccs.length, notes.length, 1);
+  // 条数封顶：内核只按 item_type 计数（最多 100 项），只重复 item_note 就能把这里撑到几万行，
+  // 每行渲染时又展开全部分类 / 账户选项 → 响应体几百 MB、单进程直接 OOM
+  const n = Math.min(Math.max(types.length, amounts.length, cats.length, accs.length, toAccs.length, notes.length, 1), 100);
   const items = [];
   for (let i = 0; i < n; i += 1) {
     items.push({
       type: types[i] || 'expense',
-      amount_raw: amounts[i] === undefined ? '' : String(amounts[i]),
+      amount_raw: u.clip(amounts[i], 32) ?? '',
       amount_cents: u.parseAmountToCents(amounts[i] || '') || 0,
       category_id: cats[i] || null,
       account_id: accs[i] || null,
       to_account_id: toAccs[i] || null,
-      note: notes[i] || '',
+      note: u.clip(notes[i], 200) || '',
     });
   }
   return {
-    name: String(body.name || ''),
+    name: u.clip(body.name, 60) || '',
     frequency: String(body.frequency || 'monthly'),
     interval_n: Number(body.interval_n) || 1,
-    next_run_at: String(body.next_run_at || ''),
+    next_run_at: u.clip(body.next_run_at, 32) || '',
+    // 必须带回提交上来的那份：视图的隐藏域渲染它，不能渲染（用户可改的）next_run_at ——
+    // 用户改了日期又撞上别的校验错误时，回填后的 expect_next 会变成新日期，守卫必然误判成「执行日已经变了」
+    expect_next: u.clip(body.expect_next, 32) || '',
     auto_post: body.auto_post ? 1 : 0,
     items,
   };
@@ -107,8 +116,11 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   // 校验失败留下的草稿：渲染一次就清（只给「刚失败的那一次提交」用）
-  const draft = req.session?.budgetDraft || null;
-  const editDraft = req.session?.budgetEditDraft || null;
+  // 草稿带账本戳：切了账本之后不能把 A 的草稿渲染进 B 的表单（更不能被提交进 B）
+  const rawDraft = req.session?.budgetDraft || null;
+  const rawEditDraft = req.session?.budgetEditDraft || null;
+  const draft = rawDraft && Number(rawDraft.ledgerId) === ledgerId ? rawDraft : null;
+  const editDraft = rawEditDraft && Number(rawEditDraft.ledgerId) === ledgerId ? rawEditDraft : null;
   if (req.session) { delete req.session.budgetDraft; delete req.session.budgetEditDraft; }
   const budgets = all(
     `SELECT b.*, c.name AS category_name, c.icon AS category_icon, a.name AS account_name
@@ -160,7 +172,7 @@ router.post('/budgets', auth.requireLogin, auth.requireLedgerWrite, (req, res) =
     auth.audit(req, 'budget.create', { entity: 'budget', ledgerId, detail: created.name });
     res.flash('success', `预算「${created.name}」已创建`);
   } catch (e) {
-    if (req.session) req.session.budgetDraft = echoBudget(req.body);
+    if (req.session) req.session.budgetDraft = { ...echoBudget(req.body), ledgerId };
     failFlash(req, res, '创建预算', e);
   }
   res.redirect('/budgets');
@@ -185,7 +197,7 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
   } catch (e) {
     // 签名冲突那条分支在上面自己跳走（那里**不能**留草稿：那道守卫的意思就是「刷新后重新填」）；
     // 这里是校验失败，留草稿并沿用提交上来的签名
-    if (req.session) req.session.budgetEditDraft = { id, ...echoBudget(req.body), sig: String(req.body.expect_sig || '') };
+    if (req.session) req.session.budgetEditDraft = { id, ledgerId, ...echoBudget(req.body), sig: String(req.body.expect_sig || '') };
     failFlash(req, res, '更新预算', e);
   }
   res.redirect('/budgets');
@@ -403,6 +415,9 @@ router.get('/recurring/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (r
 });
 
 // 编辑保存：以前只能「删除后重新创建」，会丢掉「已入账 N 笔」的归属（按规则 id 统计）和执行日连续性
+// 校验失败是 400 原地重渲染，地址栏会停在 POST 路径上；手输 / 收藏 / 分享这个地址会 404
+router.get('/recurring/:id', auth.requireLogin, (req, res) => res.redirect(`/recurring/${req.params.id}/edit`));
+
 router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -421,7 +436,7 @@ router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, 
     return res.redirect('/recurring');
   } catch (e) {
     // 校验失败原样回填（不 flash + 重定向）：签名保留**提交上来的**那份，改完再点保存不会被误判成「别处改过」
-    logRouteFail(req, res, '更新周期账单', e);
+    if (failSystem(req, res, '更新周期账单', e)) return;
     res.status(400);
     return renderRecurringPage(req, res,
       { ...echoRecurring(req.body), id, sig: String(req.body.expect_sig || '') || undefined },
@@ -438,7 +453,7 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     return res.redirect('/recurring');
   } catch (e) {
     // 同上：新建失败也把填好的名称 / 频率 / 明细行原样留在表单里
-    logRouteFail(req, res, '创建周期账单', e);
+    if (failSystem(req, res, '创建周期账单', e)) return;
     res.status(400);
     return renderRecurringPage(req, res, null, u.userMessage(e, '创建周期账单失败，请稍后重试'), echoRecurring(req.body));
   }
@@ -734,6 +749,8 @@ router.get('/goals/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, 
 
 // 编辑保存：以前只能删掉重建 —— 已存进度会跟着目标一起没，而 deposit 生成的流水还挂着
 // 「储蓄目标「X」」的备注指向一个已不存在的目标
+router.get('/goals/:id', auth.requireLogin, (req, res) => res.redirect(`/goals/${req.params.id}/edit`));
+
 router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
@@ -752,14 +769,15 @@ router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     return res.redirect('/goals');
   } catch (e) {
     // 签名保留**提交上来的**那份：改完再点保存不会被误判成「别处改过」
-    logRouteFail(req, res, '更新储蓄目标', e);
+    if (failSystem(req, res, '更新储蓄目标', e)) return;
     res.status(400);
     const cur = get('SELECT * FROM goals WHERE id = ? AND ledger_id = ?', id, ledgerId) || {};
     const accId = Number(req.body.account_id || 0);
     return renderGoalsPage(req, res, {
       ...echoGoal(req.body), id,
       saved_cents: cur.saved_cents,
-      account_name: accId ? (get('SELECT name FROM accounts WHERE id = ?', accId) || {}).name : null,
+      // 名字查询必须收口到本账本：提交上来的 account_id 可以是别的账本的，按 id 查会把那边的账户名渲染出来
+      account_name: accId ? (get('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?', accId, ledgerId) || {}).name : null,
       sig: String(req.body.expect_sig || '') || undefined,
     }, u.userMessage(e, '更新储蓄目标失败，请稍后重试'));
   }
@@ -773,7 +791,7 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
     res.flash('success', `储蓄目标「${created.name}」已创建`);
     return res.redirect('/goals');
   } catch (e) {
-    logRouteFail(req, res, '创建储蓄目标', e);
+    if (failSystem(req, res, '创建储蓄目标', e)) return;
     res.status(400);
     return renderGoalsPage(req, res, null, u.userMessage(e, '创建储蓄目标失败，请稍后重试'), echoGoal(req.body));
   }

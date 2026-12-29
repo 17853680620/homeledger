@@ -71,7 +71,8 @@
       <div class="card-head"><h2><%= edit ? '编辑储蓄目标' : '新建储蓄目标' %></h2></div>
       <form method="post" action="<%= edit ? '/goals/' + edit.id : '/goals' %>">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
-        <% if (error) { %><div class="flash error" role="alert"><span><%= error %></span></div><% } %>
+        <%# 同周期账单：表单内用不吸顶的 .notice error（.flash 是 sticky、且契约不许加属性） %>
+        <% if (error) { %><div class="notice error" role="alert"><span><%= error %></span></div><% } %>
         <%# 乐观锁：编辑时带着打开页面时的内容签名提交，对不上说明别处改过 %>
         <% if (edit && edit.sig) { %><input type="hidden" name="expect_sig" value="<%= edit.sig %>"><% } %>
         <div class="row" style="gap:8px">

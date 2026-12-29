@@ -90,7 +90,10 @@
               <%# 只读成员只留「明细」：编辑 / 余额调整 / 停用 / 删除点了都会跳 403 整页错误 %>
               <% if (canWrite(ledger && ledger.role)) { %>
               <%# aria-controls 指向被展开的那块：读屏用户听到「已折叠」时才知道折叠的是哪个区域 %>
-              <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="false" aria-controls="acc-edit-form-<%= a.id %>">编辑</a>
+              <%# 校验失败留下的草稿（会话里存一次，渲染完就清）：这一行有草稿就用草稿的值、签名沿用提交上来的那份；
+                  有草稿时把这一行直接展开，否则用户只看到顶部一条 flash，填好的值藏在折叠里 %>
+              <% var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {}; %>
+              <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="<%= d.id !== undefined ? 'true' : 'false' %>" aria-controls="acc-edit-form-<%= a.id %>">编辑</a>
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>
               <%# 停用会让余额立刻从账户总览与净资产里消失，且不能再给它记账：点一下就发生，用户以为钱没了 %>
               <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline"
@@ -108,13 +111,13 @@
             </div>
 
             <% if (canWrite(ledger && ledger.role)) { %>
-            <%# 校验失败留下的草稿（会话里存一次，渲染完就清）：这一行有草稿就用草稿的值，签名沿用提交上来的那份 %>
-              <% var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {}; %>
-              <div class="acc-edit-form hidden mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+            <%# d 在上面的展开按钮之前已经声明过（同属一个模板函数作用域） %>
+              <div class="acc-edit-form <%= d.id !== undefined ? '' : 'hidden' %> mt12" id="acc-edit-form-<%= a.id %>" data-id="<%= a.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
               <form method="post" action="/accounts/<%= a.id %>">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">
                 <%# 打开页面时的内容签名：整表覆盖的表单必须带它，否则过期提交会把别人刚改的初始余额静默回滚 %>
-                <input type="hidden" name="expect_sig" value="<%= d.sig || a.sig %>">
+                <% var rowSig = d.id !== undefined ? String(d.sig || '') : String(a.sig || ''); %>
+                <% if (rowSig) { %><input type="hidden" name="expect_sig" value="<%= rowSig %>"><% } %>
                 <div class="row wrap" style="gap:10px">
                   <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= a.id %>">名称</label><input type="text" name="name" value="<%= d.name !== undefined ? d.name : a.name %>" maxlength="30" id="f-name-<%= a.id %>"></div>
                   <div class="field" style="flex:1;min-width:100px"><label for="f-icon-<%= a.id %>">图标</label><input type="text" name="icon" value="<%= d.icon !== undefined ? d.icon : a.icon %>" id="f-icon-<%= a.id %>"></div>

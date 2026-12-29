@@ -90,9 +90,23 @@ function isTrue(v) {
  */
 const DB_ERROR_TEXT = /SQLITE_|database is locked|database or disk is full|attempt to write a readonly database|disk I\/O error|database disk image is malformed/;
 
+/**
+ * 系统 / 编程错误（不是用户能照着改的业务校验错误）：数据库故障、语言级错误（TypeError 之类）、带系统错误码的异常。
+ * 判据与 api-error.js 的 classifyApiError 同一口径 —— 400 回填分支要靠它决定「回填表单」还是「回 500」。
+ */
+function isSystemError(e) {
+  if (!e) return false;
+  if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError) return true;
+  if (DB_ERROR_TEXT.test(String(e.message || '')) || /ERR_SQLITE/.test(String(e.code || ''))) return true;
+  return typeof e.code === 'string' && /^(?:ERR_|E[A-Z]+$)/.test(e.code) && e.code !== 'ERR_SQLITE_ERROR';
+}
+
+/** 回填值截断：超长输入（请求体上限 4MB）会把会话行 / 页面撑大，字段本身也存不下这么长 */
+const clip = (v, n = 200) => (v === undefined || v === null ? v : String(v).slice(0, n));
+
 function userMessage(e, fallback = '操作失败，请稍后重试') {
+  if (isSystemError(e)) return `${fallback}（详情已记入日志）`;
   const msg = String((e && e.message) || e || '');
-  if (DB_ERROR_TEXT.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || ''))) return `${fallback}（详情已记入日志）`;
   return msg || fallback;
 }
 
@@ -639,7 +653,7 @@ function sourceLabel(source) {
 
 module.exports = {
   sourceLabel,
-  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, asyncRoute, safeSize, envBool,
+  currencySymbol, fmtAmount, money, signedMoney, compactMoney, parseAmountToCents, strictCents, safeCents, positiveCents, isTrue, userMessage, isSystemError, clip, asyncRoute, safeSize, envBool,
   parseIdParam,
   pad, fmtDate, fmtDateTime, relDate, weekdayOf, WEEKDAYS,
   addDays, addMonths, monthOf, monthStart, monthEnd, daysInMonth, MAX_PLAN_AMOUNT_CENTS,

@@ -549,6 +549,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   padding: 11px 13px; border-radius: var(--radius-sm); font-size: var(--fs-sm); line-height: 1.6;
   background: var(--card-2); border: 1px dashed var(--border-strong); color: var(--text-2);
 }
+/* 表单内的校验错误块：.flash 是 sticky（会浮在输入框上方）且契约上不许加属性，所以另起一个不吸顶的变体 */
+.notice.error { background: var(--expense-soft); border-color: color-mix(in srgb, var(--expense) 30%, transparent); color: #a8071a; }
+[data-theme="dark"] .notice.error { color: #ff7b7b; }
 .notice.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .notice.info { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
 

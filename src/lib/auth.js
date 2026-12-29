@@ -469,8 +469,11 @@ function anonCsrfSign(tsHex, nonceHex) {
  * @param {string} payload 被签名的状态（调用方自己拼）
  */
 function signState(scope, payload) {
+  // 调用方都用 .join('|') 拼字段：不转义的话「name=A|B, plan=C」与「name=A, plan=B|C」会算出同一个签名，
+  // 「这一行被别人改过」就被漏掉、后写静默覆盖先写。字段里没有这两个字符时签名与原来完全一样（不会让已打开的表单失效）。
+  const safe = String(payload ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   return crypto.createHmac('sha256', csrfSecret())
-    .update(`${scope}\u0002${String(payload ?? '')}`)
+    .update(`${scope}\u0002${safe}`)
     .digest('hex').slice(0, 24);
 }
 

@@ -31,4 +31,17 @@ function failFlash(req, res, tag, e, fallback = '操作失败，请稍后重试'
   res.flash('error', u.userMessage(e, fallback));
 }
 
-module.exports = { failFlash, logRouteFail };
+/**
+ * 系统 / 编程错误统一出口：记日志 + 回 500 通用文案（不回填表单 —— 那不是用户能改的问题，
+ * 让他对着表单反复重试同一个坏请求没有意义）。业务校验错误返回 false，交给调用方按 400 回填。
+ * @returns {boolean} true = 已经响应（调用方直接 return）
+ */
+function failSystem(req, res, tag, e) {
+  if (!u.isSystemError(e)) return false;
+  logRouteFail(req, res, tag, e);
+  if (res.headersSent) return true;
+  res.status(500).render('error', { title: '出错了', message: '服务器内部错误，请稍后重试' });
+  return true;
+}
+
+module.exports = { failFlash, logRouteFail, failSystem };

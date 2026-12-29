@@ -568,10 +568,15 @@ app.use((err, req, res, _next) => {
   // 客户端中途断开（request.aborted）没有响应可写，直接收掉连接。
   const errType = err && err.type;
   if (errType === 'request.aborted') return res.destroy();
-  if (typeof errType === 'string' && /^(?:charset|encoding|entity\.verify|request)\./.test(errType)) {
-    const status = Number(err.status) === 415 ? 415 : 400;
+  // parameters.too.many：urlencoded 的 parameterLimit（默认 1000 个字段）被超过 —— 也是客户端错误
+  if (typeof errType === 'string' && /^(?:charset|encoding|entity\.verify|request|parameters)\./.test(errType)) {
+    const status = [413, 415].includes(Number(err.status)) ? Number(err.status) : 400;
+    const tooMany = errType.startsWith('parameters.');
     console.warn('[warn] 请求无法处理:', req.method, req.path, 'type=' + errType);
-    return res.status(status).json({ ok: false, code: 'invalid_request', retryable: false, error: '请求无法处理（编码或格式不受支持）' });
+    return res.status(status).json({
+      ok: false, code: tooMany ? 'payload_too_large' : 'invalid_request', retryable: false,
+      error: tooMany ? '表单字段太多（超过 1000 个），请减少后重试' : '请求无法处理（编码或格式不受支持）',
+    });
   }
   // 完整错误只进服务端日志；对外统一给通用提示，避免泄露路径、SQL 片段等内部信息。
   // 带上方法 / 路径 / 用户 / 账本：只有堆栈时，并发的 500 完全无法归因

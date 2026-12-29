@@ -1648,10 +1648,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('给用户看的错误文案不暴露数据库原文', adminRoute.includes('u.userMessage(e,'), '');
 
   const utilJs = fs.readFileSync(path.join(ROOT, 'src/lib/util.js'), 'utf8');
-  ok('userMessage：数据库错误只给通用提示（认 code、SQLITE_ 与 node:sqlite 的几种固定原文）',
+  ok('userMessage：数据库 / 系统错误只给通用提示（认 code、SQLITE_、node:sqlite 的几种固定原文与语言级错误）',
     utilJs.includes('function userMessage')
     && utilJs.includes('const DB_ERROR_TEXT = /SQLITE_|database is locked|database or disk is full')
-    && utilJs.includes("if (DB_ERROR_TEXT.test(msg) || /ERR_SQLITE/.test(String((e && e.code) || '')))"), '');
+    && utilJs.includes('function isSystemError(e) {')
+    && utilJs.includes('if (isSystemError(e)) return `${fallback}（详情已记入日志）`;'), '');
 
   const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
   ok('通知中心按时间倒序 + 未读数按全表算（与侧栏角标一致）',
@@ -2328,7 +2329,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('抽屉只在「自己锁过」时解锁（否则 resize 会把灯箱的锁清掉）',
     appJs.includes('let drawerLocked = false;') && appJs.includes('} else if (drawerLocked) {'), '');
   ok('内联表单切换同步 aria-expanded 并用 aria-controls 指明展开的是哪块（账户编辑 / 余额调整、预算修改）',
-    accountsView.includes('class="acc-edit" data-id="<%= a.id %>" aria-expanded="false" aria-controls="acc-edit-form-<%= a.id %>"')
+    accountsView.includes('class="acc-edit" data-id="<%= a.id %>" aria-expanded="<%= d.id !== undefined')
     && accountsView.includes('aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>')
     && accountsView.includes('id="acc-edit-form-<%= a.id %>"') && accountsView.includes('id="acc-adjust-form-<%= a.id %>"')
     && budgetsView.includes('class="budget-edit" data-id="<%= b.id %>" aria-expanded="false" aria-controls="budget-edit-form-<%= b.id %>"')
@@ -4329,7 +4330,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('账户编辑带乐观锁签名（整表覆盖的表单：过期提交会静默回滚别人刚改的初始余额）',
     accRoute.includes('function accountSig(a) {')
     && accRoute.includes("if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== accountSig(before)) {")
-    && accView.includes('name="expect_sig" value="<%= d.sig || a.sig %>"'), '');
+    && accView.includes('name="expect_sig" value="<%= rowSig %>"'), '');
   ok('账户的创建 / 修改 / 删除审计带名称与变更内容',
     accRoute.includes('detail: created.name') && accRoute.includes("detail: changes.join('；') || '信息更新'")
     && accRoute.includes('detail: row.name'), '');
@@ -4895,7 +4896,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     planRoute159.includes("const budgetSig = (b) => auth.signState('budget', [")
     && planRoute159.includes("const goalSig = (g) => auth.signState('goal', [")
     && planRoute159.includes('if (req.body.expect_sig !== undefined) {')
-    && budgetsView159.includes('name="expect_sig" value="<%= d.sig || b.sig %>"')
+    && budgetsView159.includes('name="expect_sig" value="<%= rowSig %>"')
     && goalsView159.includes('name="expect_sig" value="<%= edit.sig %>"'), '');
   ok('记一笔 / 编辑：表单带打开时的账本，切了就明说',
     txnForm159.includes('name="ledger_id"') && txnRoute159.includes("code: 'ledger_switched'"), '');
@@ -4926,13 +4927,13 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && recView.includes('name="expect_sig" value="<%= edit.sig %>"'), '');
   ok('校验失败原样回填：echoRecurring + 400 重渲染，金额保留用户输入的原文',
     planRoute160.includes('function echoRecurring(body) {')
-    && planRoute160.includes('amount_raw: amounts[i] === undefined')
-    && planRoute160.includes("logRouteFail(req, res, '创建周期账单', e);")
+    && planRoute160.includes('amount_raw: u.clip(amounts[i], 32)')
+    && planRoute160.includes("if (failSystem(req, res, '创建周期账单', e)) return;")
     && recView.includes('<% const v = edit || draft || {}; %>')
     && recView.includes('it.amount_raw !== undefined'), '');
   ok('route-fail 拆出只记日志的 logRouteFail（原地重渲染时不能写 flash）',
     routeFail.includes('function logRouteFail(req, res, tag, e) {')
-    && routeFail.includes('module.exports = { failFlash, logRouteFail };'), '');
+    && routeFail.includes('module.exports = { failFlash, logRouteFail, failSystem };'), '');
 }
 
 // 第一百六十一批：订阅的整表乐观锁 + 编辑表单补 expect_next + 校验失败回填
@@ -4943,11 +4944,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('订阅编辑带整表签名（不含 next_charge_at —— 那一道由 expect_next 守）与 expect_next',
     subRoute.includes("const subSig = (row) => auth.signState('subscription', [")
     && subRoute.includes('if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== subSig(cur)) {')
-    && subView.includes('name="expect_next" value="<%= String(s.next_charge_at')
+    && subView.includes('name="expect_next" value="<%= s.expect_next !== undefined ? s.expect_next')
     && subView.includes('name="expect_sig" value="<%= s.sig %>"'), '');
   ok('订阅校验失败原样回填（400 重渲染 + echoSub，金额保留用户输入的原文）',
     subRoute.includes('function echoSub(body) {')
-    && subRoute.includes("logRouteFail(req, res, '创建订阅', e);")
+    && subRoute.includes("if (failSystem(req, res, '创建订阅', e)) return;")
     && subRoute.includes('function renderSubsPage(req, res, {')
     && subView.includes('var s = edit || draft || {};')
     && subView.includes('s.amount_raw !== undefined'), '');
@@ -4960,7 +4961,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const goalsView162 = read('src/views/goals.ejs');
   ok('储蓄目标校验失败原样回填（echoGoal + 400 重渲染，金额保留用户输入的原文）',
     planRoute162.includes('function echoGoal(body) {')
-    && planRoute162.includes("logRouteFail(req, res, '创建储蓄目标', e);")
+    && planRoute162.includes("if (failSystem(req, res, '创建储蓄目标', e)) return;")
     && planRoute162.includes('function renderGoalsPage(req, res, edit = null, error =')
     && goalsView162.includes('<% const v = edit || draft || {}; %>')
     && goalsView162.includes('v.target_amount_raw !== undefined'), '');
@@ -4973,8 +4974,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const accView163 = read('src/views/accounts.ejs');
   ok('账户校验失败留会话草稿、列表渲染一次就清；行内编辑表单按 id 匹配草稿',
     accRoute163.includes('function echoAcc(body) {')
-    && accRoute163.includes('req.session.accDraft = echoAcc(req.body);')
-    && accRoute163.includes('req.session.accEditDraft = { id, ...echoAcc(req.body)')
+    && accRoute163.includes('req.session.accDraft = { ...echoAcc(req.body), ledgerId };')
+    && accRoute163.includes('req.session.accEditDraft = { id, ledgerId, ...echoAcc(req.body)')
     && accRoute163.includes('delete req.session.accDraft; delete req.session.accEditDraft;')
     && accView163.includes('var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {};')
     && accView163.includes('d.initial_balance !== undefined'), '');
@@ -4987,11 +4988,49 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const budgetsView164 = read('src/views/budgets.ejs');
   ok('预算校验失败留会话草稿、列表渲染一次就清；行内编辑表单按 id 匹配草稿',
     planRoute164.includes('function echoBudget(body) {')
-    && planRoute164.includes('req.session.budgetDraft = echoBudget(req.body);')
-    && planRoute164.includes('req.session.budgetEditDraft = { id, ...echoBudget(req.body)')
+    && planRoute164.includes('req.session.budgetDraft = { ...echoBudget(req.body), ledgerId };')
+    && planRoute164.includes('req.session.budgetEditDraft = { id, ledgerId, ...echoBudget(req.body)')
     && planRoute164.includes('delete req.session.budgetDraft; delete req.session.budgetEditDraft;')
     && budgetsView164.includes('var d = (editDraft && Number(editDraft.id) === Number(b.id)) ? editDraft : {};')
     && budgetsView164.includes("cur('amount', (b.amount_cents/100).toFixed(2))"), '');
+}
+
+// 第一百六十五批：第十八轮自查（回填与会话草稿）报出的 8 条 + 换库脚本
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const plan165 = read('src/routes/planning.js');
+  const sub165 = read('src/routes/subscriptions.js');
+  const acc165 = read('src/routes/accounts.js');
+  const util165 = read('src/lib/util.js');
+  const routeFail165 = read('src/lib/route-fail.js');
+  const recView165 = read('src/views/recurring.ejs');
+  const subView165 = read('src/views/subscriptions.ejs');
+  const budView165 = read('src/views/budgets.ejs');
+  const swap = read('scripts/swap-db.sh');
+  ok('回填值截断 + 系统错误判据 + 系统错误回 500（不再一律 400 回填）',
+    util165.includes('const clip = (v, n = 200) =>') && util165.includes('function isSystemError(e) {')
+    && routeFail165.includes('function failSystem(req, res, tag, e) {')
+    && plan165.includes("if (failSystem(req, res, '创建周期账单', e)) return;")
+    && sub165.includes("if (failSystem(req, res, '创建订阅', e)) return;")
+    && plan165.includes('u.clip(amounts[i], 32)') && acc165.includes("u.clip(body.name, 60)"), '');
+  ok('周期账单回填：明细条数封顶；expect_next 用提交上来的那份；用户留空的执行日不回填成今天',
+    plan165.includes('const n = Math.min(Math.max(types.length') && plan165.includes('expect_next: u.clip(body.expect_next, 32) || '),
+    recView165.includes('edit.expect_next !== undefined ? edit.expect_next')
+    && recView165.includes('v.next_run_at !== undefined ? String(v.next_run_at)'), '');
+  ok('订阅表单：删掉多加的同名 expect_next，原有的那个渲染提交上来的那份',
+    (subView165.match(/name="expect_next"/g) || []).length === 2
+    && subView165.includes("s.expect_next !== undefined ? s.expect_next")
+    && subView165.includes('name="expect_sig" value="<%= s.sig %>"'), '');
+  ok('会话草稿带账本戳、按账本匹配；回填时查名字收口到本账本',
+    plan165.includes('Number(rawDraft.ledgerId) === ledgerId') && acc165.includes('Number(rawDraft.ledgerId) === ledgerId')
+    && acc165.includes('{ ...echoAcc(req.body), ledgerId }')
+    && sub165.includes('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?')
+    && plan165.includes('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?'), '');
+  ok('预算新建表单的收入分类分支也回填 selected',
+    (budView165.match(/Number\(dv\('category_id', ''\)\) === Number\(x\.id\)/g) || []).length === 2, '');
+  ok('换库脚本：默认只预检，--yes 才动；会验魔数 / WAL 库头 / 完整性 / 核心表并另存原库',
+    swap.includes('if [ "$APPLY" != "--yes" ]; then') && swap.includes('PRAGMA integrity_check')
+    && swap.includes('B18') && swap.includes('.bak-${TS}') && swap.includes('rm -f "${TARGET}-wal" "${TARGET}-shm"'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

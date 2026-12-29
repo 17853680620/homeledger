@@ -9,7 +9,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
 const txn = require('../lib/txn');
-const { failFlash, logRouteFail } = require('../lib/route-fail');
+const { failFlash, failSystem } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -87,15 +87,17 @@ const subSig = (row) => auth.signState('subscription', [
 /** 校验失败时把提交上来的值原样回填：金额保留用户输入的原文（amount_raw），其余按表单字段名原样给 */
 function echoSub(body) {
   return {
-    icon: body.icon, name: body.name, plan: body.plan,
-    amount_raw: body.amount === undefined ? '' : String(body.amount),
+    icon: u.clip(body.icon, 8), name: u.clip(body.name, 60), plan: u.clip(body.plan, 60),
+    amount_raw: u.clip(body.amount, 32) ?? '',
     amount_cents: u.parseAmountToCents(body.amount || '') || 0,
     currency: body.currency, cycle: body.cycle, cycle_n: body.cycle_n,
     anchor_day: body.anchor_day, anchor_month: body.anchor_month,
     account_id: body.account_id, category_id: body.category_id,
-    reminder_days: body.reminder_days, next_charge_at: body.next_charge_at,
-    trial_ends_on: body.trial_ends_on, vendor_url: body.vendor_url, note: body.note,
+    reminder_days: body.reminder_days, next_charge_at: u.clip(body.next_charge_at, 32),
+    trial_ends_on: u.clip(body.trial_ends_on, 32), vendor_url: u.clip(body.vendor_url, 200), note: u.clip(body.note, 200),
     auto_renew: body.auto_renew ? 1 : 0, status: body.status,
+    // 同周期账单：隐藏域必须渲染提交上来的那份，不能渲染用户可改的 next_charge_at
+    expect_next: u.clip(body.expect_next, 32) || '',
   };
 }
 
@@ -151,13 +153,15 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
       : (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）')));
     return res.redirect('/subscriptions');
   } catch (e) {
-    logRouteFail(req, res, '创建订阅', e);
+    if (failSystem(req, res, '创建订阅', e)) return;
     res.status(400);
     return renderSubsPage(req, res, { draft: echoSub(req.body), error: u.userMessage(e, '创建订阅失败，请稍后重试') });
   }
 });
 
 /* ---------------------------------- 更新 ---------------------------------- */
+
+router.get('/subscriptions/:id', auth.requireLogin, (req, res) => res.redirect(`/subscriptions/${req.params.id}/edit`));
 
 router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
@@ -186,10 +190,13 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
     return res.redirect('/subscriptions');
   } catch (e) {
     // 校验失败原样回填（不 flash + 重定向）：签名保留**提交上来的**那份，改完再点保存不会被误判成「别处改过」
-    logRouteFail(req, res, '更新订阅', e);
+    if (failSystem(req, res, '更新订阅', e)) return;
     res.status(400);
-    const accName = req.body.account_id ? (get('SELECT name FROM accounts WHERE id = ?', Number(req.body.account_id)) || {}).name : null;
-    const catName = req.body.category_id ? (get('SELECT name FROM categories WHERE id = ?', Number(req.body.category_id)) || {}).name : null;
+    // 名字查询必须收口到本账本（分类还要放行内置的 ledger_id IS NULL）
+    const accName = req.body.account_id
+      ? (get('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?', Number(req.body.account_id), ledgerId) || {}).name : null;
+    const catName = req.body.category_id
+      ? (get('SELECT name FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(req.body.category_id), ledgerId) || {}).name : null;
     return renderSubsPage(req, res, {
       edit: {
         ...echoSub(req.body), id, account_name: accName || null, category_name: catName || null,

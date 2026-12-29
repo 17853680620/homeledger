@@ -54,27 +54,29 @@ function typeFixCandidates(ledgerId) {
 function echoAcc(body) {
   const inet = [].concat(body.include_in_net === undefined ? [] : body.include_in_net).pop();
   return {
-    name: body.name === undefined ? '' : String(body.name),
-    icon: body.icon === undefined ? '' : String(body.icon),
-    type: body.type === undefined ? '' : String(body.type),
-    currency: body.currency === undefined ? '' : String(body.currency),
-    initial_balance: body.initial_balance === undefined ? '' : String(body.initial_balance),
-    credit_limit: body.credit_limit === undefined ? '' : String(body.credit_limit),
-    bill_day: body.bill_day === undefined ? '' : String(body.bill_day),
-    due_day: body.due_day === undefined ? '' : String(body.due_day),
-    note: body.note === undefined ? '' : String(body.note),
+    name: u.clip(body.name, 60) ?? '',
+    icon: u.clip(body.icon, 8) ?? '',
+    type: u.clip(body.type, 32) ?? '',
+    currency: u.clip(body.currency, 8) ?? '',
+    initial_balance: u.clip(body.initial_balance, 32) ?? '',
+    credit_limit: u.clip(body.credit_limit, 32) ?? '',
+    bill_day: u.clip(body.bill_day, 8) ?? '',
+    due_day: u.clip(body.due_day, 8) ?? '',
+    note: u.clip(body.note, 200) ?? '',
     include_in_net: inet ? 1 : 0,
   };
 }
 
 router.get('/accounts', auth.requireLogin, (req, res) => {
-  // 校验失败留下的草稿：渲染一次就清（只给「刚失败的那一次提交」用）
-  const draft = req.session?.accDraft || null;
-  const editDraft = req.session?.accEditDraft || null;
-  if (req.session) { delete req.session.accDraft; delete req.session.accEditDraft; }
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 校验失败留下的草稿：渲染一次就清（只给「刚失败的那一次提交」用）；带账本戳，切了账本不串
+  const rawDraft = req.session?.accDraft || null;
+  const rawEditDraft = req.session?.accEditDraft || null;
+  const draft = rawDraft && Number(rawDraft.ledgerId) === ledgerId ? rawDraft : null;
+  const editDraft = rawEditDraft && Number(rawEditDraft.ledgerId) === ledgerId ? rawEditDraft : null;
+  if (req.session) { delete req.session.accDraft; delete req.session.accEditDraft; }
   const overview = txn.accountOverview(ledgerId);
   const archived = fd.archivedAccounts(ledgerId);
   // 最近 30 天各账户流水：交给余额引擎按实际余额变动算，转账的收款账户才会计入流入，
@@ -151,7 +153,7 @@ router.post('/accounts', auth.requireLogin, auth.requireLedgerWrite, (req, res) 
     auth.audit(req, 'account.create', { entity: 'account', entityId: created.id, ledgerId, detail: created.name });
     res.flash('success', `账户「${created.name}」已创建`);
   } catch (e) {
-    if (req.session) req.session.accDraft = echoAcc(req.body);
+    if (req.session) req.session.accDraft = { ...echoAcc(req.body), ledgerId };
     failFlash(req, res, '创建账户', e);
   }
   res.redirect('/accounts');
@@ -184,7 +186,7 @@ router.post('/accounts/:id', auth.requireLogin, auth.requireLedgerWrite, (req, r
   } catch (e) {
     // 签名冲突那条分支在上面自己跳走（那里**不能**留草稿：那道守卫的意思就是「刷新后重新填」）；
     // 这里是校验失败，留草稿并沿用提交上来的签名 —— 改对再点保存时别人若改过这一行，照样会被拒
-    if (req.session) req.session.accEditDraft = { id, ...echoAcc(req.body), sig: String(req.body.expect_sig || '') };
+    if (req.session) req.session.accEditDraft = { id, ledgerId, ...echoAcc(req.body), sig: String(req.body.expect_sig || '') };
     failFlash(req, res, '更新账户', e);
   }
   res.redirect('/accounts');

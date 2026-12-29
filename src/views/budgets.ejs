@@ -76,11 +76,12 @@
         <%# 校验失败留下的草稿（会话里存一次，渲染完就清）：这一行有草稿就用草稿的值，签名沿用提交上来的那份 %>
         <% var d = (editDraft && Number(editDraft.id) === Number(b.id)) ? editDraft : {}; %>
         <% var cur = function (k, fb) { return d[k] !== undefined ? d[k] : fb; }; %>
-        <div class="budget-edit-form hidden mt12" id="budget-edit-form-<%= b.id %>" data-id="<%= b.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
+        <div class="budget-edit-form <%= d.id !== undefined ? '' : 'hidden' %> mt12" id="budget-edit-form-<%= b.id %>" data-id="<%= b.id %>" style="background:var(--card-2);padding:12px;border-radius:10px">
           <form method="post" action="/budgets/<%= b.id %>">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一条预算） %>
-            <input type="hidden" name="expect_sig" value="<%= d.sig || b.sig %>">
+            <% var rowSig = d.id !== undefined ? String(d.sig || '') : String(b.sig || ''); %>
+            <% if (rowSig) { %><input type="hidden" name="expect_sig" value="<%= rowSig %>"><% } %>
             <div class="row wrap" style="gap:10px">
               <div class="field" style="flex:2;min-width:130px"><label for="f-name-<%= b.id %>">名称</label><input type="text" name="name" value="<%= cur('name', b.name) %>" id="f-name-<%= b.id %>"></div>
               <div class="field" style="flex:1;min-width:110px"><label for="f-amount-<%= b.id %>">金额</label><input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= cur('amount', (b.amount_cents/100).toFixed(2)) %>" id="f-amount-<%= b.id %>"></div>
@@ -167,7 +168,7 @@
             <% form.incomeCats.forEach(function(c){ if (!c.parent_id) { %>
               <optgroup label="收入 · <%= c.name %>">
                 <% form.incomeCats.filter(function(x){ return Number(x.parent_id) === Number(c.id); }).forEach(function(x){ %>
-                  <option value="<%= x.id %>"><%= x.path %></option>
+                  <option value="<%= x.id %>" <%= Number(dv('category_id', '')) === Number(x.id) ? 'selected' : '' %>><%= x.path %></option>
                 <% }); %>
               </optgroup>
             <% } }); %>

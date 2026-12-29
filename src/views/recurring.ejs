@@ -104,9 +104,13 @@
       <% const v = edit || draft || {}; %>
       <div class="card-head"><h2><%= edit ? '编辑周期账单' : '新建周期账单' %></h2></div>
       <form method="post" action="<%= edit ? '/recurring/' + edit.id : '/recurring' %>" id="rec-form">
-        <% if (error) { %><div class="flash error" role="alert"><span><%= error %></span></div><% } %>
+        <%# 表单内的错误块不用 .flash：它是 sticky（会浮在输入框上方）而且契约上不许加属性（role 会让正则失配、
+        app.js 还会把它再播报一次）。用不吸顶的 .notice + 自带 role="alert" %>
+        <% if (error) { %><div class="notice error" role="alert"><span><%= error %></span></div><% } %>
         <%# 编辑页带着打开时的执行日：期间调度器可能已经自动记过一期并推进了执行日，表单里那个旧值写回去会把已经记过的那一期再记一遍 %>
-        <% if (edit) { %><input type="hidden" name="expect_next" value="<%= String(edit.next_run_at || '').slice(0, 10) %>"><% } %>
+        <%# 400 回填时 edit.expect_next 是**提交上来的**那份；正常打开编辑页时没有这个键，才回落到库里的执行日。
+      （原来回填后渲染的是用户可改的 next_run_at：改了日期又撞上别的校验错误 → 改对后再保存必然被守卫误判成「执行日已经变了」） %>
+        <% if (edit) { %><input type="hidden" name="expect_next" value="<%= edit.expect_next !== undefined ? edit.expect_next : String(edit.next_run_at || '').slice(0, 10) %>"><% } %>
         <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一条） %>
         <% if (edit && edit.sig) { %><input type="hidden" name="expect_sig" value="<%= edit.sig %>"><% } %>
         <input type="hidden" name="_csrf" value="<%= csrf %>">
@@ -177,7 +181,8 @@
           </div>
           <div class="field" style="flex:1;min-width:100px">
             <label for="f-next_run_at">下次执行日</label>
-            <input type="date" name="next_run_at" value="<%= v.next_run_at ? String(v.next_run_at).slice(0, 10) : today %>" id="f-next_run_at">
+            <%# 回填时用户留空就渲染空（不能静默补成今天）；只有「没有草稿」的新建表单才默认今天 %>
+            <input type="date" name="next_run_at" value="<%= v.next_run_at !== undefined ? String(v.next_run_at).slice(0, 10) : today %>" id="f-next_run_at">
           </div>
         </div>
         <div class="help">「每几期」填 2 就是每两个月 / 每两周一次；每月几号按「下次执行日」里的日期算。</div>
