@@ -16,11 +16,19 @@ const u = require('./util');
  * @param {unknown} e 捕获到的错误
  * @param {string} [fallback] 数据库 / 系统错误时给用户的通用文案
  */
-function failFlash(req, res, tag, e, fallback = '操作失败，请稍后重试') {
+/**
+ * 只记日志、不写 flash：给「校验失败后原地重渲染」用 —— flash 是给下一次请求看的，
+ * 重渲染时写了不会显示在这一页，还会留到下一页再冒出来一次。
+ */
+function logRouteFail(req, res, tag, e) {
   console.error(`[route] ${tag} 失败`, req.method, req.path,
     `uid=${req.session?.userId ?? '-'} ledger=${res.locals?.ledger?.id ?? '-'}`,
     e && e.stack ? e.stack : e);
+}
+
+function failFlash(req, res, tag, e, fallback = '操作失败，请稍后重试') {
+  logRouteFail(req, res, tag, e);
   res.flash('error', u.userMessage(e, fallback));
 }
 
-module.exports = { failFlash };
+module.exports = { failFlash, logRouteFail };

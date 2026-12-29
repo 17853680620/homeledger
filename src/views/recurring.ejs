@@ -100,10 +100,15 @@
 
   <div>
     <div class="card sticky-side write-only">
+      <%# 校验失败时把提交上来的值原样回填（draft）：模式仍按 edit 判，值取 edit || draft %>
+      <% const v = edit || draft || {}; %>
       <div class="card-head"><h2><%= edit ? '编辑周期账单' : '新建周期账单' %></h2></div>
       <form method="post" action="<%= edit ? '/recurring/' + edit.id : '/recurring' %>" id="rec-form">
+        <% if (error) { %><div class="flash error" role="alert"><span><%= error %></span></div><% } %>
         <%# 编辑页带着打开时的执行日：期间调度器可能已经自动记过一期并推进了执行日，表单里那个旧值写回去会把已经记过的那一期再记一遍 %>
         <% if (edit) { %><input type="hidden" name="expect_next" value="<%= String(edit.next_run_at || '').slice(0, 10) %>"><% } %>
+        <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一条） %>
+        <% if (edit && edit.sig) { %><input type="hidden" name="expect_sig" value="<%= edit.sig %>"><% } %>
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <% if (!edit) { %>
         <div class="field">
@@ -119,7 +124,7 @@
         <% } %>
         <div class="field">
           <label for="f-name">名称</label>
-          <input type="text" name="name" required id="f-name" value="<%= edit ? edit.name : '' %>">
+          <input type="text" name="name" required id="f-name" value="<%= v.name || '' %>">
         </div>
 
         <div class="field">
@@ -127,14 +132,14 @@
           <div class="field-label" id="rec-items-label">金额明细</div>
           <div id="rec-items" role="group" aria-labelledby="rec-items-label">
             <%# 编辑时按原有明细逐行预填（可能多行）；新建时给一行空的 %>
-            <% (edit && edit.items.length ? edit.items : [null]).forEach(function(it){ %>
+            <% (v.items && v.items.length ? v.items : [null]).forEach(function(it){ %>
             <div class="row rec-item mb8" style="gap:6px;flex-wrap:wrap">
               <select name="item_type" style="flex:0 0 84px" aria-label="这一项的收支类型">
                 <option value="expense" <%= it && it.type === 'expense' ? 'selected' : '' %>>支出</option>
                 <option value="income" <%= it && it.type === 'income' ? 'selected' : '' %>>收入</option>
                 <option value="transfer" <%= it && it.type === 'transfer' ? 'selected' : '' %>>转账</option>
               </select>
-              <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required aria-label="金额" style="flex:0 0 88px" value="<%= it && it.amount_cents ? (it.amount_cents / 100).toFixed(2) : '' %>">
+              <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required aria-label="金额" style="flex:0 0 88px" value="<%= it && it.amount_raw !== undefined ? it.amount_raw : (it && it.amount_cents ? (it.amount_cents / 100).toFixed(2) : '') %>">
               <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px" aria-label="这一项的分类">
                 <option value="">分类…</option>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= it && Number(it.category_id) === Number(c.id) ? 'selected' : '' %>>支·<%= c.path %></option><% } }); %>
@@ -162,22 +167,22 @@
             <label for="f-frequency">频率</label>
             <select name="frequency" id="f-frequency">
               <% ['monthly', 'weekly', 'yearly', 'daily'].forEach(function(f){ %>
-                <option value="<%= f %>" <%= (edit ? edit.frequency : 'monthly') === f ? 'selected' : '' %>><%= { monthly: '每月', weekly: '每周', yearly: '每年', daily: '每天' }[f] %></option>
+                <option value="<%= f %>" <%= (v.frequency || 'monthly') === f ? 'selected' : '' %>><%= { monthly: '每月', weekly: '每周', yearly: '每年', daily: '每天' }[f] %></option>
               <% }); %>
             </select>
           </div>
           <div class="field" style="flex:0 0 84px">
             <label for="f-interval_n">每几期</label>
-            <input type="number" name="interval_n" min="1" max="365" value="<%= edit ? edit.interval_n : 1 %>" id="f-interval_n">
+            <input type="number" name="interval_n" min="1" max="365" value="<%= v.interval_n || 1 %>" id="f-interval_n">
           </div>
           <div class="field" style="flex:1;min-width:100px">
             <label for="f-next_run_at">下次执行日</label>
-            <input type="date" name="next_run_at" value="<%= edit ? String(edit.next_run_at || '').slice(0, 10) : today %>" id="f-next_run_at">
+            <input type="date" name="next_run_at" value="<%= v.next_run_at ? String(v.next_run_at).slice(0, 10) : today %>" id="f-next_run_at">
           </div>
         </div>
         <div class="help">「每几期」填 2 就是每两个月 / 每两周一次；每月几号按「下次执行日」里的日期算。</div>
         <div class="row">
-          <label class="check"><input type="checkbox" name="auto_post" value="1" <%= !edit || edit.auto_post ? 'checked' : '' %>> 到期自动记账</label>
+          <label class="check"><input type="checkbox" name="auto_post" value="1" <%= (v.auto_post === undefined || v.auto_post) ? 'checked' : '' %>> 到期自动记账</label>
         </div>
         <div class="row" style="gap:8px">
           <button class="btn btn-primary btn-block mt12" type="submit"><%= edit ? '保存修改' : '创建' %></button>

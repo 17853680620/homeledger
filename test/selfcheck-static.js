@@ -4913,6 +4913,28 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('splits 的结清列补了「历史遗留」注释', dbSrc159.includes('历史遗留：结清状态从未实现'), '');
 }
 
+// 第一百六十批：周期账单的整表乐观锁 + 校验失败原样回填
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const planRoute160 = read('src/routes/planning.js');
+  const recView = read('src/views/recurring.ejs');
+  const routeFail = read('src/lib/route-fail.js');
+  ok('周期账单编辑带整表签名（不含 next_run_at —— 那一道由 expect_next 守，报错文案更准）',
+    planRoute160.includes("const recurringSig = (r) => auth.signState('recurring', [")
+    && planRoute160.includes('r.id, r.name, r.frequency, r.interval_n, r.auto_post, r.payload,')
+    && planRoute160.includes('if (req.body.expect_sig !== undefined) {')
+    && recView.includes('name="expect_sig" value="<%= edit.sig %>"'), '');
+  ok('校验失败原样回填：echoRecurring + 400 重渲染，金额保留用户输入的原文',
+    planRoute160.includes('function echoRecurring(body) {')
+    && planRoute160.includes('amount_raw: amounts[i] === undefined')
+    && planRoute160.includes("logRouteFail(req, res, '创建周期账单', e);")
+    && recView.includes('<% const v = edit || draft || {}; %>')
+    && recView.includes('it.amount_raw !== undefined'), '');
+  ok('route-fail 拆出只记日志的 logRouteFail（原地重渲染时不能写 flash）',
+    routeFail.includes('function logRouteFail(req, res, tag, e) {')
+    && routeFail.includes('module.exports = { failFlash, logRouteFail };'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

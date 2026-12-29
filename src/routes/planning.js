@@ -8,7 +8,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const sch = require('../lib/scheduler');
 const planning = require('../lib/planning');
-const { failFlash } = require('../lib/route-fail');
+const { failFlash, logRouteFail } = require('../lib/route-fail');
 
 /**
  * 预算 / 储蓄目标编辑表单的乐观锁签名。两个表单都是**整表覆盖**：过期页面提交会把别人刚改的字段静默回滚，
@@ -23,6 +23,50 @@ const budgetSig = (b) => auth.signState('budget', [
 const goalSig = (g) => auth.signState('goal', [
   g.id, g.name, g.icon, g.target_cents, g.account_id, g.target_date, g.status, g.note,
 ].join('|'));
+
+/**
+ * 周期账单编辑表单的乐观锁签名。编辑是整表覆盖：另一个标签页改了名称 / 频率 / 明细时，后保存的会把先保存的
+ * 静默改回去。**不含 next_run_at** —— 后台调度器会自动推进执行日，那一道由 updateRecurring 里的 expect_next
+ * 专门守（它的报错文案更准）；算进签名的话每次自动记账都会让已打开的编辑页失效。
+ */
+const recurringSig = (r) => auth.signState('recurring', [
+  r.id, r.name, r.frequency, r.interval_n, r.auto_post, r.payload,
+].join('|'));
+
+/**
+ * 校验失败时把提交上来的值原样回填（原来 flash + 重定向：名称、频率、全部明细行全丢，用户要重填一遍）。
+ * 明细按 item_* 数组重建；金额保留用户输入的**原文**（哪怕它写错了），交给视图优先显示。
+ */
+function echoRecurring(body) {
+  const arr = (k) => [].concat(body[k] === undefined ? [] : body[k]);
+  const types = arr('item_type');
+  const amounts = arr('item_amount');
+  const cats = arr('item_category_id');
+  const accs = arr('item_account_id');
+  const toAccs = arr('item_to_account_id');
+  const notes = arr('item_note');
+  const n = Math.max(types.length, amounts.length, cats.length, accs.length, toAccs.length, notes.length, 1);
+  const items = [];
+  for (let i = 0; i < n; i += 1) {
+    items.push({
+      type: types[i] || 'expense',
+      amount_raw: amounts[i] === undefined ? '' : String(amounts[i]),
+      amount_cents: u.parseAmountToCents(amounts[i] || '') || 0,
+      category_id: cats[i] || null,
+      account_id: accs[i] || null,
+      to_account_id: toAccs[i] || null,
+      note: notes[i] || '',
+    });
+  }
+  return {
+    name: String(body.name || ''),
+    frequency: String(body.frequency || 'monthly'),
+    interval_n: Number(body.interval_n) || 1,
+    next_run_at: String(body.next_run_at || ''),
+    auto_post: body.auto_post ? 1 : 0,
+    items,
+  };
+}
 
 const router = express.Router();
 
@@ -272,7 +316,7 @@ function runSignature(rule) {
 }
 
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
-function renderRecurringPage(req, res, edit = null) {
+function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -311,7 +355,7 @@ function renderRecurringPage(req, res, edit = null) {
   const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
     title: edit ? '编辑周期账单' : '周期账单', activeNav: 'recurring', rules, presets, backlog,
-    form: fd.txFormData(ledgerId), today, edit,
+    form: fd.txFormData(ledgerId), today, edit, error, draft,
   });
 }
 
@@ -324,21 +368,34 @@ router.get('/recurring/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (r
   if (!row) { res.flash('error', '周期账单不存在'); return res.redirect('/recurring'); }
   let payload;
   try { payload = JSON.parse(row.payload); } catch { payload = null; }
-  renderRecurringPage(req, res, { ...row, items: sch.ruleItems(payload) });
+  renderRecurringPage(req, res, { ...row, items: sch.ruleItems(payload), sig: recurringSig(row) });
 });
 
 // 编辑保存：以前只能「删除后重新创建」，会丢掉「已入账 N 笔」的归属（按规则 id 统计）和执行日连续性
 router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  // 整表覆盖：另一个标签页改了名称 / 频率 / 明细时，后保存的会把先保存的静默改回去
+  if (req.body.expect_sig !== undefined) {
+    const before = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
+    if (before && String(req.body.expect_sig) !== recurringSig(before)) {
+      res.flash('error', '这条周期账单在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
+      return res.redirect('/recurring');
+    }
+  }
   try {
     const updated = planning.updateRecurring(ledgerId, id, req.body, req.session.userId);
     auth.audit(req, 'recurring.update', { entity: 'recurring', entityId: id, ledgerId, detail: updated.name });
     res.flash('success', `周期账单「${updated.name}」已更新，下次执行 ${updated.next}`);
+    return res.redirect('/recurring');
   } catch (e) {
-    failFlash(req, res, '更新周期账单', e);
+    // 校验失败原样回填（不 flash + 重定向）：签名保留**提交上来的**那份，改完再点保存不会被误判成「别处改过」
+    logRouteFail(req, res, '更新周期账单', e);
+    res.status(400);
+    return renderRecurringPage(req, res,
+      { ...echoRecurring(req.body), id, sig: String(req.body.expect_sig || '') || undefined },
+      u.userMessage(e, '更新周期账单失败，请稍后重试'));
   }
-  res.redirect('/recurring');
 });
 
 router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
@@ -347,10 +404,13 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     const created = planning.createRecurring(ledgerId, req.body, req.session.userId);
     auth.audit(req, 'recurring.create', { entity: 'recurring', ledgerId, detail: created.name });
     res.flash('success', `周期账单「${created.name}」已创建，下次执行 ${created.next}`);
+    return res.redirect('/recurring');
   } catch (e) {
-    failFlash(req, res, '创建周期账单', e);
+    // 同上：新建失败也把填好的名称 / 频率 / 明细行原样留在表单里
+    logRouteFail(req, res, '创建周期账单', e);
+    res.status(400);
+    return renderRecurringPage(req, res, null, u.userMessage(e, '创建周期账单失败，请稍后重试'), echoRecurring(req.body));
   }
-  res.redirect('/recurring');
 });
 
 router.post('/recurring/:id/toggle', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
