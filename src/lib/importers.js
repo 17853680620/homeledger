@@ -880,7 +880,10 @@ function importRecords({
           }
           // 账单没写收/付款方式、账户是从文字里猜的：照样入库（不能丢行），但要计数并留痕，让用户能核对
           if (rec.account_guessed) guessedAccounts++;
-          const kind = rec.type === 'income' ? 'income' : 'expense';
+          // 方向按内核口径判（interest / refund / reimburse 也算收入）：导出再导入时这三类的类型已还原成精确类型，
+          // 这里若还只认字面 income，它们的分类会被按支出方向解析、匹配不到原分类，最后落到「其他支出」——
+          // 收支方向是收入、分类却挂在支出下面，分类报表与按分类的预算口径都跟原账本对不上
+          const kind = txn.typeKind(rec.type) === 'income' ? 'income' : 'expense';
           const kw = classifyByKeywords(rec.text);
           if (rec.category_hint) categoryId = resolvers.categoryId(rec.category_hint, kind);
           // 分类不跨 kind：账单自带收支方向，支出行挂到收入分类下会让报表与分类对不上（导入是直接写库的，绕过了内核的 kind 校验）

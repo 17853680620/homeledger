@@ -364,6 +364,7 @@ async function runDueRecurring(today = todayStr(), errors = null) {
         }
         // guard 触顶（积压超过 5000 期：周付约 96 年，多半是起始日填成了很久以前）时执行日还停在过去，
         // 这一轮只推进了一部分 —— 通知不能说「已推到最近 N 天内」
+        //（单轮 12 期触顶那一档同理，见下面通知里对执行日的复查）
         const guardHit = guard >= 5000 && current.next_run_at <= today && periods < CATCH_UP_MAX;
         if (periods) recalcBalances(rule.ledger_id);
         return { n, periods, skippedOld, postedFirst, postedLast, guardHit };
@@ -392,11 +393,15 @@ async function runDueRecurring(today = todayStr(), errors = null) {
     if (posted.skippedOld > 0) {
       // 跳过的旧期数要说出来：钱没记、执行日却推走了，用户只看到余额少了一截
       const key = `recurring:skipold:${rule.id}:${today}`;
+      // 执行日还停在过去 = 这一轮只推进了一部分：guard 触顶，或单轮 12 期触顶把剩下的留给后面几轮。
+      // 后者原来只靠 posted.guardHit 判断（那一行的 periods < CATCH_UP_MAX 正好把这一档排除了），
+      // 于是通知照样说「已推到最近 N 天内」—— 用户以为积压处理完了，实际后续轮次还会继续补扣、余额多次跳变。
+      const behind = String((get('SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', rule.id) || {}).n || '').slice(0, 10) <= today;
       safeNotify(ledgerWriterIds(rule.ledger_id), {
         kind: 'warn', ledgerId: rule.ledger_id,
         title: `周期账单「${rule.name}」有 ${posted.skippedOld} 期未补记`,
         body: `超过 ${MAX_CATCHUP_DAYS} 天的积压期数不再自动补记（避免一次性把余额改乱），`
-          + (posted.guardHit
+          + (posted.guardHit || behind
             ? '积压太多，本轮只推进了一部分，后续轮次会继续处理'
             : `执行日已推到最近 ${MAX_CATCHUP_DAYS} 天内`)
           + `；需要补请到周期账单里手动处理 |${key}`,
@@ -947,7 +952,15 @@ function initScheduler(opts = {}) {
   const timer = setInterval(() => {
     // skipIfRunning：上一轮还没跑完（积压多时一轮可能跨过下一个 30 分钟）就跳过这一轮，不叠着跑
     runDailyAsync({ skipIfRunning: true })
-      .then((r) => { if (r && r.errors && r.errors.length) notifySchedulerFailure(r.errors); })
+      .then((r) => {
+        if (!r) {
+          // 跳过时留一行：原来静默返回 null —— 一轮跑超过 30 分钟（积压多）时周期账单与订阅扣费会一直停摆，
+          // 而 /healthz 不看调度器、站内通知要登录才看得到，容器日志 20m×5 还会轮转掉，外部完全无感
+          console.error('[scheduler] 上一轮还没跑完，本轮跳过（周期账单 / 订阅扣费这一轮不会补）');
+          return;
+        }
+        if (r.errors && r.errors.length) notifySchedulerFailure(r.errors);
+      })
       .catch((e) => {
         console.error('[scheduler] 定时任务失败:', e.message);
         notifySchedulerFailure([{ step: '整体', message: e.message }]);

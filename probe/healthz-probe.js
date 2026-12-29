@@ -114,7 +114,14 @@ async function tick() {
     lastProblem = '';
     consecutive = 0;
     if (state.status === 'bad') {
-      await send('🟢 家账簿 · 健康检查已恢复', `**/healthz 恢复正常**\n\n---\n\n**上次的问题** · ${state.problem}\n\n**时间** · ${fmtTime(now)}\n**地址** · \`${TARGET}\``);
+      const sent = await send('🟢 家账簿 · 健康检查已恢复', `**/healthz 恢复正常**\n\n---\n\n**上次的问题** · ${state.problem}\n\n**时间** · ${fmtTime(now)}\n**地址** · \`${TARGET}\``);
+      if (!sent) {
+        // 恢复通知发不出去（wxpush 挂 / 出网抖动）时不能把状态翻回 ok：翻了就再也不会重发，
+        // 用户那边永远停在「还以为挂着」。保持异常状态，下一轮再试。
+        log('恢复通知没发出去：保留异常状态，下一轮重试');
+        writeState({ ...state, date: today });
+        return;
+      }
       log(`已恢复（上次的问题：${state.problem}）`);
     } else if (state.date !== today) {
       log(`今日首次巡检：正常（HTTP ${main.code}）`);
@@ -134,9 +141,17 @@ async function tick() {
     return;
   }
 
-  await send('🔴 家账簿 · 健康检查异常', `**/healthz 异常**\n\n---\n\n**问题** · ${problem}\n\n**本机** · \`${TARGET}\` → ${main.code || '无应答'}\n${publicNote ? publicNote + '\n' : ''}\n**时间** · ${fmtTime(now)}`);
-  log(`异常：${problem}`);
-  writeState({ status: 'bad', lastAlertAt: now, problem, date: today });
+  const sent = await send('🔴 家账簿 · 健康检查异常', `**/healthz 异常**\n\n---\n\n**问题** · ${problem}\n\n**本机** · \`${TARGET}\` → ${main.code || '无应答'}\n${publicNote ? publicNote + '\n' : ''}\n**时间** · ${fmtTime(now)}`);
+  if (sent) {
+    log(`异常：${problem}`);
+    writeState({ status: 'bad', lastAlertAt: now, problem, date: today });
+  } else {
+    // 发送失败不能当「已告警」：原来无条件写 status=bad + lastAlertAt，下一轮 needSend 要等
+    // REMIND_MS（默认 6 小时）才成立 —— 正好是最需要告警的时候静默 6 小时，而容器日志里只有一行「发送失败」。
+    // 保持原状态，下一轮（默认 5 分钟后）自然重试。
+    log(`告警没发出去，下一轮（${INTERVAL_MS / 1000}s 后）重试：${problem}`);
+    writeState({ ...state, date: today });
+  }
 }
 
 let timer = null;

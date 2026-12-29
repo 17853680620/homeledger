@@ -372,28 +372,37 @@ router.post('/:id(\\d+)/attachments', auth.requireLogin, auth.requireLedgerWrite
       saved.push(r);
       ids.push(r.id);
     }
-    // 逐张关联：linkImagesToTxns 的「图不能比流水多」守卫是给 AI 的「一图一笔」流程写的，
-    // 这里多张图都挂同一笔，必须一张一张来 —— 一次传多张原来必然 409，还把刚落盘的文件全删了。
-    const pairs = [];
-    for (const aid of ids) {
-      pairs.push(...att.linkImagesToTxns({ ledgerId, imageIds: [aid], txnIds: [id] }));
-    }
-    // 没挂上的（行不见了 / 已被挂到别的流水）当场删掉，别留「未关联」的孤儿等 30 天后被清理
-    const linkedIds = new Set(pairs.map((p) => Number(p.image_id)));
-    for (const s of saved) {
-      if (linkedIds.has(Number(s.id))) continue;
-      try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 删不掉也不能盖掉原始错误 */ }
-    }
-    if (!pairs.length) {
+    // 逐张关联 + 清孤儿 + 取列表 + 写审计放进同一个事务：中途抛错（SQLITE_BUSY / 磁盘抖动）时原来会留下
+    // 「前几张已挂上、后几张没挂」的一半状态，响应却是 503 可重试 —— 用户重试会把同一批图再传一遍，
+    // 同一笔流水上挂出重复的图，而已经挂上的那几张在审计里查不到来源。
+    // 放进事务后要么全挂上、要么全不挂（回滚后 catch 里按 txn_id 为空把落盘的图连行带文件清掉）。
+    const done = tx(() => {
+      // linkImagesToTxns 的「图不能比流水多」守卫是给 AI 的「一图一笔」流程写的，
+      // 这里多张图都挂同一笔，必须一张一张来 —— 一次传多张原来必然 409，还把刚落盘的文件全删了。
+      const pairs = [];
+      for (const aid of ids) {
+        pairs.push(...att.linkImagesToTxns({ ledgerId, imageIds: [aid], txnIds: [id] }));
+      }
+      // 没挂上的（行不见了 / 已被挂到别的流水）当场删掉，别留「未关联」的孤儿等 30 天后被清理
+      const linkedIds = new Set(pairs.map((p) => Number(p.image_id)));
+      for (const s of saved) {
+        if (linkedIds.has(Number(s.id))) continue;
+        try { att.removeById(ledgerId, s.id, { trash: false }); } catch { /* 删不掉也不能盖掉原始错误 */ }
+      }
+      // 列表与审计放在最后：先写审计再取列表的话，取列表抛错会留下「补挂了 N 张」的假记录
+      const images = att.listByTxn(id).map((img) => ({ ...img, created_text: u.fmtDateTime(img.created_at) }));
+      if (pairs.length) auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: `补挂 ${pairs.length} 张账单截图` });
+      return { pairs, images };
+    });
+    if (!done.pairs.length) {
       return res.status(409).json({ ok: false, error: '没有挂上：这笔记录可能刚被删除，请刷新后重试' });
     }
-    // 列表与审计放在最后：先写审计再取列表的话，取列表抛错会留下「补挂了 N 张」的假记录
-    const images = att.listByTxn(id).map((img) => ({ ...img, created_text: u.fmtDateTime(img.created_at) }));
-    auth.audit(req, 'txn.attach', { entity: 'transaction', entityId: id, ledgerId, detail: `补挂 ${pairs.length} 张账单截图` });
-    return res.json({ ok: true, attached: pairs.length, images });
+    return res.json({ ok: true, attached: done.pairs.length, images: done.images });
   } catch (e) {
     // 失败时只把**还没挂上**的图摘掉：已经挂到这笔流水上的不能删（否则审计说补挂了 N 张、库里一张不剩）——
-    // 与 ai.js 的 rollbackImages 同一道守卫（只删 txn_id 为空的）
+    // 与 ai.js 的 rollbackImages 同一道守卫（只删 txn_id 为空的）。
+    // 上面那段已经进了事务：事务内抛错时关联会被整体回滚，这里就是「一张都没挂上」的全清；
+    // 事务提交之后才抛的错（比如响应写不出去）则一张都不会动。
     for (const s of saved) {
       try {
         const row = att.getById(ledgerId, s.id);

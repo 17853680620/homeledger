@@ -66,7 +66,8 @@ compose 里的 `IMAGE` / `TAG` 是必填注入项（没有默认值），所以�
 ```bash
 cd /volume1/docker/homeledger
 
-# 1. 先看当前版本，并确认 Jenkins 没有正在跑的构建（手动回滚不拿 .deploy.lock，别和自动部署撞车）
+# 1. 先拿部署锁（见上面的警告：流水线在锁内备份 / 覆盖 compose，锁外改会让回滚基准错一版），再看当前版本
+exec 9>.deploy.lock && flock 9
 cat .deploy-state
 
 # 2. 选一个 Harbor 里已有的旧 tag，先拉下来（本地没有就拉；Harbor 要登录时用 docker login，口令别写进命令行）

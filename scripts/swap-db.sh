@@ -48,7 +48,17 @@ done
 IMAGE="$(docker ps -a --filter "name=^/${CONTAINER}\$" --format '{{.Image}}' 2>/dev/null | head -1 || true)"
 [ -n "$IMAGE" ] || { echo "✗ 找不到容器 ${CONTAINER}（连镜像都拿不到）" >&2; exit 1; }
 VERIFY_DIR="$(mktemp -d)"
-trap 'rm -rf "$VERIFY_DIR"' EXIT
+# 停容器之后任何一步失败（磁盘满 / 权限 / SSH 断开 / Ctrl-C）都会把线上留在 stopped：兜底把容器起回来。
+# STOPPED 只在「已经停了、还没起回来」这段时间为 1；成功起容器后立刻清掉，成功路径不受影响。
+STOPPED=0
+cleanup() {
+  rm -rf "$VERIFY_DIR" 2>/dev/null || true
+  if [ "$STOPPED" = 1 ]; then
+    echo "⚠️ 换库中途失败或被中断：正在把容器 ${CONTAINER} 起回来（数据目录里是新库，原库在 ${TARGET}.bak-*）" >&2
+    docker start "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
 cp "$NEW_DB" "$VERIFY_DIR/homeledger.db"
 chmod -R 777 "$VERIFY_DIR"
 docker run --rm --entrypoint node -v "$VERIFY_DIR:/data:ro" "$IMAGE" -e '
@@ -59,7 +69,19 @@ if (!(ic.length === 1 && String(Object.values(ic[0])[0] ?? "").toLowerCase() ===
 const core = db.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = ? AND name IN (?,?,?)").get("table", "users", "ledgers", "transactions");
 if (Number(core.c) !== 3) { console.error("✗ 缺核心表：这不是家账簿的库"); process.exit(1); }
 const n = db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL").get().n;
-console.log("✓ 新库预检通过（未删流水 " + n + " 笔）");
+// 结构版本要比：新库比这个镜像新时，应用会带着「比自己新」的库结构跑起来（src/db.js 只 warn 不拦），
+// 换库路径原来完全没有这道闸门（只有回滚路径的 check-rollback-schema.sh 有）。
+const ver = Number(db.prepare("PRAGMA user_version").get()?.user_version || 0);
+let imgVer = 0;
+try {
+  const m = require("node:fs").readFileSync("/app/src/db.js", "utf8").match(/const SCHEMA_VERSION = (\d+)/);
+  imgVer = m ? Number(m[1]) : 0;
+} catch (e) { /* 读不到镜像里的 db.js：只打印版本，不拦 */ }
+if (imgVer && ver > imgVer) {
+  console.error("✗ 新库的结构版本（" + ver + "）比这个镜像新（" + imgVer + "）：请换更新的镜像再换库");
+  process.exit(1);
+}
+console.log("✓ 新库预检通过（未删流水 " + n + " 笔，结构版本 user_version=" + ver + "，镜像 " + imgVer + "）");
 '
 
 echo "容器：${CONTAINER}（镜像 ${IMAGE}）"
@@ -71,6 +93,15 @@ else
   echo "当前库：不存在（首次放入）"
 fi
 
+# 换库要写两份整库（新的 + 原库备份）：空间不够时 cp 会中途失败，而那时容器已经停了 —— 先看一眼空间。
+NEW_KB=$(( $(stat -c %s "$NEW_DB" 2>/dev/null || echo 0) / 1024 ))
+FREE_KB="$(df -Pk "$DATA_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
+NEED_KB=$(( NEW_KB * 2 + 10240 ))
+if [ -n "$FREE_KB" ] && [ "$FREE_KB" -lt "$NEED_KB" ]; then
+  echo "✗ 数据目录剩余空间不足：换库要写一份新库 + 一份原库备份（约 $((NEED_KB / 1024))MB），只剩 $((FREE_KB / 1024))MB" >&2
+  exit 1
+fi
+
 if [ "$APPLY" != "--yes" ]; then
   echo
   echo "（dry-run：以上是预检结果，没有改动任何东西。确认无误后加 --yes 重跑。）"
@@ -78,12 +109,19 @@ if [ "$APPLY" != "--yes" ]; then
 fi
 
 TS="$(date +%Y%m%d-%H%M%S)"
+# 原库属主必须在覆盖之前取：现网容器以 UID 1000 跑（RUN_AS_USER），新库若跟着执行脚本的人（root）走，
+# 应用启动时 new DatabaseSync 会 EACCES → 崩溃循环，脚本自己的健康循环要 60 秒才发现，已经晚了。
+#（原来用 `chown --reference` 指到刚用 cp 建的 .bak —— 那份的属主已经是 root，等于把新库也设成 root。）
+ORIG_OWNER=""
+if [ -f "$TARGET" ]; then ORIG_OWNER="$(stat -c %u:%g "$TARGET" 2>/dev/null || true)"; fi
 echo
 echo "停容器 ${CONTAINER} …"
 docker stop "$CONTAINER" >/dev/null
+STOPPED=1
 if [ -f "$TARGET" ]; then
   cp "$TARGET" "${TARGET}.bak-${TS}"
   chmod 600 "${TARGET}.bak-${TS}"
+  if [ -n "$ORIG_OWNER" ]; then chown "$ORIG_OWNER" "${TARGET}.bak-${TS}" 2>/dev/null || true; fi
   echo "原库已另存为 ${TARGET}.bak-${TS}"
 fi
 cp "$NEW_DB" "$TARGET.tmp"
@@ -92,9 +130,9 @@ rm -f "${TARGET}-wal" "${TARGET}-shm"
 # 库里有全部口令哈希、会话签名密钥、AI Key 与通知渠道密钥：只给属主可读。
 #（应用启动后每 5 分钟会自己收紧到 0600，但容器起不来时没人收 —— 脚本存在的理由正是那种场景。）
 chmod 600 "$TARGET"
-# 属主跟着原库走（线上是 UID 1000；模板默认 0:0 的部署也不至于写不进去）；没有原库可参照时退回 1000:1000
-if [ -f "${TARGET}.bak-${TS}" ]; then
-  chown --reference="${TARGET}.bak-${TS}" "$TARGET" 2>/dev/null || chown 1000:1000 "$TARGET" 2>/dev/null || true
+# 属主跟着**原库**走（线上是 UID 1000；模板默认 0:0 的部署也不至于写不进去）；没有原库可参照时退回 1000:1000
+if [ -n "$ORIG_OWNER" ]; then
+  chown "$ORIG_OWNER" "$TARGET" 2>/dev/null || chown 1000:1000 "$TARGET" 2>/dev/null || true
 else
   chown 1000:1000 "$TARGET" 2>/dev/null || true
 fi
@@ -110,6 +148,7 @@ else
 fi
 echo "已覆盖并删掉 -wal / -shm，起容器 …"
 docker start "$CONTAINER" >/dev/null
+STOPPED=0
 
 for _ in $(seq 1 30); do
   if docker exec "$CONTAINER" node -e 'fetch("http://127.0.0.1:5111/healthz").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then
@@ -129,6 +168,11 @@ NODE
     else
       echo "⚠️ 没能清掉换入库里旧的会话与令牌：请到「设置 → 开放 API / MCP」手动吊销，并重新登录" >&2
     fi
+    # 只留最近 3 份原库备份：每次换库都留一份整库副本，库到几百 MB 时几次就把数据卷吃掉
+    #（应用自己的清扫任务只认 pre-restore-* 与临时文件，不会碰 .bak-*）。名字里的时间戳按字典序即时间序。
+    ls -1 "${TARGET}".bak-* 2>/dev/null | sort -r | tail -n +4 | while IFS= read -r old; do
+      rm -f "$old" && echo "已清理旧的原库备份：$(basename "$old")"
+    done
     exit 0
   fi
   sleep 2

@@ -375,7 +375,9 @@ router.post('/api/ai/chat', auth.requireLogin, auth.requireLedgerWrite, aiLimit,
           ? [`有 ${saved.length - (linkedList || []).length} 张截图没能挂到流水上（保持未关联，30 天后自动清理）：可到「账单截图」页处理，或在那笔的「编辑」页用「上传截图」重传。`]
           : [])],
       // 把握不足的条目：出草稿时它们仍在 items 里（带 low_confidence 标记），自动入库时被跳过。
-      // 只有「一条都没留下」时才单独附这一份（前端靠它给补录链接）：否则响应体里同一批条目会出现两遍
+      // 只有「一条都没留下」时才单独附这一份（前端靠它给补录链接）：否则响应体里同一批条目会出现两遍。
+      // 自动入库时下面 skipped 已经逐笔点名同一批条目（带 type / note），两份内容一样 ——
+      // 前端按「skipped 优先」只渲染一份（见 assistant.js 的空结果分支），这里保持响应体形状不变（对外契约）。
       low_confidence: usable.length ? [] : (result.low_confidence || []),
       // 自动入库时被跳过的条目要逐笔点名：光给计数的话，用户不知道是哪几笔没进账，只能自己对着原图找
       skipped: autoSave

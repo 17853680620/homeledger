@@ -101,7 +101,7 @@
               <div class="field" style="flex:2;min-width:140px"><label for="f-category_id-<%= b.id %>">分类</label><select name="category_id" id="f-category_id-<%= b.id %>">
                 <option value="">—</option>
                 <% if (cur('category_id', b.category_id) && !form.expenseCats.concat(form.incomeCats).some(function(c){ return c.parent_id && Number(c.id) === Number(cur('category_id', b.category_id)); })) { %>
-                  <option value="<%= cur('category_id', b.category_id) %>" selected><%= b.category_name || '原分类' %>（当前值）</option>
+                  <option value="<%= cur('category_id', b.category_id) %>" selected><%= cur('category_name', b.category_name) || '原分类' %>（当前值）</option>
                 <% } %>
                 <%# 收入分类也要能选：收入型预算只能挂收入分类（挂支出分类的话内核不让任何收入流水落进去，已用恒为 0、永不预警）；服务端同样会拦 %>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= Number(cur('category_id', b.category_id)) === Number(c.id) ? 'selected' : '' %>><%= c.path %></option><% } }); %>
@@ -110,7 +110,7 @@
               <div class="field" style="flex:2;min-width:140px"><label for="f-account_id-<%= b.id %>">账户</label><select name="account_id" id="f-account_id-<%= b.id %>">
                 <option value="">—</option>
                 <% if (cur('account_id', b.account_id) && !form.accounts.some(function(a){ return Number(a.id) === Number(cur('account_id', b.account_id)); })) { %>
-                  <option value="<%= cur('account_id', b.account_id) %>" selected><%= b.account_name || '原账户' %>（当前值）</option>
+                  <option value="<%= cur('account_id', b.account_id) %>" selected><%= cur('account_name', b.account_name) || '原账户' %>（当前值）</option>
                 <% } %>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= Number(cur('account_id', b.account_id)) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% }); %>
               </select></div>

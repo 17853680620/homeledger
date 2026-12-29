@@ -524,6 +524,16 @@ function cleanMerchant(line) {
   const s = String(line)
     .replace(/(?:¥|￥|RMB|CNY)\s*[\d,]+(?:\.\d{1,2})?/gi, ' ')
     .replace(/[\d,]+(?:\.\d{1,2})?\s*(?:元|块钱|块|圆)/g, ' ')
+    // 日期与小数金额必须在这里抹掉：原来只抹带货币标记的，裸的「38.5」会留着，
+    // 而下面那条把小数点换成空格 → 商家变成「午饭 38 5」，确认记入后这个错名字永久写进账本
+    //（规则引擎是没配模型时的默认路径，新用户 100% 走这条）
+    .replace(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g, ' ')
+    .replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, ' ')
+    .replace(/\d+\.\d{1,2}/g, ' ')
+    // 结尾的整数金额（「超市 268」）也抹掉；行中间的数字留着 —— 店名里本来就有数字（7-11、85度C、711 便利店），
+    // 所以只认「前面是空白或行首」的结尾数字，「去 7-11」不会被拆成「去 7」
+    .replace(/[。.，,、!！?？:：]+\s*$/, ' ')
+    .replace(/(^|\s)\d[\d,]*(?:\.\d{1,2})?\s*$/, '$1 ')
     .replace(/(今天|昨天|前天|昨晚|今早|刚刚|刚才|上午|下午|晚上|中午)/g, ' ')
     .replace(/(支付宝|微信支付|微信|花呗|余额宝|云闪付|信用卡|现金|银行卡|零钱通|白条)/g, ' ')
     .replace(/[，,。.、:：!！?？\-—_]/g, ' ')
@@ -1143,6 +1153,12 @@ async function analyzeBill({ images = [], text = '', ledgerId, signal }) {
         // 模型回 null / 非对象（识别不出的行常被填成 null）：先过滤再归一，否则 normalizeItem 抛 TypeError，
         // 一次已经付费的调用整批作废并降级成规则解析（截图场景下等于零结果）
         const picked = items.slice(0, MAX_AI_ITEMS + 1);
+        if (total > picked.length) {
+          // 截断必须说出去：路由按**归一后**的条数判超限（51 条里 15 条无效时不该把整批拒掉并回滚截图），
+          // 于是「模型返回 120 笔、只有前 51 笔被处理」这种情况原来一句提示都没有 —— 剩下 89 笔无声消失，
+          // 用户只看到「已识别 31 笔」。这里如实报出被截断的笔数。
+          warnings.push(`模型返回了 ${total} 笔，只识别了前 ${picked.length} 笔，其余没有处理；请拆成多次上传（一次最多 ${MAX_AI_ITEMS} 笔）。`);
+        }
         const clean = picked.filter((it) => it && typeof it === 'object');
         if (clean.length !== picked.length) {
           warnings.push(`有 ${picked.length - clean.length} 条模型输出格式异常（不是对象），已跳过。`);

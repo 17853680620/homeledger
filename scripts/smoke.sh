@@ -133,6 +133,26 @@ check() {
   css_code="$(docker exec "$SMOKE_C" curl -sS -m 15 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/static/css/app.css" 2>/dev/null || echo 000)"
   [ "$css_code" = 200 ] || fail "${label}：/static/css/app.css 返回 ${css_code}（应为 200）"
   log "✓ ${label}：只读功能探针通过（/login 带令牌、/ 302、app.js 与 app.css 200）"
+
+  # ⑥ 数据卷必须挂在 /data：compose 的 `./data:/data` 写错（少一层目录 / 指向新目录 / 大小写）时，
+  #    应用会在**空库**上 bootstrapAdmin 正常起来 —— 容器 healthy、/healthz 通、上面几条全绿，
+  #    但用户打开发现账本空了。部署判成功、线上数据「消失」，只有这一条能拦住。
+  local has_data probe_state
+  has_data="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}yes{{end}}{{end}}' "$name" 2>/dev/null || true)"
+  [ "$has_data" = "yes" ] || fail "${label}：${name} 没有把数据卷挂到 /data（当前挂载：$(docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}} {{end}}' "$name" 2>/dev/null || echo 读不到)）—— 应用可能在空库上运行"
+  log "✓ ${label}：数据卷已挂到 /data"
+
+  # ⑦ 告警探针必须在跑：它是线上唯一的告警源（应用容器挂了它还在跑）。被手工 stop 之后
+  #    `docker compose ps -q` 就不再列它 → 部署健康检查遍历不到 → 一次正常发布照样绿，线上从此没人喊。
+  #    探针刚重建时可能短暂处于 restarting，给 3 次机会（共 6 秒）。
+  probe_state=""
+  for _ in 1 2 3; do
+    probe_state="$(docker inspect -f '{{.State.Status}}' hl-healthz-probe 2>/dev/null || true)"
+    [ "$probe_state" = "running" ] && break
+    sleep 2
+  done
+  [ "$probe_state" = "running" ] || fail "${label}：告警探针容器 hl-healthz-probe 不在运行（状态 ${probe_state:-不存在}）—— 线上失去唯一告警源；先 docker start hl-healthz-probe 再发版"
+  log "✓ ${label}：告警探针容器在运行"
 }
 
 case "$SMOKE_TARGET" in

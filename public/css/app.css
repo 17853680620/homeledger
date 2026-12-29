@@ -452,7 +452,13 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 }
 .txn-main { flex: 1; min-width: 0; }
 .txn-title { font-size: var(--fs-base); font-weight: 550; display: flex; align-items: center; gap: 6px; }
-.txn-title .note { color: var(--muted); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 分类名不能被长备注挤成竖排：.note 有 overflow:hidden 可以无限收缩，分类名那个 span 没有下限，
+   中文又能在任意字之间断行 → 备注一长，分类名被压到 min-content（一个汉字宽）竖着排
+   （应用自己生成的「余额调整：0.00 → 58,000.00 · 初始余额对齐」就能触发）。
+   不收缩 + 不换行 + 超长省略，并封顶 55% 防止超长分类名把整行撑出横向滚动 */
+.txn-title > span:first-child { flex: 0 0 auto; max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.txn-title > span.tiny { flex: 0 0 auto; white-space: nowrap; }
+.txn-title .note { color: var(--muted); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .txn-sub { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .txn-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: var(--fs-lg); white-space: nowrap; }
 .txn-act { opacity: 0; transition: opacity .15s; display: flex; gap: 4px; }
@@ -705,15 +711,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 
 /* --------------------------- AI 记账 --------------------------- */
 
-.ai-fab {
-  position: fixed; right: 22px; bottom: 22px; z-index: 70;
-  width: 54px; height: 54px; border-radius: 50%; border: 0; cursor: pointer;
-  background: var(--primary); color: var(--on-primary);
-  box-shadow: var(--shadow);
-  display: grid; place-items: center; transition: background .15s;
-}
-.ai-fab:hover { background: var(--primary-deep); }
-.ai-fab .ic { width: 24px; height: 24px; }
+/* AI 记账入口：按钮本体在顶栏（layout.ejs），样式跟搜索那个图标按钮一样（.btn .btn-sm），这里不写定位。
+   它原来固定在右下角（54px 圆钮），2026-12-29 线上实测会压住可点控件：「记一笔」页的「取消」按钮
+   （重叠 37×27px）、一个分类快选按钮（37×54px）、预算页的「创建预算」按钮（37×30px），
+   还盖住首页与账户页右列的金额 —— 用户想点「取消」会打开 AI 面板。
+   窄屏与触屏早就因为同一个原因把它收掉了（见下面两个媒体块里的 .ai-fab { display:none }），宽屏一并收掉。
+   .ai-fab 这个类现在只留给「窄屏 / 触屏 / 打印时隐藏」的规则与 app.js 的浮层锁定列表用。 */
 
 .ai-panel {
   /* --kb 是软键盘占用的高度（app.js 的 initKeyboardOffset 写）：不抬底边的话键盘弹起时
@@ -923,8 +926,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   }
   .mobile-nav .fab .ic { width: 24px; height: 24px; }
 
-  /* AI 记账：避开底部导航 */
-  .ai-fab { right: 14px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; }
+  /* AI 面板：避开底部导航（入口按钮在窄屏本来就隐藏，见本块末尾的 .ai-fab { display:none }） */
   .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px) + var(--kb, 0px)); height: min(480px, calc(100vh - 170px - var(--kb, 0px))); }
 
   /* ---- 触控目标与可读性 ---- */

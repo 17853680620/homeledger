@@ -197,7 +197,17 @@ router.post('/budgets/:id', auth.requireLogin, auth.requireLedgerWrite, (req, re
   } catch (e) {
     // 签名冲突那条分支在上面自己跳走（那里**不能**留草稿：那道守卫的意思就是「刷新后重新填」）；
     // 这里是校验失败，留草稿并沿用提交上来的签名
-    if (req.session) req.session.budgetEditDraft = { id, ledgerId, ...echoBudget(req.body), sig: String(req.body.expect_sig || '') };
+    // 草稿要连名字一起存：视图的「（当前值）」选项拿草稿里的 id 当值，文字却用库里那一行的名字 ——
+    // 草稿带着已归档分类 / 一级分类 / 已停用账户的 id 时，两边会配成「提交的 id + 另一行的名字」，
+    // 用户以为选的是自己那个分类，保存后预算挂到了另一个分类上（与储蓄目标页同一套做法）
+    const lastOf = (k) => [].concat(req.body[k] === undefined ? [] : req.body[k]).pop();
+    const dCatId = Number(lastOf('category_id') || 0);
+    const dAccId = Number(lastOf('account_id') || 0);
+    if (req.session) {
+      req.session.budgetEditDraft = { id, ledgerId, ...echoBudget(req.body), sig: String(req.body.expect_sig || ''),
+        category_name: dCatId ? (get('SELECT name FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', dCatId, ledgerId) || {}).name : null,
+        account_name: dAccId ? (get('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?', dAccId, ledgerId) || {}).name : null };
+    }
     failFlash(req, res, '更新预算', e);
   }
   res.redirect('/budgets');
@@ -462,13 +472,21 @@ router.get('/recurring/:id', auth.requireLogin, (req, res) => res.redirect(`/rec
 router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
+  const before = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
   // 整表覆盖：另一个标签页改了名称 / 频率 / 明细时，后保存的会把先保存的静默改回去
-  if (req.body.expect_sig !== undefined) {
-    const before = get('SELECT * FROM recurring_rules WHERE id = ? AND ledger_id = ?', id, ledgerId);
-    if (before && String(req.body.expect_sig) !== recurringSig(before)) {
-      res.flash('error', '这条周期账单在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
-      return res.redirect('/recurring');
-    }
+  if (before && req.body.expect_sig !== undefined && String(req.body.expect_sig) !== recurringSig(before)) {
+    res.flash('error', '这条周期账单在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
+    return res.redirect('/recurring');
+  }
+  // 页面打开后调度器可能已经自动记过一期并推进了执行日：表单里的执行日是旧的，原样写回去会把已经记过的那一期
+  // **再记一遍**（与订阅的 expect_next 同一道防线）。这道守卫必须放在路由里、失败就跳回编辑页 ——
+  // 落进下面「校验失败原样回填」的分支就麻烦了：回填出来的 expect_next 是提交上来的旧值，
+  // 用户改对别的字段后再保存必然再被拒（表单怎么改都存不进去，只能手动刷新）。
+  // 内核 updateRecurring 里那道守卫留着，给开放 API / MCP 走同一道防线。
+  const expectNext = String(req.body.expect_next || '').trim().slice(0, 10);
+  if (before && expectNext && expectNext !== String(before.next_run_at || '').slice(0, 10)) {
+    res.flash('error', '这条周期账单的执行日已经变了（后台刚自动记过一期），请刷新页面后再保存');
+    return res.redirect(`/recurring/${id}/edit`);
   }
   try {
     const updated = planning.updateRecurring(ledgerId, id, req.body, req.session.userId);

@@ -65,7 +65,10 @@ const normAccountName = (s) => String(s || '').replace(/\s/g, '');
 function findDupAccount(ledgerId, name, exceptId) {
   const target = normAccountName(name);
   if (!target) return null;
-  return all('SELECT id, name, is_archived FROM accounts WHERE ledger_id = ?', ledgerId)
+  // 在用的排前面：调用方（开放 API / MCP 的按名字解析）拿到的是「这一行」，遇到同名的一对
+  // （一个在用、一个已停用 —— 只可能来自 1.5.42 之前没拦重名的存量数据）时不能先命中已停用的那个，
+  // 否则在用的账户会被判成「已停用」挡回去
+  return all('SELECT id, name, is_archived FROM accounts WHERE ledger_id = ? ORDER BY is_archived ASC, id ASC', ledgerId)
     .find((a) => Number(a.id) !== Number(exceptId || 0) && normAccountName(a.name) === target) || null;
 }
 

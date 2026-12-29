@@ -8,6 +8,9 @@
  *   ⑤ 调度失败要有人知道：整条规则入账失败时事务回滚、执行日不推进，但手动执行要点名「有 N 步失败」并写站内通知
  *   ⑥ 补挂截图的写路径：一次多张都挂上（这条端点本会话里先后以「多图必然 409 并删光文件」「3 张原图 413」坏过两轮）
  *   ⑦ 周期账单明细引用了下拉里没有的账户 / 分类（一级分类、已停用账户）：编辑页要显示「（当前值）」，保存时点名报错而不是静默清空分类
+ *   ⑧ 预算 / 储蓄目标 / 周期账单 / 订阅四个表单的整表乐观锁：签名过期必须拒（原来只有源码字符串断言）
+ *   ⑨ 四个表单校验失败后的原样回填：名字与金额原文都要还在（会话草稿 / 400 重渲染两条路径）
+ *   ⑩ 开放 API 的账户停用与恢复：方向不能反、restore="false" 不能当真值（全仓唯一「文档写了、测试没有」的路由）
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
@@ -298,6 +301,158 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     check('换成在用账户后保存成功，一级分类原样保留（没有被静默清空）',
       fixed.status === 200 && payload.items.length === 1 && Number(payload.items[0].category_id) === Number(rootCat.id),
       `HTTP ${fixed.status} category_id=${payload.items && payload.items[0] ? payload.items[0].category_id : '无'}`);
+  }
+
+  /* ------------------------------ ⑧ 四个表单的整表乐观锁（预算 / 目标 / 周期账单 / 订阅） ------------------------------ */
+  // 这四张表单的 expect_sig 原来只被源码字符串断言钉着（1.5.159–1.5.164 连着几批改的就是它们）：
+  // 签名字段串、签名算法、校验位置任意一处写错，静态断言照样绿，而两个标签页同时改会静默互相覆盖。
+  await admin.post('/accounts', { name: '守卫回归账户', type: 'cash', initial_balance: '0' });
+  const myAcc = Number(one(db, "SELECT id FROM accounts WHERE ledger_id = ? AND name = '守卫回归账户'", ledgerId).id);
+  const other = makeClient();
+  await other.get('/login');
+  await other.login(ADMIN_USER, ADMIN_PW);
+  const sigOf = (text) => (text.match(/name="expect_sig" value="([^"]+)"/) || [])[1] || '';
+
+  {
+    await admin.post('/budgets', { name: '签名预算', scope: 'overall', period: 'monthly', amount: '500', trigger_type: 'expense', alert_pct: '80' });
+    const bid = Number(one(db, "SELECT id FROM budgets WHERE ledger_id = ? AND name = '签名预算'", ledgerId).id);
+    const page = await admin.get('/budgets');
+    const at = page.text.indexOf(`action="/budgets/${bid}"`);
+    const sig = sigOf(at >= 0 ? page.text.slice(at, page.text.indexOf('</form>', at)) : '');
+    check('（前置）预算编辑表单带内容签名', !!sig, sig.slice(0, 16));
+    await other.post(`/budgets/${bid}`, { name: 'B 改过的预算', scope: 'overall', period: 'monthly', amount: '600', alert_pct: '80', is_active: '1', expect_sig: sig });
+    const afterB = one(db, 'SELECT name, amount_cents FROM budgets WHERE id = ?', bid);
+    check('（前置）B 用当前签名改预算成功', String(afterB.name) === 'B 改过的预算' && Number(afterB.amount_cents) === 60000,
+      `name=${afterB.name} amount=${afterB.amount_cents}`);
+    const stale = await admin.post(`/budgets/${bid}`, { name: 'A 覆盖的预算', scope: 'overall', period: 'monthly', amount: '700', alert_pct: '80', is_active: '1', expect_sig: sig });
+    const kept = one(db, 'SELECT name, amount_cents FROM budgets WHERE id = ?', bid);
+    check('预算编辑：签名过期时拒绝提交（后写不静默覆盖先写）',
+      /在别处被改过/.test(stale.text) && String(kept.name) === 'B 改过的预算' && Number(kept.amount_cents) === 60000,
+      `name=${kept.name} amount=${kept.amount_cents}`);
+  }
+
+  {
+    await admin.post('/goals', { name: '签名目标', target_amount: '1000', saved_amount: '0' });
+    const gid = Number(one(db, "SELECT id FROM goals WHERE ledger_id = ? AND name = '签名目标'", ledgerId).id);
+    const sig = sigOf((await admin.get(`/goals/${gid}/edit`)).text);
+    check('（前置）目标编辑表单带内容签名', !!sig, sig.slice(0, 16));
+    await other.post(`/goals/${gid}`, { name: 'B 改过的目标', icon: '🎯', target_amount: '1200', saved_amount: '0', expect_sig: sig });
+    const afterB = one(db, 'SELECT name, target_cents FROM goals WHERE id = ?', gid);
+    check('（前置）B 用当前签名改目标成功', String(afterB.name) === 'B 改过的目标' && Number(afterB.target_cents) === 120000,
+      `name=${afterB.name} target=${afterB.target_cents}`);
+    const stale = await admin.post(`/goals/${gid}`, { name: 'A 覆盖的目标', icon: '🎯', target_amount: '1300', saved_amount: '0', expect_sig: sig });
+    const kept = one(db, 'SELECT name, target_cents FROM goals WHERE id = ?', gid);
+    check('目标编辑：签名过期时拒绝提交（后写不静默覆盖先写）',
+      /在别处被改过/.test(stale.text) && String(kept.name) === 'B 改过的目标' && Number(kept.target_cents) === 120000,
+      `name=${kept.name} target=${kept.target_cents}`);
+  }
+
+  {
+    await admin.post('/recurring', {
+      name: '签名周期', item_type: 'expense', item_amount: '100', item_category_id: String(catId), item_account_id: String(myAcc),
+      frequency: 'monthly', next_run_at: today, auto_post: '0',
+    });
+    const rid = Number(one(db, "SELECT id FROM recurring_rules WHERE ledger_id = ? AND name = '签名周期'", ledgerId).id);
+    const sig = sigOf((await admin.get(`/recurring/${rid}/edit`)).text);
+    check('（前置）周期账单编辑表单带内容签名', !!sig, sig.slice(0, 16));
+    const nextRun = String(one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', rid).n).slice(0, 10);
+    await other.post(`/recurring/${rid}`, {
+      name: 'B 改过的周期', frequency: 'monthly', interval_n: '1', auto_post: '0', next_run_at: nextRun,
+      item_type: 'expense', item_amount: '200', item_category_id: String(catId), item_account_id: String(myAcc),
+      expect_sig: sig,
+    });
+    const afterB = one(db, 'SELECT name FROM recurring_rules WHERE id = ?', rid);
+    check('（前置）B 用当前签名改周期账单成功', String(afterB.name) === 'B 改过的周期', `name=${afterB.name}`);
+    const stale = await admin.post(`/recurring/${rid}`, {
+      name: 'A 覆盖的周期', frequency: 'monthly', interval_n: '1', auto_post: '0', next_run_at: nextRun,
+      item_type: 'expense', item_amount: '300', item_category_id: String(catId), item_account_id: String(myAcc),
+      expect_sig: sig,
+    });
+    const kept = one(db, 'SELECT name FROM recurring_rules WHERE id = ?', rid);
+    check('周期账单编辑：签名过期时拒绝提交（后写不静默覆盖先写）',
+      /在别处被改过/.test(stale.text) && String(kept.name) === 'B 改过的周期', `name=${kept.name}`);
+  }
+
+  {
+    await admin.post('/subscriptions', {
+      name: '签名订阅', amount: '10', cycle: 'monthly', cycle_n: '1', account_id: String(myAcc), auto_renew: '1',
+      next_charge_at: localDate(30),
+    });
+    const sid = Number(one(db, "SELECT id FROM subscriptions WHERE ledger_id = ? AND name = '签名订阅'", ledgerId).id);
+    const sig = sigOf((await admin.get(`/subscriptions/${sid}/edit`)).text);
+    check('（前置）订阅编辑表单带内容签名', !!sig, sig.slice(0, 16));
+    const nextCharge = String(one(db, 'SELECT next_charge_at AS n FROM subscriptions WHERE id = ?', sid).n).slice(0, 10);
+    await other.post(`/subscriptions/${sid}`, {
+      name: 'B 改过的订阅', amount: '20', cycle: 'monthly', cycle_n: '1', account_id: String(myAcc), auto_renew: '1',
+      next_charge_at: nextCharge, expect_sig: sig,
+    });
+    const afterB = one(db, 'SELECT name, amount_cents FROM subscriptions WHERE id = ?', sid);
+    check('（前置）B 用当前签名改订阅成功', String(afterB.name) === 'B 改过的订阅' && Number(afterB.amount_cents) === 2000,
+      `name=${afterB.name} amount=${afterB.amount_cents}`);
+    const stale = await admin.post(`/subscriptions/${sid}`, {
+      name: 'A 覆盖的订阅', amount: '30', cycle: 'monthly', cycle_n: '1', account_id: String(myAcc), auto_renew: '1',
+      next_charge_at: nextCharge, expect_sig: sig,
+    });
+    const kept = one(db, 'SELECT name, amount_cents FROM subscriptions WHERE id = ?', sid);
+    check('订阅编辑：签名过期时拒绝提交（后写不静默覆盖先写）',
+      /在别处被改过/.test(stale.text) && String(kept.name) === 'B 改过的订阅' && Number(kept.amount_cents) === 2000,
+      `name=${kept.name} amount=${kept.amount_cents}`);
+  }
+
+  /* ------------------------------ ⑨ 校验失败原样回填（四个表单） ------------------------------ */
+  // 「填了十项、错一项、全部重填」是 1.5.160–1.5.164 连着四批在修的东西，回填最容易悄悄退化
+  //（echo 少传一个字段、截断阈值改错、草稿串到别的账本），而静态断言看不出来。
+  {
+    const bid = Number(one(db, "SELECT id FROM budgets WHERE ledger_id = ? AND name = 'B 改过的预算'", ledgerId).id);
+    const bad = await admin.post(`/budgets/${bid}`, { name: '回填预算', scope: 'overall', period: 'monthly', amount: 'abc', alert_pct: '80', is_active: '1' });
+    check('预算校验失败：会话草稿回填（名字与金额原文都还在）',
+      bad.status === 200 && bad.text.includes('回填预算') && bad.text.includes('value="abc"'), `HTTP ${bad.status}`);
+  }
+  {
+    const gid = Number(one(db, "SELECT id FROM goals WHERE ledger_id = ? AND name = 'B 改过的目标'", ledgerId).id);
+    const bad = await admin.post(`/goals/${gid}`, { name: '回填目标', icon: '🎯', target_amount: 'abc', saved_amount: '0' });
+    check('目标校验失败：400 原地重渲染 + 原样回填（名字与金额原文都还在）',
+      bad.status === 400 && bad.text.includes('回填目标') && bad.text.includes('value="abc"'), `HTTP ${bad.status}`);
+  }
+  {
+    const rid = Number(one(db, "SELECT id FROM recurring_rules WHERE ledger_id = ? AND name = 'B 改过的周期'", ledgerId).id);
+    const nextRun = String(one(db, 'SELECT next_run_at AS n FROM recurring_rules WHERE id = ?', rid).n).slice(0, 10);
+    const bad = await admin.post(`/recurring/${rid}`, {
+      name: '回填周期', frequency: 'monthly', interval_n: '1', auto_post: '0', next_run_at: nextRun,
+      item_type: 'expense', item_amount: 'abc', item_category_id: String(catId), item_account_id: String(myAcc),
+    });
+    check('周期账单校验失败：400 原地重渲染 + 原样回填（名字与明细金额原文都还在）',
+      bad.status === 400 && bad.text.includes('回填周期') && bad.text.includes('value="abc"'), `HTTP ${bad.status}`);
+  }
+  {
+    const sid = Number(one(db, "SELECT id FROM subscriptions WHERE ledger_id = ? AND name = 'B 改过的订阅'", ledgerId).id);
+    const bad = await admin.post(`/subscriptions/${sid}`, { name: '回填订阅', amount: 'abc', cycle: 'monthly', cycle_n: '1', account_id: String(myAcc), auto_renew: '1' });
+    check('订阅校验失败：400 原地重渲染 + 原样回填（名字与金额原文都还在）',
+      bad.status === 400 && bad.text.includes('回填订阅') && bad.text.includes('value="abc"'), `HTTP ${bad.status}`);
+  }
+
+  /* ------------------------------ ⑩ 开放 API 的账户停用 / 恢复 ------------------------------ */
+  // 全仓唯一一条「文档写了、测试没有」的路由：方向判断（!isTrue(restore)）就写在里面，
+  // 写反了就是把「恢复」执行成「停用」——MCP 的 archive_account 有用例，这条 REST 路由原来没有。
+  {
+    const token = ((await admin.post('/settings/api-tokens', { name: 'guards-archive' })).text.match(/data-token="(hl_[A-Za-z0-9_-]+)"/) || [])[1];
+    if (check('（前置）签发开放 API 令牌', !!token)) {
+      const api = makeClient();
+      const auth = { authorization: `Bearer ${token}` };
+      const archived = await api.req('POST', `/api/open/accounts/${myAcc}/archive`, { json: {}, headers: auth });
+      const a1 = one(db, 'SELECT is_archived FROM accounts WHERE id = ?', myAcc);
+      check('开放 API 停用账户：is_archived=1', archived.status === 200 && Number(a1.is_archived) === 1,
+        `HTTP ${archived.status} is_archived=${a1.is_archived}`);
+      const restored = await api.req('POST', `/api/open/accounts/${myAcc}/archive`, { json: { restore: '1' }, headers: auth });
+      const a2 = one(db, 'SELECT is_archived FROM accounts WHERE id = ?', myAcc);
+      check('开放 API 恢复账户（restore=1）：is_archived=0（方向不能反）',
+        restored.status === 200 && Number(a2.is_archived) === 0, `HTTP ${restored.status} is_archived=${a2.is_archived}`);
+      const falsy = await api.req('POST', `/api/open/accounts/${myAcc}/archive`, { json: { restore: 'false' }, headers: auth });
+      const a3 = one(db, 'SELECT is_archived FROM accounts WHERE id = ?', myAcc);
+      check('restore="false" 按停用处理（字符串假值不被当真）',
+        falsy.status === 200 && Number(a3.is_archived) === 1, `HTTP ${falsy.status} is_archived=${a3.is_archived}`);
+      await api.req('POST', `/api/open/accounts/${myAcc}/archive`, { json: { restore: '1' }, headers: auth });
+    }
   }
 
   db.close();

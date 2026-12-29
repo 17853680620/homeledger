@@ -171,7 +171,7 @@ JS
 )"
 
 JS_FILE="$(mktemp)" || { err "建临时文件失败"; exit 2; }
-trap 'rm -f "$JS_FILE"' EXIT
+trap 'rm -f "$JS_FILE" ${OUT_FILE:+"$OUT_FILE"}' EXIT
 printf '%s\n' "$CHECK_JS" > "$JS_FILE" || { err "写临时文件失败"; exit 2; }
 
 # ---- 本次要部署的代码会补哪些外键：从 src/db.js 的 FOREIGN_KEYS 解析 ----
@@ -240,8 +240,10 @@ fi
 SERVICE="${SERVICE:-homeledger}"
 
 RC=0
+OUT_FILE="$(mktemp)" || { err "建临时文件失败"; exit 2; }
 # 检查脚本走 stdin（`< "$JS_FILE"`）；帮手容器不挂部署目录 —— 读的是运行中容器里的库。
 # 退出码：0 = 无悬空；1 = 有悬空；2 = 预检做不下去；3 = 容器不存在 / 没在跑（跳过）。
+# 输出另存一份：下面要靠它判断「检查到底跑没跑起来」（见 case 0 那条）。
 docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
   -e SERVICE="$SERVICE" \
   -e PRECHECK_PENDING_FKS="$PENDING_FKS" \
@@ -262,10 +264,20 @@ docker run --rm -i --network host --group-add "$DOCKER_GID" --user 0:0 \
     fi
     echo "[precheck] 容器 ${SERVICE} 在运行：docker exec 只读检查库外键悬空行…"
     exec docker exec -i -e PRECHECK_PENDING_FKS="$PRECHECK_PENDING_FKS" "${SERVICE}" node -
-  ' < "$JS_FILE" || RC=$?
+  ' < "$JS_FILE" > "$OUT_FILE" 2>&1 || RC=$?
+cat "$OUT_FILE"
 
 case "$RC" in
-  0) log "✓ 预检通过：线上库没有悬空引用" ;;
+  0)
+    # 退出码 0 不等于「检查真的跑了」：脚本经 stdin 喂给 `node -`，中间任何一层把 stdin 吃掉
+    #（帮手镜像换版后 entrypoint 读 stdin、docker run -i 链路被提前消耗），node 拿到空程序会 exit 0 且一行都不输出 ——
+    # 那就是假绿，而这是唯一挡「外键迁移中止」的部署前闸门（迁移中止时应用照常启动、容器 healthy）。
+    # 必须看到检查自己的结论行；没有就按「无法判定 ≠ 通过」中止。
+    if ! grep -q '没有悬空引用' "$OUT_FILE"; then
+      err "✗ 预检脚本没有输出结论（检查没跑起来）→ 中止发布（无法判定 ≠ 通过）"
+      exit 2
+    fi
+    log "✓ 预检通过：线上库没有悬空引用" ;;
   3) log "预检已跳过（原因见上方），不拦发布"; RC=0 ;;
   1) err "✗ 线上库有悬空引用 → 中止发布（不部署）" ;;
   *) err "✗ 预检没法完成（退出码 ${RC}）→ 中止发布" ;;

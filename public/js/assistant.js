@@ -867,8 +867,13 @@
         // 空结果也要把 warnings / low_confidence / skipped 带出来：模型 401、没开视觉、有几笔被跳过 ——
         // 只说「没识别到」的话用户只会反复重发、反复花钱
         let extra = '';
-        if (data.warnings && data.warnings.length) extra += `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>`;
-        const shaky = data.low_confidence || [];
+        const warns = (data.warnings && data.warnings.length)
+          ? `<div class="ai-warn">⚠ ${esc(data.warnings.join('；'))}</div>` : '';
+        extra += warns;
+        // 自动入库时服务端会把同一批条目同时放进 low_confidence 与 skipped（响应体形状是对外契约，不改）：
+        // skipped 那一份带 type / note、还标了原因，信息更全 —— 有它就别再渲染 low_confidence，
+        // 否则同一笔会出现两条补录链接，用户点两次就把同一笔记两回
+        const shaky = (data.skipped && data.skipped.length) ? [] : (data.low_confidence || []);
         if (shaky.length) {
           extra += `<div class="tiny muted mt4">这 ${shaky.length} 笔把握不足，没有自动入账，点条目可以带预填到「记一笔」补录：`
             + shaky.map((it) => `<a href="${esc(manualHref(it))}">${esc(it.merchant || it.note || '一笔')} ${esc(fmtCents(it.amount_cents, it.currency))}</a>`).join('、')
@@ -881,10 +886,9 @@
           : '没有识别到可记账的内容，请用一句话说清金额和用途，或发一张账单截图。';
         addBubble('bot', lead + extra);
       } else {
-        // 成功分支原来不渲染 warnings：截图没挂上、部分图片保存失败这类提示全被吞掉
-        const warns = (data.warnings && data.warnings.length)
-          ? `<div class="ai-warn mt4">⚠ ${esc(data.warnings.join('；'))}</div>` : '';
-        const bubble = addBubble('bot', resultHtml(data) + warns + skippedHtml(data));
+        // warnings 由 resultHtml 统一渲染（它的结尾已经拼了 data.warnings）：这里再拼一遍会让同一条黄色警告
+        // 在气泡里出现两次，用户以为有两个问题。resultHtml 是它的唯一出口。
+        const bubble = addBubble('bot', resultHtml(data) + skippedHtml(data));
         bindAccountSelects(bubble, data);
         if (data.needs_confirm) { data.sentImages = sentImages; bindConfirm(bubble, data); }
       }

@@ -9,6 +9,8 @@ data*
 *.md
 .env*
 !.env.example
+# 文档：上面那条 *.md 只匹配根目录（Docker 的 * 不跨 /），docs/ 下的八篇要单独列
+docs
 # 运行时用不到：测试、流水线与部署描述、运维脚本、CI 配置、小龙虾技能、fpk 打包
 test
 Jenkinsfile

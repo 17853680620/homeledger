@@ -201,6 +201,10 @@ async function runDueDigests(now = new Date()) {
     const cfg = cfgLib.getNotifyConfig();
     const ledgerId = cfgLib.resolveLedgerId(cfg);
     if (!ledgerId) {
+      // 没配汇总账本（cfg.ledgerId 为 0）本来就不发：全新安装、还没建账本的人第一分钟就会收到
+      // 「账单小结已停发，你选的账本已归档或已删除」—— 他从来没选过账本，设置页也没有任何警告，两边自相矛盾。
+      // 只有「显式选过一个账本、它现在查不到了」才值得喊。
+      if (!cfg.ledgerId) return [];
       // 设置里选的账本被归档 / 删除后四个周期会静默停发：设置页有提示，但没人盯着设置页
       logOncePerDay('no-ledger', () => console.warn('[notify] 没有可汇总的账本（设置里选的账本已归档或已删除），账单小结已停发'));
       // 只有容器日志没人看得见：给管理员发一条站内通知（去重键按配置的账本 id，换了账本会再提醒一次）

@@ -359,7 +359,9 @@ function calendarHeatmap({ month, days = [], today = '', compact = false } = {})
         const amtText = compact ? `-${fmtAmount(d.expense, 0)}` : `-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}`;
         s += `<text x="${x + textX}" y="${(y0 + h - (compact ? 8 : 18)).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.expense}" font-weight="600">${amtText}</text>`;
       }
-      if (!compact && d.income > 0) s += `<text x="${x + textX}" y="${(y0 + h - 6).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, 2)}</text>`;
+      // 收入行与支出行同一套小数口径（≥1000 元不带小数）：原来收入永远两位小数，发工资那天
+      // 「+18,500.00」在格子里放不下会被截成「+18,500…」，而同一格的支出已经是不带小数的
+      if (!compact && d.income > 0) s += `<text x="${x + textX}" y="${(y0 + h - 6).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, d.income >= 100000 ? 0 : 2)}</text>`;
     }
     s += `<title>${relDate(dateStr)} 支出 ${fmtAmount(d.expense)} 收入 ${fmtAmount(d.income)} 共 ${d.count} 笔</title>`;
   }
