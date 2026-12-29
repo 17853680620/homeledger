@@ -9,7 +9,7 @@ const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
 const txn = require('../lib/txn');
-const { failFlash } = require('../lib/route-fail');
+const { failFlash, logRouteFail } = require('../lib/route-fail');
 
 const router = express.Router();
 
@@ -74,21 +74,50 @@ const PRESET_GROUPS = [
   ] },
 ];
 
-/* ---------------------------------- 列表 ---------------------------------- */
+/**
+ * 订阅编辑表单的整表乐观锁签名。**不含 next_charge_at** —— 后台调度器会自动推进扣费日，
+ * 那一道由路由里的 expect_next 专门守（报错文案更准）；算进签名的话每次自动扣费都会让已打开的编辑页失效。
+ */
+const subSig = (row) => auth.signState('subscription', [
+  row.id, row.name, row.icon, row.plan, row.vendor_url, row.amount_cents, row.currency, row.cycle, row.cycle_n,
+  row.anchor_month, row.anchor_day, row.account_id, row.category_id, row.auto_renew,
+  row.trial_ends_on, row.reminder_days, row.status, row.note,
+].join('|'));
 
-router.get('/subscriptions', auth.requireLogin, (req, res) => {
+/** 校验失败时把提交上来的值原样回填：金额保留用户输入的原文（amount_raw），其余按表单字段名原样给 */
+function echoSub(body) {
+  return {
+    icon: body.icon, name: body.name, plan: body.plan,
+    amount_raw: body.amount === undefined ? '' : String(body.amount),
+    amount_cents: u.parseAmountToCents(body.amount || '') || 0,
+    currency: body.currency, cycle: body.cycle, cycle_n: body.cycle_n,
+    anchor_day: body.anchor_day, anchor_month: body.anchor_month,
+    account_id: body.account_id, category_id: body.category_id,
+    reminder_days: body.reminder_days, next_charge_at: body.next_charge_at,
+    trial_ends_on: body.trial_ends_on, vendor_url: body.vendor_url, note: body.note,
+    auto_renew: body.auto_renew ? 1 : 0, status: body.status,
+  };
+}
+
+/** 列表 / 编辑共用的渲染；校验失败时也走这里（原来 flash + 重定向，填好的十几项全丢） */
+function renderSubsPage(req, res, { edit = null, draft = null, error = '', history = null } = {}) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
-  const sums = subs.overview(ledgerId);
   res.render('subscriptions', {
-    title: '订阅扣费', activeNav: 'subscriptions',
-    sums, presetGroups: PRESET_GROUPS, today: todayStr(),
+    title: edit ? '编辑订阅' : '订阅扣费', activeNav: 'subscriptions',
+    sums: subs.overview(ledgerId), presetGroups: PRESET_GROUPS, today: todayStr(),
     // 积压清单：扣费日已过但还没记账的订阅（口径与 lib/subscriptions.runDue 一致）
     backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
     form: fd.txFormData(ledgerId),
-    edit: null,
+    edit, draft, error, history,
   });
+}
+
+/* ---------------------------------- 列表 ---------------------------------- */
+
+router.get('/subscriptions', auth.requireLogin, (req, res) => {
+  renderSubsPage(req, res);
 });
 
 /* --------------------------------- 编辑页 --------------------------------- */
@@ -97,17 +126,12 @@ router.get('/subscriptions/:id/edit', auth.requireLogin, auth.requireLedgerWrite
   const ledgerId = Number(res.locals.ledger.id);
   const row = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId);
   if (!row) { res.flash('error', '订阅不存在'); return res.redirect('/subscriptions'); }
-  const sums = subs.overview(ledgerId);
   // 引用了已停用 / 已删除的账户或分类时，下拉里没有它：把当前值的名字一起给页面渲染成「（当前值）」兜底选项。
   // 不给的话浏览器会提交下拉里的第一个选项，保存后扣费账户被静默换掉（分类同理）。
   const accName = row.account_id ? (get('SELECT name FROM accounts WHERE id = ?', row.account_id) || {}).name : null;
   const catName = row.category_id ? (get('SELECT name FROM categories WHERE id = ?', row.category_id) || {}).name : null;
-  res.render('subscriptions', {
-    title: '编辑订阅', activeNav: 'subscriptions',
-    sums, presetGroups: PRESET_GROUPS, today: todayStr(),
-    backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
-    form: fd.txFormData(ledgerId),
-    edit: { ...subs.decorate(row), account_name: accName || null, category_name: catName || null },
+  renderSubsPage(req, res, {
+    edit: { ...subs.decorate(row), account_name: accName || null, category_name: catName || null, sig: subSig(row) },
     history: subs.chargesOf(ledgerId, row.id),
   });
 });
@@ -125,10 +149,12 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
     res.flash('success', `订阅「${d.name}」已添加，下次扣费 ${d.next_charge_at}` + (isFx
       ? '（外币：不会自动记账，到期只提醒，请手动记一笔带汇率的流水）'
       : (d.auto_renew ? '（到期自动记账）' : '（仅提醒，不自动记账）')));
+    return res.redirect('/subscriptions');
   } catch (e) {
-    failFlash(req, res, '创建订阅', e);
+    logRouteFail(req, res, '创建订阅', e);
+    res.status(400);
+    return renderSubsPage(req, res, { draft: echoSub(req.body), error: u.userMessage(e, '创建订阅失败，请稍后重试') });
   }
-  res.redirect('/subscriptions');
 });
 
 /* ---------------------------------- 更新 ---------------------------------- */
@@ -136,10 +162,15 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
 router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   const id = Number(req.params.id);
-  const cur = get('SELECT id, next_charge_at FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
+  const cur = get('SELECT * FROM subscriptions WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!cur) {
     res.flash('error', '订阅不存在');
     return res.redirect('/subscriptions');
+  }
+  // 整表覆盖：另一个标签页改了名称 / 金额 / 周期时，后保存的会把先保存的静默改回去
+  if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== subSig(cur)) {
+    res.flash('error', '这条订阅在别处被改过（另一个标签页，或刚保存过一次）：请刷新页面后重新修改');
+    return res.redirect(`/subscriptions/${id}/edit`);
   }
   // 页面打开后调度器可能已经自动扣过一期：表单里的扣费日是旧的，原样写回去会把刚扣的那期盖掉（下一轮再扣一次）
   const expectNext = String(req.body.expect_next || '').trim().slice(0, 10);
@@ -152,10 +183,21 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
     const d = subs.updateSubscription(ledgerId, id, { ...req.body, auto_renew: req.body.auto_renew ? 1 : 0 }, req.session.userId);
     auth.audit(req, 'subscription.update', { entity: 'subscription', entityId: id, ledgerId, detail: d.name });
     res.flash('success', '订阅已更新');
-    res.redirect('/subscriptions');
+    return res.redirect('/subscriptions');
   } catch (e) {
-    failFlash(req, res, '更新订阅', e);
-    res.redirect(`/subscriptions/${id}/edit`);
+    // 校验失败原样回填（不 flash + 重定向）：签名保留**提交上来的**那份，改完再点保存不会被误判成「别处改过」
+    logRouteFail(req, res, '更新订阅', e);
+    res.status(400);
+    const accName = req.body.account_id ? (get('SELECT name FROM accounts WHERE id = ?', Number(req.body.account_id)) || {}).name : null;
+    const catName = req.body.category_id ? (get('SELECT name FROM categories WHERE id = ?', Number(req.body.category_id)) || {}).name : null;
+    return renderSubsPage(req, res, {
+      edit: {
+        ...echoSub(req.body), id, account_name: accName || null, category_name: catName || null,
+        sig: String(req.body.expect_sig || '') || undefined,
+      },
+      error: u.userMessage(e, '更新订阅失败，请稍后重试'),
+      history: subs.chargesOf(ledgerId, id),
+    });
   }
 });
 

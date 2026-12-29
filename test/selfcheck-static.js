@@ -4935,6 +4935,24 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && routeFail.includes('module.exports = { failFlash, logRouteFail };'), '');
 }
 
+// 第一百六十一批：订阅的整表乐观锁 + 编辑表单补 expect_next + 校验失败回填
+{
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const subRoute = read('src/routes/subscriptions.js');
+  const subView = read('src/views/subscriptions.ejs');
+  ok('订阅编辑带整表签名（不含 next_charge_at —— 那一道由 expect_next 守）与 expect_next',
+    subRoute.includes("const subSig = (row) => auth.signState('subscription', [")
+    && subRoute.includes('if (req.body.expect_sig !== undefined && String(req.body.expect_sig) !== subSig(cur)) {')
+    && subView.includes('name="expect_next" value="<%= String(s.next_charge_at')
+    && subView.includes('name="expect_sig" value="<%= s.sig %>"'), '');
+  ok('订阅校验失败原样回填（400 重渲染 + echoSub，金额保留用户输入的原文）',
+    subRoute.includes('function echoSub(body) {')
+    && subRoute.includes("logRouteFail(req, res, '创建订阅', e);")
+    && subRoute.includes('function renderSubsPage(req, res, {')
+    && subView.includes('var s = edit || draft || {};')
+    && subView.includes('s.amount_raw !== undefined'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

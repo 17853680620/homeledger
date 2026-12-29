@@ -508,7 +508,8 @@ const csrfOf = (html) => (html.match(/name="_csrf"\s+value="([^"]+)"/) || [])[1]
   const countSubs = (html) => (html.match(/\/subscriptions\/\d+\/charge/g) || []).length;
   const beforeBad = countSubs(r.text);
   const bad = await req('POST', '/subscriptions', { form: { _csrf: csrfOf(r.text), name: '', amount: '10' } });
-  check('缺名称时拒绝创建', bad.status === 302, `HTTP ${bad.status}`);
+  // 校验失败现在原地 400 重渲染（把填好的值留在表单里），不再是 302 跳走
+  check('缺名称时拒绝创建（400 重渲染）', bad.status === 400 && /名称/.test(bad.text), `HTTP ${bad.status}`);
   r = await req('GET', '/subscriptions');
   check('缺名称的请求没有新建出订阅', countSubs(r.text) === beforeBad, `${beforeBad} → ${countSubs(r.text)}`);
 

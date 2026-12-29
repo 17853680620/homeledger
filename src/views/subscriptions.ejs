@@ -1,6 +1,6 @@
 <%
   var isEdit = !!edit;
-  var s = edit || {};
+  var s = edit || draft || {};
   var val = function (k, d) { return s[k] === undefined || s[k] === null ? d : s[k]; };
   var checked = function (k, d) { var v = s[k]; return v === undefined ? d : !!Number(v); };
 %>
@@ -217,6 +217,14 @@
 
       <form method="post" action="<%= isEdit ? '/subscriptions/' + s.id : '/subscriptions' %>" id="sub-form">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <% if (error) { %><div class="flash error" role="alert"><span><%= error %></span></div><% } %>
+        <% if (isEdit) { %>
+        <%# 页面打开时的扣费日：后台可能已经自动扣过一期并推进了它，原样写回去会把刚扣的那期盖掉（下一轮再扣一次）。
+            原来只有列表里的「立即扣费」带这个字段，编辑表单没带 → 路由里那道守卫对编辑从来没生效过 %>
+        <input type="hidden" name="expect_next" value="<%= String(s.next_charge_at || '').slice(0, 10) %>">
+        <%# 整表覆盖的乐观锁：另一个标签页改过就拒绝，别把先保存的那次修改悄悄改回去 %>
+        <% if (s.sig) { %><input type="hidden" name="expect_sig" value="<%= s.sig %>"><% } %>
+        <% } %>
 
         <div class="row" style="gap:8px">
           <div class="field" style="flex:0 0 66px">
@@ -237,7 +245,7 @@
         <div class="row" style="gap:8px">
           <div class="field" style="flex:1">
             <label for="f-amount">每期金额</label>
-            <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '' %>" required id="f-amount">
+            <input type="text" name="amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" value="<%= s.amount_raw !== undefined ? s.amount_raw : (s.amount_cents ? (s.amount_cents / 100).toFixed(2) : '') %>" required id="f-amount">
           </div>
           <div class="field" style="flex:0 0 92px">
             <label for="f-currency">币种</label>
