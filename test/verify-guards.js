@@ -7,13 +7,14 @@
  *   ④ 调度互斥：已有一轮在跑时再触发报错，且这一轮不会重复入账
  *   ⑤ 调度失败要有人知道：整条规则入账失败时事务回滚、执行日不推进，但手动执行要点名「有 N 步失败」并写站内通知
  *   ⑥ 补挂截图的写路径：一次多张都挂上（这条端点本会话里先后以「多图必然 409 并删光文件」「3 张原图 413」坏过两轮）
+ *   ⑦ 周期账单明细引用了下拉里没有的账户 / 分类（一级分类、已停用账户）：编辑页要显示「（当前值）」，保存时点名报错而不是静默清空分类
  *
  * 需先在 8099 起隔离实例（run-all.js 会起）；DATA_DIR 需与实例一致（读库核对用）。
  */
 const path = require('node:path');
 const { requireAdminPassword, check, summary, makeClient, openDb, one, many, localDate } = require('./lib/harness');
 
-const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥 / 调度失败通知 / 补挂截图）';
+const TITLE = '关键守卫（乐观锁 / 补扣闸门 / 登出 / 调度互斥 / 调度失败通知 / 补挂截图 / 明细当前值）';
 const ADMIN_USER = process.env.HL_TEST_ADMIN_USER || 'admin';
 const ADMIN_PW = requireAdminPassword();
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null;
@@ -256,6 +257,47 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
     const rowsAfter = many(db, 'SELECT id FROM attachments WHERE txn_id = ?', tid);
     check('补挂截图：记录进了回收站后补挂返回 404，且不会新落一张图',
       after.status === 404 && rowsAfter.length === 2, `HTTP ${after.status} 库里仍 ${rowsAfter.length} 张`);
+  }
+
+  /* ------------------------------ ⑦ 明细引用了下拉里没有的账户 / 分类 ------------------------------ */
+  {
+    // 一级分类（编辑表单只列二级）+ 已停用的账户：下拉里都没有它们。
+    // 原来浏览器回落到第一项（空值）→ 保存时账户只报「每一项明细都要选账户」、分类被静默清空；
+    // 现在编辑页要显示「（当前值）」，保存时内核点名报错，一级分类原样保留。
+    const rootCat = one(db, "SELECT id, name FROM categories WHERE kind = 'expense' AND parent_id IS NULL AND (ledger_id IS NULL OR ledger_id = ?) ORDER BY id LIMIT 1", ledgerId);
+    const created = await admin.post('/recurring', {
+      name: '当前值回归', item_type: 'expense', item_amount: '3.33',
+      item_category_id: String(rootCat.id), item_account_id: String(accId),
+      frequency: 'monthly', next_run_at: today, auto_post: '1',
+    });
+    const ruleId = Number(one(db, "SELECT id FROM recurring_rules WHERE name = '当前值回归'").id);
+    // 注意：测试客户端会跟随重定向，创建 / 保存成功拿到的是 200（不是 302）
+    check('（前置）带一级分类的规则建起来了', created.status === 200 && !!ruleId, `HTTP ${created.status}`);
+    await admin.post(`/accounts/${accId}/archive`, { to: '1' });
+    const editPage = await admin.get(`/recurring/${ruleId}/edit`);
+    check('编辑页显示一级分类的「（当前值）」',
+      editPage.status === 200 && editPage.text.includes(`${rootCat.name}（当前值）`), `HTTP ${editPage.status}`);
+    check('编辑页显示已停用账户的「（当前值）」',
+      editPage.status === 200 && /（已停用）（当前值）/.test(editPage.text), '');
+    // 原样提交：账户已停用 → 内核点名报错（不是「每一项明细都要选账户」）
+    const same = await admin.post(`/recurring/${ruleId}`, {
+      name: '当前值回归', frequency: 'monthly', interval_n: '1', auto_post: '1',
+      item_type: 'expense', item_amount: '3.33',
+      item_category_id: String(rootCat.id), item_account_id: String(accId),
+    });
+    check('原样提交被拒且点名「已停用」（不再只说「要选账户」）',
+      same.status === 400 && /已停用/.test(same.text), `HTTP ${same.status}`);
+    // 换一个在用账户后保存：一级分类要原样保留（不能被静默清空）
+    const otherAcc = one(db, 'SELECT id FROM accounts WHERE ledger_id = ? AND is_archived = 0 AND id != ? ORDER BY id LIMIT 1', ledgerId, accId);
+    const fixed = await admin.post(`/recurring/${ruleId}`, {
+      name: '当前值回归', frequency: 'monthly', interval_n: '1', auto_post: '1',
+      item_type: 'expense', item_amount: '3.33',
+      item_category_id: String(rootCat.id), item_account_id: String(otherAcc.id),
+    });
+    const payload = JSON.parse(one(db, 'SELECT payload FROM recurring_rules WHERE id = ?', ruleId).payload);
+    check('换成在用账户后保存成功，一级分类原样保留（没有被静默清空）',
+      fixed.status === 200 && payload.items.length === 1 && Number(payload.items[0].category_id) === Number(rootCat.id),
+      `HTTP ${fixed.status} category_id=${payload.items && payload.items[0] ? payload.items[0].category_id : '无'}`);
   }
 
   db.close();

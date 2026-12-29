@@ -148,16 +148,22 @@
               <input type="text" name="item_amount" inputmode="decimal" pattern="[0-9.,\s¥￥$元圆块]*" title="只能填正数金额（可带千分位）" required aria-label="金额" style="flex:0 0 88px" value="<%= it && it.amount_raw !== undefined ? it.amount_raw : (it && it.amount_cents ? (it.amount_cents / 100).toFixed(2) : '') %>">
               <select name="item_category_id" class="rec-cat" style="flex:1;min-width:110px" aria-label="这一项的分类">
                 <option value="">分类…</option>
+                <%# 明细引用的分类不在下拉里（已归档，或是一级分类而这里只列二级）：补一个「当前值」，
+                    否则浏览器回落到空值、保存时这一项的分类被静默清空 %>
+                <% if (it && it.category_label) { %><option value="<%= it.category_id %>" selected><%= it.category_label %>（当前值）</option><% } %>
                 <% form.expenseCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= it && Number(it.category_id) === Number(c.id) ? 'selected' : '' %>>支·<%= c.path %></option><% } }); %>
                 <% form.incomeCats.forEach(function(c){ if (c.parent_id) { %><option value="<%= c.id %>" <%= it && Number(it.category_id) === Number(c.id) ? 'selected' : '' %>>收·<%= c.path %></option><% } }); %>
               </select>
               <select name="item_account_id" style="flex:1;min-width:96px" aria-label="这一项的账户">
                 <option value="">账户…</option>
+                <%# 同上：已停用的账户不在下拉里，补上「当前值」才知道原本是哪个（保存时内核会点名报错，而不是只说「要选账户」） %>
+                <% if (it && it.account_label) { %><option value="<%= it.account_id %>" selected><%= it.account_label %>（当前值）</option><% } %>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= it && Number(it.account_id) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% } ); %>
               </select>
               <%# 转账才需要转入账户：选「转账」时由脚本显示，选其他类型时隐藏且服务端不采用 %>
               <select name="item_to_account_id" class="rec-to hidden" style="flex:1;min-width:96px" aria-label="这一项的转入账户">
                 <option value="">转入账户…</option>
+                <% if (it && it.to_account_label) { %><option value="<%= it.to_account_id %>" selected><%= it.to_account_label %>（当前值）</option><% } %>
                 <% form.accounts.forEach(function(a){ %><option value="<%= a.id %>" <%= it && Number(it.to_account_id) === Number(a.id) ? 'selected' : '' %>><%= a.name %></option><% }); %>
               </select>
               <%# 明细备注：表单原来没有这一项，编辑周期账单会把每项备注冲成规则名（开放 API 建的备注直接丢） %>

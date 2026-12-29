@@ -359,6 +359,40 @@ function runSignature(rule) {
   ]);
 }
 
+/**
+ * 给「下拉里没有的」账户 / 分类补名称：明细引用的可能是已归档的账户 / 分类，或一级分类
+ * （表单只列二级分类）。视图据此渲染「（当前值）」选项 —— 没有它浏览器会回落到第一项（空值），
+ * 保存时账户被拒（只说「每一项明细都要选账户」，看不出原本是哪个）、**分类被静默清空**。
+ * 补上之后：已归档的会拿到「X 已停用 / 已归档」这种说得清的报错，一级分类则原样保留。
+ */
+function withCurrentLabels(ledgerId, items, optionCatIds, activeAccIds) {
+  return (items || []).map((it) => {
+    const out = { ...it };
+    const cid = Number(it.category_id || 0);
+    if (cid && !optionCatIds.has(cid)) {
+      const c = get(
+        `SELECT c.name, c.is_archived, p.name AS parent_name FROM categories c
+         LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ? AND (c.ledger_id IS NULL OR c.ledger_id = ?)`,
+        cid, ledgerId
+      );
+      out.category_label = c
+        ? `${c.parent_name ? `${c.parent_name}/` : ''}${c.name}${c.is_archived ? '（已归档）' : ''}`
+        : null;
+    }
+    const accLabel = (id) => {
+      const aid = Number(id || 0);
+      if (!aid || activeAccIds.has(aid)) return null;
+      const a = get('SELECT name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', aid, ledgerId);
+      return a ? `${a.name}${a.is_archived ? '（已停用）' : ''}` : null;
+    };
+    const accountLabel = accLabel(it.account_id);
+    if (accountLabel) out.account_label = accountLabel;
+    const toAccountLabel = accLabel(it.to_account_id);
+    if (toAccountLabel) out.to_account_label = toAccountLabel;
+    return out;
+  });
+}
+
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
 function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
   const ledger = res.locals.ledger;
@@ -368,6 +402,12 @@ function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
   const cats = fd.flatCategories(ledgerId);
   const accs = fd.accounts(ledgerId);
   const counts = postedCounts(ledgerId);
+  // 视图真正提供的选项：二级分类 + 在用账户。落在这两个集合之外的 id 都要补「（当前值）」
+  const optionCatIds = new Set(cats.filter((c) => c.parent_id).map((c) => Number(c.id)));
+  const activeAccIds = new Set(accs.map((a) => Number(a.id)));
+  const withLabels = (o) => (o && Array.isArray(o.items)
+    ? { ...o, items: withCurrentLabels(ledgerId, o.items, optionCatIds, activeAccIds) }
+    : o);
   const rules = all(
     `SELECT r.* FROM recurring_rules r WHERE r.ledger_id = ? ORDER BY r.is_active DESC, r.next_run_at`,
     ledgerId
@@ -399,7 +439,7 @@ function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
   const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
     title: edit ? '编辑周期账单' : '周期账单', activeNav: 'recurring', rules, presets, backlog,
-    form: fd.txFormData(ledgerId), today, edit, error, draft,
+    form: fd.txFormData(ledgerId), today, edit: withLabels(edit), error, draft: withLabels(draft),
   });
 }
 
