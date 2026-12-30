@@ -10,8 +10,8 @@
   // 转义与 HTTP 错误文案都复用 app.js 挂在 window 上的实现（layout 先加载 app.js 再加载本文件）。
   // app.js 没加载成功时不初始化面板：缺了这两个函数会在渲染时抛错，比直接不显示更糟；console 留一句，
   // 免得被当成「AI 服务坏了」去排查
-  if (typeof window.hlEsc !== 'function' || typeof window.hlHttpErrorText !== 'function') {
-    console.warn('[ai] app.js 未加载（window.hlEsc / window.hlHttpErrorText 缺失），AI 面板不初始化');
+  if (typeof window.hlEsc !== 'function' || typeof window.hlHttpErrorText !== 'function' || typeof window.hlReadAsDataUrl !== 'function') {
+    console.warn('[ai] app.js 未加载（window.hlEsc / window.hlHttpErrorText / window.hlReadAsDataUrl 缺失），AI 面板不初始化');
     return;
   }
   // 两个 const 必须放在这里（而不是原来各自函数的位置）：restorePending 在本文件靠前的位置就会被调用，
@@ -446,14 +446,8 @@
     };
   }
 
-  function readImage(file) {
-    return new Promise((resolve) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result || ''));
-      fr.onerror = () => resolve('');
-      fr.readAsDataURL(file);
-    });
-  }
+  /** 与 app.js 同一份读取实现；这里沿用原来的口径：读失败不抛错、返回空串（调用方按「没读到图」处理） */
+  const readImage = (file) => window.hlReadAsDataUrl(file).catch(() => '');
 
   function renderThumbs() {
     thumbsEl.innerHTML = '';

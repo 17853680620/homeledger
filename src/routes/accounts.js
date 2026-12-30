@@ -383,12 +383,12 @@ router.post('/categories', auth.requireLogin, auth.requireLedgerWrite, (req, res
   const ledgerId = Number(res.locals.ledger.id);
   const name = String(req.body.name || '').trim();
   const kind = req.body.kind === 'income' ? 'income' : 'expense';
-  if (!name) { res.flash('error', '请填写分类名称'); return res.redirect('/categories'); }
+  if (!name) { res.flash('error', '请填写分类名称', 'name'); return res.redirect('/categories'); }
   const parentId = req.body.parent_id ? txn.pickCategory(ledgerId, req.body.parent_id) : null;
   // 上级分类必须是同收支类型的一级分类
   const parent = parentId ? get('SELECT kind, parent_id, color FROM categories WHERE id = ?', parentId) : null;
   if (parentId && (!parent || parent.parent_id || parent.kind !== kind)) {
-    res.flash('error', '上级分类无效，请重新选择'); return res.redirect('/categories');
+    res.flash('error', '上级分类无效，请重新选择', 'parent_id'); return res.redirect('/categories');
   }
   const color = u.safeColor(req.body.color, parent ? parent.color : '#8c8c8c');
   run(
@@ -433,7 +433,7 @@ router.post('/categories/:id/edit', auth.requireLogin, auth.requireLedgerWrite, 
   if (!c) return res.redirect('/categories');
   // 先截断再判空：与新建同一口径
   const name = String(req.body.name || '').trim().slice(0, 20);
-  if (!name) { res.flash('error', '请填写分类名称'); return res.redirect(`/categories/${id}/edit`); }
+  if (!name) { res.flash('error', '请填写分类名称', 'name'); return res.redirect(`/categories/${id}/edit`); }
   const icon = u.safeIcon(req.body.icon, c.icon);
   const color = u.safeColor(req.body.color, c.color);
   run('UPDATE categories SET name = ?, icon = ?, color = ? WHERE id = ? AND ledger_id = ?', name, icon, color, id, ledgerId);
@@ -558,10 +558,10 @@ router.post('/tags/:id/edit', auth.requireLogin, auth.requireLedgerWrite, (req, 
   const tag = get('SELECT * FROM tags WHERE id = ? AND ledger_id = ?', id, ledgerId);
   if (!tag) { res.flash('error', '标签不存在'); return res.redirect('/tags'); }
   const name = String(req.body.name || '').trim().slice(0, 20);
-  if (!name) { res.flash('error', '请填写标签名'); return res.redirect(`/tags/${id}/edit`); }
-  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）'); return res.redirect(`/tags/${id}/edit`); }
+  if (!name) { res.flash('error', '请填写标签名', 'name'); return res.redirect(`/tags/${id}/edit`); }
+  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）', 'name'); return res.redirect(`/tags/${id}/edit`); }
   const dup = get('SELECT id FROM tags WHERE ledger_id = ? AND name = ? AND id <> ?', ledgerId, name, id);
-  if (dup) { res.flash('error', '标签已存在'); return res.redirect(`/tags/${id}/edit`); }
+  if (dup) { res.flash('error', '标签已存在', 'name'); return res.redirect(`/tags/${id}/edit`); }
   const color = u.safeColor(req.body.color, tag.color);
   run('UPDATE tags SET name = ?, color = ? WHERE id = ? AND ledger_id = ?', name, color, id, ledgerId);
   auth.audit(req, 'tag.update', { entity: 'tag', entityId: id, ledgerId, detail: `${tag.name} → ${name}` });
@@ -573,11 +573,11 @@ router.post('/tags', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
   const ledgerId = Number(res.locals.ledger.id);
   // 先截断再查重：查重用完整名字、落库用前 20 字，两个前 20 字相同的不同名字会查重通过、INSERT 撞 UNIQUE 整页 500
   const name = String(req.body.name || '').trim().slice(0, 20);
-  if (!name) { res.flash('error', '请填写标签名'); return res.redirect('/tags'); }
+  if (!name) { res.flash('error', '请填写标签名', 'name'); return res.redirect('/tags'); }
   // 记账时标签按空格 / 逗号切分（applyTags），含空格或逗号的名字永远挂不上任何流水
-  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）'); return res.redirect('/tags'); }
+  if (/[,，\s]/.test(name)) { res.flash('error', '标签名不能含空格或逗号（记账时按空格 / 逗号分隔多个标签）', 'name'); return res.redirect('/tags'); }
   if (get('SELECT id FROM tags WHERE ledger_id = ? AND name = ?', ledgerId, name)) {
-    res.flash('error', '标签已存在'); return res.redirect('/tags');
+    res.flash('error', '标签已存在', 'name'); return res.redirect('/tags');
   }
   const created = run('INSERT INTO tags (ledger_id, name, color) VALUES (?,?,?)', ledgerId, name, u.safeColor(req.body.color, u.colorFor(name)));
   auth.audit(req, 'tag.create', { entity: 'tag', entityId: Number(created.lastInsertRowid), ledgerId, detail: name });

@@ -900,6 +900,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .filter-summary { cursor: pointer; font-size: var(--fs-md); color: var(--text-2); padding: 4px 0; }
 @media (min-width: 821px) { .filter-summary { display: none; } }
 
+/* 分类 / 标签行里的删除：手机上收起来（删除入口在编辑页），宽屏照常显示 */
+@media (max-width: 820px) { .chip-del { display: none !important; } }
+
 /* 不可逆操作收进「更多」：summary 复用 .filter-summary（宽屏隐藏、窄屏可见），窄屏默认收起
    （app.js 的 initFilterDetails 按视口同步 open），宽屏保持展开、内容照常显示 */
 .more-actions { display: inline-block; }

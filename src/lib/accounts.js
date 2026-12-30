@@ -7,7 +7,7 @@
 const { all, get, run, tx, nowStr, todayStr, ACCOUNT_TYPE_MAP, recalcBalances } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
-const { notFound } = require('./errors');
+const { notFound, fieldError } = require('./errors');
 
 /**
  * 账单日 / 还款日：只接受 1–31；传了非数字按未填处理，避免越界值把日期算到下个月去。
@@ -27,7 +27,7 @@ function clampDay(value) {
 function parseCurrency(value, fallback) {
   const cur = String(value || '').trim().toUpperCase();
   if (!cur) return String(fallback || '').toUpperCase();
-  if (!/^[A-Z]{3,5}$/.test(cur)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  if (!/^[A-Z]{3,5}$/.test(cur)) throw fieldError('币种须是 3–5 位字母的代码（如 CNY、USD）', 'currency');
   return cur;
 }
 
@@ -50,8 +50,8 @@ function parseCreditLimit(raw) {
   const s = String(raw).trim();
   if (!s || Number(s) === 0) return null;
   const cents = u.strictCents(raw);
-  if (cents === null) throw new Error('信用额度格式不对：请填正数金额（可带千分位）');
-  if (cents <= 0) throw new Error('信用额度须大于 0');
+  if (cents === null) throw fieldError('信用额度格式不对：请填正数金额（可带千分位）', 'credit_limit');
+  if (cents <= 0) throw fieldError('信用额度须大于 0', 'credit_limit');
   return cents;
 }
 
@@ -78,7 +78,7 @@ function findDupAccount(ledgerId, name, exceptId) {
  */
 function createAccount(ledgerId, body = {}) {
   const name = String(body.name || '').trim();
-  if (!name) throw new Error('请填写账户名称');
+  if (!name) throw fieldError('请填写账户名称', 'name');
   // 同名账户不允许再建：按名字解析（开放 API / 智能体 / 账单导入）时同名会静默取第一个，
   // 钱可能记到用户没点名的那个账户上；停用的同名账户也算（导入遇到它会「恢复」而不是新建）。
   // 判重与解析同一口径（去掉全部空白再比）：原来这里是精确匹配，「招商 银行」与「招商银行」能同时建出来，
@@ -86,9 +86,9 @@ function createAccount(ledgerId, body = {}) {
   const trimmed = name.slice(0, 30);
   const dup = findDupAccount(ledgerId, trimmed);
   if (dup) {
-    throw new Error(dup.is_archived
+    throw fieldError(dup.is_archived
       ? `已经有一个叫「${dup.name}」的停用账户：请到账户管理恢复它，或换一个名字`
-      : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`);
+      : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`, 'name');
   }
   // 白名单按「自己的键」判：ACCOUNT_TYPE_MAP 是普通对象，type=constructor 之类会取到原型上的值，
   // 非法账户类型会原样落库（界面上按类型分组、图标、统计都认不出它）。
@@ -97,11 +97,11 @@ function createAccount(ledgerId, body = {}) {
   // 初始余额允许为负（信用卡欠款），但必须是能解析的数字：写法非法不能静默当 0；额度必须为正
   const rawInitial = String(body.initial_balance ?? '').trim();
   const initial = rawInitial ? u.strictCents(rawInitial) : 0;
-  if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  if (initial === null) throw fieldError('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）', 'initial_balance');
   // 初始余额原来没有上限（strictCents 只保证安全整数，约 9e15 分），而余额重算与净资产都用 JS 累加：
   // 单个账户接近 2^53 时一笔记账就会被舍入，两三个这样的账户相加即超界（差 1 分且不自愈）。与其它计划金额同一个上限。
   if (Math.abs(initial) > u.MAX_PLAN_AMOUNT_CENTS) {
-    throw new Error('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了');
+    throw fieldError('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了', 'initial_balance');
   }
   const creditLimit = parseCreditLimit(body.credit_limit);
   const includeRaw = includeInNetOf(body);
@@ -139,9 +139,9 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   // 改个账户名就把初始余额清零，recalcBalances 之后账面余额跟着变
   const rawInitial = body.initial_balance === undefined ? null : String(body.initial_balance).trim();
   const initial = rawInitial === null ? Number(acc.initial_cents) : (rawInitial === '' ? 0 : u.strictCents(rawInitial));
-  if (initial === null) throw new Error('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  if (initial === null) throw fieldError('初始余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）', 'initial_balance');
   if (Math.abs(initial) > u.MAX_PLAN_AMOUNT_CENTS) {
-    throw new Error('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了');
+    throw fieldError('初始余额超出上限（最多 10 万亿元），请核对是不是把卡号 / 订单号粘进来了', 'initial_balance');
   }
   const creditLimit = body.credit_limit !== undefined
     ? parseCreditLimit(body.credit_limit)
@@ -164,16 +164,16 @@ function updateAccount(ledgerId, id, body = {}, { patch = false } = {}) {
   // 与新建同一口径：去首尾空白、不能为空。原来的写法既不去空白（「  现金  」原样存进去），
   // 也会把「清空名称」静默变成「保持原名」——用户以为改了，实际没改
   const name = String(body.name ?? acc.name).trim().slice(0, 30);
-  if (!name) throw new Error('请填写账户名称');
+  if (!name) throw fieldError('请填写账户名称', 'name');
   // 与新建同一口径：改名不能造出同名账户。开放 API / MCP / 导入都按名字解析账户，同名时静默取第一个，
   // 钱会记到用户没点名的那个账户上（createAccount 早就拦了，改名这条路原来没拦）。
   // 判重与解析同一口径（见 createAccount）：只改空白不算改名，不拦；改完与别的账户归一化后相同就拦
   if (normAccountName(name) !== normAccountName(acc.name)) {
     const dup = findDupAccount(ledgerId, name, id);
     if (dup) {
-      throw new Error(dup.is_archived
+      throw fieldError(dup.is_archived
         ? `已经有一个叫「${dup.name}」的停用账户：请到账户管理恢复它，或换一个名字`
-        : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`);
+        : `已经有一个叫「${dup.name}」的账户了：请换一个名字，或直接用那个账户`, 'name');
     }
   }
   const currency = parseCurrency(body.currency, acc.currency);
@@ -213,7 +213,7 @@ function adjustBalance(ledgerId, id, body = {}, userId) {
   if (!acc) throw notFound('账户不存在');
   // 写法非法或留空都不能当成 0：原来 safeCents 把「1.2.3」和空串当 0，等于一键把账户余额清零
   const actual = u.strictCents(body.actual_balance);
-  if (actual === null) throw new Error('实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）');
+  if (actual === null) throw fieldError('实际余额格式不对：请填数字（可带负号与千分位，如 -1,234.56）', 'actual_balance');
   // 差额带符号交给记账内核：负数即调减（内核对「余额调整」类型保留正负号）
   const delta = actual - Number(acc.balance_cents);
   if (delta === 0) return { delta: 0, actual };

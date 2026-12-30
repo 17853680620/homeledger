@@ -16,4 +16,9 @@
       <a class="btn btn-ghost" href="/tags">取消</a>
     </div>
   </form>
+  <%# 手机上标签行里的删除按钮收起来了（见 app.css 的 .chip-del）：删除入口放在这里，避免在一排小图标里误触 %>
+  <form method="post" action="/tags/<%= tag.id %>/delete" class="mt12" data-confirm="删除标签「<%= tag.name %>」？它会从所有带它的流水上被摘掉（流水本身保留），回收站里带它的流水恢复后也不会再带，且无法恢复。">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <button class="btn btn-sm btn-ghost" type="submit" style="color:var(--expense)">删除这个标签</button>
+  </form>
 </div>

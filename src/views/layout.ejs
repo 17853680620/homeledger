@@ -206,6 +206,8 @@
             动态插入的提示（JS toast）才需要 aria-live，那边已经加了。 %>
         <div class="flash <%= flash.type %>"><span><%= flash.message %></span></div>
       <% } %>
+      <%# flash 型错误（提交后跳转）带来的「出错的字段名」：单独一个隐藏标记，不能挂在 .flash 上（青账契约按正则解析它） %>
+      <% if (flash && flash.fields) { %><div id="flash-error-fields" data-error-fields="<%= flash.fields %>" hidden></div><% } %>
       <%# 服务端提示条要播报给读屏：不能给上面那个 div 加属性（青账契约按正则解析它），套一层又会把它
           变成 sticky 的包含块（吸顶失效）—— 所以用这个常驻的 sr-only live region，由 app.js 在加载后写入内容 %>
       <div id="flash-say" class="sr-only" role="status" aria-live="polite"></div>

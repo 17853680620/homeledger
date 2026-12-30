@@ -42,6 +42,7 @@
   window.hlEsc = esc;
   window.hlHttpErrorText = httpErrorText;
   window.hlCopyText = copyText;
+  window.hlReadAsDataUrl = readAsDataUrl;
 
   /* ------------------------------ 浮层栈 ------------------------------ */
   // 灯箱 / AI 面板 / 侧栏抽屉这类盖在页面上的东西：安卓返回键应该先关它们，而不是直接后退离开页面。
@@ -131,15 +132,17 @@
     arm();
   }
 
-  /* ---------------------------- 图片读取 ---------------------------- */
-  function fileToDataUrl(file) {
+  /* ---------------------------- 文件 / Blob 读取 ---------------------------- */
+  /** 读成 data URL，失败时 reject。app.js 内部与 assistant.js（AI 面板的截图）共用这一份 */
+  function readAsDataUrl(blob) {
     return new Promise((resolve, reject) => {
       const fr = new FileReader();
-      fr.onload = () => resolve(fr.result);
+      fr.onload = () => resolve(String(fr.result || ''));
       fr.onerror = () => reject(new Error('读取文件失败'));
-      fr.readAsDataURL(file);
+      fr.readAsDataURL(blob);
     });
   }
+  const fileToDataUrl = readAsDataUrl;
 
   /* ---------------------------- 语音输入 ---------------------------- */
   // 浏览器原生 Web Speech：iOS Safari 14.5+、桌面 Chrome / Edge / Safari 支持。
@@ -508,14 +511,8 @@
     return new Blob([buf], { type: 'audio/wav' });
   }
 
-  function blobToDataUrl(blob) {
-    return new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result || ''));
-      fr.onerror = () => reject(new Error('读取录音失败'));
-      fr.readAsDataURL(blob);
-    });
-  }
+  /** 录音那条链路沿用原来的文案（调用方会把它显示给用户） */
+  const blobToDataUrl = (blob) => readAsDataUrl(blob).catch(() => { throw new Error('读取录音失败'); });
 
   /** Float32Array → base64（分段转字符串，避免一次 apply 太多参数爆栈） */
   function f32ToBase64(arr) {
@@ -2542,11 +2539,24 @@
    * 不移动焦点：焦点已经在错误容器上，自动聚焦输入框会在手机上弹软键盘。
    */
   function initAriaInvalid() {
+    // 两种来源：① 原地重渲染的表单错误条（#form-error，字段名写在它的 data-error-fields 上）；
+    // ② flash + 跳转的页面（#flash-error-fields，字段名由 failFlash 从领域错误带过来）
     const box = document.getElementById('form-error');
-    if (!box) return;
-    const fields = String(box.dataset.errorFields || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const flashBox = document.getElementById('flash-error-fields');
+    const source = box || flashBox;
+    if (!source) return;
+    const fields = String(source.dataset.errorFields || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!fields.length) return;
-    const scope = box.closest('form') || document;
+    const inForm = !!box;
+    const scope = (box && box.closest('form')) || document;
+    // 错误提示挂在哪个元素上：原地重渲染用错误条自己；flash 型用布局里那个 sr-only 播报区（.flash 自身不能加属性）
+    const descId = inForm ? box.id : 'flash-say';
+    const descEl = document.getElementById(descId);
+    // checkVisibility 是较新的 API（Chrome 105+ / Safari 17.4+ / Firefox 125+）：老内核上直接调用会抛错，
+    // 而这个函数在 DOMContentLoaded 的初始化链里，抛错会带走后面所有初始化 —— 退到 offsetParent 判可见
+    const visible = (el) => (typeof el.checkVisibility === 'function'
+      ? el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true })
+      : !!el.offsetParent);
     fields.forEach((name) => {
       if (!/^[a-z_]+$/i.test(name)) return; // 字段名来自服务端常量，仍挡住意外值
       // 分摊行没有单一控件名：整组标成无效
@@ -2556,16 +2566,21 @@
         return;
       }
       const els = Array.from(scope.querySelectorAll('[name="' + name + '"]')).filter((el) => el.type !== 'hidden');
-      // 逐行字段（周期账单明细）同名多份：整组标一次，免得把没问题的行也标成无效
       let targets = els;
-      if (els.length > 1) {
+      if (!inForm) {
+        // flash 型（跳转后）：同名控件可能属于好几个表单，只在「唯一可见的那一个」时标，宁可漏标也不错标
+        targets = els.filter(visible);
+        if (targets.length !== 1) targets = [];
+      } else if (els.length > 1) {
+        // 逐行字段（周期账单明细）同名多份：整组标一次，免得把没问题的行也标成无效
         const group = els[0].closest('[role="group"]');
         targets = group ? [group] : [];
       }
       targets.forEach((el) => {
         el.setAttribute('aria-invalid', 'true');
+        if (!descEl) return;
         const cur = el.getAttribute('aria-describedby');
-        el.setAttribute('aria-describedby', cur ? cur + ' ' + box.id : box.id);
+        el.setAttribute('aria-describedby', cur ? cur + ' ' + descId : descId);
       });
     });
   }

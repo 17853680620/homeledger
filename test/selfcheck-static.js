@@ -920,7 +920,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const accLib = fs.readFileSync(path.join(ROOT, 'src/lib/accounts.js'), 'utf8');
   const upd = (accLib.match(/function updateAccount[\s\S]*?\n\}/) || [''])[0];
   ok('编辑账户与新建同一口径：名称去首尾空白且不能为空',
-    upd.includes('.trim().slice(0, 30)') && upd.includes("throw new Error('请填写账户名称')"), '');
+    upd.includes('.trim().slice(0, 30)') && upd.includes("throw fieldError('请填写账户名称', 'name')"), '');
 
   const adm = fs.readFileSync(path.join(ROOT, 'src/routes/admin.js'), 'utf8');
   ok('删用户改名带随机后缀（用户名有 UNIQUE 约束，撞名会让整个删除事务失败）',
@@ -1785,7 +1785,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     accRoute.includes('function categoryGuard') && accRoute.includes("'分类不存在'")
     && accRoute.includes("'不能操作别的账本的分类'") && accRoute.includes("res.render('category-edit'"), '');
   ok('标签改名沿用「不能含空格 / 逗号、不能重名」的口径',
-    accRoute.includes('id <> ?') && accRoute.includes("res.flash('error', '标签已存在'); return res.redirect(`/tags/${id}/edit`)"), '');
+    accRoute.includes('id <> ?') && accRoute.includes("res.flash('error', '标签已存在', 'name'); return res.redirect(`/tags/${id}/edit`)"), '');
 
   const catView = fs.readFileSync(path.join(ROOT, 'src/views/categories.ejs'), 'utf8');
   const tagView = fs.readFileSync(path.join(ROOT, 'src/views/tags.ejs'), 'utf8');
@@ -2915,7 +2915,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     planRoute.includes("const AUTO_DEBT_NOTE = '系统自动汇总';")
     && planRoute.includes('if (manualNote === AUTO_DEBT_NOTE) {'), '');
   ok('预算按分类时校验分类的收支方向；下拉里也有收入分类',
-    planJs.includes("throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');")
+    planJs.includes("throw fieldError(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类', 'category_id');")
     && budgetsView.includes('收入 · '), '');
   ok('周报发送日是周日时也能补发（现在按「最近一个已过的发送日」算，不再需要周日特判）',
     periodJs.includes('function lastSendDate(freq, now, cfg) {')
@@ -3481,7 +3481,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('表单写路由的失败出口：记一行带 uid / ledger 的日志 + 数据库错误只给通用文案',
     routeFail.includes('function failFlash(req, res, tag, e, fallback')
     && routeFail.includes('console.error(`[route] ${tag} 失败`, req.method, req.path,')
-    && routeFail.includes("res.flash('error', u.userMessage(e, fallback));"), '');
+    && routeFail.includes("res.flash('error', u.userMessage(e, fallback), fieldOf(e));"), '');
   ok('20 处「res.flash(\'error\', e.message)」全部换成 failFlash（6 个路由文件都引入了它）',
     files.every((f) => f.includes("require('../lib/route-fail')"))
     && ['planning', 'accounts', 'subscriptions', 'transactions', 'admin'].every((n) => !read(`src/routes/${n}.js`).includes("res.flash('error', e.message);"))
@@ -5185,6 +5185,41 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('导入页与明细页批量条在无 JS 时给一句说明',
     import184.includes('<noscript>') && import184.includes('账单导入需要启用 JavaScript')
     && list184.includes('<noscript>') && list184.includes('批量操作需要启用 JavaScript'), '');
+}
+
+// 第一百八十五批：flash 型表单的字段级 aria-invalid、分类 / 标签手机端删除收进编辑页、FileReader 收敛
+{
+  const srv185 = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const rf185 = fs.readFileSync(path.join(ROOT, 'src/lib/route-fail.js'), 'utf8');
+  const layout185 = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const app185 = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const asst185 = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  const acc185 = fs.readFileSync(path.join(ROOT, 'src/lib/accounts.js'), 'utf8');
+  const plan185 = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  const cat185 = fs.readFileSync(path.join(ROOT, 'src/views/categories.ejs'), 'utf8');
+  const tag185 = fs.readFileSync(path.join(ROOT, 'src/views/tags.ejs'), 'utf8');
+  const catEdit185 = fs.readFileSync(path.join(ROOT, 'src/views/category-edit.ejs'), 'utf8');
+  const tagEdit185 = fs.readFileSync(path.join(ROOT, 'src/views/tag-edit.ejs'), 'utf8');
+  const css185 = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+
+  ok('flash 带上出错的字段名，布局渲染隐藏标记（不能挂在 .flash 上：青账契约按正则解析它）',
+    srv185.includes("res.flash = (type, message, fields = '') =>") && rf185.includes('fieldOf(e)')
+    && layout185.includes('id="flash-error-fields"') && layout185.includes('data-error-fields="<%= flash.fields %>"'), '');
+  ok('app.js 两种来源都认：原地重渲染用 #form-error，flash 型用 #flash-error-fields + #flash-say',
+    app185.includes("document.getElementById('flash-error-fields')") && app185.includes("const descId = inForm ? box.id : 'flash-say';")
+    && app185.includes('targets = els.filter(visible);')
+    && app185.includes("typeof el.checkVisibility === 'function'"), '');
+  ok('账户 / 预算 / 借贷的校验错误带上了字段名',
+    acc185.includes("'initial_balance'") && acc185.includes("'credit_limit'") && acc185.includes("'actual_balance'")
+    && plan185.includes("'start_date,end_date'") && plan185.includes("scope === 'category' ? 'category_id' : 'account_id'"), '');
+  ok('分类 / 标签：列表里的删除在手机上收起，编辑页有删除入口（宽屏不变）',
+    cat185.includes('class="chip-del"') && tag185.includes('class="chip-del"')
+    && css185.includes('@media (max-width: 820px) { .chip-del { display: none !important; } }')
+    && catEdit185.includes('删除这个分类') && tagEdit185.includes('删除这个标签'), '');
+  ok('文件读取只有一份实现（app.js 挂 window，assistant.js 复用）',
+    app185.includes('function readAsDataUrl(blob) {') && app185.includes('window.hlReadAsDataUrl = readAsDataUrl;')
+    && asst185.includes('window.hlReadAsDataUrl(file)') && !asst185.includes('new FileReader()')
+    && (app185.match(/new FileReader\(\)/g) || []).length === 1, '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

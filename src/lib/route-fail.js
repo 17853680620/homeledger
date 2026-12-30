@@ -8,6 +8,7 @@
  * 业务校验错误（用户能照着改的，中文）照旧原样给；数据库 / 系统错误只给通用文案，原文进日志。
  */
 const u = require('./util');
+const { fieldOf } = require('./errors');
 
 /**
  * @param {import('express').Request} req
@@ -28,7 +29,8 @@ function logRouteFail(req, res, tag, e) {
 
 function failFlash(req, res, tag, e, fallback = '操作失败，请稍后重试') {
   logRouteFail(req, res, tag, e);
-  res.flash('error', u.userMessage(e, fallback));
+  // 把「出错的表单字段名」一起带进 flash：跳转后的页面据此把那个输入框标给读屏（见 app.js 的 initAriaInvalid）
+  res.flash('error', u.userMessage(e, fallback), fieldOf(e));
 }
 
 /**

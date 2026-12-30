@@ -715,14 +715,14 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   const counterparty = String(req.body.counterparty || '').trim();
   const amount = u.positiveCents(req.body.amount);
   const direction = req.body.direction === 'receivable' ? 'receivable' : 'payable';
-  if (!counterparty || !amount) { res.flash('error', '请填写对方名称与金额（金额须大于 0）'); return res.redirect('/debts'); }
+  if (!counterparty || !amount) { res.flash('error', '请填写对方名称与金额（金额须大于 0）', 'counterparty,amount'); return res.redirect('/debts'); }
   const accountId = txn.pickAccount(ledgerId, req.body.account_id);
 
   if (req.body.create_txn) {
     // 勾了「同时生成账户流水」时只记流水、不写台账表，到期日没有地方存：原来静默丢掉，
     // 用户填了到期日却永远等不到提醒。宁可拒掉并说清怎么做（网页端还会把到期日输入框置灰）
     if (String(req.body.due_date || '').trim()) {
-      res.flash('error', '勾选「同时生成账户流水」时不能登记到期日：请取消勾选（只登记台账）后再填到期日，或先清空到期日');
+      res.flash('error', '勾选「同时生成账户流水」时不能登记到期日：请取消勾选（只登记台账）后再填到期日，或先清空到期日', 'due_date');
       return res.redirect('/debts');
     }
     try {
@@ -747,12 +747,12 @@ router.post('/debts', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   // 非法币种会原样拼进金额前缀。与内核同一口径：日期过 isValidDate，币种只认 3–5 位字母。
   const dueDate = req.body.due_date ? String(req.body.due_date).trim() : null;
   if (dueDate && !txn.isValidDate(dueDate)) {
-    res.flash('error', '到期日不是有效日期，请按「年-月-日」的格式填写');
+    res.flash('error', '到期日不是有效日期，请按「年-月-日」的格式填写', 'due_date');
     return res.redirect('/debts');
   }
   const debtCurrency = String(req.body.currency || txn.baseCurrency()).trim().toUpperCase();
   if (!/^[A-Z]{3,5}$/.test(debtCurrency)) {
-    res.flash('error', '币种只能是 3–5 位字母的代码');
+    res.flash('error', '币种只能是 3–5 位字母的代码', 'currency');
     return res.redirect('/debts');
   }
   // 手工台账只按本位币记：核销时生成的是本位币流水（没有汇率可折算），页面合计也按本位币。

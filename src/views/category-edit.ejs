@@ -22,4 +22,9 @@
       <a class="btn btn-ghost" href="/categories">取消</a>
     </div>
   </form>
+  <%# 手机上分类行里的删除按钮收起来了（见 app.css 的 .chip-del）：删除入口放在这里，避免在一排小图标里误触 %>
+  <form method="post" action="/categories/<%= c.id %>/delete" class="mt12" data-confirm="删除分类「<%= c.name %>」？若下面已有记录会改为归档（可在分类页底部恢复）；仍被预算引用时不会删除。">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <button class="btn btn-sm btn-ghost" type="submit" style="color:var(--expense)">删除这个分类</button>
+  </form>
 </div>

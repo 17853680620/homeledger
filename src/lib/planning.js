@@ -30,14 +30,14 @@ function createBudget(ledgerId, body = {}) {
   const name = String(body.name || '').trim();
   // 负数与超大值不能落库：原来只判 !amount，-100 会被当成合法额度写进去
   const amount = u.positiveCents(body.amount);
-  if (!name || !amount) throw new Error('请填写预算名称与金额（金额须大于 0）');
+  if (!name || !amount) throw fieldError('请填写预算名称与金额（金额须大于 0）', 'name,amount');
   const scope = ['overall', 'category', 'account'].includes(body.scope) ? body.scope : 'overall';
   // 只接受本账本（或系统内置）的分类与账户
   const categoryId = scope === 'category' ? txn.pickCategory(ledgerId, body.category_id) : null;
   const accountId = scope === 'account' ? txn.pickAccount(ledgerId, body.account_id) : null;
   // 选了「按分类 / 按账户」却没选具体对象：预算会静默变成总预算（已用金额按全部支出算），到点按总支出报警
   if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
-    throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
+    throw fieldError(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户', scope === 'category' ? 'category_id' : 'account_id');
   }
   const triggerType = body.trigger_type === 'income' ? 'income' : 'expense';
   // 按分类的预算，分类的收支方向必须与预算一致：收入型预算挂了支出分类的话，内核不会让任何收入流水挂到
@@ -45,7 +45,7 @@ function createBudget(ledgerId, body = {}) {
   if (scope === 'category' && categoryId) {
     const cat = get('SELECT kind FROM categories WHERE id = ?', categoryId);
     if (cat && cat.kind !== triggerType) {
-      throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');
+      throw fieldError(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类', 'category_id');
     }
   }
   const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : 'monthly';
@@ -53,21 +53,21 @@ function createBudget(ledgerId, body = {}) {
   const rawStart = String(body.start_date ?? '').trim();
   const rawEnd = String(body.end_date ?? '').trim();
   if ((rawStart && !txn.isValidDate(rawStart)) || (rawEnd && !txn.isValidDate(rawEnd))) {
-    throw new Error('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）');
+    throw fieldError('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）', 'start_date,end_date');
   }
   const startDate = rawStart || null;
   const endDate = rawEnd || null;
   // 「自定义区间」没有起止日就会退化成按月滚动，标签却写着「自定义周期」：要么填全，要么别选
-  if (period === 'custom' && (!startDate || !endDate)) throw new Error('选了「自定义区间」就要填开始和结束日期');
+  if (period === 'custom' && (!startDate || !endDate)) throw fieldError('选了「自定义区间」就要填开始和结束日期', 'start_date,end_date');
   // 币种必须是代码：预算是直接 INSERT 的，不像流水那样过内核的外币门禁；
   // 不填按本位币（原来写死 CNY，本位币不是 CNY 的站点会记出对不上的额度）
   const currency = String(body.currency || txn.baseCurrency()).trim().toUpperCase();
-  if (!/^[A-Z]{3,5}$/.test(currency)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  if (!/^[A-Z]{3,5}$/.test(currency)) throw fieldError('币种须是 3–5 位字母的代码（如 CNY、USD）', 'currency');
   // 只认本位币：已用金额一律按 amount_base_cents 累计，页面与账单小结也按本位币符号显示，
   // 给外币额度等于拿两种单位相减，进度条与 80% 预警线完全失真。
   // 开放 API 侧原来自己拦过一遍（openapi.js 的 createOpenBudgetOnce），这里下沉到内核，网页路由与 MCP 共用一份判据。
   if (currency !== txn.baseCurrency()) {
-    throw new Error(`预算币种只能是本位币（${txn.baseCurrency()}）：已用金额按本位币累计，外币额度会让预警线失真`);
+    throw fieldError(`预算币种只能是本位币（${txn.baseCurrency()}）：已用金额按本位币累计，外币额度会让预警线失真`, 'currency');
   }
   // rollover（滚存）建表时就有，但全库从来没读过它：写入与 MCP 工具里的字段都已摘掉，
   // 免得智能体以为「设了就会滚存」。列本身保留（删列要迁移，老数据也不动）。
@@ -98,7 +98,7 @@ function updateBudget(ledgerId, id, body = {}) {
   if (!b) throw notFound('预算不存在');
   // 没提交金额就沿用原值；提交了但不是正数（负数、0、超大值）直接报错，别把坏值写进去
   const amount = body.amount ? u.positiveCents(body.amount) : Number(b.amount_cents);
-  if (!amount) throw new Error('预算金额须大于 0');
+  if (!amount) throw fieldError('预算金额须大于 0', 'amount');
   const scope = ['overall', 'category', 'account'].includes(body.scope) ? body.scope : b.scope;
   // 范围没变就沿用原对象：只改金额不该因为没重传 category_id / account_id 被判成「没选分类 / 账户」
   const categoryId = scope === 'category'
@@ -109,7 +109,7 @@ function updateBudget(ledgerId, id, body = {}) {
     : null;
   // 同创建：选了「按分类 / 按账户」却没选具体对象，预算会静默变成总预算
   if ((scope === 'category' && !categoryId) || (scope === 'account' && !accountId)) {
-    throw new Error(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户');
+    throw fieldError(scope === 'category' ? '选了「按分类」就要选一个分类' : '选了「按账户」就要选一个账户', scope === 'category' ? 'category_id' : 'account_id');
   }
   // 编辑表单不提交 trigger_type：缺失时保留原值，否则一次普通编辑就把收入型预算改成支出型
   const triggerType = body.trigger_type === 'income' ? 'income' : (body.trigger_type === 'expense' ? 'expense' : b.trigger_type);
@@ -117,7 +117,7 @@ function updateBudget(ledgerId, id, body = {}) {
   if (scope === 'category' && categoryId) {
     const cat = get('SELECT kind FROM categories WHERE id = ?', categoryId);
     if (cat && cat.kind !== triggerType) {
-      throw new Error(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类');
+      throw fieldError(triggerType === 'income' ? '收入型预算要选收入分类' : '支出型预算要选支出分类', 'category_id');
     }
   }
   const period = ['monthly', 'yearly', 'weekly', 'custom'].includes(body.period) ? body.period : b.period;
@@ -126,9 +126,9 @@ function updateBudget(ledgerId, id, body = {}) {
   // 编辑与创建同一口径：这次提交的日期必须真实存在（'2026-13-45' 会让 budgetPeriodRange 的区间查询永不命中，
   // 已用金额恒为 0、永远不预警）。只校验本次提交的：没传就沿用原值，老数据里的坏日期不该让普通编辑改不动
   for (const raw of [body.start_date, body.end_date]) {
-    if (raw !== undefined && raw && !txn.isValidDate(raw)) throw new Error('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）');
+    if (raw !== undefined && raw && !txn.isValidDate(raw)) throw fieldError('预算起止日期不对：请填真实存在的日期（YYYY-MM-DD）', 'start_date,end_date');
   }
-  if (period === 'custom' && (!startDate || !endDate)) throw new Error('选了「自定义区间」就要填开始和结束日期');
+  if (period === 'custom' && (!startDate || !endDate)) throw fieldError('选了「自定义区间」就要填开始和结束日期', 'start_date,end_date');
   const name = String(body.name || b.name).slice(0, 30);
   run(
     `UPDATE budgets SET name=?, scope=?, category_id=?, account_id=?, period=?, amount_cents=?, trigger_type=?,
@@ -340,11 +340,11 @@ function settleDebt(ledgerId, id, body = {}, userId) {
   // 粘个「1.2.3」就把整笔债一次性结清了
   const rawAmount = String(body.amount ?? '').trim();
   const input = rawAmount ? u.parseAmountToCents(rawAmount) : null;
-  if (input !== null && input <= 0) throw new Error('金额格式不对：请填大于 0 的数字（留空则按未结余额全额核销）');
+  if (input !== null && input <= 0) throw fieldError('金额格式不对：请填大于 0 的数字（留空则按未结余额全额核销）', 'amount');
   const balance = Number(d.balance_cents);
   // 超额不能静默截断：原来 Math.min(input, balance) 会把多收的钱直接吞掉，账实不符且无处可查
   if (input !== null && input > balance) {
-    throw new Error(`金额超过未结余额 ${u.money(balance, txn.baseCurrency())}，请核对后再核销；多收的部分请另记一笔流水`);
+    throw fieldError(`金额超过未结余额 ${u.money(balance, txn.baseCurrency())}，请核对后再核销；多收的部分请另记一笔流水`, 'amount');
   }
   // 双击 / 后退重提：表单带上打开页面时的未结余额，与库里不一致就说明已经核销过（或被别的操作改过）。
   // 不拦的话两次都读到同一个余额、各记一笔流水，台账却只减一次 —— 账户多收一笔、台账却显示已结清。
@@ -353,7 +353,7 @@ function settleDebt(ledgerId, id, body = {}, userId) {
     throw new Error('这条台账的余额已经变了（可能刚核销过一次），请刷新页面后再操作');
   }
   const amount = input === null ? balance : input;
-  if (!amount) throw new Error('金额无效');
+  if (!amount) throw fieldError('金额无效', 'amount');
 
   // 流水与台账核销必须同生共死：原来先写流水再改台账，中间抛错会留下「流水在、台账没核销」
   return tx(() => {

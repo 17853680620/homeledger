@@ -528,8 +528,9 @@ app.use(auth.csrfProtect);
 
 /** 通用：注入提示消息 */
 app.use((req, res, next) => {
-  res.flash = (type, message) => {
-    if (req.session) req.session.flash = { type, message };
+  // fields：出错的表单字段名（逗号分隔）。重定向后的页面据此把那个输入框标给读屏（见 app.js 的 initAriaInvalid）
+  res.flash = (type, message, fields = '') => {
+    if (req.session) req.session.flash = { type, message, fields: String(fields || '') };
   };
   next();
 });
