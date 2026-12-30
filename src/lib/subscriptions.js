@@ -21,7 +21,7 @@ const { all, get, run, tx, nowStr, todayStr, recalcBalances } = require('../db')
 const { notifyAll, ledgerWriterIds, audit } = require('./auth');
 const u = require('./util');
 const txn = require('./txn');
-const { notFound } = require('./errors');
+const { notFound, fieldError } = require('./errors');
 
 /** 计费周期 → 月数（weekly 单独算） */
 const CYCLE_MONTHS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12 };
@@ -43,7 +43,7 @@ const cycleOf = (v) => (Object.hasOwn(CYCLE_MONTHS, v) || v === 'weekly' ? v : '
 function parseSubCurrency(value) {
   const cur = String(value || '').trim().toUpperCase();
   if (!cur) return txn.baseCurrency();
-  if (!/^[A-Z]{3,5}$/.test(cur)) throw new Error('币种须是 3–5 位字母的代码（如 CNY、USD）');
+  if (!/^[A-Z]{3,5}$/.test(cur)) throw fieldError('币种须是 3–5 位字母的代码（如 CNY、USD）', 'currency');
   return cur;
 }
 const cycleLabel = (cycle, n = 1) => {
@@ -390,7 +390,7 @@ function noteRecalcFailed(sub, when, e) {
  */
 function charge(sub, userId, { date = todayStr(), silent = false } = {}) {
   // 扣费日必须是真实日期：非法值写进 transactions.txn_date 会让报表口径分裂、日历上彻底消失
-  if (!txn.isValidDate(date)) throw new Error(`扣费日 ${date} 不是有效日期`);
+  if (!txn.isValidDate(date)) throw fieldError(`扣费日 ${date} 不是有效日期`, 'next_charge_at');
   const amount = Math.abs(Number(sub.amount_cents) || 0);
   if (!amount) return null;
   // 没选扣费账户：扣费是绕过内核直接写表的，account_id 为空会生成「无账户流水」——
@@ -709,7 +709,7 @@ function buildSubscription(body, userId, ledgerId) {
   let anchorMonth = null;
   if (body.anchor_month) {
     const n = Number(body.anchor_month);
-    if (!Number.isInteger(n) || n < 1 || n > 12) throw new Error('年付月份要填 1–12 的整数');
+    if (!Number.isInteger(n) || n < 1 || n > 12) throw fieldError('年付月份要填 1–12 的整数', 'anchor_month');
     anchorMonth = n;
   }
   // 试用结束日 / 首次扣费日：格式对但日期不真实（2026-02-30、2026-13-45）必须报错 ——
@@ -772,12 +772,12 @@ function buildSubscription(body, userId, ledgerId) {
 /** 新建订阅。失败抛错，消息就是给调用方看的说明。 */
 function createSubscription(ledgerId, body, userId) {
   const d = buildSubscription(body, userId, ledgerId);
-  if (!d.name) throw new Error('请填写订阅名称');
-  if (!d.amount_cents) throw new Error('请填写每期扣费金额');
+  if (!d.name) throw fieldError('请填写订阅名称', 'name');
+  if (!d.amount_cents) throw fieldError('请填写每期扣费金额', 'amount');
   // 开了自动续费就必须有扣费账户：自动扣费绕过内核直接写表，没账户会生成「无账户流水」——
   // 钱进了收支报表，任何账户余额都不动，而且不报错
   if (d.auto_renew && !d.account_id) {
-    throw new Error('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+    throw fieldError('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额', 'account_id');
   }
   const info = run(
     `INSERT INTO subscriptions (ledger_id, name, icon, plan, vendor_url, amount_cents, currency, cycle, cycle_n,
@@ -814,9 +814,9 @@ function updateSubscription(ledgerId, id, body = {}, userId) {
     ...patch,
   };
   const d = buildSubscription(merged, userId, ledgerId);
-  if (!d.name || !d.amount_cents) throw new Error('名称与金额不能为空');
+  if (!d.name || !d.amount_cents) throw fieldError('名称与金额不能为空', 'name,amount');
   if (d.auto_renew && !d.account_id) {
-    throw new Error('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额');
+    throw fieldError('开了「到期自动记账」就必须选扣费账户：没选的话，扣出来的流水不会改变任何账户余额', 'account_id');
   }
   const status = ['trial', 'active', 'paused', 'canceled'].includes(patch.status) ? patch.status : old.status;
   // 没传下次扣费日、或传回来的值与库里一样，就**不写这一列**：buildSubscription 会把过去的扣费日顺延到未来

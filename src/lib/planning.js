@@ -8,7 +8,7 @@ const { get, run, tx, nowStr, todayStr } = require('../db');
 const u = require('./util');
 const txn = require('./txn');
 const sch = require('./scheduler');
-const { notFound } = require('./errors');
+const { notFound, fieldError } = require('./errors');
 
 /**
  * 预算预警线：夹到 1–100（500 永不预警、负数恒预警）。
@@ -185,7 +185,7 @@ function buildRecurringItems(ledgerId, body, fallbackNote) {
     const amt = u.positiveCents(amounts[i]);
     if (!amt) {
       if (blank(i)) return;
-      throw new Error(`第 ${i + 1} 项明细的金额无效（必须是大于 0 的数字）`);
+      throw fieldError(`第 ${i + 1} 项明细的金额无效（必须是大于 0 的数字）`, 'item_amount');
     }
     const type = ['expense', 'income', 'transfer'].includes(t) ? t : 'expense';
     items.push({
@@ -198,12 +198,13 @@ function buildRecurringItems(ledgerId, body, fallbackNote) {
       currency: txn.baseCurrency(),
     });
   });
-  if (!items.length) throw new Error('请至少填写一项金额');
+  if (!items.length) throw fieldError('请至少填写一项金额', 'item_amount');
   const badItem = txn.findBrokenRuleItem(items);
   if (badItem) {
-    throw new Error(badItem.type === 'transfer'
+    throw fieldError(badItem.type === 'transfer'
       ? '转账明细要同时选转出与转入账户，且不能是同一个账户'
-      : '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额');
+      : '每一项明细都要选账户：没选账户的话，自动记出来的流水不会改变任何账户余额',
+    badItem.type === 'transfer' ? 'item_account_id,item_to_account_id' : 'item_account_id');
   }
   return items;
 }
@@ -214,7 +215,7 @@ function buildRecurringItems(ledgerId, body, fallbackNote) {
  */
 function createRecurring(ledgerId, body = {}, userId) {
   const name = String(body.name || '').trim();
-  if (!name) throw new Error('请填写账单名称');
+  if (!name) throw fieldError('请填写账单名称', 'name');
   const items = buildRecurringItems(ledgerId, body, name);
 
   const frequency = ['daily', 'weekly', 'monthly', 'yearly'].includes(body.frequency) ? body.frequency : 'monthly';
@@ -226,7 +227,7 @@ function createRecurring(ledgerId, body = {}, userId) {
     : null;
   // 只接受真实存在的日期：'abc' 会原样入库、2026-02-30 这类会让 advanceDate 算出 NaN-NaN-NaN，规则永久静默失效
   const rawNext = String(body.next_run_at ?? '').trim();
-  if (rawNext && !txn.isValidDate(rawNext)) throw new Error('首次执行日不对：请填真实存在的日期（YYYY-MM-DD）');
+  if (rawNext && !txn.isValidDate(rawNext)) throw fieldError('首次执行日不对：请填真实存在的日期（YYYY-MM-DD）', 'next_run_at');
   let next = rawNext || todayStr();
   // 若首次执行日已过，自动推到下一个周期
   let guard = 0;
@@ -235,7 +236,7 @@ function createRecurring(ledgerId, body = {}, userId) {
   // 调度器会把 90 天内、单轮最多 12 期一次性补进账户（按天就是 12 笔），用户完全没有预期。
   // 原来守卫只有 400 期 —— 按天填两年前就会落进这个坑。直接拒绝，让用户填一个合理的第一期。
   if (next < todayStr()) {
-    throw new Error('首次执行日太久远了：按这个周期推算仍然落在过去，规则一创建就会进入补扣（最多一次补 12 期）。请填今天或之后的日期');
+    throw fieldError('首次执行日太久远了：按这个周期推算仍然落在过去，规则一创建就会进入补扣（最多一次补 12 期）。请填今天或之后的日期', 'next_run_at');
   }
 
   const info = run(
@@ -266,12 +267,12 @@ function updateRecurring(ledgerId, id, body = {}, userId) {
   let payload;
   try { payload = JSON.parse(old.payload); } catch { payload = null; }
   const name = String(body.name === undefined ? old.name : body.name || '').trim();
-  if (!name) throw new Error('请填写账单名称');
+  if (!name) throw fieldError('请填写账单名称', 'name');
   // 没传明细就原样保留（老规则可能是在「账户可留空」时建的，不重新过一遍校验）
   const items = body.item_type === undefined ? sch.ruleItems(payload) : buildRecurringItems(ledgerId, body, name);
   const frequency = body.frequency === undefined ? old.frequency : body.frequency;
   if (!['daily', 'weekly', 'monthly', 'yearly'].includes(frequency)) {
-    throw new Error('频率不对：只能是 daily / weekly / monthly / yearly');
+    throw fieldError('频率不对：只能是 daily / weekly / monthly / yearly', 'frequency');
   }
   const intervalN = body.interval_n === undefined
     ? Math.max(1, Number(old.interval_n) || 1)
@@ -282,7 +283,7 @@ function updateRecurring(ledgerId, id, body = {}, userId) {
   let next = String(old.next_run_at || '').slice(0, 10) || todayStr();
   if (!keepNext) {
     const rawNext = String(body.next_run_at ?? '').trim();
-    if (!txn.isValidDate(rawNext)) throw new Error('下次执行日不对：请填真实存在的日期（YYYY-MM-DD）');
+    if (!txn.isValidDate(rawNext)) throw fieldError('下次执行日不对：请填真实存在的日期（YYYY-MM-DD）', 'next_run_at');
     next = rawNext;
   }
   // 显式改了执行日、但没传锚点日：按新的执行日重算。否则下一次推进会跳回旧日号 ——
@@ -394,15 +395,15 @@ function settleDebt(ledgerId, id, body = {}, userId) {
 function createGoal(ledgerId, body = {}) {
   const name = String(body.name || '').trim();
   const target = u.positiveCents(body.target_amount);
-  if (!name || !target) throw new Error('请填写目标名称与目标金额（金额须大于 0）');
+  if (!name || !target) throw fieldError('请填写目标名称与目标金额（金额须大于 0）', 'name,target_amount');
   // 已存金额允许留空（=0），但填了就得是能解析的非负数字：写法非法不能静默当 0
   const rawSaved = String(body.saved_amount ?? '').trim();
   const saved = rawSaved ? u.strictCents(rawSaved) : 0;
-  if (saved === null || saved < 0) throw new Error('已存金额格式不对：请填不小于 0 的数字');
+  if (saved === null || saved < 0) throw fieldError('已存金额格式不对：请填不小于 0 的数字', 'saved_amount');
   // 图标走清洗（与账户 / 分类 / 订阅同一套）；目标日期必须是真日期：这张表是直接 INSERT 的，没有内核校验
   const icon = u.safeIcon(body.icon, '🎯');
   const targetDate = String(body.target_date ?? '').trim();
-  if (targetDate && !txn.isValidDate(targetDate)) throw new Error('目标日期不对：请填真实存在的日期（YYYY-MM-DD）');
+  if (targetDate && !txn.isValidDate(targetDate)) throw fieldError('目标日期不对：请填真实存在的日期（YYYY-MM-DD）', 'target_date');
   const info = run(
     'INSERT INTO goals (ledger_id, name, icon, target_cents, saved_cents, account_id, target_date, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     ledgerId, name.slice(0, 30), icon, target, saved,
@@ -425,13 +426,13 @@ function updateGoal(ledgerId, id, body = {}) {
   if (!g) throw notFound('目标不存在');
   const name = String(body.name === undefined ? g.name : body.name || '').trim();
   const target = body.target_amount === undefined ? Number(g.target_cents) : u.positiveCents(body.target_amount);
-  if (!name || !target) throw new Error('请填写目标名称与目标金额（金额须大于 0）');
+  if (!name || !target) throw fieldError('请填写目标名称与目标金额（金额须大于 0）', 'name,target_amount');
   const targetDate = body.target_date === undefined
     ? (g.target_date || null)
     : (String(body.target_date ?? '').trim() || null);
   // 只校验本次提交的日期：没传就沿用原值
   if (body.target_date !== undefined && targetDate && !txn.isValidDate(targetDate)) {
-    throw new Error('目标日期不对：请填真实存在的日期（YYYY-MM-DD）');
+    throw fieldError('目标日期不对：请填真实存在的日期（YYYY-MM-DD）', 'target_date');
   }
   const status = Number(g.saved_cents) >= target ? 'done' : 'active';
   run(
@@ -476,12 +477,12 @@ function depositGoal(ledgerId, id, body = {}, userId) {
   const raw = u.safeCents(body.amount);
   const dir = body.direction === 'out' ? -1 : (body.direction === 'in' ? 1 : null);
   const delta = dir === null ? raw : Math.abs(Number(raw) || 0) * dir;
-  if (!delta) throw new Error(dir === null ? '请填写金额（取出请填负数）' : '请填写大于 0 的金额');
+  if (!delta) throw fieldError(dir === null ? '请填写金额（取出请填负数）' : '请填写大于 0 的金额', 'amount');
   const current = Number(g.saved_cents);
   // 取出不能超过已存：原来直接 Math.max(0, …) 夹住，超出的部分被静默吞掉，
   // 勾了「生成流水」时还会按全额记一笔支出，进度和流水就对不上了
   if (delta < 0 && -delta > current) {
-    throw new Error(`取出金额不能超过已存金额（当前已存 ${u.money(current, txn.baseCurrency())}）`);
+    throw fieldError(`取出金额不能超过已存金额（当前已存 ${u.money(current, txn.baseCurrency())}）`, 'amount');
   }
   // 双击 / 后退重提：表单带上打开页面时的已存金额，与库里不一致就说明已经存过一次。
   // 不拦的话两次都读到同一个已存金额、各记一笔流水，进度却只加一次 —— 账户多出一笔、进度不对。

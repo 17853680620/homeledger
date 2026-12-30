@@ -181,6 +181,8 @@
       <label class="check"><input type="checkbox" id="bulk-all"> 全选本页</label>
       <span class="muted tiny">勾选后可用下方批量操作</span>
     </div>
+    <%# 无 JS 时批量条不会出现（靠脚本显示）：给一句说明，单笔的编辑 / 删除照常可用 %>
+    <noscript><div class="notice small mb12">批量操作需要启用 JavaScript（勾选统计与批量条由脚本驱动）；单笔的编辑与删除不受影响。</div></noscript>
     <% } %>
     <%- include('partials/txn-list', { groups: groups, bulk: true, emptyHint: hasFilter ? '没有符合筛选条件的记录' : '' }) %>
   </div>

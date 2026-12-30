@@ -13,6 +13,8 @@
     <%# application/octet-stream 是给手机端兜底：有些下载器 / 网盘把 CSV 存成未知类型，
         安卓文件选择器按 MIME 过滤时会把这类文件藏起来；解析是按内容魔数判断的，不依赖 MIME %>
     <input type="file" id="import-file" accept=".csv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream" class="hidden">
+    <%# 无 JS 时选文件、解析预览、提交都在脚本里：给一句说明，别让人对着没反应的区域反复点 %>
+    <noscript><div class="notice small mt8">账单导入需要启用 JavaScript：选文件、解析预览与提交都在浏览器里完成。</div></noscript>
   </div>
   <% } else { %>
   <div class="empty" style="padding:20px">只读成员不能导入账单</div>

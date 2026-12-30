@@ -10,6 +10,7 @@ const u = require('../lib/util');
 const subs = require('../lib/subscriptions');
 const txn = require('../lib/txn');
 const { failFlash, failSystem } = require('../lib/route-fail');
+const domainErrors = require('../lib/errors');
 
 const router = express.Router();
 
@@ -102,7 +103,7 @@ function echoSub(body) {
 }
 
 /** 列表 / 编辑共用的渲染；校验失败时也走这里（原来 flash + 重定向，填好的十几项全丢） */
-function renderSubsPage(req, res, { edit = null, draft = null, error = '', history = null } = {}) {
+function renderSubsPage(req, res, { edit = null, draft = null, error = '', history = null, errorFields = '' } = {}) {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -112,7 +113,7 @@ function renderSubsPage(req, res, { edit = null, draft = null, error = '', histo
     // 积压清单：扣费日已过但还没记账的订阅（口径与 lib/subscriptions.runDue 一致）
     backlog: subs.backlog(ledgerId), catchupMax: subs.MAX_CATCHUP,
     form: fd.txFormData(ledgerId),
-    edit, draft, error, history,
+    edit, draft, error, history, errorFields,
   });
 }
 
@@ -155,7 +156,7 @@ router.post('/subscriptions', auth.requireLogin, auth.requireLedgerWrite, (req, 
   } catch (e) {
     if (failSystem(req, res, '创建订阅', e)) return;
     res.status(400);
-    return renderSubsPage(req, res, { draft: echoSub(req.body), error: u.userMessage(e, '创建订阅失败，请稍后重试') });
+    return renderSubsPage(req, res, { draft: echoSub(req.body), error: u.userMessage(e, '创建订阅失败，请稍后重试'), errorFields: domainErrors.fieldOf(e) });
   }
 });
 
@@ -202,7 +203,7 @@ router.post('/subscriptions/:id', auth.requireLogin, auth.requireLedgerWrite, (r
         ...echoSub(req.body), id, account_name: accName || null, category_name: catName || null,
         sig: String(req.body.expect_sig || '') || undefined,
       },
-      error: u.userMessage(e, '更新订阅失败，请稍后重试'),
+      error: u.userMessage(e, '更新订阅失败，请稍后重试'), errorFields: domainErrors.fieldOf(e),
       history: subs.chargesOf(ledgerId, id),
     });
   }

@@ -9,6 +9,7 @@ const u = require('../lib/util');
 const sch = require('../lib/scheduler');
 const planning = require('../lib/planning');
 const { failFlash, failSystem } = require('../lib/route-fail');
+const domainErrors = require('../lib/errors');
 
 /**
  * 预算 / 储蓄目标编辑表单的乐观锁签名。两个表单都是**整表覆盖**：过期页面提交会把别人刚改的字段静默回滚，
@@ -411,7 +412,7 @@ function withCurrentLabels(ledgerId, items, optionCatIds, activeAccIds) {
 }
 
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这条规则） */
-function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
+function renderRecurringPage(req, res, edit = null, error = '', draft = null, errorFields = '') {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -456,7 +457,7 @@ function renderRecurringPage(req, res, edit = null, error = '', draft = null) {
   const backlog = Number(ledger.is_archived) ? [] : buildBacklog(rules, today);
   res.render('recurring', {
     title: edit ? '编辑周期账单' : '周期账单', activeNav: 'recurring', rules, presets, backlog,
-    form: fd.txFormData(ledgerId), today, edit: withLabels(edit), error, draft: withLabels(draft),
+    form: fd.txFormData(ledgerId), today, edit: withLabels(edit), error, draft: withLabels(draft), errorFields,
   });
 }
 
@@ -506,7 +507,7 @@ router.post('/recurring/:id', auth.requireLogin, auth.requireLedgerWrite, (req, 
     res.status(400);
     return renderRecurringPage(req, res,
       { ...echoRecurring(req.body), id, sig: String(req.body.expect_sig || '') || undefined },
-      u.userMessage(e, '更新周期账单失败，请稍后重试'));
+      u.userMessage(e, '更新周期账单失败，请稍后重试'), null, domainErrors.fieldOf(e));
   }
 });
 
@@ -517,7 +518,7 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
   // 开放 API 仍允许省略：那边 auto_post 被强制关掉，省略时只是今天起提醒，不会立刻入账。
   if (!String(req.body.next_run_at || '').trim()) {
     res.status(400);
-    return renderRecurringPage(req, res, null, '请填写「下次执行日」：那是第一次自动记账的日期', echoRecurring(req.body));
+    return renderRecurringPage(req, res, null, '请填写「下次执行日」：那是第一次自动记账的日期', echoRecurring(req.body), 'next_run_at');
   }
   try {
     const created = planning.createRecurring(ledgerId, req.body, req.session.userId);
@@ -528,7 +529,7 @@ router.post('/recurring', auth.requireLogin, auth.requireLedgerWrite, (req, res)
     // 同上：新建失败也把填好的名称 / 频率 / 明细行原样留在表单里
     if (failSystem(req, res, '创建周期账单', e)) return;
     res.status(400);
-    return renderRecurringPage(req, res, null, u.userMessage(e, '创建周期账单失败，请稍后重试'), echoRecurring(req.body));
+    return renderRecurringPage(req, res, null, u.userMessage(e, '创建周期账单失败，请稍后重试'), echoRecurring(req.body), domainErrors.fieldOf(e));
   }
 });
 
@@ -827,7 +828,7 @@ router.post('/debts/:id/delete', auth.requireLogin, auth.requireLedgerWrite, (re
 /* -------------------------------- 储蓄目标 -------------------------------- */
 
 /** 列表 + 新建/编辑共用的表单；edit 非空时是编辑模式（预填这个目标） */
-function renderGoalsPage(req, res, edit = null, error = '', draft = null) {
+function renderGoalsPage(req, res, edit = null, error = '', draft = null, errorFields = '') {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
@@ -849,7 +850,7 @@ function renderGoalsPage(req, res, edit = null, error = '', draft = null) {
     };
   });
   res.render('goals', {
-    title: edit ? '编辑储蓄目标' : '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId), edit, error, draft,
+    title: edit ? '编辑储蓄目标' : '储蓄目标', activeNav: 'goals', goals, form: fd.txFormData(ledgerId), edit, error, draft, errorFields,
   });
 }
 
@@ -897,7 +898,7 @@ router.post('/goals/:id', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       // 名字查询必须收口到本账本：提交上来的 account_id 可以是别的账本的，按 id 查会把那边的账户名渲染出来
       account_name: accId ? (get('SELECT name FROM accounts WHERE id = ? AND ledger_id = ?', accId, ledgerId) || {}).name : null,
       sig: String(req.body.expect_sig || '') || undefined,
-    }, u.userMessage(e, '更新储蓄目标失败，请稍后重试'));
+    }, u.userMessage(e, '更新储蓄目标失败，请稍后重试'), null, domainErrors.fieldOf(e));
   }
 });
 
@@ -911,7 +912,7 @@ router.post('/goals', auth.requireLogin, auth.requireLedgerWrite, (req, res) => 
   } catch (e) {
     if (failSystem(req, res, '创建储蓄目标', e)) return;
     res.status(400);
-    return renderGoalsPage(req, res, null, u.userMessage(e, '创建储蓄目标失败，请稍后重试'), echoGoal(req.body));
+    return renderGoalsPage(req, res, null, u.userMessage(e, '创建储蓄目标失败，请稍后重试'), echoGoal(req.body), domainErrors.fieldOf(e));
   }
 });
 

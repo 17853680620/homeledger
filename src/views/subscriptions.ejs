@@ -226,7 +226,7 @@
       <form method="post" action="<%= isEdit ? '/subscriptions/' + s.id : '/subscriptions' %>" id="sub-form">
         <input type="hidden" name="_csrf" value="<%= csrf %>">
         <%# 同周期账单：表单内用不吸顶的 .notice error（.flash 是 sticky、且契约不许加属性） %>
-        <% if (error) { %><div class="notice error" role="alert"><span><%= error %></span></div><% } %>
+        <% if (error) { %><div class="notice error" role="alert" id="form-error" data-error-fields="<%= typeof errorFields !== 'undefined' ? errorFields : '' %>"><span><%= error %></span></div><% } %>
         <%# 整表覆盖的乐观锁：另一个标签页改过就拒绝，别把先保存的那次修改悄悄改回去。
             （expect_next 隐藏域在下面「下次扣费日」旁边，本来就有 —— 第 161 批在这里多加了一个同名域：
               extended:false 下重复键会被解析成数组，留空时 String(['','']) 是 ","（真值）→ 守卫误判；已删掉） %>

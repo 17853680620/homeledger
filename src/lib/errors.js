@@ -23,10 +23,23 @@ function withCode(code, message) {
   return e;
 }
 
-const notFound = (message) => withCode(CODES.NOT_FOUND, message);
-const invalid = (message) => withCode(CODES.INVALID, message);
+/**
+ * 给错误补一个「出错的表单字段名」（多个用逗号分隔）。
+ * 只加元数据、不改 code：开放 API 的错误分类与 HTTP 映射完全不变，网页表单据此把出错的输入框标给读屏。
+ */
+function withField(e, field) {
+  if (e && typeof e === 'object' && field) e.field = String(field);
+  return e;
+}
+/** 普通的字段级错误：与 throw new Error 同构（没有 code），只多一个 field */
+const fieldError = (message, field) => withField(new Error(message), field);
+/** 取出错误上的字段名（没有就空串） */
+const fieldOf = (e) => (e && typeof e.field === 'string' ? e.field : '');
+
+const notFound = (message, field) => withField(withCode(CODES.NOT_FOUND, message), field);
+const invalid = (message, field) => withField(withCode(CODES.INVALID, message), field);
 
 /** 是不是「不存在」类错误（优先看 code，没有 code 时调用方自己决定要不要再比文案） */
 const isNotFound = (e) => !!e && e.code === CODES.NOT_FOUND;
 
-module.exports = { CODES, withCode, notFound, invalid, isNotFound };
+module.exports = { CODES, withCode, withField, fieldError, fieldOf, notFound, invalid, isNotFound };

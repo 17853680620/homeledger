@@ -108,7 +108,7 @@
       <form method="post" action="<%= edit ? '/recurring/' + edit.id : '/recurring' %>" id="rec-form">
         <%# 表单内的错误块不用 .flash：它是 sticky（会浮在输入框上方）而且契约上不许加属性（role 会让正则失配、
         app.js 还会把它再播报一次）。用不吸顶的 .notice + 自带 role="alert" %>
-        <% if (error) { %><div class="notice error" role="alert"><span><%= error %></span></div><% } %>
+        <% if (error) { %><div class="notice error" role="alert" id="form-error" data-error-fields="<%= typeof errorFields !== 'undefined' ? errorFields : '' %>"><span><%= error %></span></div><% } %>
         <%# 编辑页带着打开时的执行日：期间调度器可能已经自动记过一期并推进了执行日，表单里那个旧值写回去会把已经记过的那一期再记一遍 %>
         <%# 400 回填时 edit.expect_next 是**提交上来的**那份；正常打开编辑页时没有这个键，才回落到库里的执行日。
       （原来回填后渲染的是用户可改的 next_run_at：改了日期又撞上别的校验错误 → 改对后再保存必然被守卫误判成「执行日已经变了」） %>

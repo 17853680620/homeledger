@@ -2,7 +2,7 @@
 /** 记账服务层：交易查询、写入、统计聚合 */
 const { all, get, run, tx, nowStr, todayStr, TXN_TYPE_MAP, recalcBalances, getSetting, isFatalSqliteError } = require('../db');
 const { lastMonths, toBase, uid, strictCents, fmtAmount, colorFor } = require('./util');
-const { notFound, invalid } = require('./errors');
+const { notFound, invalid, fieldError } = require('./errors');
 const attach = require('./attachments');
 const crypto = require('node:crypto');
 
@@ -33,7 +33,7 @@ function baseAmount(amount, rate) {
   if (!Number.isSafeInteger(base) || Math.abs(base) > MAX_AMOUNT_CENTS) throw new Error('折算金额无效');
   // 汇率极小（如 0.0000001）会把非零金额四舍五入成 0，而 0 是安全整数、校验放行：
   // 库里留着金额不为 0 的一行，报表与账户余额却都按 0 算，这笔钱就凭空消失了
-  if (amount !== 0 && base === 0) throw new Error('汇率过小：折算成本位币后金额为 0，请核对汇率');
+  if (amount !== 0 && base === 0) throw fieldError('汇率过小：折算成本位币后金额为 0，请核对汇率', 'rate');
   return base;
 }
 
@@ -53,7 +53,7 @@ function assertCurrencyRate(currency, rate) {
   if (cur === base) return cur;
   const n = Number(rate);
   if (!Number.isFinite(n) || n <= 0 || n === 1) {
-    throw new Error(`外币记账请填写实际汇率 rate（${cur} → ${base}），不能为 1`);
+    throw fieldError(`外币记账请填写实际汇率 rate（${cur} → ${base}），不能为 1`, 'rate');
   }
   return cur;
 }
@@ -367,7 +367,7 @@ function pickAccount(ledgerId, id, { allowArchived = false } = {}) {
   if (!id) return null;
   const a = get('SELECT id, name, is_archived FROM accounts WHERE id = ? AND ledger_id = ?', Number(id), ledgerId);
   if (a && a.is_archived && !allowArchived) {
-    throw invalid(`账户「${a.name}」已停用，不能再记账；请先到账户管理恢复它，或换一个账户`);
+    throw invalid(`账户「${a.name}」已停用，不能再记账；请先到账户管理恢复它，或换一个账户`, 'account_id');
   }
   return a ? Number(a.id) : null;
 }
@@ -375,7 +375,7 @@ function pickCategory(ledgerId, id, { allowArchived = false } = {}) {
   if (!id) return null;
   const c = get('SELECT id, name, is_archived FROM categories WHERE id = ? AND (ledger_id IS NULL OR ledger_id = ?)', Number(id), ledgerId);
   if (c && c.is_archived && !allowArchived) {
-    throw invalid(`分类「${c.name}」已归档，不能再用；请先到分类管理恢复它，或换一个分类`);
+    throw invalid(`分类「${c.name}」已归档，不能再用；请先到分类管理恢复它，或换一个分类`, 'category_id');
   }
   return c ? Number(c.id) : null;
 }
@@ -391,12 +391,12 @@ const NEED_PAIR = ['transfer', 'invest_buy', 'invest_sell'];
 function assertAccounts(type, accountId, toAccountId) {
   if (NEED_PAIR.includes(type)) {
     if (!accountId || !toAccountId) {
-      throw new Error(type === 'transfer' ? '转账需要选择转出与转入账户' : '投资交易需要选择资金账户与投资账户');
+      throw fieldError(type === 'transfer' ? '转账需要选择转出与转入账户' : '投资交易需要选择资金账户与投资账户', 'account_id,to_account_id');
     }
-    if (accountId === toAccountId) throw new Error('转出与转入账户不能相同');
+    if (accountId === toAccountId) throw fieldError('转出与转入账户不能相同', 'to_account_id');
     return;
   }
-  if (NEED_ACCOUNT.includes(type) && !accountId) throw new Error('请选择账户');
+  if (NEED_ACCOUNT.includes(type) && !accountId) throw fieldError('请选择账户', 'account_id');
 }
 
 /** 是否是真实存在的日期（YYYY-MM-DD）：2026-13-45、2026-02-30 这类不存在的日期一律不合法 */
@@ -418,7 +418,7 @@ function isValidDate(s) {
 function resolveTxnDate(value, fallback) {
   const s = String(value == null ? '' : value).trim();
   if (!s) return fallback;
-  if (!isValidDate(s)) throw new Error('日期无效，请填写真实存在的日期（YYYY-MM-DD）');
+  if (!isValidDate(s)) throw fieldError('日期无效，请填写真实存在的日期（YYYY-MM-DD）', 'txn_date');
   return s;
 }
 
@@ -426,7 +426,7 @@ function resolveTxnDate(value, fallback) {
 const DEBT_TYPES = ['lend', 'borrow', 'repay_receive', 'repay_pay'];
 function normalizeMerchant(type, merchant) {
   const m = String(merchant || '').trim();
-  if (DEBT_TYPES.includes(type) && !m) throw new Error('借贷类记录必须填写对方名称（商家），否则台账无法对应');
+  if (DEBT_TYPES.includes(type) && !m) throw fieldError('借贷类记录必须填写对方名称（商家），否则台账无法对应', 'merchant');
   return m ? m.slice(0, 60) : null;
 }
 
@@ -471,13 +471,13 @@ function assertSplits(amountCents, splits) {
   splits.forEach((s, i) => {
     const share = Number(s && s.share_cents);
     // 只填了金额没填成员：原来会静默存成「成员」，界面上看不出这笔是谁的
-    if (!String((s && s.member_name) || '').trim()) throw new Error(`AA 分摊第 ${i + 1} 行没填成员名称`);
+    if (!String((s && s.member_name) || '').trim()) throw fieldError(`AA 分摊第 ${i + 1} 行没填成员名称`, 'splits');
     // 报错要点名是哪一行、错在哪：原来单行与合计超额共用一句「金额必须为正数，且合计不能超过…」，
     // 用户每行都是正数时看到这句话完全不知道问题在合计
-    if (!Number.isInteger(share) || share <= 0) throw new Error(`AA 分摊第 ${i + 1} 行的金额必须是大于 0 的数字`);
+    if (!Number.isInteger(share) || share <= 0) throw fieldError(`AA 分摊第 ${i + 1} 行的金额必须是大于 0 的数字`, 'splits');
     total += share;
   });
-  if (total > amountCents) throw new Error('AA 分摊的合计超过了这一笔的金额');
+  if (total > amountCents) throw fieldError('AA 分摊的合计超过了这一笔的金额', 'splits');
 }
 
 /** 收支类型与分类 kind 必须匹配；转账 / 借贷 / 投资 / 余额调整不限制分类 */
@@ -486,7 +486,7 @@ function assertCategoryKind(type, categoryId) {
   if (!kind || !categoryId) return;
   const c = get('SELECT kind FROM categories WHERE id = ?', categoryId);
   if (c && c.kind !== kind) {
-    throw new Error(kind === 'income' ? '收入类记录不能选支出分类' : '支出类记录不能选收入分类');
+    throw fieldError(kind === 'income' ? '收入类记录不能选支出分类' : '支出类记录不能选收入分类', 'category_id');
   }
 }
 
@@ -545,9 +545,9 @@ function insertTransaction(ledgerId, userId, d) {
   // 类型缺失才默认支出（网页表单与开放 API 都会显式传）；传了但不认识的类型必须报错：
   // 原来一律回落成支出，typo 的类型会静默记成支出，而 insertTxnRow 的类型闸门根本看不到它
   const type = d.type === undefined || d.type === null || d.type === '' ? 'expense' : d.type;
-  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`);
+  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`, 'type');
   const amount = parseAmount(type, d.amount_cents);
-  if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  if (!amount) throw fieldError(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0', 'amount');
   const currency = assertCurrencyRate(d.currency || baseCurrency(), d.rate);
   // 本位币不折算：表单里残留的汇率（先选 USD 填了 7.15 又改回 CNY）会把金额放大 7.15 倍且不报错，
   // 所以本位币一律按 1 落库，外币才用传入的汇率
@@ -662,9 +662,9 @@ function updateTransaction(id, ledgerId, d) {
   }
   // 同 insertTransaction：传了不认识的类型必须报错（原来回落成旧类型，改类型时 typo 会静默不生效）
   const type = d.type === undefined || d.type === null || d.type === '' ? old.type : d.type;
-  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`);
+  if (!Object.hasOwn(TXN_TYPE_MAP, type)) throw invalid(`未知的交易类型「${String(d.type)}」`, 'type');
   const amount = parseAmount(type, d.amount_cents);
-  if (!amount) throw new Error(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0');
+  if (!amount) throw fieldError(type === 'adjust' ? '调整金额不能为 0' : '金额必须大于 0', 'amount');
   const currency = assertCurrencyRate(d.currency || old.currency, d.rate);
   // 同 insertTransaction：本位币不折算，残留汇率一律按 1
   const rate = currency === baseCurrency() ? 1 : parseRate(d.rate);

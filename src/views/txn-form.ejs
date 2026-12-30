@@ -37,7 +37,7 @@
 <% if (typeof error !== 'undefined' && error) { %>
   <%# 在 .flash 外面套一层：.flash 自身的标记是青账契约用正则解析的，不能加属性；
       校验失败整页重渲染后焦点回到文档开头，键盘与读屏用户得从头 Tab %>
-  <div role="alert" tabindex="-1" id="form-error">
+  <div role="alert" tabindex="-1" id="form-error" data-error-fields="<%= typeof errorFields !== 'undefined' ? errorFields : '' %>">
     <div class="flash error"><span><%= error %></span></div>
   </div>
   <script nonce="<%= cspNonce %>">document.getElementById('form-error').focus();</script>

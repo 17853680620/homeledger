@@ -2924,7 +2924,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('positiveCents 带上限（与记账内核的 MAX_AMOUNT_CENTS 一致，录入时就拒超限值）',
     utilJs.includes('n <= MAX_PLAN_AMOUNT_CENTS'), '');
   ok('年付月份校验为 1–12 的整数（NaN 会被 node:sqlite 绑成 NULL）',
-    subJs.includes("if (!Number.isInteger(n) || n < 1 || n > 12) throw new Error('年付月份要填 1–12 的整数');"), '');
+    subJs.includes("if (!Number.isInteger(n) || n < 1 || n > 12) throw fieldError('年付月份要填 1–12 的整数', 'anchor_month');"), '');
 }
 
 // 第九十七批：前端审计的 2 条 P1 + 3 条 P2
@@ -3101,7 +3101,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const repView = read('src/views/reports.ejs');
 
   ok('校验失败的错误条有 role=alert 且自动获得焦点（.flash 自身标记不动：青账契约按正则解析它）',
-    formView.includes('<div role="alert" tabindex="-1" id="form-error">')
+    formView.includes('<div role="alert" tabindex="-1" id="form-error" data-error-fields=')
     && formView.includes("document.getElementById('form-error').focus();")
     && read('src/views/login.ejs').includes('id="form-error"'), '');
   ok('批量条计数 / 分摊提示 / 导入状态的读屏播报（计数与提示改成 sr-only live region + 防抖 / 离开输入框播报）',
@@ -5147,6 +5147,44 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('回归场景还在：设置页 API Key 字段确实有两条 .help',
     settings183.includes('<div class="help">粘贴服务商发给你的 API Key')
     && settings183.includes('<div class="help">已保存 Key。'), '');
+}
+
+// 第一百八十四批：校验失败把出错的字段标给读屏（aria-invalid），导入页 / 批量条的无 JS 说明
+{
+  const err184 = fs.readFileSync(path.join(ROOT, 'src/lib/errors.js'), 'utf8');
+  const txn184 = fs.readFileSync(path.join(ROOT, 'src/lib/txn.js'), 'utf8');
+  const plan184 = fs.readFileSync(path.join(ROOT, 'src/lib/planning.js'), 'utf8');
+  const sub184 = fs.readFileSync(path.join(ROOT, 'src/lib/subscriptions.js'), 'utf8');
+  const txnRoute184 = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  const planRoute184 = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
+  const subRoute184 = fs.readFileSync(path.join(ROOT, 'src/routes/subscriptions.js'), 'utf8');
+  const form184 = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  const goals184 = fs.readFileSync(path.join(ROOT, 'src/views/goals.ejs'), 'utf8');
+  const rec184 = fs.readFileSync(path.join(ROOT, 'src/views/recurring.ejs'), 'utf8');
+  const subView184 = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  const app184 = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const import184 = fs.readFileSync(path.join(ROOT, 'src/views/import.ejs'), 'utf8');
+  const list184 = fs.readFileSync(path.join(ROOT, 'src/views/transactions.ejs'), 'utf8');
+
+  ok('领域错误可以带「出错的表单字段名」，且不改 code（开放 API 的错误分类不变）',
+    err184.includes('const fieldError = (message, field) => withField(new Error(message), field);')
+    && err184.includes('const fieldOf = (e) =>') && err184.includes('const invalid = (message, field) =>')
+    && err184.includes('withField, fieldError, fieldOf'), '');
+  ok('记一笔 / 储蓄目标 / 周期账单 / 订阅的校验错误带上了字段名',
+    txn184.includes("'account_id'") && txn184.includes("'txn_date'") && txn184.includes("'merchant'") && txn184.includes("'splits'")
+    && plan184.includes("'target_date'") && plan184.includes("'next_run_at'") && plan184.includes("'saved_amount'")
+    && sub184.includes("'anchor_month'") && sub184.includes("'currency'"), '');
+  ok('路由把字段名传给视图，视图写在错误容器的 data-error-fields 上',
+    txnRoute184.includes('errorFields: domainErrors.fieldOf(e)')
+    && planRoute184.includes('domainErrors.fieldOf(e)') && subRoute184.includes('errorFields: domainErrors.fieldOf(e)')
+    && form184.includes('data-error-fields=') && goals184.includes('data-error-fields=')
+    && rec184.includes('data-error-fields=') && subView184.includes('data-error-fields='), '');
+  ok('app.js 把出错的字段标成 aria-invalid 并指到错误提示（不移动焦点）',
+    app184.includes('function initAriaInvalid() {') && app184.includes('initAriaInvalid();')
+    && app184.includes("el.setAttribute('aria-invalid', 'true')"), '');
+  ok('导入页与明细页批量条在无 JS 时给一句说明',
+    import184.includes('<noscript>') && import184.includes('账单导入需要启用 JavaScript')
+    && list184.includes('<noscript>') && list184.includes('批量操作需要启用 JavaScript'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

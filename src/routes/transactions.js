@@ -9,6 +9,7 @@ const u = require('../lib/util');
 const att = require('../lib/attachments');
 const { failFlash, logRouteFail } = require('../lib/route-fail');
 const { bigInflight } = require('../lib/ratelimit');
+const domainErrors = require('../lib/errors');
 
 const router = express.Router();
 
@@ -19,15 +20,15 @@ const router = express.Router();
 function assertAmountWritable(data) {
   // 不提「千分位」也不举例：网页的金额框会把非数字字符直接剥掉，用户根本填不进逗号，
   // 看到「可带千分位」只会更困惑（后端解析器本身支持，但那是给脚本 / 开放 API 用的）
-  if (data.amount_invalid) throw new Error('金额写法不对：请填纯数字（不要带货币符号或单位）');
+  if (data.amount_invalid) throw domainErrors.fieldError('金额写法不对：请填纯数字（不要带货币符号或单位）', 'amount');
   // 只有「余额调整」可以填负数：内核对其它类型一律取绝对值（-50 会被静默记成支出 50），
   // 而网页的金额框允许输入负号 —— 用户看到的是「我填了 -50」，账上却是支出 50，全程无提示。
   // 开放 API 的「非 adjust 一律取正」是既有对外契约，这里只在网页这一层拦。
   if (data.type !== 'adjust' && Number(data.amount_cents) < 0) {
-    throw new Error('金额不能为负数（只有「余额调整」可以填负数）');
+    throw domainErrors.fieldError('金额不能为负数（只有「余额调整」可以填负数）', 'amount');
   }
   if (data.split_invalid && data.split_invalid.length) {
-    throw new Error(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填纯数字（不要带货币符号或单位）`);
+    throw domainErrors.fieldError(`第 ${data.split_invalid.join('、')} 行的分摊金额写法不对：请填纯数字（不要带货币符号或单位）`, 'splits');
   }
 }
 
@@ -329,6 +330,7 @@ router.post('/', auth.requireLogin, auth.requireLedgerWrite, (req, res) => {
       title: '记一笔', activeNav: 'new', mode: 'create', form,
       t: { ...data, ...echo.t, categoryMismatch: categoryMismatch(ledgerId, data.type, data.category_id) },
       splitRows: echo.splitRows, splits: [], back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: msg,
+      errorFields: domainErrors.fieldOf(e),
     });
   }
 });
@@ -402,6 +404,7 @@ router.post('/:id(\\d+)', auth.requireLogin, auth.requireLedgerWrite, (req, res)
       // 保留旧签名 → 第二次提交继续被拒，只能刷新页面重新编辑。
       sig: String(req.body.expect_sig || '').trim() || txn.contentSignature(id, ledgerId),
       back: auth.safeNext(req.query.back || req.body.back) || '/transactions', error: u.userMessage(e, '保存失败，请稍后重试'),
+      errorFields: domainErrors.fieldOf(e),
     });
   }
 });

@@ -2534,6 +2534,42 @@
     });
   }
 
+  /**
+   * 校验失败时把出错的字段标给读屏（aria-invalid，并把错误提示挂到它上面）：
+   * 错误文案在表单顶部，读屏用户听得到「哪里错了」却不知道是哪个输入框。
+   * 字段名由路由从领域错误的 e.field 带来（见 lib/errors.js 的 fieldError / invalid 的第二个参数），
+   * 写在错误容器的 data-error-fields 上；没带字段名的错误（系统错误、整表错误）什么都不做。
+   * 不移动焦点：焦点已经在错误容器上，自动聚焦输入框会在手机上弹软键盘。
+   */
+  function initAriaInvalid() {
+    const box = document.getElementById('form-error');
+    if (!box) return;
+    const fields = String(box.dataset.errorFields || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (!fields.length) return;
+    const scope = box.closest('form') || document;
+    fields.forEach((name) => {
+      if (!/^[a-z_]+$/i.test(name)) return; // 字段名来自服务端常量，仍挡住意外值
+      // 分摊行没有单一控件名：整组标成无效
+      if (name === 'splits') {
+        const group = scope.querySelector('#split-rows');
+        if (group) group.setAttribute('aria-invalid', 'true');
+        return;
+      }
+      const els = Array.from(scope.querySelectorAll('[name="' + name + '"]')).filter((el) => el.type !== 'hidden');
+      // 逐行字段（周期账单明细）同名多份：整组标一次，免得把没问题的行也标成无效
+      let targets = els;
+      if (els.length > 1) {
+        const group = els[0].closest('[role="group"]');
+        targets = group ? [group] : [];
+      }
+      targets.forEach((el) => {
+        el.setAttribute('aria-invalid', 'true');
+        const cur = el.getAttribute('aria-describedby');
+        el.setAttribute('aria-describedby', cur ? cur + ' ' + box.id : box.id);
+      });
+    });
+  }
+
   /** 登录页的「显示密码」：手机上输错一个字符看不出来，又没有别的补救办法（登录页也加载 app.js） */
   function initPasswordToggle() {
     const btn = document.getElementById('pw-toggle');
@@ -2562,6 +2598,7 @@
     initSidebar();
     initFilterDetails();
     initHelpDescribedBy();
+    initAriaInvalid();
     initNavDrawer();
     initNativeBack();
     initUserMenu();
