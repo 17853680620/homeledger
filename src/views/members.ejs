@@ -37,10 +37,16 @@
                 <input type="text" name="nickname" value="<%= m.nickname || '' %>" id="f-nickname-<%= m.id %>" style="width:130px">
                 <button class="btn btn-sm" type="submit">保存</button>
               </form>
-              <form method="post" action="/members/<%= m.id %>/remove" data-confirm="把 <%= m.display_name %> 移出该账本？其在该账本的开放 API 令牌会一并吊销，对方装好的自动化会当场失效。">
-                <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-danger">移出账本</button>
-              </form>
+              <%# 「移出账本」收进「更多」：它会当场吊销对方的令牌，误触一下要重新邀请。宽屏照常显示，窄屏由 app.js 收起 %>
+              <details class="more-actions" data-narrow-collapse open>
+                <summary class="filter-summary">更多<span class="sr-only">：<%= m.display_name %></span></summary>
+                <span class="more-actions-body">
+                  <form method="post" action="/members/<%= m.id %>/remove" data-confirm="把 <%= m.display_name %> 移出该账本？其在该账本的开放 API 令牌会一并吊销，对方装好的自动化会当场失效。">
+                    <input type="hidden" name="_csrf" value="<%= csrf %>">
+                    <button class="btn btn-sm btn-danger">移出账本</button>
+                  </form>
+                </span>
+              </details>
             </div>
           <% } %>
         </div>
@@ -107,10 +113,16 @@
             <div class="tiny mt8 row" style="gap:6px;align-items:center">
               <a class="mono invite-link" href="/join/<%= i.code %>">/join/<%= i.code %></a>
               <button class="btn btn-sm btn-ghost btn-xs" type="button" data-copy="/join/<%= i.code %>">复制链接</button>
-              <form method="post" action="/members/invites/<%= i.id %>/revoke" style="display:inline" data-confirm="作废这条邀请链接？作废后它立即失效，外人拿到的链接也进不来。">
-                <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-ghost btn-xs" type="submit">作废</button>
-              </form>
+              <%# 「作废」收进「更多」：邀请链接已经发出去了，误触作废要重新生成一遍 %>
+              <details class="more-actions" data-narrow-collapse open>
+                <summary class="filter-summary">更多<span class="sr-only">：邀请链接</span></summary>
+                <span class="more-actions-body">
+                  <form method="post" action="/members/invites/<%= i.id %>/revoke" style="display:inline" data-confirm="作废这条邀请链接？作废后它立即失效，外人拿到的链接也进不来。">
+                    <input type="hidden" name="_csrf" value="<%= csrf %>">
+                    <button class="btn btn-sm btn-ghost btn-xs" type="submit">作废</button>
+                  </form>
+                </span>
+              </details>
             </div>
           <% } %>
         </div>

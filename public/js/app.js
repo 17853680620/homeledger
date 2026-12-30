@@ -2513,6 +2513,25 @@
     sync();
   }
 
+  /**
+   * 把字段下面的 .help 说明挂到控件上（aria-describedby）：读屏用户聚焦输入框时能听到口径说明，
+   * 原来只有眼睛看得见。模板里逐个加 id 太散（三十多处），这里统一在加载后接一次；
+   * 已经有 id 的 .help 不动（有的被 JS 当写入目标，比如借贷页的到期日提示）
+   */
+  function initHelpDescribedBy() {
+    document.querySelectorAll('.field .help').forEach((help, i) => {
+      if (help.id) return;
+      const field = help.closest('.field');
+      if (!field) return;
+      const ctrl = field.querySelector('input:not([type="hidden"]), select, textarea');
+      if (!ctrl) return;
+      const id = 'hl-help-' + (ctrl.id || i);
+      help.id = id;
+      const cur = ctrl.getAttribute('aria-describedby');
+      ctrl.setAttribute('aria-describedby', cur ? cur + ' ' + id : id);
+    });
+  }
+
   /** 登录页的「显示密码」：手机上输错一个字符看不出来，又没有别的补救办法（登录页也加载 app.js） */
   function initPasswordToggle() {
     const btn = document.getElementById('pw-toggle');
@@ -2540,6 +2559,7 @@
     initPasswordToggle();
     initSidebar();
     initFilterDetails();
+    initHelpDescribedBy();
     initNavDrawer();
     initNativeBack();
     initUserMenu();

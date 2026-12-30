@@ -5113,6 +5113,31 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     asst181.includes("typeof window.hlEsc !== 'function'") && asst181.includes('AI 面板不初始化'), '');
 }
 
+// 第一百八十二批：不可逆操作在窄屏收进「更多」、.help 说明挂到控件上
+{
+  const acc182 = fs.readFileSync(path.join(ROOT, 'src/views/accounts.ejs'), 'utf8');
+  const sub182 = fs.readFileSync(path.join(ROOT, 'src/views/subscriptions.ejs'), 'utf8');
+  const mem182 = fs.readFileSync(path.join(ROOT, 'src/views/members.ejs'), 'utf8');
+  const css182 = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  const app182 = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const MORE = '<details class="more-actions" data-narrow-collapse open>';
+
+  ok('账户 / 订阅 / 成员的不可逆操作收进「更多」（窄屏默认收起，宽屏 summary 隐藏）',
+    (acc182.split(MORE).length - 1) === 1 && (sub182.split(MORE).length - 1) === 1
+    && (mem182.split(MORE).length - 1) === 2
+    && acc182.includes('<summary class="filter-summary">更多') && sub182.includes('<summary class="filter-summary">更多')
+    && mem182.includes('<summary class="filter-summary">更多')
+    && css182.includes('.more-actions { display: inline-block; }') && css182.includes('.more-actions > .more-actions-body'), '');
+  ok('收进「更多」不代替确认框（原来的 data-confirm 都还在）',
+    acc182.includes('data-confirm="确定删除账户「<%= a.name %>」？"')
+    && sub182.includes('data-confirm="删除订阅「<%= it.name %>」？已生成的流水不受影响。"')
+    && mem182.includes('data-confirm="把 <%= m.display_name %> 移出该账本？')
+    && mem182.includes('data-confirm="作废这条邀请链接？'), '');
+  ok('.help 说明在加载后挂到控件上（aria-describedby），已有 id 的 .help 不动',
+    app182.includes('function initHelpDescribedBy() {') && app182.includes('initHelpDescribedBy();')
+    && app182.includes('if (help.id) return;') && app182.includes("help.closest('.field')"), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

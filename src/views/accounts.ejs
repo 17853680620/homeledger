@@ -101,18 +101,25 @@
               <% var d = (editDraft && Number(editDraft.id) === Number(a.id)) ? editDraft : {}; %>
               <a href="#" class="acc-edit" data-id="<%= a.id %>" aria-expanded="<%= d.id !== undefined ? 'true' : 'false' %>" aria-controls="acc-edit-form-<%= a.id %>">编辑</a>
               <a href="#" class="acc-adjust" data-id="<%= a.id %>" data-balance="<%= (a.balance_cents/100).toFixed(2) %>" aria-expanded="false" aria-controls="acc-adjust-form-<%= a.id %>">余额调整</a>
-              <%# 停用会让余额立刻从账户总览与净资产里消失，且不能再给它记账：点一下就发生，用户以为钱没了 %>
-              <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline"
-                    data-confirm="停用账户「<%= a.name %>」？停用后它的余额 <%= helpers.money(a.balance_cents, baseCurrency) %> 不再计入账户总览与净资产，也不能再给它记新流水；历史流水保留，随时可以恢复。">
-                <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <%# 意图显式表达（幂等）：两个标签页都点「停用」时，第二个请求不该把账户恢复 %>
-                <input type="hidden" name="to" value="1">
-                <button class="btn btn-sm btn-ghost btn-xs">停用</button>
-              </form>
-              <form method="post" action="/accounts/<%= a.id %>/delete" style="display:inline" data-confirm="确定删除账户「<%= a.name %>」？">
-                <input type="hidden" name="_csrf" value="<%= csrf %>">
-                <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
-              </form>
+              <%# 停用 / 删除收进「更多」：一行五个操作在 390px 宽里挤在一起，误触一下账户就停用（余额立刻从总览与
+                  净资产里消失）。宽屏照常显示（summary 用 .filter-summary，宽屏隐藏），窄屏由 app.js 收起 %>
+              <details class="more-actions" data-narrow-collapse open>
+                <summary class="filter-summary">更多<span class="sr-only">：<%= a.name %></span></summary>
+                <span class="more-actions-body">
+                  <%# 停用会让余额立刻从账户总览与净资产里消失，且不能再给它记账：点一下就发生，用户以为钱没了 %>
+                  <form method="post" action="/accounts/<%= a.id %>/archive" style="display:inline"
+                        data-confirm="停用账户「<%= a.name %>」？停用后它的余额 <%= helpers.money(a.balance_cents, baseCurrency) %> 不再计入账户总览与净资产，也不能再给它记新流水；历史流水保留，随时可以恢复。">
+                    <input type="hidden" name="_csrf" value="<%= csrf %>">
+                    <%# 意图显式表达（幂等）：两个标签页都点「停用」时，第二个请求不该把账户恢复 %>
+                    <input type="hidden" name="to" value="1">
+                    <button class="btn btn-sm btn-ghost btn-xs">停用</button>
+                  </form>
+                  <form method="post" action="/accounts/<%= a.id %>/delete" style="display:inline" data-confirm="确定删除账户「<%= a.name %>」？">
+                    <input type="hidden" name="_csrf" value="<%= csrf %>">
+                    <button class="btn btn-sm btn-ghost btn-xs" style="color:var(--expense)">删除</button>
+                  </form>
+                </span>
+              </details>
               <% } %>
             </div>
 

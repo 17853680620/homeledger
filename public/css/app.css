@@ -900,6 +900,17 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .filter-summary { cursor: pointer; font-size: var(--fs-md); color: var(--text-2); padding: 4px 0; }
 @media (min-width: 821px) { .filter-summary { display: none; } }
 
+/* 不可逆操作收进「更多」：summary 复用 .filter-summary（宽屏隐藏、窄屏可见），窄屏默认收起
+   （app.js 的 initFilterDetails 按视口同步 open），宽屏保持展开、内容照常显示 */
+.more-actions { display: inline-block; }
+.more-actions > .more-actions-body { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 820px) {
+  .more-actions > .filter-summary {
+    padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px;
+  }
+  .more-actions[open] > .filter-summary { margin-bottom: 6px; }
+}
+
 @media (max-width: 820px) {
   :root { --sidebar-w: 0px; }
   /* 侧栏改成抽屉：原先直接隐藏，窄屏下 16 个页面与主题切换就没有任何入口。
