@@ -20,9 +20,9 @@
 <title><%= title ? title + ' · ' + siteName : siteName %></title>
 <link rel="stylesheet" href="/static/css/app.css?v=<%= assetV.css %>">
 <link rel="manifest" href="/static/manifest.webmanifest?v=<%= assetV.manifest %>">
-<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=<%= assetV.manifest %>">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=<%= assetV.icons %>">
 <%# 先给 PNG（老内核不认 SVG 图标），再给 SVG（现代浏览器优先用矢量那枚） %>
-<link rel="icon" href="/static/icons/icon-512.png?v=<%= assetV.manifest %>" sizes="512x512" type="image/png">
+<link rel="icon" href="/static/icons/icon-512.png?v=<%= assetV.icons %>" sizes="512x512" type="image/png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f7cff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5h9l5 5v17H9z'/%3E%3Cpath d='M18 5v5h5'/%3E%3Cpath d='M13 16h7'/%3E%3Cpath d='M13 21h5'/%3E%3C/g%3E%3C/svg%3E" type="image/svg+xml">
 </head>
 <%# 只读成员：CSS 按 action 前缀隐藏写操作表单（见 app.css 的 body.readonly 段）。
@@ -52,6 +52,8 @@
           <option value="<%= l.id %>" <%= ledger && ledger.id === l.id ? 'selected' : '' %>><%= l.icon %> <%= l.name %></option>
         <% }); %>
       </select>
+      <%# 无 JS 时 data-auto-submit 不会触发提交：补一个只在无 JS 时出现的按钮，否则换不了账本 %>
+      <noscript><button class="btn btn-sm mt8" type="submit">切换账本</button></noscript>
     </form>
     <% } %>
 
@@ -129,6 +131,13 @@
         <span class="spacer"></span>
         <span class="tiny muted"><%= user ? '@' + user.username : '' %></span>
       </div>
+      <%# 无 JS 时用户菜单的浮层是 .hidden（靠 app.js 展开）：退出登录会点不到，补一个只在无 JS 时出现的表单 %>
+      <noscript>
+        <form method="post" action="/logout" class="mt8">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="btn btn-sm btn-ghost" type="submit">退出登录</button>
+        </form>
+      </noscript>
     </div>
   </aside>
   <div class="nav-backdrop" id="navBackdrop"></div>

@@ -50,12 +50,20 @@ const COOKIE_SECURE = process.env.COOKIE_SECURE === undefined || process.env.COO
   : envBool('COOKIE_SECURE');
 
 /** 静态资源缓存戳：应用版本 + 文件 mtime（36 进制），文件一改就变 */
-function assetStamp(rel) {
+/** 文件的 mtime（毫秒）；文件不存在按 0（原来直接返回 '0'，这里拆出来给 assetStampMax 复用） */
+function assetMtimeMs(rel) {
   try {
-    return Math.floor(require('node:fs').statSync(path.join(ROOT, 'public', rel)).mtimeMs / 1000).toString(36);
+    return require('node:fs').statSync(path.join(ROOT, 'public', rel)).mtimeMs;
   } catch (e) {
-    return '0';
+    return 0;
   }
+}
+function assetStamp(rel) {
+  return Math.floor(assetMtimeMs(rel) / 1000).toString(36);
+}
+/** 多个文件共用一个版本戳时取 mtime 最大值：任一文件改了都要让缓存失效 */
+function assetStampMax(rels) {
+  return Math.floor(Math.max.apply(null, rels.map(assetMtimeMs)) / 1000).toString(36);
 }
 
 /* ---------------------------------- 初始化 --------------------------------- */
@@ -458,6 +466,8 @@ app.use((req, res, next) => {
     assistant: APP_VERSION + '-' + assetStamp('js/assistant.js'),
     // 清单与图标原来漏在版本戳名单外：改了 manifest / 换图标要等 7 天缓存过期才生效（已装的 PWA 与壳里的 WebView 都一样）
     manifest: APP_VERSION + '-' + assetStamp('manifest.webmanifest'),
+    // 图标单独一个戳：原来跟 manifest 共用，只换图标文件（manifest 没动）时缓存不会失效
+    icons: APP_VERSION + '-' + assetStampMax(['icons/icon-512.png', 'icons/apple-touch-icon.png']),
   };
   res.locals.helpers = util;
   res.locals.charts = charts;

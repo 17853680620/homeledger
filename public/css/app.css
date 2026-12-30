@@ -345,7 +345,14 @@ svg { vertical-align: middle; }
 .nowrap { white-space: nowrap; }
 .center { text-align: center; }
 .right { text-align: right; }
-.mt0 { margin-top: 0; } .mt4 { margin-top: 4px; } .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt16 { margin-top: 16px; }
+.mt0 { margin-top: 0; } .mt4 { margin-top: 4px; }
+
+/* 借贷台账：同一对方多条记录时的组头（条数 + 两个方向的合计 + 净额） */
+.debt-group-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 14px 0 6px;
+  border-bottom: 1px solid var(--border);
+} .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt16 { margin-top: 16px; }
 .mb0 { margin-bottom: 0; } .mb8 { margin-bottom: 8px; } .mb12 { margin-bottom: 12px; } .mb16 { margin-bottom: 16px; }
 
 .amount { font-variant-numeric: tabular-nums; font-weight: 650; }

@@ -1568,6 +1568,25 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       repMonth.status === 200 && repMonth.text.includes('每日支出走势') && !repMonth.text.includes('按月显示'), `HTTP ${repMonth.status}`);
   }
 
+  /* ------------------------------ 无 JS 兜底 ------------------------------ */
+  // 没有 JS 时记一笔页的类型与分类只能靠 <noscript> 里的下拉（字段名带 _ns），路由见字段就以它为准；
+  // 有 JS 时这两个字段不会出现，隐藏域照旧生效
+  {
+    const nsType = await createTxn({ type: '', type_ns: 'income', category_id: '', category_id_ns: String(incCatId), amount: '7.77', note: '无 JS 兜底-类型' });
+    const rowA = nsType.json && nsType.json.ok ? one(db, 'SELECT type, category_id FROM transactions WHERE id = ?', nsType.json.id) : null;
+    check('无 JS 兜底：type_ns 决定类型、category_id_ns 决定分类',
+      !!rowA && rowA.type === 'income' && Number(rowA.category_id) === incCatId, JSON.stringify(rowA));
+
+    const nsCat = await createTxn({ type: 'expense', category_id: '', category_id_ns: String(catId), amount: '8.88', note: '无 JS 兜底-分类' });
+    const rowB = nsCat.json && nsCat.json.ok ? one(db, 'SELECT type, category_id FROM transactions WHERE id = ?', nsCat.json.id) : null;
+    check('无 JS 兜底：隐藏域的空分类不会盖掉 category_id_ns',
+      !!rowB && rowB.type === 'expense' && Number(rowB.category_id) === catId, JSON.stringify(rowB));
+
+    const normal = await createTxn({ type: 'expense', amount: '9.99', note: '无 JS 兜底-回归' });
+    const rowC = normal.json && normal.json.ok ? one(db, 'SELECT type, category_id FROM transactions WHERE id = ?', normal.json.id) : null;
+    check('有 JS 时照旧按隐藏域取值', !!rowC && rowC.type === 'expense' && Number(rowC.category_id) === catId, JSON.stringify(rowC));
+  }
+
   db.close();
   process.exit(summary('记账内核与规划功能'));
 })().catch((e) => { console.error('脚本异常：', e); process.exit(1); });

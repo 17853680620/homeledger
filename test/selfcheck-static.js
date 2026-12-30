@@ -4912,7 +4912,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('备份下载与两个导出标 private, no-store',
     (admin158.match(/res\.setHeader\('Cache-Control', 'private, no-store'\)/g) || []).length === 3, '');
   ok('主布局与登录 / 注册 / 初始化页的图标、清单都带版本戳',
-    layout158.includes('icon-512.png?v=<%= assetV.manifest %>') && blank158.includes('manifest.webmanifest?v='), '');
+    layout158.includes('icon-512.png?v=<%= assetV.icons %>') && blank158.includes('manifest.webmanifest?v='), '');
   ok('登出标记跨标签页（localStorage + 时间戳）',
     appJs158.includes("localStorage.setItem('hl-logged-out', String(Date.now()))")
     && appJs158.includes('at > performance.timeOrigin'), '');
@@ -5070,6 +5070,47 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('换库脚本：默认只预检，--yes 才动；会验魔数 / WAL 库头 / 完整性 / 核心表并另存原库',
     swap.includes('if [ "$APPLY" != "--yes" ]; then') && swap.includes('PRAGMA integrity_check')
     && swap.includes('B18') && swap.includes('.bak-${TS}') && swap.includes('rm -f "${TARGET}-wal" "${TARGET}-shm"'), '');
+}
+
+// 第一百八十一批：借贷按对方分组、无 JS 兜底、图标独立版本戳、前端公共实现收敛
+{
+  const layout181 = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
+  const blank181 = fs.readFileSync(path.join(ROOT, 'src/views/layout-blank.ejs'), 'utf8');
+  const form181 = fs.readFileSync(path.join(ROOT, 'src/views/txn-form.ejs'), 'utf8');
+  const debts181 = fs.readFileSync(path.join(ROOT, 'src/views/debts.ejs'), 'utf8');
+  const plan181 = fs.readFileSync(path.join(ROOT, 'src/routes/planning.js'), 'utf8');
+  const txn181 = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  const srv181 = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const css181 = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  const app181 = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const asst181 = fs.readFileSync(path.join(ROOT, 'public/js/assistant.js'), 'utf8');
+  const token181 = fs.readFileSync(path.join(ROOT, 'src/views/partials/new-token.ejs'), 'utf8');
+  const settings181 = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+
+  ok('借贷列表按对方分组，组头给条数与两个方向的合计（同一对方多条才加）',
+    plan181.includes('ORDER BY d.status DESC, d.counterparty,') && plan181.includes('debtGroups')
+    && debts181.includes('debt-group-head') && debts181.includes('共 <%= g.rows.length %> 条')
+    && debts181.includes('g.rows.length > 1') && css181.includes('.debt-group-head {'), '');
+  ok('无 JS 也能换账本与退出登录（noscript 里的提交按钮 / 表单）',
+    layout181.includes('<noscript><button class="btn btn-sm mt8" type="submit">切换账本</button></noscript>')
+    && layout181.includes('<form method="post" action="/logout" class="mt8">'), '');
+  ok('无 JS 也能选类型与分类（noscript 下拉用 *_ns 字段名，路由见字段就以它为准）',
+    form181.includes('name="type_ns"') && form181.includes('name="category_id_ns"')
+    && txn181.includes('body.type_ns || body.type ||')
+    && txn181.includes("Object.prototype.hasOwnProperty.call(body, 'category_id_ns')"), '');
+  ok('图标有独立的版本戳（只换图标文件也会让缓存失效）',
+    srv181.includes('function assetStampMax(rels)') && srv181.includes("icons: APP_VERSION + '-' + assetStampMax([")
+    && layout181.includes('apple-touch-icon.png?v=<%= assetV.icons %>')
+    && layout181.includes('icon-512.png?v=<%= assetV.icons %>') && blank181.includes('assetV.icons'), '');
+  ok('转义 / HTTP 错误文案 / 复制各只剩一份实现（app.js 挂 window，assistant.js 与内联脚本复用）',
+    app181.includes('window.hlEsc = esc;') && app181.includes('window.hlHttpErrorText = httpErrorText;')
+    && app181.includes('window.hlCopyText = copyText;')
+    && asst181.includes('const esc = window.hlEsc;') && asst181.includes('const httpErrorText = window.hlHttpErrorText;')
+    && !asst181.includes('function esc(s) {') && !asst181.includes('function httpErrorText(status) {')
+    && token181.includes('window.hlCopyText(real)') && settings181.includes('window.hlCopyText(text)')
+    && !token181.includes("document.execCommand('copy')") && !settings181.includes("document.execCommand('copy')"), '');
+  ok('assistant.js 在 app.js 没加载时直接不初始化（缺了转义与错误文案会在渲染时抛错）',
+    asst181.includes("typeof window.hlEsc !== 'function'") && asst181.includes('AI 面板不初始化'), '');
 }
 
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）

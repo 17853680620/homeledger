@@ -37,6 +37,11 @@
   // 给 assistant.js 的 AI 面板复用同一份判据，避免两处各写一遍
   window.hlSetInert = setInert;
   window.hlInitLightbox = initLightbox;
+  // 转义 / HTTP 错误文案 / 复制同样只留一份实现：assistant.js 与视图里的内联脚本都从这里取。
+  // 三处各写一遍的话，改文案或补转义字符时容易只改一处（esc 少转一个引号就是 XSS）
+  window.hlEsc = esc;
+  window.hlHttpErrorText = httpErrorText;
+  window.hlCopyText = copyText;
 
   /* ------------------------------ 浮层栈 ------------------------------ */
   // 灯箱 / AI 面板 / 侧栏抽屉这类盖在页面上的东西：安卓返回键应该先关它们，而不是直接后退离开页面。
@@ -1971,8 +1976,8 @@
   /**
    * 复制文本到剪贴板：优先 Clipboard API（非安全上下文里没有），退回隐藏 textarea + execCommand。
    * 失败（抛错）时 reject，由调用方决定怎么提示；execCommand 的返回值照旧不看。
-   * 只给本文件的 [data-copy] 绑定用；settings.ejs 与 partials/new-token.ejs 各有一份内联副本
-   * （带 nonce 的内联脚本拿不到这里的函数），三份语义一致。
+   * 本文件的 [data-copy] 绑定与 settings.ejs / partials/new-token.ejs 的内联脚本都走这一份
+   * （通过 window.hlCopyText）：内联脚本带 nonce、拿不到这里的私有函数，但能读 window 上的挂点。
    * @param {string} text
    * @returns {Promise<void>}
    */

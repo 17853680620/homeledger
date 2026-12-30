@@ -48,8 +48,11 @@ function readForm(body) {
     splits.push({ member_name: name.slice(0, 30), share_cents: u.parseAmountToCents(raw) });
   });
   const amountRaw = String(body.amount ?? '').trim();
+  // 无 JS 兜底：<noscript> 里的下拉用 *_ns 字段名（JS 开着时那段不解析，不会出现这两个字段）。
+  // 出现就以它为准 —— 否则没有 JS 的用户改不了类型、也选不了分类（隐藏域只会提交初始值）
+  const hasNsCategory = Object.prototype.hasOwnProperty.call(body, 'category_id_ns');
   return {
-    type: body.type || 'expense',
+    type: body.type_ns || body.type || 'expense',
     amount_cents: u.parseAmountToCents(amountRaw),
     // 写法非法时内核只会说「金额必须大于 0」，用户不知道自己写错了什么；
     // 路由在 try 里先按这两个标记拦下来，报错点名。空着没填不算写法非法，交给内核的必填校验
@@ -62,7 +65,7 @@ function readForm(body) {
     rate: body.rate ? Number(body.rate) : 1,
     account_id: body.account_id || null,
     to_account_id: body.to_account_id || null,
-    category_id: body.category_id || null,
+    category_id: hasNsCategory ? (body.category_id_ns || null) : (body.category_id || null),
     txn_date: body.txn_date || todayStr(),
     note: body.note || '',
     merchant: body.merchant || '',

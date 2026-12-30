@@ -33,7 +33,22 @@
       <% if (!debts.length) { %>
         <div class="empty">还没有借贷记录<div class="small mt8">也可以直接记「借出 / 借入」，系统会自动汇总到这里</div></div>
       <% } %>
-      <% debts.forEach(function(d){ %>
+      <% debtGroups.forEach(function(g){ %>
+        <%# 同一对方多条记录时给组头：条数 + 两个方向的合计 + 净额（单条记录不加，免得满屏重复） %>
+        <% if (g.rows.length > 1) { %>
+          <div class="debt-group-head">
+            <b><%= g.counterparty %></b>
+            <span class="tiny muted">共 <%= g.rows.length %> 条</span>
+            <% if (g.status === 'open') { %>
+              <% if (g.receivableCount) { %><span class="chip income">应收 <%= helpers.money(g.receivableCents, baseCurrency) %></span><% } %>
+              <% if (g.payableCount) { %><span class="chip expense">应付 <%= helpers.money(g.payableCents, baseCurrency) %></span><% } %>
+              <span class="tiny muted">净额 <%= helpers.money(g.receivableCents - g.payableCents, baseCurrency) %></span>
+            <% } else { %>
+              <span class="chip">已结清</span>
+            <% } %>
+          </div>
+        <% } %>
+        <% g.rows.forEach(function(d){ %>
         <div style="border-bottom:1px dashed var(--border);padding:10px 0">
           <div class="row between">
             <div>
@@ -88,6 +103,7 @@
             <% } %>
           <% } %>
         </div>
+        <% }); %>
       <% }); %>
     </div>
   </div>

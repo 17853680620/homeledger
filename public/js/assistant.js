@@ -7,6 +7,17 @@
   const fab = document.getElementById('aiFab');
   const panel = document.getElementById('aiPanel');
   if (!fab || !panel) return;
+  // 转义与 HTTP 错误文案都复用 app.js 挂在 window 上的实现（layout 先加载 app.js 再加载本文件）。
+  // app.js 没加载成功时不初始化面板：缺了这两个函数会在渲染时抛错，比直接不显示更糟；console 留一句，
+  // 免得被当成「AI 服务坏了」去排查
+  if (typeof window.hlEsc !== 'function' || typeof window.hlHttpErrorText !== 'function') {
+    console.warn('[ai] app.js 未加载（window.hlEsc / window.hlHttpErrorText 缺失），AI 面板不初始化');
+    return;
+  }
+  // 两个 const 必须放在这里（而不是原来各自函数的位置）：restorePending 在本文件靠前的位置就会被调用，
+  // 引用还没初始化的 const 会抛 TDZ 错误
+  const esc = window.hlEsc;
+  const httpErrorText = window.hlHttpErrorText;
 
   const $ = (id) => document.getElementById(id);
   const msgs = $('aiMsgs');
@@ -36,11 +47,6 @@
     const closeBtn = $('aiClose');
     if (closeBtn) closeBtn.classList.add('hidden');
     restorePending();
-  }
-
-  function esc(s) {
-    // 与 app.js 的 esc 一致：五个字符全转义。靠 textContent 兜只转 & < >，哪天拿它拼属性就是 XSS
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   /* ------------------------------ 开合 ------------------------------ */
@@ -867,18 +873,6 @@
         if (!dup) bubble.appendChild(warn);
       }
     });
-  }
-
-  /** 非 JSON 响应（多半是登录过期 / 权限页）时说清状态码与大概原因，别只丢一句「识别失败」 */
-  function httpErrorText(status) {
-    const why = status === 401 ? '未登录或会话已过期'
-      : status === 403 ? '没有权限（你在该账本中可能只有只读权限）'
-      : status === 404 ? '接口不存在'
-      : status === 413 ? '内容太大'
-      : status === 429 ? '操作太频繁，请稍后再试'
-      : status >= 500 ? '服务器内部错误'
-      : '';
-    return why ? '服务器返回异常（' + status + '）：' + why : '服务器返回异常（' + status + '）';
   }
 
   /* ------------------------------ 发送 ------------------------------ */

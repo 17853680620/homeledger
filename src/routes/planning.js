@@ -662,11 +662,28 @@ router.get('/debts', auth.requireLogin, (req, res) => {
   const ledger = res.locals.ledger;
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
+  // 按对方分组：同一个人既有应收又有应付（或手工 + 自动各一条）原来散在列表里各占一行，
+  // 页面给不出「这个人一共欠我多少」。组内仍按到期日排；组头给条数与两个方向的合计
   const debts = all(
     `SELECT d.*, a.name AS account_name FROM debts d LEFT JOIN accounts a ON a.id = d.account_id
-     WHERE d.ledger_id = ? ORDER BY d.status DESC, COALESCE(d.due_date, '9999') LIMIT 300`,
+     WHERE d.ledger_id = ? ORDER BY d.status DESC, d.counterparty, COALESCE(d.due_date, '9999'), d.id LIMIT 300`,
     ledgerId
   );
+  const debtGroups = [];
+  for (const d of debts) {
+    const last = debtGroups[debtGroups.length - 1];
+    if (last && last.status === d.status && last.counterparty === d.counterparty) last.rows.push(d);
+    else debtGroups.push({ status: d.status, counterparty: d.counterparty, rows: [d] });
+  }
+  for (const g of debtGroups) {
+    const recv = g.rows.filter((r) => r.direction === 'receivable');
+    const pay = g.rows.filter((r) => r.direction === 'payable');
+    g.receivableCount = recv.length;
+    g.payableCount = pay.length;
+    // 已结清的行余额是 0：组头只在未结清时给金额，否则满屏「¥0.00」
+    g.receivableCents = recv.reduce((s, r) => s + Number(r.balance_cents || 0), 0);
+    g.payableCents = pay.reduce((s, r) => s + Number(r.balance_cents || 0), 0);
+  }
   const open = debts.filter((d) => d.status === 'open');
   // 合计单独聚合（不带 LIMIT）：原来在截断后的 300 条里求和，未结清台账超过 300 条时合计会少算
   const totals = get(
@@ -684,7 +701,7 @@ router.get('/debts', auth.requireLogin, (req, res) => {
   // 同一件事在三个页面是三个数，汇总卡上直接把两个口径都写出来
   const netSide = txn.debtNetAt(ledgerId);
   res.render('debts', {
-    title: '借贷台账', activeNav: 'debts', debts, receivable, payable,
+    title: '借贷台账', activeNav: 'debts', debts, debtGroups, receivable, payable,
     netReceivable: Number(netSide?.receivable || 0), netPayable: Number(netSide?.payable || 0),
     // 列表截到 300 条时把未结清的总数给页面：合计是全量，列表只是前 300 条，要说清楚
     openCount, openListed: open.length,

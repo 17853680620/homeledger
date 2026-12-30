@@ -435,23 +435,10 @@
         if (btn._copyTimer) clearTimeout(btn._copyTimer);
         btn._copyTimer = setTimeout(function () { btn.textContent = label; btn._copyTimer = null; }, 2000);
       }
-      function fallback() {
-        var ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.cssText = 'position:fixed;opacity:0';
-        document.body.appendChild(ta);
-        ta.select();
-        try {
-          // 返回 false 表示没复制进去：不能当成功，否则提示「已复制 ✓」而剪贴板是空的
-          if (!document.execCommand('copy')) throw new Error('execCommand 复制失败');
-          done();
-        }
-        catch (e) { window.prompt('复制失败，请手动复制：', text); }
-        document.body.removeChild(ta);
-      }
-      if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(done).catch(fallback);
-      } else { fallback(); }
+      // 复制实现统一走 app.js 的 window.hlCopyText（Clipboard API → execCommand 兜底，失败时 reject）：
+      // 没加载或失败时弹 prompt 让人手抄，不能提示「已复制 ✓」而剪贴板是空的
+      if (typeof window.hlCopyText !== 'function') { window.prompt('复制失败，请手动复制：', text); return; }
+      window.hlCopyText(text).then(done).catch(function () { window.prompt('复制失败，请手动复制：', text); });
     }
 
     var copyBtn = document.getElementById('mcp-endpoint-copy');

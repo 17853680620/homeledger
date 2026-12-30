@@ -51,6 +51,39 @@
   <%# 表单是在哪个账本里打开的：另一个标签页切了账本后提交，账户 / 分类下拉里的选项全是另一个账本的，
       内核会拦下但报错只说「支出需要选择账户」，用户不知道自己明明选过 %>
   <input type="hidden" name="ledger_id" value="<%= ledger ? ledger.id : '' %>">
+  <%# 无 JS 兜底：类型与分类是 JS 驱动的按钮 + 隐藏域，没有 JS 时只能提交初始值（新建时分类永远是「未分类」）。
+      noscript 里的下拉用 *_ns 字段名 —— JS 开着时这段不解析、不会多出字段；路由见字段就以它为准（见 readForm） %>
+  <noscript>
+    <div class="card mb12">
+      <div class="row wrap" style="gap:10px">
+        <div class="field" style="flex:1;min-width:150px">
+          <label for="f-type-ns">类型</label>
+          <select name="type_ns" id="f-type-ns">
+            <% typeList.concat(moreTypes).forEach(function(x){ %>
+              <option value="<%= x.key %>" <%= cur === x.key ? 'selected' : '' %>><%= x.icon %> <%= x.label %></option>
+            <% }); %>
+          </select>
+        </div>
+        <% if (!noCategory) { %>
+        <div class="field" style="flex:1;min-width:190px">
+          <label for="f-cat-ns">分类</label>
+          <select name="category_id_ns" id="f-cat-ns">
+            <option value="">未分类</option>
+            <% (catKind === 'income' ? form.incomeTree : form.expenseTree).forEach(function(root){ %>
+              <optgroup label="<%= root.icon %> <%= root.name %>">
+                <option value="<%= root.id %>" <%= Number(selectedCat) === Number(root.id) ? 'selected' : '' %>><%= root.name %>（不细分）</option>
+                <% root.children.forEach(function(c){ %>
+                  <option value="<%= c.id %>" <%= Number(selectedCat) === Number(c.id) ? 'selected' : '' %>><%= c.name %></option>
+                <% }); %>
+              </optgroup>
+            <% }); %>
+          </select>
+        </div>
+        <% } %>
+      </div>
+      <div class="tiny muted mt8">当前浏览器没有启用 JavaScript：类型与分类用这两个下拉选，其余照常填写。</div>
+    </div>
+  </noscript>
   <%# 乐观锁：带着打开页面时的内容签名提交，对不上说明别处改过（两个标签页同时编辑同一笔），
       后写覆盖先写会悄悄丢掉先写的那次修改 —— 服务端会拒绝并提示刷新 %>
   <% if (mode === 'edit' && sig) { %>
