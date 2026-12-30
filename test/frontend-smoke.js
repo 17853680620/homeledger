@@ -43,7 +43,7 @@ const ADMIN_PASSWORD = process.env.HL_TEST_ADMIN_PASSWORD || crypto.randomBytes(
 /** 侧栏上的全部页面 + 回收站（侧栏没有入口，但它是独立页面）+ 附件库与小结预览（无前置数据，登录后可直接 GET） */
 const PAGES = [
   '/', '/transactions/new', '/transactions', '/calendar', '/ai',
-  '/reports', '/search', '/accounts', '/budgets', '/recurring',
+  '/reports', '/accounts', '/budgets', '/recurring',
   '/subscriptions', '/debts', '/goals', '/categories', '/tags',
   '/import', '/export', '/ledgers', '/members', '/notifications',
   '/settings', '/about', '/transactions/trash',

@@ -131,12 +131,23 @@ router.get('/', auth.requireLogin, (req, res) => {
     if (!allowed.includes(s)) { ignored.push(label); return ''; }
     return s;
   }
+  // 关键词：trim 后限长 100，超长时把「被截断」交给页面提示（原来只有搜索页有这条提示）
+  const kwRaw = String(first(req.query.q) || '').trim();
+  const keyword = kwRaw.slice(0, 100);
+  const keywordTruncated = kwRaw.length > keyword.length;
   let from = dateParam(req.query.from, '起始日期', ignoredFilters);
   let to = dateParam(req.query.to, '结束日期', ignoredFilters);
   if (from && to && from > to) { ignoredFilters.push('日期区间（起始日晚于结束日）'); from = ''; to = ''; }
-  // 本页不支持的参数（搜索页才有）：原来静默丢掉，页面照样显示「共 N 笔」
-  const unsupported = [];
-  if (req.query.min || req.query.max) unsupported.push('金额区间');
+  // 金额区间（搜索页并进来）：严格解析，非法写法点名「已忽略」（原来 parseAmountToCents 会把「abc」变成 0，
+  // 用户以为「金额 ≥ abc」生效了、看到的其实是全量）；下限大于上限整段丢掉并点名
+  const minRaw = String(first(req.query.min) ?? '').trim();
+  const maxRaw = String(first(req.query.max) ?? '').trim();
+  const minCents = minRaw ? u.strictCents(minRaw) : null;
+  const maxCents = maxRaw ? u.strictCents(maxRaw) : null;
+  const amountInverted = minCents !== null && maxCents !== null && minCents > maxCents;
+  if (minRaw && minCents === null) ignoredFilters.push(`金额下限「${minRaw}」`);
+  if (maxRaw && maxCents === null) ignoredFilters.push(`金额上限「${maxRaw}」`);
+  if (amountInverted) ignoredFilters.push('金额区间（下限大于上限）');
   const f = {
     type: enumParam(req.query.type, '类型', Object.keys(TXN_TYPE_MAP), ignoredFilters),
     kind: enumParam(req.query.kind, '收支方向', ['expense', 'income'], ignoredFilters),
@@ -154,8 +165,13 @@ router.get('/', auth.requireLogin, (req, res) => {
     month: monthParam(req.query.month, ignoredFilters),
     from,
     to,
-    // 关键词与搜索页同一口径：trim + 限长 100（不限的话长关键词会被回显进每一个翻页链接）
-    keyword: String(first(req.query.q) || '').trim().slice(0, 100),
+    // 金额区间按分传给内核（buildWhere 认 minCents / maxCents）；minRaw / maxRaw 只用于回显与翻页链接
+    minCents: amountInverted ? null : minCents,
+    maxCents: amountInverted ? null : maxCents,
+    minRaw,
+    maxRaw,
+    // 关键词限长 100（不限的话长关键词会被回显进每一个翻页链接）；被截断时页面要明说
+    keyword,
     reimbursable: enumParam(req.query.reimbursable, '报销状态', ['yes', 'done'], ignoredFilters),
     sort: enumParam(req.query.sort, '排序', ['date_desc', 'date_asc', 'amount_desc', 'amount_asc', 'deleted_desc'], ignoredFilters) || 'date_desc',
     page: Number(first(req.query.page)) || 1,
@@ -177,7 +193,7 @@ router.get('/', auth.requireLogin, (req, res) => {
     // 这时不分组：整页一组（txn-list 对没有日期的分组不渲染日期头，每行自己带日期）。
     // groupByDate 里顺带做的 attachCounts（📎 标记）这里要补上，否则这一页的截图标记全消失。
     groups: String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }] : txn.groupByDate(result.rows),
-    form, ignoredFilters, unsupported,
+    form, ignoredFilters, keywordTruncated,
   });
 });
 

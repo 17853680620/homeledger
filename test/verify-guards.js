@@ -475,10 +475,6 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : nul
       list.status === 200 && list.text.includes(noteNone) && !list.text.includes(`${noteNone} 有分类`)
         && !/这一项不是合法的筛选值/.test(list.text), `HTTP ${list.status}`);
 
-    const search = await admin.get(`/search?category_id=none&q=${encodeURIComponent(noteNone)}`);
-    check('搜索页 category_id=none：只出未分类的流水',
-      search.status === 200 && search.text.includes(noteNone) && !search.text.includes(`${noteNone} 有分类`), `HTTP ${search.status}`);
-
     const csv = await admin.get('/export/csv?category_id=none');
     check('导出 CSV category_id=none：不再 400，且只含未分类行',
       csv.status === 200 && csv.text.includes(noteNone) && !csv.text.includes(`${noteNone} 有分类`), `HTTP ${csv.status}`);

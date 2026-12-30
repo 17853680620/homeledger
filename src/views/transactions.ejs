@@ -1,13 +1,14 @@
 <%
   // 筛选项 → URL 参数名。keyword 必须映射成 q：服务端读的是 req.query.q（见 routes/transactions.js），
   // 不映射的话翻页 / 点任何 chip 都会把搜索词丢掉（原来就是这样丢的）
-  var QS_KEY = { categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', keyword: 'q' };
+  var QS_KEY = { categoryId: 'category_id', accountId: 'account_id', memberId: 'member_id', tagId: 'tag_id', keyword: 'q', minRaw: 'min', maxRaw: 'max' };
   var qs = function(extra){
     var o = Object.assign({}, f, extra || {});
     var parts = [];
     Object.keys(o).forEach(function(k){
-      // pageSize 是服务端写死的 40：带上只会污染地址栏，改了也不生效
-      if (k === 'pageSize') return;
+      // pageSize 是服务端写死的 40：带上只会污染地址栏，改了也不生效；
+      // minCents / maxCents 是内核用的分值，地址栏只带用户写的 min / max（minRaw / maxRaw）
+      if (k === 'pageSize' || k === 'minCents' || k === 'maxCents') return;
       // 未分类筛选：f.categoryNone 是布尔，URL 里要写成 category_id=none（此时 f.categoryId 是 null）
       if (k === 'categoryNone') { if (o.categoryNone) parts.push('category_id=none'); return; }
       if (o[k] === '' || o[k] === null || o[k] === undefined) return;
@@ -19,9 +20,9 @@
   var curMonth = monthNow.getFullYear() + '-' + String(monthNow.getMonth() + 1).padStart(2, '0');
   // 标签页跳转过来时筛选项只存在于 URL 里，页面得自己把名字找出来显示
   var tagFilterName = tagName || (f.tagId ? '#' + f.tagId : '');
-  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.categoryNone || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || f.status || (f.sort && f.sort !== 'date_desc'));
+  var hasFilter = !!(f.keyword || f.type || f.kind || f.categoryId || f.categoryNone || f.accountId || f.memberId || f.month || f.from || f.to || f.source || f.reimbursable || f.tagId || f.status || f.minRaw || f.maxRaw || (f.sort && f.sort !== 'date_desc'));
   // 「更多筛选」折叠时在标题上显示已启用几项（不含时间范围那排 —— 它始终可见）
-  var activeCount = [f.keyword, f.type, f.kind, f.categoryId || (f.categoryNone ? 'none' : ''), f.accountId, f.memberId, f.source, f.reimbursable, f.tagId, f.status, (f.sort && f.sort !== 'date_desc') ? f.sort : ''].filter(Boolean).length;
+  var activeCount = [f.keyword, f.type, f.kind, f.categoryId || (f.categoryNone ? 'none' : ''), f.accountId, f.memberId, f.source, f.reimbursable, f.tagId, f.status, f.minRaw, f.maxRaw, (f.sort && f.sort !== 'date_desc') ? f.sort : ''].filter(Boolean).length;
 %>
 
 <div class="card tight mb16">
@@ -43,6 +44,8 @@
     <a class="chip <%= f.kind === 'income' ? 'primary' : '' %>"<%- f.kind === 'income' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ kind:'income', type:'', page:1 }) %>">只看收入</a>
     <a class="chip <%= f.type === 'transfer' ? 'primary' : '' %>"<%- f.type === 'transfer' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ type:'transfer', kind:'', page:1 }) %>">只看转账</a>
     <a class="chip <%= f.reimbursable === 'yes' ? 'primary' : '' %>"<%- f.reimbursable === 'yes' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ reimbursable:'yes', page:1 }) %>">待报销</a>
+    <%# 「已报销」原来只能去搜索页筛：并进明细页（路由的 reimbursable 早就认 done，只是没有入口） %>
+    <a class="chip <%= f.reimbursable === 'done' ? 'primary' : '' %>"<%- f.reimbursable === 'done' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ reimbursable:'done', page:1 }) %>">已报销</a>
     <%# 标了「待确认」的流水原来除了翻列表没有任何办法找出来 %>
     <a class="chip <%= f.status === 'pending' ? 'primary' : '' %>"<%- f.status === 'pending' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ status: f.status === 'pending' ? '' : 'pending', page:1 }) %>">待确认</a>
     </div>
@@ -120,19 +123,21 @@
       <option value="amount_desc" <%= f.sort === 'amount_desc' ? 'selected' : '' %>>金额从大到小</option>
       <option value="amount_asc" <%= f.sort === 'amount_asc' ? 'selected' : '' %>>金额从小到大</option>
     </select></div>
+    <%# 金额区间（搜索页并进来）：严格解析，非法写法会被点名「已忽略」 %>
+    <div class="field" style="max-width:130px"><label class="tiny muted" for="f-min">最低金额</label><input type="text" name="min" id="f-min" inputmode="decimal" value="<%= f.minRaw %>"></div>
+    <div class="field" style="max-width:130px"><label class="tiny muted" for="f-max">最高金额</label><input type="text" name="max" id="f-max" inputmode="decimal" value="<%= f.maxRaw %>"></div>
     <div class="field"><button class="btn btn-primary" type="submit">筛选</button></div>
     <% if (hasFilter) { %>
       <div class="field"><a class="btn btn-ghost" href="/transactions">清空</a></div>
     <% } %>
   </form>
   </details>
+  <% if (typeof keywordTruncated !== 'undefined' && keywordTruncated) { %>
+    <div class="tiny muted mt8">关键词太长，只按前 100 个字符搜索。</div>
+  <% } %>
   <%# 数字型筛选（分类 / 账户 / 成员 / 标签）解析不出正整数：原来静默丢掉，页面照常显示结果 %>
   <% if (ignoredFilters && ignoredFilters.length) { %>
     <div class="flash warn mt12"><span><%= ignoredFilters.join('、') %>这一项不是合法的筛选值，已忽略。</span></div>
-  <% } %>
-  <%# 本页不支持的参数（搜索页才有）：原来静默丢掉，页面照样显示「共 N 笔」 %>
-  <% if (unsupported && unsupported.length) { %>
-    <div class="flash warn mt12"><span>本页不支持按<%= unsupported.join('、') %>筛选，这一项已忽略（要用请到「搜索筛选」页）。</span></div>
   <% } %>
 </div>
 

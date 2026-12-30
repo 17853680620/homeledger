@@ -109,7 +109,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check('外币流水按汇率折算（面值 10.37 → 折算 74.15）',
       !!row && Number(row.amount_cents) === 1037 && Number(row.amount_base_cents) === 7415, JSON.stringify(row));
     // 原来只比 amount_base_cents：搜面值 10.37 命中的是折算后的 74.15，这笔外币永远搜不到
-    const s = await admin.get('/search?q=10.37');
+    const s = await admin.get('/transactions?q=10.37');
     check('按面值搜得到外币流水', s.status === 200 && s.text.includes('外币面值搜索回归'), `HTTP ${s.status}`);
   }
 
@@ -198,24 +198,24 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     check('不认识的类型报错而不是静默记成支出',
       badType.status === 400 && String((badType.json && badType.json.error) || '').includes('未知的交易类型'),
       `HTTP ${badType.status} ${JSON.stringify(badType.json)}`);
-    // 搜索：非法金额区间要明说被忽略；「≤ 0」要真的按 0 筛
-    const s1 = await admin.get('/search?min=abc');
-    check('非法的金额下限会明说被忽略（原来静默丢掉）', s1.status === 200 && s1.text.includes('不是合法金额'), `HTTP ${s1.status}`);
+    // 明细页（搜索页已并入）：非法金额区间要明说被忽略；「≤ 0」要真的按 0 筛
+    const s1 = await admin.get('/transactions?min=abc');
+    check('非法的金额下限会明说被忽略（原来静默丢掉）', s1.status === 200 && s1.text.includes('金额下限「abc」'), `HTTP ${s1.status}`);
     const expectN = count('SELECT COUNT(*) AS c FROM transactions WHERE ledger_id = ? AND deleted_at IS NULL AND amount_base_cents <= 0', ledgerId);
-    const s2 = await admin.get('/search?max=0');
+    const s2 = await admin.get('/transactions?max=0');
     check('「金额 ≤ 0」真的按 0 筛（原来被当成没填，返回全部）',
-      s2.status === 200 && s2.text.includes(`找到 <b>${expectN}</b> 笔`), `HTTP ${s2.status}，期望 ${expectN} 笔`);
+      s2.status === 200 && s2.text.includes(`共 <b>${expectN}</b> 笔`), `HTTP ${s2.status}，期望 ${expectN} 笔`);
     // 重复的查询参数会被 Express 解析成数组，原样传给 node:sqlite 会抛错（整页 500）
-    const s3 = await admin.get('/search?type=expense&type=income');
+    const s3 = await admin.get('/transactions?type=expense&type=income');
     check('重复的查询参数不炸（原来数组直接绑进 SQL，500）', s3.status === 200, `HTTP ${s3.status}`);
-    const s4 = await admin.get('/search?from=2026-02-30');
+    const s4 = await admin.get('/transactions?from=2026-02-30');
     check('不存在的日期明说被忽略（原来静默把 2/28 排除在外）',
-      s4.status === 200 && s4.text.includes('日期区间里的') && s4.text.includes('无效'), `HTTP ${s4.status}`);
-    const s5 = await admin.get('/search?from=2026-12-01&to=2026-01-01');
+      s4.status === 200 && s4.text.includes('起始日期') && s4.text.includes('已忽略'), `HTTP ${s4.status}`);
+    const s5 = await admin.get('/transactions?from=2026-12-01&to=2026-01-01');
     check('起始日晚于结束日明说被忽略（原来静默返回空）',
       s5.status === 200 && s5.text.includes('起始日晚于结束日'), `HTTP ${s5.status}`);
     const longKw = '关'.repeat(200);
-    const s6 = await admin.get('/search?q=' + encodeURIComponent(longKw));
+    const s6 = await admin.get('/transactions?q=' + encodeURIComponent(longKw));
     check('超长关键词被截断并明说（原来 8KB 关键词会让三条 SQL 各做一次全表 LIKE）',
       s6.status === 200 && s6.text.includes('只按前 100 个字符搜索'), `HTTP ${s6.status}`);
     // 日历：13 月 / 00 月会被 \d{2} 放行，然后星期错位、热力图算出 NaN
@@ -1306,31 +1306,40 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     count('SELECT COUNT(*) AS c FROM transactions WHERE id = ? AND deleted_at IS NULL', liveTxnId) === 1);
   check('清空后余额仍与剩余流水一致', balance() === expectedBalance(), `${balance()} vs ${expectedBalance()}`);
 
-  /* ------------------------------ 搜索页筛选 ------------------------------ */
-  // 「有没有传筛选条件」必须按字段判断，不能按值去猜默认值：单条件筛选的值恰好是 1
-  // （第一个账户 / 唯一的成员）时曾经被当成「没传」，整页只剩空状态，什么都查不到
+  /* ------------------------------ 明细页筛选（搜索页已并入） ------------------------------ */
+  // 单条件筛选的值恰好是 1（第一个账户 / 唯一的成员）时必须真的生效；
+  // 金额区间是搜索页并进来的：非法写法点名「已忽略」、下限大于上限整段丢掉
   {
     const firstAcc = one(db, 'SELECT id FROM accounts WHERE ledger_id = ? ORDER BY id LIMIT 1', ledgerId);
-    const marker = '搜索回归-' + crypto.randomBytes(3).toString('hex');
+    const marker = '筛选回归-' + crypto.randomBytes(3).toString('hex');
     const t = await createTxn({ type: 'expense', amount: '12.34', merchant: marker, note: marker, account_id: Number(firstAcc.id) });
-    check('建一笔用于搜索回归的流水', !!(t.json && t.json.ok), JSON.stringify(t.json));
-    const byAcc = await admin.get(`/search?account_id=${firstAcc.id}`);
+    check('建一笔用于筛选回归的流水', !!(t.json && t.json.ok), JSON.stringify(t.json));
+    const byAcc = await admin.get(`/transactions?account_id=${firstAcc.id}`);
     check(`只按账户筛选（id=${firstAcc.id}）能查到这笔`, byAcc.status === 200 && byAcc.text.includes(marker), `HTTP ${byAcc.status}`);
-    const byMember = await admin.get('/search?member_id=1');
+    const byMember = await admin.get('/transactions?member_id=1');
     check('只按成员筛选（id=1）能查到这笔', byMember.status === 200 && byMember.text.includes(marker), `HTTP ${byMember.status}`);
-    const byKw = await admin.get('/search?q=' + encodeURIComponent(marker));
+    const byKw = await admin.get('/transactions?q=' + encodeURIComponent(marker));
     check('按关键词能查到这笔', byKw.status === 200 && byKw.text.includes(marker), `HTTP ${byKw.status}`);
-    const noCond = await admin.get('/search');
-    check('不带任何条件仍是空状态', noCond.status === 200 && noCond.text.includes('输入关键词或选择条件开始搜索'), `HTTP ${noCond.status}`);
-    const miss = await admin.get(`/search?account_id=${firstAcc.id}&q=` + encodeURIComponent('查不到' + marker));
-    check('有条件但查不到时给「没有找到」而不是空状态',
-      miss.status === 200 && miss.text.includes('没有找到匹配的记录') && !miss.text.includes('输入关键词或选择条件开始搜索'), `HTTP ${miss.status}`);
+    const byMin = await admin.get('/transactions?min=12');
+    check('按最低金额能查到这笔', byMin.status === 200 && byMin.text.includes(marker), `HTTP ${byMin.status}`);
+    const badMin = await admin.get('/transactions?min=abc');
+    check('金额区间非法时点名已忽略', badMin.status === 200 && badMin.text.includes('金额下限「abc」'), `HTTP ${badMin.status}`);
+    const invMin = await admin.get('/transactions?min=100&max=1');
+    check('金额区间倒置时整段丢掉并点名', invMin.status === 200 && invMin.text.includes('金额区间（下限大于上限）'), `HTTP ${invMin.status}`);
+    const miss = await admin.get(`/transactions?account_id=${firstAcc.id}&q=` + encodeURIComponent('查不到' + marker));
+    check('有条件但查不到时给「没有符合筛选条件的记录」',
+      miss.status === 200 && miss.text.includes('没有符合筛选条件的记录'), `HTTP ${miss.status}`);
     // 关键词里的 % 与 _ 必须按字面匹配：否则搜「50%」会命中所有含 50 的备注，搜「%」直接退化成全表扫
     const pct = '百分号回归-' + crypto.randomBytes(3).toString('hex') + ' 50%';
     await createTxn({ type: 'expense', amount: '1.00', merchant: pct, note: pct, account_id: Number(firstAcc.id) });
-    const byPct = await admin.get('/search?q=' + encodeURIComponent('50%'));
+    const byPct = await admin.get('/transactions?q=' + encodeURIComponent('50%'));
     check('关键词里的 % 按字面匹配（不当作通配符）',
       byPct.status === 200 && byPct.text.includes(pct) && !byPct.text.includes(marker), `HTTP ${byPct.status}`);
+    // 老链接 301 到明细页并带上查询串（harness 跟随重定向，所以看最终落点与内容）
+    const old = await admin.get('/search?q=' + encodeURIComponent(marker));
+    check('老的 /search 链接跳到明细页并保留筛选',
+      old.status === 200 && String(old.location || '').startsWith('/transactions') && old.text.includes(marker),
+      `${old.status} ${old.location || ''}`);
   }
 
   /* ------------------------------ 账户编辑表单 ------------------------------ */
@@ -1452,10 +1461,10 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const small = await createTxn({ type: 'expense', amount: '1.00', note: `${marker}小额` });
     const exact = await createTxn({ type: 'expense', amount: '100.00', note: `${marker}整百` });
     check('两笔搜索夹具已建', !!(small.json && small.json.ok && exact.json && exact.json.ok), JSON.stringify(small.json));
-    const byNum = await admin.get('/search?q=100');
+    const byNum = await admin.get('/transactions?q=100');
     check('搜 100 只命中 100 元那笔（不命中 1.00 元）',
       byNum.status === 200 && byNum.text.includes(`${marker}整百`) && !byNum.text.includes(`${marker}小额`), `HTTP ${byNum.status}`);
-    const byDec = await admin.get('/search?q=' + encodeURIComponent('100.00'));
+    const byDec = await admin.get('/transactions?q=' + encodeURIComponent('100.00'));
     check('搜 100.00 能命中（原来按分匹配时搜不到）',
       byDec.status === 200 && byDec.text.includes(`${marker}整百`), `HTTP ${byDec.status}`);
 

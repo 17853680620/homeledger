@@ -71,7 +71,6 @@
       <div class="nav-group">
         <div class="nav-title">分析</div>
         <a class="nav-item <%= activeNav === 'reports' ? 'active' : '' %>" <%- activeNav === 'reports' ? 'aria-current="page"' : '' %> href="/reports"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M9 16v-5"/><path d="M13.5 16V7"/><path d="M18 16v-8"/></svg>报表分析</a>
-        <a class="nav-item <%= activeNav === 'search' ? 'active' : '' %>" <%- activeNav === 'search' ? 'aria-current="page"' : '' %> href="/search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索筛选</a>
       </div>
 
       <div class="nav-group">
@@ -143,7 +142,8 @@
         <h1><%= title || '' %></h1>
         <% if (typeof sub !== 'undefined' && sub) { %><div class="sub"><%= sub %></div><% } %>
       </div>
-      <a class="btn btn-sm" href="/search" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
+      <%# 搜索筛选页已并入账单明细（金额区间 / 已报销也在那边）：顶栏放大镜直接去明细页 %>
+      <a class="btn btn-sm" href="/transactions" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
       <%# 手机上顶栏原本没有通知入口（通知中心在侧栏第 21 项，抽屉首屏看不到），未读提醒等于看不见。
           窄屏补一个带未读数的铃铛；宽屏由侧栏的「通知中心」提供，这里不显示（.only-narrow） %>
       <a class="btn btn-sm btn-icon only-narrow" href="/notifications" aria-label="通知中心<%= unreadCount ? '（' + unreadCount + ' 条未读）' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.5V11a6 6 0 1 0-12 0v5.5L4.5 18.5h15z"/><path d="M10 21h4"/></svg><% if (unreadCount) { %><span class="count"><%= unreadCount %></span><% } %></a>

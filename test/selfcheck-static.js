@@ -898,11 +898,13 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('初始化的三步（建用户 / 建账本 / 设站点名）在同一个事务里',
     userTxs.some((b) => b.includes("setSetting('site.name'") && b.includes('createDefaultLedger')), `共 ${userTxs.length} 个事务块`);
 
-  const dash = fs.readFileSync(path.join(ROOT, 'src/routes/dashboard.js'), 'utf8');
-  ok('搜索金额区间用严格解析并明说非法项被忽略（原来静默丢掉）',
-    dash.includes('u.strictCents(minRaw)') && dash.includes('invalidRange') && !dash.includes('u.parseAmountToCents(req.query.min)'), '');
-  const searchView = fs.readFileSync(path.join(ROOT, 'src/views/search.ejs'), 'utf8');
-  ok('搜索页会显示金额区间被忽略的提示', searchView.includes('invalidRange') && searchView.includes('不是合法金额'), '');
+  const txRoutesForRange = fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8');
+  ok('明细页金额区间用严格解析并明说非法项被忽略（原来静默丢掉）',
+    txRoutesForRange.includes('u.strictCents(minRaw)') && txRoutesForRange.includes('金额区间（下限大于上限）')
+    && !txRoutesForRange.includes('u.parseAmountToCents(req.query.min)'), '');
+  const txViewForRange = fs.readFileSync(path.join(ROOT, 'src/views/transactions.ejs'), 'utf8');
+  ok('明细页会显示被忽略的筛选项（含金额区间）',
+    txViewForRange.includes('这一项不是合法的筛选值，已忽略') && txRoutesForRange.includes('金额下限'), '');
 
   const errs = fs.readFileSync(path.join(ROOT, 'src/lib/errors.js'), 'utf8');
   ok('errors.js 不留没人用的导出（conflict 已删）', !errs.includes('conflict') && errs.includes('invalid'), '');
@@ -1363,10 +1365,13 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     dash.includes('txn.isValidDate(rawDate) && rawDate.startsWith(`${month}-`)'), '');
   ok('日历当天合计取查询结果的 sum（原来只按拿到的 100 行累加，超过 100 笔就少算）',
     dash.includes('selectedSum: dayList.sum, selectedTotal: dayList.total'), '');
-  ok('搜索：重复的查询参数取第一个值（数组绑进 SQL 会整页 500）',
-    dash.includes('const first = (v) => (Array.isArray(v) ? v[0] : v);'), '');
-  ok('搜索：关键词限长 100；日期区间校验后明说被忽略',
-    dash.includes('const keyword = kwRaw.slice(0, 100);') && dash.includes('const invalidDates = ['), '');
+  ok('明细页：重复的查询参数取第一个值（数组绑进 SQL 会整页 500）',
+    fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8').includes('const first = (v) => (Array.isArray(v) ? v[0] : v);'), '');
+  ok('明细页：关键词限长 100 且被截断时明说；日期区间校验后明说被忽略',
+    fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8').includes('const keyword = kwRaw.slice(0, 100);')
+    && fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8').includes('const keywordTruncated = kwRaw.length > keyword.length;')
+    && fs.readFileSync(path.join(ROOT, 'src/views/transactions.ejs'), 'utf8').includes('只按前 100 个字符搜索')
+    && fs.readFileSync(path.join(ROOT, 'src/routes/transactions.js'), 'utf8').includes("ignoredFilters.push('日期区间（起始日晚于结束日）')"), '');
 
   const rep = fs.readFileSync(path.join(ROOT, 'src/routes/reports.js'), 'utf8');
   ok('报表「全部时间」的结束日取库里最晚一笔（原来写死今天：未来流水被排除，区间还可能倒置成空）',
@@ -2245,7 +2250,6 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const dashboardJs = read('src/routes/dashboard.js');
   const dashboardView = read('src/views/dashboard.ejs');
   const listPartial = read('src/views/partials/txn-list.ejs');
-  const searchView = read('src/views/search.ejs');
   const accountsJs = read('src/routes/accounts.js');
 
   ok('分类排行榜的父分类不再 COALESCE 成「未分类」（不细分 / 未分类原来显示成「未分类/餐饮」「未分类/null」）',
@@ -2262,9 +2266,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && dashboardView.includes('<%= todayCount %>'), '');
   ok('日合计标了「本页」（groupByDate 只对当前页求和）',
     listPartial.includes('只统计本页显示的流水'), '');
-  ok('搜索页保留标签筛选并支持报销筛选',
-    searchView.includes('name="tag_id"') && searchView.includes('name="reimbursable"')
-    && searchView.includes("reimbursable: 'reimbursable'") && dashboardJs.includes("reimbursable: first(req.query.reimbursable) || ''"), '');
+  ok('明细页保留标签筛选并支持报销筛选（搜索页已并入）',
+    read('src/views/transactions.ejs').includes('name="tag_id"') && read('src/views/transactions.ejs').includes('name="reimbursable"')
+    && read('src/routes/transactions.js').includes('reimbursable: enumParam(req.query.reimbursable'), '');
   ok('账户页「近30天」是 30 天（含今天，原来写 -30 day 会变成 31 天）',
     accountsJs.includes("date(?, '-29 day')") && !accountsJs.includes("date(?, '-30 day')"), '');
   ok('首页借贷卡片说明台账合计与净资产口径不同',
@@ -2462,20 +2466,16 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   const utilJs = read('src/lib/util.js');
   const txRoutes = read('src/routes/transactions.js');
-  const dashRoutes = read('src/routes/dashboard.js');
   const txView = read('src/views/transactions.ejs');
-  const searchView = read('src/views/search.ejs');
 
   ok('util 提供 parseIdParam：解析不出正整数就当没传并记进忽略列表',
     utilJs.includes('function parseIdParam(v, ignored, label)')
     && utilJs.includes('if (!Number.isInteger(n) || n <= 0) { if (ignored) ignored.push(label); return null; }')
     && utilJs.includes('parseIdParam,'), '');
-  ok('明细与搜索两个入口都用它解析分类 / 账户 / 成员 / 标签',
-    (txRoutes.match(/u\.parseIdParam\(req\.query\.\w+, ignoredFilters, '/g) || []).length === 4
-    && (dashRoutes.match(/u\.parseIdParam\(req\.query\.\w+, ignoredFilters, '/g) || []).length === 4, '');
-  ok('两个页面都把被忽略的项点名提示（原来静默丢掉，页面照样显示「找到 N 笔」）',
-    txView.includes('这一项不是合法的筛选值，已忽略') && searchView.includes('这一项不是合法的筛选值，已忽略')
-    && txRoutes.includes('form, ignoredFilters,') && dashRoutes.includes('invalidRange, ignoredFilters,'), '');
+  ok('明细页用 parseIdParam 解析分类 / 账户 / 成员 / 标签（搜索页已并入）',
+    (txRoutes.match(/u\.parseIdParam\(req\.query\.\w+, ignoredFilters, '/g) || []).length === 4, '');
+  ok('明细页把被忽略的项点名提示（原来静默丢掉，页面照样显示「共 N 笔」）',
+    txView.includes('这一项不是合法的筛选值，已忽略') && txRoutes.includes('form, ignoredFilters,'), '');
 }
 
 // 第七十二批：窄屏保存卡改 DOM 顺序（读屏与键盘跟着走，不再只改视觉）
@@ -2515,15 +2515,13 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
 {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   const layoutView = read('src/views/layout.ejs');
-  const dashRoutes = read('src/routes/dashboard.js');
   const adminJs = read('src/routes/admin.js');
 
   ok('底栏与侧栏同一套叫法（原来底栏写「明细 / 报表」）',
     layoutView.includes('</svg>账单明细</a>') && layoutView.includes('</svg>报表分析</a>')
     && !layoutView.includes('</svg>明细</a>') && !layoutView.includes('</svg>报表</a>'), '');
-  ok('页面标题与侧栏一致（原来「搜索与筛选 / 成员与权限 / 导出与备份」）',
-    dashRoutes.includes("title: '搜索筛选', activeNav: 'search',")
-    && adminJs.includes("title: '成员权限', activeNav: 'members',")
+  ok('页面标题与侧栏一致（原来「成员与权限 / 导出与备份」）',
+    adminJs.includes("title: '成员权限', activeNav: 'members',")
     && adminJs.includes("title: '导出备份', activeNav: 'export',"), '');
 }
 
@@ -3944,24 +3942,25 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const txnLib = read('src/lib/txn.js');
   const accRoute = read('src/routes/accounts.js');
   const listView = read('src/views/partials/txn-list.ejs');
-  ok('搜索页起止日期逐项判定（只有一项非法时只丢那一项）',
-    dash.includes('const fromOk = dateOk(fromRaw) && !rangeInverted;')
-    && dash.includes('from: fromOk ? fromRaw : \'\',') && dash.includes('to: toOk ? toRaw : \'\','), '');
+  ok('明细页起止日期逐项判定（只有一项非法时只丢那一项）',
+    txnRoute.includes("if (!txn.isValidDate(s)) { ignored.push(label); return ''; }")
+    && txnRoute.includes("if (from && to && from > to) { ignoredFilters.push('日期区间（起始日晚于结束日）'); from = ''; to = ''; }"), '');
   ok('明细页：重复参数取第一个、日期与枚举非法值点名、关键词 trim + 限长',
     txnRoute.includes('const first = (v) => (Array.isArray(v) ? v[0] : v);')
     && txnRoute.includes('function dateParam(v, label, ignored) {')
     && txnRoute.includes('function enumParam(v, label, allowed, ignored) {')
-    && txnRoute.includes("keyword: String(first(req.query.q) || '').trim().slice(0, 100),"), '');
+    && txnRoute.includes('const keyword = kwRaw.slice(0, 100);'), '');
   ok('页码越界自动夹到最后一页（不再落到「还没有记录」的空页）',
     txnLib.includes('const page = Math.min(pageRaw, pages);') && txnLib.includes('const pageRaw = Math.min('), '');
   ok('按金额排序时不按日分组，列表对没有日期的分组不渲染日期头',
     txnRoute.includes("String(f.sort).startsWith('amount') ? [{ date: '', items: result.rows, income: 0, expense: 0 }]")
     && listView.includes('<% if (g.date) { %><div class="txn-day-head">'), '');
-  ok('本页不支持的筛选参数会说明已忽略（明细页的金额区间、搜索页的月份与收支方向）',
-    txnRoute.includes("if (req.query.min || req.query.max) unsupported.push('金额区间');")
-    && dash.includes("if (req.query.month) unsupported.push('月份');")
-    && read('src/views/transactions.ejs').includes('本页不支持按')
-    && read('src/views/search.ejs').includes('本页不支持按'), '');
+  ok('搜索筛选页已并入账单明细：金额区间与「已报销」可用，老链接 301 过去',
+    txnRoute.includes('minCents: amountInverted ? null : minCents')
+    && read('src/views/transactions.ejs').includes('name="min"')
+    && read('src/views/transactions.ejs').includes('已报销')
+    && !fs.existsSync(path.join(ROOT, 'src/views/search.ejs'))
+    && dash.includes("res.redirect(301, '/transactions' + q)"), '');
   ok('关键词搜索覆盖转入账户名（聚合与列表都 join 了 ta）',
     txnLib.includes("ta.name LIKE ? ESCAPE '\\\\'")
     && txnLib.includes('LEFT JOIN accounts ta ON ta.id = t.to_account_id'), '');
@@ -4731,7 +4730,6 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const accLib = read('src/lib/accounts.js');
   const openapi = read('src/routes/openapi.js');
   const txnRoutes = read('src/routes/transactions.js');
-  const dash = read('src/routes/dashboard.js');
   const rd = read('scripts/remote-deploy.sh');
   const pre = read('scripts/precheck-orphans.sh');
   const guards = read('test/verify-guards.js');
@@ -4745,8 +4743,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     rd.includes('容器已健康、状态文件已写新 tag 之后失败') && rd.includes('这行失败会把「成功跳过」报成部署失败'), '');
   ok('部署前预检：条目行数与解析条数交叉校验',
     pre.includes('ENTRY_LINES=') && pre.includes('只解析出'), '');
-  ok('搜索页点名不支持的 status',
-    dash.includes("if (req.query.status) unsupported.push('状态');"), '');
+  ok('明细页支持按状态筛选（搜索页已并入，不再点名「不支持」）',
+    txnRoutes.includes("status: enumParam(req.query.status, '状态', ['cleared', 'pending'], ignoredFilters)"), '');
   ok('verify-guards 补了补挂截图端点的功能用例',
     guards.includes('补挂截图：一次传 2 张都挂上') && guards.includes('补挂截图：记录进了回收站后补挂返回 404'), '');
 }

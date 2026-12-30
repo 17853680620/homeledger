@@ -4,7 +4,6 @@ const express = require('express');
 const { all, get, run, todayStr } = require('../db');
 const auth = require('../lib/auth');
 const txn = require('../lib/txn');
-const fd = require('../lib/formdata');
 const u = require('../lib/util');
 const { budgetPeriodRange, budgetUsedInRange } = require('../lib/scheduler');
 
@@ -174,91 +173,13 @@ router.get('/calendar', auth.requireLogin, (req, res) => {
 
 /* ---------------------------------- 搜索 --------------------------------- */
 
+// 搜索筛选页与账单明细页功能重叠（明细页已有全部筛选，金额区间与「已报销」也已并进去）：
+// 页面与导航入口都撤掉，老书签 / 外链 301 到明细页并原样带上查询串。
 router.get('/search', auth.requireLogin, (req, res) => {
-  const ledger = res.locals.ledger;
-  if (!ledger) return res.redirect('/');
-  const ledgerId = Number(ledger.id);
-  // 金额区间用严格解析：非法写法原来被 parseAmountToCents 变成 0，筛选被静默丢掉 ——
-  // 用户以为「金额 ≥ abc」生效了，看到的其实是全量。非法就明说这一项被忽略。
-  const minRaw = String(req.query.min || '').trim();
-  const maxRaw = String(req.query.max || '').trim();
-  const minCents = minRaw ? u.strictCents(minRaw) : null;
-  const maxCents = maxRaw ? u.strictCents(maxRaw) : null;
-  // 下限大于上限时整段丢掉并点名：原来只判「写法非法」，倒置的区间会静默返回 0 笔（两个框原样回显，
-  // 用户看不出哪里不对）；日期区间倒置在下面有判据，金额区间这里补齐同一口径。
-  const amountInverted = minCents !== null && maxCents !== null && minCents > maxCents;
-  const invalidRange = [
-    minRaw && minCents === null ? `下限「${minRaw}」` : null,
-    maxRaw && maxCents === null ? `上限「${maxRaw}」` : null,
-    amountInverted ? '金额区间（下限大于上限）' : null,
-  ].filter(Boolean);
-  // 重复的查询参数（?type=a&type=b）会被 Express 解析成数组，原样传下去 node:sqlite 绑定直接抛错（整页 500）：
-  // 这几个字符串字段一律取第一个值（数字字段过 Number 后变成 NaN，不会参与绑定）
-  const first = (v) => (Array.isArray(v) ? v[0] : v);
-  const kwRaw = String(first(req.query.q) || '').trim();
-  const fromRaw = String(first(req.query.from) || '').trim();
-  const toRaw = String(first(req.query.to) || '').trim();
-  // 关键词限长 100：不限的话 8KB 的关键词会让 count / 列表 / 合计三条 SQL 各做一次全表 LIKE，
-  // 还会被回显进每一个分页链接（HTML 体积成倍膨胀）
-  const keyword = kwRaw.slice(0, 100);
-  // 日期必须真实存在：2026-02-30 会把 2/28 排除在外、起始日晚于结束日会静默返回空 ——
-  // 与金额区间同一口径：非法就明说这一项被忽略，而不是给一个看着正常的空结果
-  const dateOk = (v) => !v || txn.isValidDate(v);
-  const invalidDates = [
-    !dateOk(fromRaw) ? `起始日「${fromRaw}」` : null,
-    !dateOk(toRaw) ? `结束日「${toRaw}」` : null,
-    dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw ? '起始日晚于结束日' : null,
-  ].filter(Boolean);
-  // 逐项判定：只有一项非法时只丢那一项。整段丢掉的话，横幅只点名非法那一项、另一项却也被静默丢了 ——
-  // 用户以为起始日还在生效，实际是全时间范围（「找到 N 笔 / 支出 / 收入」全部偏大）。区间倒置时两项都丢。
-  const rangeInverted = dateOk(fromRaw) && dateOk(toRaw) && fromRaw && toRaw && fromRaw > toRaw;
-  const fromOk = dateOk(fromRaw) && !rangeInverted;
-  const toOk = dateOk(toRaw) && !rangeInverted;
-  // 解析不出的数字型筛选（?category_id=abc）要提示，不能静默丢掉
-  const ignoredFilters = [];
-  // 本页不支持的参数（明细页才有）：原来静默丢掉，页面照样显示「找到 N 笔」
-  const unsupported = [];
-  if (req.query.month) unsupported.push('月份');
-  if (req.query.kind) unsupported.push('收支方向');
-  if (req.query.status) unsupported.push('状态');
-  const f = {
-    keyword,
-    type: first(req.query.type) || '',
-    // 分类筛选支持字面量 none（未分类），与明细页同一口径（命中 none 时不走 parseIdParam，免得被点名「已忽略」）
-    categoryId: u.isNoneParam(req.query.category_id) ? null : u.parseIdParam(req.query.category_id, ignoredFilters, '分类'),
-    categoryNone: u.isNoneParam(req.query.category_id),
-    accountId: u.parseIdParam(req.query.account_id, ignoredFilters, '账户'),
-    memberId: u.parseIdParam(req.query.member_id, ignoredFilters, '成员'),
-    tagId: u.parseIdParam(req.query.tag_id, ignoredFilters, '标签'),
-    source: first(req.query.source) || '',
-    // 报销筛选原来只在明细页有：搜索页传了也被忽略（f 里没这个键），页面照样显示「找到 N 笔」
-    reimbursable: first(req.query.reimbursable) || '',
-    from: fromOk ? fromRaw : '',
-    to: toOk ? toRaw : '',
-    minCents: amountInverted ? null : minCents,
-    maxCents: amountInverted ? null : maxCents,
-    sort: req.query.sort || 'date_desc',
-    page: Number(req.query.page) || 1,
-    pageSize: 30,
-  };
-  // 「有没有传筛选条件」必须按字段判断，不能按值去猜默认值：原来写成 v !== 1 && v !== 30 && v !== 'date_desc'，
-  // 把 account_id=1 / category_id=1 / member_id=1 / tag_id=1 这些真实筛选也当成「没传」，
-  // 结果页只剩「输入关键词或选择条件开始搜索」—— 生产里唯一的成员就是 id=1，按成员筛选必然空白。
-  // page / pageSize 是分页不是筛选，不参与判定。
-  const hasQuery = Boolean(
-    f.keyword || f.type || f.categoryId !== null || f.accountId !== null || f.memberId !== null
-    || f.tagId !== null || f.source || f.reimbursable || f.from || f.to || f.minCents !== null || f.maxCents !== null
-    || f.sort !== 'date_desc'
-  );
-  const result = hasQuery || f.keyword ? txn.listTransactions(ledgerId, f) : { rows: [], total: 0, page: 1, pages: 1, sum: { income: 0, expense: 0 } };
-  res.render('search', {
-    title: '搜索筛选', activeNav: 'search', f, result, hasQuery, minRaw, maxRaw, invalidRange, ignoredFilters, unsupported,
-    invalidDates, keywordTruncated: kwRaw.length > keyword.length,
-    form: fd.txFormData(ledgerId),
-    // 按金额排序时同一天的行会散开，按日分组会出现多个「同一天」的小计头（看着像重复入账）：
-    // 与账单明细页同一写法，不分组（txn-list 对没有日期的分组不渲染日期头，每行自己带日期）
-    groups: String(f.sort).startsWith('amount') ? txn.flatGroup(result.rows) : txn.groupByDate(result.rows),
-  });
+  // 无账本时仍然回首页引导页（与其它页面同一口径）
+  if (!res.locals.ledger) return res.redirect('/');
+  const q = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  return res.redirect(301, '/transactions' + q);
 });
 
 /* --------------------------------- 通知中心 -------------------------------- */
