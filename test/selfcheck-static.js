@@ -5222,6 +5222,16 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && (app185.match(/new FileReader\(\)/g) || []).length === 1, '');
 }
 
+// 第一百八十六批：全量走查量出来的 4 处 —— 行内链接 / 文件框的触控下限、顶栏角标字号
+{
+  const css186 = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
+  ok('说明文字里的行内链接与文件选择框补到 24px 触控下限',
+    css186.includes('.tiny a, a.tiny { display: inline-flex; align-items: center; min-height: 24px; }')
+    && css186.includes('input[type="file"] { min-height: 24px; }'), '');
+  ok('顶栏未读角标不再用比最小字号令牌还小的 10px',
+    css186.includes('.topbar .count {') && !/\.topbar \.count \{[^}]*--fs-2xs/.test(css186), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

@@ -224,8 +224,9 @@ svg { vertical-align: middle; }
 }
 /* 顶栏铃铛的未读数：上面那条是给导航项用的（margin-left:auto 把它顶到右边），这里要贴着图标 */
 .topbar .count {
-  margin-left: 2px; font-size: var(--fs-2xs); background: var(--expense); color: var(--on-expense);
-  border-radius: var(--radius-pill); padding: 0 5px; min-width: 16px; text-align: center; line-height: 15px;
+  /* 角标原来 10px（比最小字号令牌还小）：提到 --fs-xs，与导航项那个角标一致 */
+  margin-left: 2px; font-size: var(--fs-xs); background: var(--expense); color: var(--on-expense);
+  border-radius: var(--radius-pill); padding: 0 5px; min-width: 17px; text-align: center; line-height: 16px;
 }
 
 .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -392,6 +393,10 @@ a.chip, button.chip { min-height: 24px; }
 .notice a:not(.btn),
 .invite-link,
 .empty a { display: inline-flex; align-items: center; min-height: 24px; padding: 0 2px; }
+/* 说明文字里的行内链接（报表下钻提示、订阅编辑页的「返回新建」等）：原来只有 15–18px 高，手指点不准 */
+.tiny a, a.tiny { display: inline-flex; align-items: center; min-height: 24px; }
+/* 备份文件选择框：浏览器默认只有 21px 高 */
+input[type="file"] { min-height: 24px; }
 /* 行内小按钮：统一尺寸并保证触屏能点得到（原来内联 padding:0 的按钮只有 ~14px 高） */
 .btn-xs { padding: 4px 8px; font-size: var(--fs-xs); min-height: 26px; min-width: 26px; border-radius: var(--radius-xs); }
 .btn-lg { padding: 11px 20px; font-size: var(--fs-lg); }
