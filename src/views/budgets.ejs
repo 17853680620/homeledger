@@ -75,6 +75,23 @@
         </div>
 
         <div class="row tiny mt12" style="gap:10px">
+          <%# 超支后原来没有任何入口看到是哪几笔（预算卡全文只有一个 href="#" 的「修改」）——
+              按这条预算的口径带上区间与范围跳到明细；按账户的预算跳账户详情（明细页的账户筛选两侧都算，
+              与预算「只算从该账户付出去的支出」口径不同，所以不去那边） %>
+          <%
+            var drill = '';
+            var drillHint = '';
+            if (b.scope === 'account' && b.account_id) {
+              drill = '/accounts/' + b.account_id + '?from=' + encodeURIComponent(b.rangeStart) + '&to=' + encodeURIComponent(b.rangeEnd);
+              drillHint = '账户详情按这条预算的区间看这笔账户的收支（预算只算从该账户付出去的支出）';
+            } else {
+              drill = '/transactions?from=' + encodeURIComponent(b.rangeStart) + '&to=' + encodeURIComponent(b.rangeEnd)
+                + '&kind=' + (incomeBudget ? 'income' : 'expense');
+              if (b.scope === 'category' && b.category_id) drill += '&category_id=' + b.category_id;
+              drillHint = '按这条预算的区间与范围看明细';
+            }
+          %>
+          <a class="btn btn-sm btn-ghost btn-xs" href="<%= drill %>" title="<%= drillHint %>">看明细</a>
           <%# 只读成员点了没反应：JS 只把外层 div 的 hidden 去掉，里面的 form 被只读 CSS 压着（display:none） %>
           <%# aria-controls 指向被展开的那块：读屏用户听到「已折叠」时才知道折叠的是哪个区域 %>
           <% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit" data-id="<%= b.id %>" aria-expanded="false" aria-controls="budget-edit-form-<%= b.id %>">修改</a><% } %>

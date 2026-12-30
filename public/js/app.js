@@ -2373,9 +2373,15 @@
     let dirtyForm = null;
     let submitting = false;
     const postFormOf = (t) => (t && t.closest ? t.closest('form[method="post"], form[method="POST"]') : null);
-    const ask = () => window.confirm('这个页面有未保存的输入，离开会丢掉它们。确定继续吗？');
+    // AI 面板里还有没确认记入的识别结果：点侧栏链接 / 切账本 / 提交别的表单都会整段丢掉（截图留在「未关联」里
+    // 30 天后被清）。AI 面板是 <section> 不是 form，dirtyForm 抓不到它 —— 单独判一次（判据与 assistant.js
+    // 「清空对话」的确认同一个选择器）
+    const aiPending = () => !!document.querySelector('#aiMsgs .ai-confirm-btn:not(:disabled)');
+    const ask = () => window.confirm(aiPending()
+      ? 'AI 记账里还有没确认记入的识别结果，离开这个页面会丢掉它们（要重新识别）。确定继续吗？'
+      : '这个页面有未保存的输入，离开会丢掉它们。确定继续吗？');
     // 供自动提交（下拉切换账本）复用：form.submit() 不派发 submit 事件，capture 监听拿不到
-    window.hlUnsavedConfirm = () => !dirtyForm || submitting || ask();
+    window.hlUnsavedConfirm = () => (!dirtyForm && !aiPending()) || submitting || ask();
     const mark = (t) => { const f = postFormOf(t); if (f) dirtyForm = f; };
     // 导航控件与批量选择框不算「填了一半」：
     //   · 账本切换下拉（data-auto-submit）本身就是一次导航，把它标脏会让**每次**切账本都弹确认
@@ -2410,13 +2416,14 @@
     };
     document.addEventListener('submit', (e) => {
       if (submitting) return;
-      if (dirtyForm && e.target !== dirtyForm && !ask()) { e.preventDefault(); return; }
+      // 别的表单（侧栏主题切换、筛选表单…）提交等于整页重载：AI 草稿也会跟着丢
+      if (((dirtyForm && e.target !== dirtyForm) || aiPending()) && !ask()) { e.preventDefault(); return; }
       armed = dirtyForm;
       submitting = true;
       dirtyForm = null;
     }, true);
     document.addEventListener('click', (e) => {
-      if (!dirtyForm || submitting) return;
+      if ((!dirtyForm && !aiPending()) || submitting) return;
       const el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
       if (!el) return;
       const href = el.getAttribute('href') || '';

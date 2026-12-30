@@ -4071,10 +4071,11 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const appJs = read('public/js/app.js');
   const asrJs = read('public/js/assistant.js');
   const att = read('src/lib/attachments.js');
-  ok('未保存提醒按表单区分：别的表单（主题切换 / 停用 / 删除）提交要先确认；data-confirm 取消不再误关守卫',
+  ok('未保存提醒按表单区分：别的表单（主题切换 / 停用 / 删除）提交要先确认；AI 草稿没确认时离开也拦；data-confirm 取消不再误关守卫',
     appJs.includes('let dirtyForm = null;')
-    && appJs.includes('if (dirtyForm && e.target !== dirtyForm && !ask()) { e.preventDefault(); return; }')
-    && appJs.includes('window.hlUnsavedConfirm = () => !dirtyForm || submitting || ask();'), '');
+    && appJs.includes("const aiPending = () => !!document.querySelector('#aiMsgs .ai-confirm-btn:not(:disabled)');")
+    && appJs.includes('if (((dirtyForm && e.target !== dirtyForm) || aiPending()) && !ask()) { e.preventDefault(); return; }')
+    && appJs.includes('window.hlUnsavedConfirm = () => (!dirtyForm && !aiPending()) || submitting || ask();'), '');
   ok('登录 / 注册 / 初始化页不启用未保存提醒（点「注册一个」原来会弹「未保存」）',
     appJs.includes("if (document.querySelector('.auth-wrap')) return;"), '');
   ok('账本切换下拉的确认放在 change 里，取消则恢复原值（click 拦不住已经展开的下拉）',

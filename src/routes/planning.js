@@ -133,7 +133,7 @@ router.get('/budgets', auth.requireLogin, (req, res) => {
     const amount = Number(b.amount_cents);
     const days = remainingDays(b, range);
     return {
-      ...b, used, rangeLabel: range.label, sig: budgetSig(b),
+      ...b, used, rangeLabel: range.label, rangeStart: range.start, rangeEnd: range.end, sig: budgetSig(b),
       ratio: amount > 0 ? (used / amount) * 100 : 0,
       remain: amount - used,
       // 区间已结束时为 null（视图显示「本周期已结束」而不是一个荒谬的「每天可用」）

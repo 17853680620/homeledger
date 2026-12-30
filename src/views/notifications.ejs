@@ -45,6 +45,15 @@
             <%# 按钮名带上通知标题：一页十几条「查看」，读屏听不出是哪一条 %>
             <button class="btn btn-sm" type="submit" aria-label="<%= n.link ? '查看' : '标为已读' %>：<%= n.title %>"><%= n.link ? '查看' : '标为已读' %></button>
           </form>
+          <%# 有链接的通知原来只有「查看」（标已读 + 跳走）：想先看一眼、先不处理、留着当待办就做不到。
+              补一个只标已读、不跳转的按钮（stay=1） %>
+          <% if (n.link) { %>
+          <form method="post" action="/notifications/<%= n.id %>/read" style="display:inline">
+            <input type="hidden" name="_csrf" value="<%= csrf %>">
+            <input type="hidden" name="stay" value="1">
+            <button class="btn btn-sm btn-ghost" type="submit" aria-label="标为已读：<%= n.title %>">标为已读</button>
+          </form>
+          <% } %>
         </div>
       </div>
     <% }); %>
