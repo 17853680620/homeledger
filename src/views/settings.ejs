@@ -657,7 +657,7 @@
     <div class="scroll-x">
       <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「时间」—— 那就看不出是哪天发的了 %>
       <table class="table">
-        <thead><tr><th>周期</th><th>期号</th><th>结果</th><th>尝试</th><th>时间</th><th>失败渠道与原因</th></tr></thead>
+        <thead><tr><th scope="col">周期</th><th scope="col">期号</th><th scope="col">结果</th><th scope="col">尝试</th><th scope="col">时间</th><th scope="col">失败渠道与原因</th></tr></thead>
         <tbody>
           <% notify.runs.forEach(function (r) { %>
             <tr>
@@ -738,7 +738,7 @@
     </div>
     <div class="scroll-x">
       <table class="table">
-        <thead><tr><th>用户</th><th>角色</th><th>账本 / 记录</th><th>最近登录</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th scope="col">用户</th><th scope="col">角色</th><th scope="col">账本 / 记录</th><th scope="col">最近登录</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
           <% admin.users.forEach(function(u2){ %>
             <tr>
@@ -859,7 +859,7 @@
     <% } else { %>
       <div class="scroll-x" style="max-height:420px;overflow-y:auto">
         <table class="table">
-          <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
+          <thead><tr><th scope="col">时间</th><th scope="col">用户</th><th scope="col">动作</th><th scope="col">对象</th><th scope="col">详情</th><th scope="col">IP</th></tr></thead>
           <tbody>
             <% admin.audits.forEach(function(a){ %>
               <tr>

@@ -2686,8 +2686,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     adminJs.includes("router.get('/import/:id/failures', auth.requireLogin, auth.requireLedgerWrite,")
     && adminJs.includes("get('SELECT * FROM import_jobs WHERE id = ? AND ledger_id = ?', Number(req.params.id), ledgerId)")
     && adminJs.includes('truncated: Number(job.failed) > rows.length,'), '');
-  ok('查看全部页是表格（日期 / 金额 / 商家 / 订单号 / 原因）并有返回链接',
-    failuresView.includes('<th>原因</th>') && failuresView.includes('返回账单导入')
+  ok('查看全部页是表格（日期 / 金额 / 商家 / 订单号 / 原因，表头带 scope）并有返回链接',
+    failuresView.includes('<th scope="col">原因</th>') && failuresView.includes('返回账单导入')
     && failuresView.includes('r.reason ||'), '');
 }
 
@@ -3358,7 +3358,7 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('设置页「最近发送记录」显示失败渠道与原因，sending 状态不再显示英文原词',
     adminJs.includes('SELECT freq, period_key, status, attempts, detail, created_at FROM digest_runs')
     && settingsView.includes("sending: '发送中 / 结果未知'")
-    && settingsView.includes('<th>失败渠道与原因</th>'), '');
+    && settingsView.includes('<th scope="col">失败渠道与原因</th>'), '');
   ok('日志出口有独立单测并登记进 run-all',
     read('test/verify-log.js').includes("const TITLE = '日志出口';")
     && read('test/run-all.js').includes("'verify-log.js',"), '');
@@ -4710,7 +4710,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && txnView.includes('role="group" aria-label="快捷筛选：时间范围"')
     && txnView.includes('role="group" aria-label="快捷筛选：类型与状态"')
     && txnView.includes('role="group" aria-label="快捷筛选：来源"')
-    && txnView.includes('<details class="filter-more" id="txn-filter-more" open>'), '');
+    && txnView.includes('<details class="filter-more" id="txn-filter-more" data-narrow-collapse open>')
+    && read('src/views/accounts.ejs').includes('<details class="filter-more" data-narrow-collapse open>'), '');
   ok('截图库：未关联提示按写权限给不同说法',
     attView.includes('canWrite(ledger && ledger.role)') && attView.includes('请让有编辑权限的成员'), '');
   ok('设置页：本位币下拉 aria-describedby 指向原因；旧 help 文案与判据一致',

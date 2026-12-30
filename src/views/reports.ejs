@@ -102,7 +102,7 @@
         逐行读的人会理解成「上月比它的上个月涨了」。改成「本期对比」并在表下写清口径 %>
     <div class="tiny muted hide-wide mb4">表格可左右滑动查看完整列</div>
     <table class="table table-compare">
-      <thead><tr><th>区间</th><th class="num">支出</th><th class="num">收入</th><th class="num">结余</th><th class="num">本期对比</th></tr></thead>
+      <thead><tr><th scope="col">区间</th><th scope="col" class="num">支出</th><th scope="col" class="num">收入</th><th scope="col" class="num">结余</th><th scope="col" class="num">本期对比</th></tr></thead>
       <tbody>
         <tr>
           <td class="bold">本期<span class="hide-narrow">（<%= range.label %>）</span></td>
@@ -309,7 +309,7 @@
   <table class="table">
     <%# 分母是「所有账户余额的绝对值之和」，不是净资产（净资产 = 资产 − 负债 + 应收 − 应付），
         不计入净资产的账户也在分母里：列名原来写「占净资产」，用户把各行相加凑不出净资产 %>
-    <thead><tr><th>账户</th><th>类型</th><th class="num">初始余额</th><th class="num">当前余额</th><th class="num" title="各账户余额绝对值占全部账户余额绝对值之和的比例">占账户总额</th></tr></thead>
+    <thead><tr><th scope="col">账户</th><th scope="col">类型</th><th scope="col" class="num">初始余额</th><th scope="col" class="num">当前余额</th><th scope="col" class="num" title="各账户余额绝对值占全部账户余额绝对值之和的比例">占账户总额</th></tr></thead>
     <tbody>
       <% var netAbs = overview.accounts.reduce(function(s,a){ return s + Math.abs(Number(a.balance_cents)); }, 0) || 1; %>
       <% overview.accounts.forEach(function(a){ %>

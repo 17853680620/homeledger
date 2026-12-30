@@ -342,7 +342,8 @@ function progressBar(used, total, { color = C.primary, height = 8, warn = false 
   const p = total > 0 ? Math.min((used / total) * 100, 100) : 0;
   const over = used > total;
   const c = over || warn ? C.expense : p > 80 ? C.warn : color;
-  return `<div class="progress" style="height:${height}px"><i style="width:${p.toFixed(1)}%;background:${esc(c)}"></i></div>`;
+  // role="progressbar" + 三个 aria 值：原来这条只有视觉，预算 / 目标旁的数字读屏读得到、条本身读不到
+  return `<div class="progress" role="progressbar" aria-valuenow="${Math.round(p)}" aria-valuemin="0" aria-valuemax="100" style="height:${height}px"><i style="width:${p.toFixed(1)}%;background:${esc(c)}"></i></div>`;
 }
 
 module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, progressBar, niceMax, heatAlpha, heatBackground, COLORS: C };

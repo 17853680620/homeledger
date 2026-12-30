@@ -15,7 +15,11 @@
     <div class="delta">负余额账户（信用卡欠款、贷款、透支）+ 借贷应付</div>
   </div>
 </div>
-<div class="tiny muted mb12">三个数只算未停用、且勾了「计入净资产」的账户；借贷应收 / 应付只算有流水支撑的借出 / 借入，手工台账不计入。已停用账户的余额不在其中；储蓄目标里的钱不单独计入（存入时若勾了「记一笔流水」，那笔钱记成支出、从账户余额里扣掉）。</div>
+<%# 这段口径说明在手机上会把账户列表挤到 1500px 以下（实测）：窄屏默认收起，宽屏保持展开（app.js 的 initFilterDetails） %>
+<details class="filter-more" data-narrow-collapse open>
+  <summary class="filter-summary">这三个数怎么算的</summary>
+  <div class="tiny muted mb12">三个数只算未停用、且勾了「计入净资产」的账户；借贷应收 / 应付只算有流水支撑的借出 / 借入，手工台账不计入。已停用账户的余额不在其中；储蓄目标里的钱不单独计入（存入时若勾了「记一笔流水」，那笔钱记成支出、从账户余额里扣掉）。</div>
+</details>
 
 <% if (typeof allZero !== 'undefined' && allZero) { %>
   <%# 全新账本：余额全 0 又没有流水。不提醒的话，记下第一笔支出净资产就是负数，用户会以为记错了 %>

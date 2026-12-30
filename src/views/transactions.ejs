@@ -35,7 +35,7 @@
   <%# 19 个胶囊 + 一排表单在手机上会把第一笔流水挤到 1300px 以下（实测）：宽屏默认展开、窄屏默认收起
       （app.js 的 initFilterDetails 按视口同步 open），时间范围那排始终可见。
       分成三组而不是一长排：原来同一个 role="group" 里有两个 aria-current（全部 + 不限类型），读屏会念两次「当前」 %>
-  <details class="filter-more" id="txn-filter-more" open>
+  <details class="filter-more" id="txn-filter-more" data-narrow-collapse open>
     <summary class="filter-summary">更多筛选<% if (activeCount) { %>（已启用 <%= activeCount %> 项）<% } %></summary>
     <div class="row wrap mb12 mt8" style="gap:6px" role="group" aria-label="快捷筛选：类型与状态">
     <a class="chip <%= f.type === '' && f.kind === '' ? 'primary' : '' %>"<%- f.type === '' && f.kind === '' ? ' aria-current="true"' : '' %> href="/transactions<%= qs({ type:'', kind:'', page:1 }) %>">不限类型</a>

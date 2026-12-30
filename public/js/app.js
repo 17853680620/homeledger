@@ -2027,10 +2027,10 @@
   // 明细页的筛选区在窄屏默认收起（19 个胶囊 + 一排表单会把第一笔流水挤到屏外）；宽屏保持展开。
   // 服务端渲染的 <details open> 是默认值：无 JS 时宽屏照样展开，窄屏用户点一下标题也能展开。
   function initFilterDetails() {
-    const box = document.getElementById('txn-filter-more');
-    if (!box) return;
+    const boxes = document.querySelectorAll('details[data-narrow-collapse]');
+    if (!boxes.length) return;
     const mq = window.matchMedia('(max-width: 820px)');
-    const sync = () => { box.open = !mq.matches; };
+    const sync = () => { boxes.forEach((box) => { box.open = !mq.matches; }); };
     sync();
     if (mq.addEventListener) mq.addEventListener('change', sync);
     else if (mq.addListener) mq.addListener(sync);
