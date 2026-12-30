@@ -18,7 +18,8 @@
           <% rows.forEach(function(r){ %>
             <tr>
               <td class="nowrap muted small"><%= r.txn_date || '—' %></td>
-              <td class="num"><%= (Number(r.amount_cents || 0) / 100).toFixed(2) %></td>
+              <%# 展示用的金额一律走 helpers.money：原来直接 /100.toFixed(2)，本位币不是 CNY 的站点上这一列没有货币符号 %>
+              <td class="num"><%= helpers.money(r.amount_cents || 0, baseCurrency) %></td>
               <td class="small"><%= r.merchant || '—' %></td>
               <td class="small mono"><%= r.order_no || '—' %></td>
               <td class="tiny muted"><%= r.reason || '未知原因' %></td>

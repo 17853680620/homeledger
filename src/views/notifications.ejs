@@ -42,7 +42,8 @@
               路由本来就支持无 link（safeNext 拿不到就回通知页），这里统一给按钮 %>
           <form method="post" action="/notifications/<%= n.id %>/read" style="display:inline">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
-            <button class="btn btn-sm" type="submit"><%= n.link ? '查看' : '标为已读' %></button>
+            <%# 按钮名带上通知标题：一页十几条「查看」，读屏听不出是哪一条 %>
+            <button class="btn btn-sm" type="submit" aria-label="<%= n.link ? '查看' : '标为已读' %>：<%= n.title %>"><%= n.link ? '查看' : '标为已读' %></button>
           </form>
         </div>
       </div>

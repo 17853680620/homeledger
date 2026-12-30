@@ -78,9 +78,10 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>版本日志</h2></div>
+  <div class="card-head"><h2>版本日志</h2><span class="muted small">共 <%= changelog.length %> 个版本</span></div>
+  <%# 全部版本日志有一百七十多条，整页会滚到 2.6 万像素（实测）：默认只列最近 3 个，更早的收进折叠里 %>
   <div class="about-timeline">
-    <% changelog.forEach(function(c){ %>
+    <% changelog.slice(0, 3).forEach(function(c){ %>
       <div class="tl-item">
         <div class="tl-dot"></div>
         <div>
@@ -90,12 +91,35 @@
             <% if (c.tag) { %><span class="chip primary"><%= c.tag %></span><% } %>
           </div>
           <ul class="small muted disc" style="margin:6px 0 0 0">
-            <% c.items.forEach(function(it){ %><li><%= it %></li><% }); %>
+            <%# 条目里的 **重点** 渲染成粗体：原来直接原样输出，字面星号会露在页面上。先转义再替换，安全 %>
+            <% c.items.forEach(function(it){ %><li><%- helpers.esc(it).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>') %></li><% }); %>
           </ul>
         </div>
       </div>
     <% }); %>
   </div>
+  <% if (changelog.length > 3) { %>
+    <details class="mt8">
+      <summary class="small muted" style="cursor:pointer">更早的 <%= changelog.length - 3 %> 个版本</summary>
+      <div class="about-timeline mt12">
+        <% changelog.slice(3).forEach(function(c){ %>
+          <div class="tl-item">
+            <div class="tl-dot"></div>
+            <div>
+              <div class="row wrap">
+                <b>v<%= c.version %></b>
+                <span class="tiny muted"><%= c.date %></span>
+                <% if (c.tag) { %><span class="chip primary"><%= c.tag %></span><% } %>
+              </div>
+              <ul class="small muted disc" style="margin:6px 0 0 0">
+                <% c.items.forEach(function(it){ %><li><%- helpers.esc(it).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>') %></li><% }); %>
+              </ul>
+            </div>
+          </div>
+        <% }); %>
+      </div>
+    </details>
+  <% } %>
 </div>
 
 <div class="grid grid-2">

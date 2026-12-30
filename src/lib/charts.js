@@ -3,7 +3,7 @@
  * 服务端 SVG 图表引擎
  * 全部图表在服务端渲染成内联 SVG：无需前端图表库、无外网依赖、NAS 离线可用
  */
-const { esc, relDate } = require('./util');
+const { esc } = require('./util');
 
 // Math.max(...arr) 把整个数组铺成实参：元素上万（报表「全部时间」按天渲染）会抛
 // Maximum call stack size exceeded，整页 500。按值归约没有这个上限，结果完全一致。
@@ -58,6 +58,30 @@ function tickDecimals(step) {
 let gradientSeq = 0;
 const nextGradientId = () => `hl-lg${++gradientSeq}`;
 
+/**
+ * 估算 SVG 文本宽度（px）：数字与正负号约 0.6em、逗号与小数点约 0.35em、中文按 1em。
+ * 故意估得偏宽：宁可多留一点白，也不要把标签裁掉。
+ */
+function textWidth(str, fs) {
+  let w = 0;
+  for (const ch of String(str)) {
+    if (ch === ',' || ch === '.') w += fs * 0.35;
+    else if (/[\u4e00-\u9fff]/.test(ch)) w += fs;
+    else w += fs * 0.6;
+  }
+  return w;
+}
+
+/**
+ * Y 轴左边距：至少 base，且必须容得下最宽的一条刻度标签（标签右对齐在 padL - 8 处，
+ * 再往左就出了 viewBox）。原来写死 52 / 58px，金额到七位数（「2,000,000」）时标签左边的数字
+ * 会被裁掉（实测 getBBox().x = -6.4）。
+ */
+function axisPadLeft(base, ticks, fs) {
+  const widest = ticks.reduce((m, t) => Math.max(m, textWidth(t, fs)), 0);
+  return Math.max(base, Math.ceil(widest) + 10);
+}
+
 /* ------------------------------ 柱状图（收支趋势） ----------------------------- */
 
 /**
@@ -66,17 +90,24 @@ const nextGradientId = () => `hl-lg${++gradientSeq}`;
  * @param {Array<{name:string,color:string,data:number[],dashed?:boolean}>} o.series 数据（单位为元）
  * @param {boolean} [o.compact] 窄屏版：viewBox 收窄、字号加大、标签太密时隔一个显示一个。
  *   宽屏 SVG 在 330px 的框里会被缩到 0.46 倍，坐标轴字根本看不清；页面上两版按媒体查询二选一。
+ * @param {number} [o.width] 显式指定 viewBox 宽度：容器比 720px 窄不少时（半宽卡片）传小一点的值，
+ *   否则整张图会被等比缩小、坐标轴字掉到 8px 左右。
  */
-function barChart({ labels = [], series = [], height = 240, showLegend = true, valueUnit = '', compact = false } = {}) {
-  const W = compact ? 360 : 720;
+function barChart({ labels = [], series = [], height = 240, showLegend = true, valueUnit = '', compact = false, width = 0 } = {}) {
+  const W = width || (compact ? 360 : 720);
   const H = compact ? Math.min(height, 190) : height;
-  const padL = compact ? 54 : 52, padR = compact ? 8 : 16;
+  const padR = compact ? 8 : 16;
   const padT = showLegend ? (compact ? 30 : 34) : 16, padB = compact ? 26 : 30;
   const fs = compact ? 12 : 11;
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Math.abs(Number(v) || 0)));
   const max = niceMax(maxOf(allVals, 0));
+  // 网格线 + Y 轴刻度（标签小数位按「一格代表多少」定，见 tickDecimals）；左边距按最宽的刻度标签算
+  const tickDec = tickDecimals(max / 4);
+  const ticks = [];
+  for (let i = 0; i <= 4; i++) ticks.push(nf(max - (max * i) / 4, tickDec));
+  const padL = axisPadLeft(compact ? 54 : 52, ticks, fs);
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
   const n = Math.max(labels.length, 1);
   const groupW = innerW / n;
   const barW = Math.min(compact ? 12 : 18, (groupW * 0.62) / Math.max(series.length, 1));
@@ -87,13 +118,10 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
   const ariaLabel = `${series.map((x) => x.name).join('、') || '图表'}：${labels.length} 个数据点`
     + (labels.length ? `（${labels[0]} 至 ${labels[labels.length - 1]}）` : '');
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
-  // 网格线 + Y 轴刻度（标签小数位按「一格代表多少」定，见 tickDecimals）
-  const tickDec = tickDecimals(max / 4);
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
-    const val = max - (max * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}" stroke-width="1"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, tickDec)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${ticks[i]}</text>`;
   }
   // 柱子
   labels.forEach((lab, i) => {
@@ -132,20 +160,26 @@ function barChart({ labels = [], series = [], height = 240, showLegend = true, v
 
 /**
  * @param {boolean} [o.compact] 窄屏版：与 barChart 同理，viewBox 收窄、字号加大
+ * @param {number} [o.width] 显式指定 viewBox 宽度（同 barChart）：容器比 720px 窄不少时传小一点的值
  */
-function lineChart({ labels = [], series = [], height = 220, fill = true, valueUnit = '', compact = false } = {}) {
-  const W = compact ? 360 : 720;
+function lineChart({ labels = [], series = [], height = 220, fill = true, valueUnit = '', compact = false, width = 0 } = {}) {
+  const W = width || (compact ? 360 : 720);
   const H = compact ? Math.min(height, 190) : height;
-  const padL = 58, padR = compact ? 8 : 16, padT = compact ? 28 : 32, padB = compact ? 26 : 30;
+  const padR = compact ? 8 : 16, padT = compact ? 28 : 32, padB = compact ? 26 : 30;
   const fs = compact ? 12 : 11;
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
   const allVals = series.flatMap((s) => s.data.map((v) => Number(v) || 0));
   const rawMax = maxOf(allVals, 0);
   const rawMin = minOf(allVals, 0);
   const max = niceMax(rawMax);
   const min = rawMin < 0 ? -niceMax(Math.abs(rawMin)) : 0;
   const span = max - min || 1;
+  // 左边距按最宽的刻度标签算（与 barChart 同一口径）：写死 58px 时七位数标签的左边会被 viewBox 裁掉
+  const tickDec = tickDecimals(span / 4);
+  const ticks = [];
+  for (let i = 0; i <= 4; i++) ticks.push(nf(max - (span * i) / 4, tickDec));
+  const padL = axisPadLeft(58, ticks, fs);
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
   const n = labels.length;
   // 圆点 + <title> 是给鼠标悬停看具体数值的：点太多时（一年以上）横轴每个点不到 1px，730 个圆点会糊成
   // 一条粗线、<title> 也读不出是哪天。只按步长抽样保留圆点与悬停提示；折线本身仍画全部数据点，走势不变。
@@ -166,12 +200,10 @@ function lineChart({ labels = [], series = [], height = 220, fill = true, valueU
       <stop offset="100%" style="stop-color:${esc(se.color)};stop-opacity:.02"/></linearGradient>`;
   });
   s += `</defs>`;
-  const tickDec = tickDecimals(span / 4);
   for (let i = 0; i <= 4; i++) {
     const y = padT + (innerH * i) / 4;
-    const val = max - (span * i) / 4;
     s += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" style="stroke:${C.grid}"/>`;
-    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${nf(val, tickDec)}</text>`;
+    s += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" font-size="${fs}" style="fill:${C.axis}" text-anchor="end">${ticks[i]}</text>`;
   }
   series.forEach((se, si) => {
     const pts = se.data.map((v, i) => [xAt(i), yAt(v)]);
@@ -285,11 +317,12 @@ function rankBars(items = [], { valueUnit = '', max: maxOverride = null } = {}) 
     .join('');
 }
 
-/* ------------------------------ 日历热力图（记账日历） ---------------------------- */
+/* ------------------------------ 日历色阶（记账日历的格子底色） ---------------------------- */
 
 /**
- * 支出色阶（返回不透明度）：HTML 日历格与 SVG 热力图必须共用同一条，
- * 否则同一份数据在同一个页面上会呈现两种深浅。颜色统一走 CSS 变量 --expense，不写死 rgba。
+ * 支出色阶（返回不透明度）：日历格子的底色深浅由它决定（原来还有一份 SVG 热力图与它共用这条色阶，
+ * 那份热力图与上面的 HTML 日历信息完全重复且不可点，已删除）。
+ * 颜色统一走 CSS 变量 --expense，不写死 rgba。
  * @param {number} intensity 0–1（当天支出 ÷ 本月最大日支出）
  */
 function heatAlpha(intensity) {
@@ -303,72 +336,6 @@ function heatBackground(intensity) {
   return `color-mix(in srgb, var(--expense) ${(heatAlpha(intensity) * 100).toFixed(1)}%, transparent)`;
 }
 
-/**
- * @param {object} o
- * @param {string} o.month  YYYY-MM
- * @param {Array<{date:string,income:number,expense:number,count:number}>} o.days
- * @param {boolean} [o.compact] 窄屏版：格子收窄到 48（7 列正好铺满 336px 的卡片内宽，缩放比 1:1）、
- *   字号加大、金额只出整数且不画收入行。宽屏版 viewBox 是 518 宽，在 336px 的框里会被缩到 0.65 倍，
- *   日期与金额文字只剩 7–8px；页面上两版按媒体查询二选一（.chart-wide / .chart-narrow），
- *   与 barChart / lineChart 同一套机制。
- */
-function calendarHeatmap({ month, days = [], today = '', compact = false } = {}) {
-  const { firstWeekday, daysInMonth, fmtAmount } = require('./util');
-  const total = daysInMonth(month);
-  const startWd = firstWeekday(month);
-  const maxExpense = maxOf(days.map((d) => d.expense || 0), 1);
-  const map = new Map(days.map((d) => [d.date, d]));
-  const cell = compact ? 48 : 74, gapY = compact ? 4 : 6;
-  const cols = 7, rows = Math.ceil((startWd + total) / 7);
-  const W = cols * cell;
-  const rowH = compact ? cell * 0.8 : cell * 0.86;
-  const top = compact ? 18 : 22;
-  const H = rows * (rowH + gapY) + (compact ? 20 : 26);
-  const fsDay = compact ? 13 : 12;
-  const fsAmt = compact ? 11 : 10.5;
-  const padX = compact ? 2 : 3;
-  const textX = compact ? 7 : 9;
-
-  // 同上：读屏需要可访问名称
-  const ariaLabel = `${month} 的每日支出热力图：${days.length} 天有记录`;
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(ariaLabel)}" style="display:block">`;
-  ['日', '一', '二', '三', '四', '五', '六'].forEach((wd, i) => {
-    s += `<text x="${i * cell + cell / 2}" y="12" font-size="12" style="fill:${C.axis}" text-anchor="middle">${wd}</text>`;
-  });
-  for (let i = 0; i < startWd + total; i++) {
-    const col = i % 7, row = Math.floor(i / 7);
-    const dayNum = i - startWd + 1;
-    const x = col * cell + padX;
-    const y0 = top + row * (rowH + gapY);
-    const w = cell - padX * 2, h = rowH;
-    if (dayNum < 1 || dayNum > total) continue;
-    const dateStr = `${month}-${String(dayNum).padStart(2, '0')}`;
-    const d = map.get(dateStr) || { expense: 0, income: 0, count: 0 };
-    const intensity = Math.min((d.expense || 0) / maxExpense, 1);
-    // 有支出的格子走 --expense + 不透明度（与 HTML 日历格同一条色阶），没支出的保持卡片底色
-    const fillCss = d.expense > 0
-      ? `fill:var(--expense);fill-opacity:${heatAlpha(intensity)}`
-      : 'fill:var(--card-2)';
-    const isToday = dateStr === today;
-    s += `<rect x="${x}" y="${y0}" width="${w}" height="${h}" rx="8" style="${fillCss};stroke:${isToday ? C.primary : C.grid}" stroke-width="${isToday ? 1.6 : 1}"/>`;
-    s += `<text x="${x + textX}" y="${y0 + (compact ? 16 : 17)}" font-size="${fsDay}" font-weight="600" style="fill:${isToday ? C.primary : C.text}">${dayNum}</text>`;
-    if (d.count > 0) {
-      // 窄屏格子放不下带小数的金额（与 HTML 日历格的 cal-short 同一口径），收入行也不画：完整值在 title 与当天明细里
-      // 只在当天真有支出时才画支出行：只有收入 / 转账的日子原来会印出「-0.00」，看着像记了一笔 0 元支出
-      if (d.expense > 0) {
-        const amtText = compact ? `-${fmtAmount(d.expense, 0)}` : `-${fmtAmount(d.expense, d.expense >= 100000 ? 0 : 2)}`;
-        s += `<text x="${x + textX}" y="${(y0 + h - (compact ? 8 : 18)).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.expense}" font-weight="600">${amtText}</text>`;
-      }
-      // 收入行与支出行同一套小数口径（≥1000 元不带小数）：原来收入永远两位小数，发工资那天
-      // 「+18,500.00」在格子里放不下会被截成「+18,500…」，而同一格的支出已经是不带小数的
-      if (!compact && d.income > 0) s += `<text x="${x + textX}" y="${(y0 + h - 6).toFixed(1)}" font-size="${fsAmt}" style="fill:${C.income}" font-weight="600">+${fmtAmount(d.income, d.income >= 100000 ? 0 : 2)}</text>`;
-    }
-    s += `<title>${relDate(dateStr)} 支出 ${fmtAmount(d.expense)} 收入 ${fmtAmount(d.income)} 共 ${d.count} 笔</title>`;
-  }
-  s += `</svg>`;
-  return s;
-}
-
 /* --------------------------------- 进度条 --------------------------------- */
 
 function progressBar(used, total, { color = C.primary, height = 8, warn = false } = {}) {
@@ -378,4 +345,4 @@ function progressBar(used, total, { color = C.primary, height = 8, warn = false 
   return `<div class="progress" style="height:${height}px"><i style="width:${p.toFixed(1)}%;background:${esc(c)}"></i></div>`;
 }
 
-module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, calendarHeatmap, progressBar, niceMax, heatAlpha, heatBackground, COLORS: C };
+module.exports = { barChart, lineChart, donutChart, donutLegend, rankBars, progressBar, niceMax, heatAlpha, heatBackground, COLORS: C };

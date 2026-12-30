@@ -80,13 +80,15 @@
         <a class="btn btn-sm btn-ghost" href="/reports">详细报表 →</a>
       </div>
       <%# 宽屏 / 窄屏两版图表按媒体查询二选一：宽屏 SVG 在手机宽度下会被缩到 0.46 倍，坐标轴字看不清 %>
+      <%# 宽屏版显式给 width：这张卡在 grid-main 的左列（约 680px），默认 720 的 viewBox 会被缩到 0.94 倍、
+          坐标轴字掉到 10px 出头；给 640 之后接近 1:1 %>
       <% var trendLabels = trend.map(function(t){ return helpers.monthShort(t.month); }); %>
       <% var trendSeries = [
         { name: '支出', color: charts.COLORS.expense, data: trend.map(function(t){ return t.expense / 100; }) },
         { name: '收入', color: charts.COLORS.income, data: trend.map(function(t){ return t.income / 100; }) }
       ]; %>
       <div class="chart-box chart-wide">
-        <%- charts.barChart({ labels: trendLabels, series: trendSeries }) %>
+        <%- charts.barChart({ labels: trendLabels, series: trendSeries, width: 640 }) %>
       </div>
       <div class="chart-box chart-narrow">
         <%- charts.barChart({ labels: trendLabels, series: trendSeries, compact: true }) %>
@@ -98,7 +100,8 @@
         <h2>最近记录</h2>
         <a class="btn btn-sm btn-ghost" href="/transactions">全部 →</a>
       </div>
-      <%- include('partials/txn-list', { groups: recentGroups, bulk: false }) %>
+      <%# paged:false —— 首页只取最近几条、没有分页，日合计标签不能写「跨页」 %>
+      <%- include('partials/txn-list', { groups: recentGroups, bulk: false, paged: false, recentLimit: recentLimit }) %>
     </div>
 
     <div class="card">
@@ -115,7 +118,8 @@
           </div>
           <div style="flex:1;min-width:230px">
             <%- charts.donutLegend(donutItems) %>
-            <div class="tiny muted mt8">按整笔金额统计，不含 AA 分摊</div>
+            <%# 同报表页：储蓄目标存入（勾了「记一笔流水」）会记成一笔没有分类的支出，环形图里出现在「未分类」 %>
+            <div class="tiny muted mt8">按整笔金额统计，不含 AA 分摊；含储蓄目标存入（勾了「记一笔流水」的那笔）</div>
             <% if (dupNames.length) { %>
               <div class="tiny muted mt8">有分类重名（<%= dupNames.join('、') %>）：图例里按颜色区分，合计各自独立；建议到分类管理把其中一个改名</div>
             <% } %>
@@ -173,7 +177,8 @@
             <div class="mt8"><%- charts.progressBar(b.used, b.amount_cents) %></div>
             <div class="tiny muted mt8">
               <% if (b.ratio >= 100) { %>
-                已超支 <%= helpers.fmtAmount(b.used - b.amount_cents) %>
+                <%# 超支分支原来不带周期：月度与年度两行长得一模一样，用户分不清哪个是哪个 %>
+                已超支 <%= helpers.fmtAmount(b.used - b.amount_cents) %>（<%= b.rangeLabel %>）
               <% } else { %>
                 还剩 <%= helpers.fmtAmount(Number(b.amount_cents) - b.used) %>（<%= b.rangeLabel %>）
               <% } %>

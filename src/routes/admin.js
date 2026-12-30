@@ -1113,11 +1113,25 @@ router.get('/export', auth.requireLogin, (req, res) => {
   if (!ledger) return res.redirect('/');
   const ledgerId = Number(ledger.id);
   const form = fd.txFormData(ledgerId);
+  // 账单明细页的「导出」会带着当前筛选过来（?from=&to=&type=&account_id=）：把它们预填进下面的 CSV 表单。
+  // 原来不带参数，用户在明细页筛出「11 月 + 只看支出」点导出，落到这里却是默认的「本年至今 / 全部类型」，
+  // 以为导的是刚才那批。参数非法就当没传 —— 预填只是便利，真正导出时 /export/csv 还会按同一套判据再校验一遍。
+  const firstOf = (v) => (Array.isArray(v) ? v[0] : v);
+  const q = (k) => String(firstOf(req.query[k]) ?? '').trim();
+  const prefill = {
+    from: txn.isValidDate(q('from')) ? q('from') : '',
+    to: txn.isValidDate(q('to')) ? q('to') : '',
+    type: Object.hasOwn(TXN_TYPE_MAP, q('type')) ? q('type') : '',
+    kind: (q('kind') === 'expense' || q('kind') === 'income') ? q('kind') : '',
+    accountId: /^\d+$/.test(q('account_id')) ? Number(q('account_id')) : null,
+  };
+  const hasPrefill = !!(prefill.from || prefill.to || prefill.type || prefill.kind || prefill.accountId);
   // 当前库大小与界面还原上限：超出只能停容器手工换库，页面要说清楚，而不是等上传时只回一句「请求体过大」
   let dbSizeBytes = 0;
   try { dbSizeBytes = fs.statSync(DB_FILE).size; } catch { /* 读不到就不显示 */ }
   res.render('export', {
     title: '导出备份', activeNav: 'export', form, isAdmin: !!res.locals.user.is_admin,
+    prefill, hasPrefill,
     dbSizeBytes,
     restoreMaxDbBytes: restoreMaxDbBytes(),
     lastBackup: {
@@ -1193,12 +1207,20 @@ router.get('/export/csv', auth.requireLogin, auth.requireLedgerWrite, async (req
     if (!Object.hasOwn(TXN_TYPE_MAP, s)) throw new Error(`type 不是已知的流水类型（收到「${s}」）`);
     return s;
   };
+  // 收支方向（明细页的「只看支出 / 只看收入」）：buildWhere 早就支持 f.kind，导出页原来没有这个入口
+  const kindOf = (v) => {
+    const s = String(firstOf(v) ?? '').trim();
+    if (!s) return '';
+    if (s !== 'expense' && s !== 'income') throw new Error(`kind 只能是 expense 或 income（收到「${s}」）`);
+    return s;
+  };
   let f;
   try {
     f = {
       from: dateOf(req.query.from, '起始日期'),
       to: dateOf(req.query.to, '结束日期'),
       type: typeOf(req.query.type),
+      kind: kindOf(req.query.kind),
       accountId: idOf(req.query.account_id, 'account_id'),
       // 导出也认「未分类」（字面量 none，与明细 / 搜索同一口径）：原来传 none 会被 idOf 判成非法直接 400
       categoryId: u.isNoneParam(req.query.category_id) ? null : idOf(req.query.category_id, 'category_id'),

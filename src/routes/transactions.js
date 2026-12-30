@@ -191,7 +191,8 @@ router.get('/trash', auth.requireLogin, (req, res) => {
   const result = txn.listTransactions(ledgerId, {
     deleted: 'only', sort: 'deleted_desc', page: Number(req.query.page) || 1, pageSize: 40,
   });
-  res.render('trash', { title: '回收站', activeNav: 'transactions', result });
+  // 侧栏有独立的「回收站」入口（原来只能从账单明细页右上角进），高亮要跟着它走
+  res.render('trash', { title: '回收站', activeNav: 'trash', result });
 });
 
 /**

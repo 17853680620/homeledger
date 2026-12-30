@@ -10,12 +10,19 @@
   const csrf = (document.querySelector('meta[name="csrf"]') || {}).content || '';
   // 货币符号跟着站点本位币走（layout 注入了 meta[name=base-currency]）：写死 ¥ 的话，
   // 本位币改成 USD / EUR / HKD / SGD 之后，导入预览等处的合计还标着 ¥，与页面别处对不上
-  const CURRENCY_SYMBOL = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' };
+  // 表要与服务端 src/lib/util.js 的 CURRENCY_SYMBOL 一致（11 种）：少 5 种的话，本位币是 KRW / SGD / AUD / CAD / TWD
+  // 时服务端页面写 ₩、导入预览却写「KRW 」，同一笔钱两个符号
+  const CURRENCY_SYMBOL = {
+    CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥',
+    KRW: '₩', SGD: 'S$', AUD: 'A$', CAD: 'C$', TWD: 'NT$',
+  };
   const baseCur = () => {
     const m = document.querySelector('meta[name="base-currency"]');
     return (m && m.content) || 'CNY';
   };
-  const money = (cents) => (CURRENCY_SYMBOL[baseCur()] || baseCur() + ' ') + (Math.abs(Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // 不能取绝对值：导入预览里的负金额行（退款 / 负值流水）与合计都要带符号，原来一律显示成正数，
+  // 用户核对时看不出方向。格式与服务端 util.money() 一致（符号在币种符号后面）
+  const money = (cents) => (CURRENCY_SYMBOL[baseCur()] || baseCur() + ' ') + ((Number(cents) || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // inert 是 2022 年才进标准的新属性：老内核上给它赋值只是挂了个普通属性、不生效，
@@ -94,6 +101,8 @@
     el.style.cssText = 'box-shadow:var(--shadow);margin:0;min-width:220px;max-width:90vw;pointer-events:auto;cursor:pointer';
     el.innerHTML = '<span>' + esc(message) + '</span>';
     el.title = '点击关闭';
+    // 键盘与读屏用户也要能关：可聚焦 + 回车 / 空格 / Esc 关闭（原来只有 click）
+    el.tabIndex = 0;
     // 最多留 4 条：循环里连调 toast() 会叠一屏
     while (box.children.length >= 4) box.firstElementChild.remove();
     box.appendChild(el);
@@ -111,6 +120,9 @@
     el.addEventListener('mouseenter', disarm);
     el.addEventListener('mouseleave', arm);
     el.addEventListener('click', () => { disarm(); dismiss(); });
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Escape') { ev.preventDefault(); disarm(); dismiss(); }
+    });
     arm();
   }
 
@@ -1064,6 +1076,75 @@
       if (hint) hint.textContent = item.dataset.path || item.dataset.name || '';
     });
 
+    // 窄屏下保存卡排在分类栅格**之前**（initTxnSaveOrder）：填完金额就看到保存按钮，很容易没选分类直接存成
+    // 「未分类」。保存卡上显示当前分类 + 「去选择」按钮，并在没选分类时拦一下让人自己决定。
+    const saveCatRow = $('#save-cat-row');
+    const saveCatName = $('#save-cat-name');
+    const syncSaveCat = () => {
+      if (!saveCatName) return;
+      const wrap = $('#f-cat-wrap');
+      const needCat = !(wrap && wrap.classList.contains('hidden'));   // 转账 / 余额调整不需要分类
+      if (saveCatRow) saveCatRow.classList.toggle('hidden', !needCat);
+      const sel = form.querySelector('.cat-item.selected');
+      const hidden = $('#f-category');
+      saveCatName.textContent = sel ? (sel.dataset.path || sel.dataset.name || '已选择') : (hidden && hidden.value ? '已选择' : '未选择');
+    };
+    syncSaveCat();
+    // 类型切换由模板内联脚本处理（它会清空分类），延后一拍再同步
+    form.addEventListener('click', (e) => {
+      if (e.target.closest('.cat-item') || e.target.closest('[data-type]')) setTimeout(syncSaveCat, 0);
+    });
+    const saveCatGo = $('#save-cat-go');
+    if (saveCatGo) {
+      saveCatGo.addEventListener('click', () => {
+        const wrap = $('#f-cat-wrap');
+        if (wrap) wrap.scrollIntoView({ block: 'start' });
+      });
+    }
+
+    // 分类搜索：两三百个分类一次铺开（实测手机上从 2100px 铺到 4500px），找「停车」「猫粮」要滚很久。
+    // 只隐藏不匹配的项（清空输入即恢复），不改动 DOM 顺序，键盘与读屏的顺序也不变
+    const catSearch = $('#cat-search');
+    const catEmpty = $('#cat-search-empty');
+    if (catSearch) {
+      const applyCatFilter = () => {
+        const q = String(catSearch.value || '').trim().toLowerCase();
+        let shown = 0;
+        form.querySelectorAll('.cat-section').forEach((sec) => {
+          const secHidden = sec.classList.contains('hidden');
+          sec.querySelectorAll('.cat-group').forEach((g) => {
+            let hits = 0;
+            g.querySelectorAll('.cat-item').forEach((it) => {
+              const text = `${it.dataset.path || ''} ${it.dataset.name || ''} ${it.textContent || ''}`.toLowerCase();
+              const hit = !q || text.includes(q);
+              it.classList.toggle('hidden', !hit);
+              if (hit) hits++;
+            });
+            g.classList.toggle('hidden', hits === 0);
+            if (!secHidden) shown += hits;
+          });
+        });
+        if (catEmpty) catEmpty.classList.toggle('hidden', shown > 0 || !q);
+      };
+      catSearch.addEventListener('input', applyCatFilter);
+      // 切换收支类型会显示另一个 cat-section：延后一拍重新过滤一遍
+      form.addEventListener('click', (e) => {
+        if (e.target.closest('[data-type]')) setTimeout(applyCatFilter, 0);
+      });
+    }
+    form.addEventListener('submit', (e) => {
+      const wrap = $('#f-cat-wrap');
+      if (!wrap || wrap.classList.contains('hidden')) return;
+      const hidden = $('#f-category');
+      if (hidden && String(hidden.value).trim()) return;
+      if (!window.confirm('还没选分类，这笔会记成「未分类」。确定保存吗？')) {
+        e.preventDefault();
+        // 未保存守卫在 capture 阶段已经把 submitting 置真：这里撤回提交要把它重新武装起来，
+        // 否则之后点链接不再提示，填了一半的内容会静默丢掉
+        if (typeof window.hlUnsavedRearm === 'function') window.hlUnsavedRearm();
+      }
+    });
+
     // 分账行
     const splitWrap = $('#split-rows');
     const addSplit = $('#add-split');
@@ -1160,7 +1241,10 @@
 
     // 提交防重复。这里是 target 阶段、跑在全局守卫（document 冒泡阶段）之前：禁掉之后守卫看到 disabled 就 return，
     // 不会给按钮打 data-hl-guarded 标记，后退时页面从 bfcache 还原就会永远停在「保存中…」。所以自己打标记。
-    form.addEventListener('submit', () => {
+    form.addEventListener('submit', (e) => {
+      // 被前面的确认拦下（「还没选分类，确定保存吗？」点了取消）：不能把按钮留在「保存中…」，
+      // 否则用户只能整页刷新，填了一半的内容全丢
+      if (e.defaultPrevented) return;
       const btn = $('#submit-btn');
       if (btn) { btn.dataset.hlGuarded = '1'; btn.disabled = true; btn.textContent = '保存中…'; }
     });
@@ -1825,7 +1909,11 @@
     $$('[data-del-txn]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.preventDefault();
-        if (!confirm('删除这笔记录？')) return;
+        // 提示里要说清删的是哪一笔 + 去哪儿找回：一屏几笔长得像，只说「删除这笔记录」容易删错；
+        // 按钮的 aria-label 已经带了「日期 的 商家 金额」（见 partials/txn-list.ejs），直接拿来用
+        const label = String(btn.getAttribute('aria-label') || '').replace(/^删除\s*/, '').trim();
+        const msg = '删除' + (label ? '「' + label + '」' : '这笔记录') + '？删错可以在「账单明细 → 回收站」里恢复。';
+        if (!confirm(msg)) return;
         // 请求期间置灰：双击 / 网络重放会让第二次请求撞上「已经删过」，提示变成看不懂的失败
         // 本页一共几笔：删的是最后一笔时才需要去掉 page 参数
         const pageTotal = document.querySelectorAll('[data-del-txn]').length;
@@ -1834,7 +1922,7 @@
         if (res.ok) {
           // 只删 DOM 的话，页头的「共 N 笔 / 支出 / 收入 / 结余」、日期小计和批量条的勾选状态全是旧值，
           // 用户会照着错的合计做判断——整页重载最省事也最一致（滚动位置浏览器会还原）
-          toast('已删除', 'success');
+          toast('已删除，可在「账单明细 → 回收站」恢复', 'success');
           // 删的是本页最后一笔时，页码会停在空页、还提示「没有符合筛选条件的记录」：
           // 按批量删除的同一口径去掉 page 参数（transactions.js 的批量分支就是这么做的）
           laterUnlessBusy(() => {
@@ -1935,9 +2023,23 @@
     });
   }
 
+  /* ============================ 「更多筛选」按视口收起 ============================ */
+  // 明细页的筛选区在窄屏默认收起（19 个胶囊 + 一排表单会把第一笔流水挤到屏外）；宽屏保持展开。
+  // 服务端渲染的 <details open> 是默认值：无 JS 时宽屏照样展开，窄屏用户点一下标题也能展开。
+  function initFilterDetails() {
+    const box = document.getElementById('txn-filter-more');
+    if (!box) return;
+    const mq = window.matchMedia('(max-width: 820px)');
+    const sync = () => { box.open = !mq.matches; };
+    sync();
+    if (mq.addEventListener) mq.addEventListener('change', sync);
+    else if (mq.addListener) mq.addListener(sync);
+  }
+
   /* ============================ 侧栏滚动记忆 ============================ */
   function initSidebar() {
-    const sb = document.querySelector('.sidebar');
+    // 滚的是导航区而不是整条侧栏（见 app.css 的 .sidebar nav）：品牌 / 账本切换 / 页脚（主题切换）要一直看得见
+    const sb = document.querySelector('.sidebar nav') || document.querySelector('.sidebar');
     if (!sb) return;
     const KEY = 'hl-sidebar-scroll';
     // 跳转后恢复上次的内部滚动位置，菜单不会"跳回开头"
@@ -2169,6 +2271,8 @@
       // 打标记：bfcache 还原时只放开「本次会话被这个守卫禁掉的」按钮，
       // 服务端 HTML 里本来就带 disabled 的（回收站的批量按钮、非管理员的 MCP 保存）不能动。
       btn.dataset.hlGuarded = '1';
+      // 读屏与用户都看不出「已提交」：置灰之外补 aria-busy（pageshow 还原时一起摘掉）
+      btn.setAttribute('aria-busy', 'true');
       setTimeout(() => { btn.disabled = true; }, 0);
       // 同一表单的其它提交按钮也一起置灰：批量条上有 6 个动作按钮，点完「标记待报销」再点「删除」
       // 会打出两次 POST（服务端两句都执行），用户只看到后一次的提示。
@@ -2206,10 +2310,17 @@
       } catch (err) { /* 隐私模式下没有 localStorage：靠 Clear-Site-Data 那一层 */ }
       $$('[data-hl-guarded="1"]').forEach((b) => {
         b.disabled = false;
+        b.removeAttribute('aria-busy');
         delete b.dataset.hlGuarded;
         if (b.id === 'submit-btn' && submitBtnText) b.textContent = submitBtnText;
       });
     });
+  }
+
+  /** 断网 / 恢复联网时给一句提示：整页导航离线会进兜底页，页内操作会提示失败，用户不至于以为 App 坏了 */
+  function initOfflineHint() {
+    window.addEventListener('offline', () => toast('当前离线：链接暂时打不开，页内操作会提示失败', 'warn'));
+    window.addEventListener('online', () => toast('已恢复联网', 'success'));
   }
 
   /**
@@ -2218,12 +2329,6 @@
    * viewport 的 interactive-widget=resizes-content 只在 Chrome ≥108 生效（那时 innerHeight 会跟着缩，
    * 差值为 0，不会重复抬高）；iOS Safari 与老内核要靠 visualViewport 自己算。
    */
-  /** 断网 / 恢复联网时给一句提示：整页导航离线会进兜底页，页内操作会提示失败，用户不至于以为 App 坏了 */
-  function initOfflineHint() {
-    window.addEventListener('offline', () => toast('当前离线：链接暂时打不开，页内操作会提示失败', 'warn'));
-    window.addEventListener('online', () => toast('已恢复联网', 'success'));
-  }
-
   function initKeyboardOffset() {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -2256,10 +2361,6 @@
     sync();
   }
 
-  /* ============================ 服务端提示条（flash） ============================ */
-  // 设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，页头的提示条就在视口外（CSS 里是 sticky，
-  // 跟着滚）。几秒后淡出并恢复成普通块，免得长期占着顶部。只改 style，不动 DOM 结构
-  // —— <div class="flash 类型"><span>… 是青账契约用正则解析的标记，加属性或 class 都会让它失配。
   /**
    * 未保存提醒：长表单（记一笔 / 编辑 / 预算 / 周期账单 / 订阅 / 账户 / 设置）填到一半点侧栏链接、
    * 或在顶栏切账本，已填内容会静默丢失。只拦**站内导航**（链接点击与账本切换），不挂 beforeunload ——
@@ -2331,6 +2432,10 @@
     }, true);
   }
 
+  /* ============================ 服务端提示条（flash） ============================ */
+  // 设置页保存后跳 #ai / #notify 这类锚点，页面滚到目标卡片，页头的提示条就在视口外（CSS 里是 sticky，
+  // 跟着滚）。几秒后淡出并恢复成普通块，免得长期占着顶部。只改 style，不动 DOM 结构
+  // —— <div class="flash 类型"><span>… 是青账契约用正则解析的标记，加属性或 class 都会让它失配。
   function initFlash() {
     // 用后代选择器而不是直接子元素：搜索页的三条提示嵌在 .card 里（不是 .content 的直接子元素），
     // 只处理 `.content > .flash` 的话它们会永远保持 sticky、滚动时一直压在结果表上
@@ -2355,10 +2460,6 @@
   }
 
   /**
-   * 借贷台账：勾着「同时生成账户流水」时到期日没地方存（只记流水、不写台账表）。
-   * 把到期日输入框置灰并说清原因 —— 原来用户填了到期日会被静默丢掉，永远等不到提醒。
-   */
-  /**
    * 记一笔：窄屏把保存卡挪到分类栅格之前。
    * 原来只用 CSS order 改视觉顺序，读屏与键盘仍按 DOM 顺序走 —— 要滑过近两百个可聚焦的分类项才到
    * 「保存这一笔」。这里直接改 DOM 顺序（表单提交不受影响），宽屏移回原位。
@@ -2382,6 +2483,10 @@
     if (narrow.addEventListener) narrow.addEventListener('change', apply);
   }
 
+  /**
+   * 借贷台账：勾着「同时生成账户流水」时到期日没地方存（只记流水、不写台账表）。
+   * 把到期日输入框置灰并说清原因 —— 原来用户填了到期日会被静默丢掉，永远等不到提醒。
+   */
   function initDebtForm() {
     const box = document.getElementById('f-create_txn');
     const due = document.getElementById('f-due_date');
@@ -2422,6 +2527,7 @@
     initSubmitGuard();
     initPasswordToggle();
     initSidebar();
+    initFilterDetails();
     initNavDrawer();
     initNativeBack();
     initUserMenu();

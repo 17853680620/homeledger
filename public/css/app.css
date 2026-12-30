@@ -163,8 +163,18 @@ svg { vertical-align: middle; }
   padding: 18px 12px;
   /* 全面屏安全区：APK 里页面是 viewport-fit=cover，状态栏会盖住内容顶部，用它把内容让出来 */
   padding-top: calc(18px + env(safe-area-inset-top, 0px));
-  overflow-y: auto;
+  /* 横屏带刘海 / 圆角的设备（iPhone 横屏 844px 落进桌面布局、APK 横屏）：左右也要让出安全区 */
+  padding-left: max(12px, env(safe-area-inset-left, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px));
+  /* 侧栏内容在 900px 高的屏幕上装不下（实测 scrollHeight 1346 > clientHeight 900）：原来整条侧栏一起滚，
+     滚到下面品牌与账本切换被推到屏外，页脚的主题切换与用户名永远在折叠线以下（footBottom 1328）。
+     改成只有导航区自己滚（见下面 .sidebar nav），品牌 / 账本切换 / 页脚始终可见 */
+  overflow: hidden;
 }
+
+/* 导航区自己滚：左右各借 12px 内边距（配合负 margin 保持视觉位置不变），
+   好让选中态那根竖条（.nav-item.active::before 的 left:-12px）留在滚动容器内不被裁掉 */
+.sidebar nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px; margin: 0 -12px; }
 
 .brand {
   display: flex; align-items: center; gap: 10px;
@@ -187,6 +197,8 @@ svg { vertical-align: middle; }
 .ledger-switch select {
   width: 100%; border: 0; background: transparent; color: var(--text);
   font-size: var(--fs-md); font-weight: 600; font-family: var(--font); cursor: pointer; outline: none;
+  /* 名字比可用宽度长时给省略号（支持的浏览器生效；不支持的 WebView 靠「种类不拼进 option」也已经够宽） */
+  text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
 }
 
 .nav-group { margin-bottom: 6px; }
@@ -209,6 +221,11 @@ svg { vertical-align: middle; }
 .nav-item .count {
   margin-left: auto; font-size: var(--fs-xs); background: var(--expense); color: var(--on-expense);
   border-radius: var(--radius-pill); padding: 0 6px; min-width: 18px; text-align: center; line-height: 17px;
+}
+/* 顶栏铃铛的未读数：上面那条是给导航项用的（margin-left:auto 把它顶到右边），这里要贴着图标 */
+.topbar .count {
+  margin-left: 2px; font-size: var(--fs-2xs); background: var(--expense); color: var(--on-expense);
+  border-radius: var(--radius-pill); padding: 0 5px; min-width: 16px; text-align: center; line-height: 15px;
 }
 
 .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -272,8 +289,10 @@ svg { vertical-align: middle; }
 .avatar-click { cursor: pointer; transition: box-shadow .15s ease; }
 .avatar-click:hover { box-shadow: var(--ring-strong); }
 /* 窄屏：用户菜单收成纯头像圆标（断点与侧栏抽屉一致，都是 820px） */
-/* toast 的位置：JS 只负责创建与内容，top 放这里是为了让窄屏媒体查询能覆盖（内联 style 盖不住） */
-#toast-box { top: calc(18px + env(safe-area-inset-top, 0px)); }
+/* toast 的位置：JS 只负责创建与内容，top 放这里（内联 style 盖不住）。
+   顶栏实测 69px：压在顶栏上时，8 秒内点「记一笔 / 搜索 / 用户菜单」会变成「关掉 toast」——
+   原来只有窄屏避让（76px），宽屏同样会盖住，统一放在顶栏下面 */
+#toast-box { top: calc(76px + env(safe-area-inset-top, 0px)); }
 
 @media (max-width: 820px) {
   .user-menu-name, .user-menu-caret { display: none; }
@@ -281,6 +300,8 @@ svg { vertical-align: middle; }
 }
 
 .content { padding: 20px 22px 96px; max-width: 1240px; width: 100%; margin: 0 auto; }
+/* 同 .sidebar：横屏带刘海 / 圆角时左右让出安全区（桌面浏览器上 inset 为 0，值不变） */
+.content { padding-left: max(22px, env(safe-area-inset-left, 0px)); padding-right: max(22px, env(safe-area-inset-right, 0px)); }
 
 .mobile-nav { display: none; }
 
@@ -309,6 +330,9 @@ svg { vertical-align: middle; }
 .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .grid-main { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+/* 账户页按类型分组的卡片：同行卡片默认被拉成等高，只有 1 个账户的分组（现金）下面会留一大片空白。
+   各分组行数差别很大，等高没有意义 —— 让卡片只包住自己的内容 */
+.acc-groups > .card { align-self: start; }
 
 .row { display: flex; align-items: center; gap: 10px; }
 .row.wrap { flex-wrap: wrap; }
@@ -345,6 +369,22 @@ svg { vertical-align: middle; }
 .btn-danger { color: var(--expense); border-color: color-mix(in srgb, var(--expense) 35%, var(--border)); }
 .btn-danger:hover { background: var(--expense-soft); color: var(--expense); border-color: var(--expense); }
 .btn-sm { padding: 5px 10px; font-size: var(--fs-sm); border-radius: var(--radius-sm); }
+/* 纯文字的 .btn-sm 只有 23px 高（12px 字 + 上下 5px 内边距 + 边框），差 1px 够不到 WCAG 2.5.8 的 24px 下限；
+   带图标的那些本来就有 28px，不受影响 */
+.btn-sm { min-height: 24px; }
+/* 可点的 chip（筛选 / 快选 / 预设）原来只有 21px 高；窄屏早就抬到 32px（见下面媒体查询），宽屏补到 24px */
+a.chip, button.chip { min-height: 24px; }
+/* 行内文字链当操作入口时原来只有 16–18px 高（账户页的 明细 / 编辑 / 余额调整 / 停用 / 删除、预算的「修改」、
+   报表账户表的账户名、标签 chip 里的链接、提示条里的「去配置 →」、空状态里的链接）：
+   宽屏补到 WCAG 2.5.8 的 24px 下限 —— 只加 padding 不够（11px 字 + 上下 3px 只有 19–23px），用 min-height 兜住。
+   :not(.btn) —— 这些容器里也有按钮样式的链接（.btn-xs），不能被这条把内边距改掉 */
+.acc-actions a:not(.btn),
+.budget-edit,
+.table td a:not(.btn),
+.tag-chip a:not(.btn),
+.notice a:not(.btn),
+.invite-link,
+.empty a { display: inline-flex; align-items: center; min-height: 24px; padding: 0 2px; }
 /* 行内小按钮：统一尺寸并保证触屏能点得到（原来内联 padding:0 的按钮只有 ~14px 高） */
 .btn-xs { padding: 4px 8px; font-size: var(--fs-xs); min-height: 26px; min-width: 26px; border-radius: var(--radius-xs); }
 .btn-lg { padding: 11px 20px; font-size: var(--fs-lg); }
@@ -401,6 +441,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .chip.income { background: var(--income-soft); border-color: transparent; color: var(--income); }
 .chip.expense { background: var(--expense-soft); border-color: transparent; color: var(--expense); }
 .chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+/* 标签管理页的 chip 里塞了「名字 + 笔数 + 收入 + 支出 + 编辑 / 删除」：nowrap + 不换行在窄屏会把整页撑出
+   横向滚动条（实测 390px 屏上 docWidth 397 > 390）。允许换行，统计文字自然落到第二行 */
+.tag-chip { white-space: normal; flex-wrap: wrap; max-width: 100%; row-gap: 2px; }
 
 .tag-pill {
   display: inline-block; padding: 1px 7px; border-radius: var(--radius-pill);
@@ -436,6 +479,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   background: var(--card); position: sticky; top: calc(69px + env(safe-area-inset-top, 0px)); z-index: 5;
 }
 .txn-day-head .day-sum { margin-left: auto; display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
+/* 日期组的标题（h2）：读屏能按标题在一天一组之间跳转。字号跟日期条的 12px 口径对齐，
+   颜色与原来的 <span class="bold" style="color:var(--text-2)"> 一致 */
+.txn-day-head h2 { font-size: var(--fs-sm); font-weight: 650; color: var(--text-2); }
 
 .txn {
   display: flex; align-items: center; gap: 11px;
@@ -461,14 +507,19 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .txn-title .note { color: var(--muted); font-weight: 400; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .txn-sub { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .txn-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: var(--fs-lg); white-space: nowrap; }
-.txn-act { opacity: 0; transition: opacity .15s; display: flex; gap: 4px; }
-/* 键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开。
+/* 行内操作：编辑常驻显示 —— 悬停才出现的按钮在触控板 / 键盘上很难命中，用户会直接找不到入口；
+   删除仍然悬停 / 聚焦才出现：误触删除的代价最大（软删可恢复，但列表要整页重载）。
+   键盘 Tab 进来时也要看得见（否则焦点落在透明按钮上）；触屏没有 hover，单独放开。
    any-pointer: coarse —— 触屏笔记本 / 二合一设备主指针是鼠标（hover: hover），但手指照样点不到
-   靠 hover 才现形的编辑 / 删除按钮，所以只要设备带触屏就一律放开 */
-.txn:hover .txn-act, .txn:focus-within .txn-act { opacity: 1; }
-@media (hover: none), (any-pointer: coarse) { .txn-act { opacity: 1; } }
-/* 整行 opacity 会把账户名 / 标签这些次要文字一起压暗（实测 2.8–3.1:1）：只压标题与金额 */
-.txn.pending .txn-title, .txn.pending .txn-amt { opacity: .7; }
+   靠 hover 才现形的删除按钮，所以只要设备带触屏就一律放开 */
+.txn-act { display: flex; gap: 4px; }
+.txn-act .btn[data-del-txn] { opacity: 0; transition: opacity .15s; }
+.txn:hover .txn-act .btn[data-del-txn], .txn:focus-within .txn-act .btn[data-del-txn] { opacity: 1; }
+@media (hover: none), (any-pointer: coarse) { .txn-act .btn[data-del-txn] { opacity: 1; } }
+/* 整行 opacity 会把账户名 / 标签这些次要文字一起压暗（实测 2.8–3.1:1）：只压标题。
+   金额不能一起压 —— 待确认行恰恰是最需要核对的那一行，0.7 之后实测只有 2.93–3.63:1（低于 AA）；
+   状态已经由行内的「待确认」chip 承担 */
+.txn.pending .txn-title { opacity: .7; }
 
 /* 进度条 */
 .progress { background: var(--card-2); border-radius: var(--radius-pill); overflow: hidden; border: 1px solid var(--border); }
@@ -688,7 +739,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   white-space: nowrap; border: 0;
 }
 
-/* 跳到主内容：默认移出视口，聚焦时滑入。z-index 高过 toast（200）与 AI 面板（70） */
+/* 跳到主内容：默认移出视口，聚焦时滑入。z-index 300 高过抽屉（100）与 AI 面板（70）；
+   toast 为了压过语音浮层被抬到了 10000，会盖住它 —— 两者位置不重叠（toast 居中、跳链在左上角） */
 .skip-link {
   position: fixed; left: 8px; top: -60px; z-index: 300;
   padding: 9px 14px; border-radius: var(--radius-sm);
@@ -706,8 +758,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   margin-bottom: 8px; padding: 7px 12px; border-radius: var(--radius-sm);
   background: var(--primary-soft); color: var(--primary-deep); text-decoration: none; font-size: var(--fs-sm);
 }
-/* main 是 skip link 的落点、AI 面板是编程聚焦的落点：两者都不是可操作控件，不画焦点环 */
-#main:focus, .ai-panel:focus { outline: none; }
+/* main / .content 是 skip link 的落点、AI 面板是编程聚焦的落点：都不是可操作控件，不画焦点环 */
+#main:focus, #content:focus, .ai-panel:focus { outline: none; }
 
 /* --------------------------- AI 记账 --------------------------- */
 
@@ -721,7 +773,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .ai-panel {
   /* --kb 是软键盘占用的高度（app.js 的 initKeyboardOffset 写）：不抬底边的话键盘弹起时
      输入框、发送按钮和最后两条气泡都在键盘后面，用户看不见自己在打什么 */
-  position: fixed; right: 22px; bottom: calc(88px + var(--kb, 0px)); z-index: 70;
+  position: fixed; right: calc(22px + env(safe-area-inset-right, 0px)); bottom: calc(88px + var(--kb, 0px)); z-index: 70;
   width: 372px; max-width: calc(100vw - 32px); height: 520px; max-height: calc(100vh - 120px - var(--kb, 0px));
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
   box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
@@ -835,6 +887,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .nav-toggle, .nav-backdrop { display: none; }
 /* 宽屏下隐去的替换文案（窄屏媒体查询里再放开） */
 .hide-wide { display: none; }
+/* 只在窄屏出现的控件（宽屏由侧栏提供同一个入口）：窄屏媒体查询里放开 */
+.only-narrow { display: none; }
+/* 「更多筛选」的折叠标题：宽屏默认展开、标题不显示（占地方），窄屏由 app.js 收起后靠它展开 */
+.filter-summary { cursor: pointer; font-size: var(--fs-md); color: var(--text-2); padding: 4px 0; }
+@media (min-width: 821px) { .filter-summary { display: none; } }
 
 @media (max-width: 820px) {
   :root { --sidebar-w: 0px; }
@@ -857,7 +914,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
   /* 底部留 72px：底部导航 62px + 一点余量。窄屏不再叠 AI 浮钮（见本块末尾的 .ai-fab { display:none }），
      原来按「浮钮底 84px + 高 48px」留的 140px 现在多出约 70px 空白，每页底部都要滚过一段空区 */
-  .content { padding: 14px 14px calc(72px + env(safe-area-inset-bottom, 0px)); }
+  .content { padding: 14px max(14px, env(safe-area-inset-right, 0px)) calc(72px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px)); }
   .topbar { padding: 12px 14px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
   .topbar h1 { font-size: var(--fs-lg); }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
@@ -869,11 +926,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   /* 流水行：操作按钮换到第二行靠右，正文才有整行宽度（原来正文只剩 85px，字被挤成四五行） */
   .txn { flex-wrap: wrap; gap: 8px; row-gap: 2px; }
   .txn-act { flex: 0 0 100%; justify-content: flex-end; }
+  /* 商家 / 备注在窄屏会被压到只剩两个字（实测 390px：分类名不收缩、备注可无限收缩，
+     span.note 的 scrollWidth 288 / clientWidth 56）。给备注一个最小可读宽度，放不下就整行换到下一行 */
+  .txn-title { flex-wrap: wrap; }
+  .txn-title .note { flex: 1 1 8em; }
   /* 触屏目标放大到 44px：原来 39×30 容易点错（删掉一笔可比点错编辑麻烦得多） */
-  .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }
-  /* 记一笔页第一个控件（类型切换）、设置页标签、「全选本页」原来只有 24–39px */
-  .type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }
-  .check { min-height: 44px; }
   /* 日历格：gap 从 6px 收到 2px，360px 屏上每格能多出约 3px */
   .cal-grid { gap: 2px; }
   /* 图表换成窄屏版：宽屏 SVG 在这个宽度会被缩到 0.46 倍，坐标轴字看不清 */
@@ -895,17 +952,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .hide-narrow { display: none; }
   /* 宽屏下隐去的替换文案：窄屏是上下布局，「在右侧添加」会说反，窄屏换成「在下方」 */
   .hide-wide { display: inline; }
-  /* 空状态里的裸文字链只有 16px 高，手指难点（点错要去设置页改回来） */
-  .empty a { display: inline-block; padding: 8px 4px; }
-  /* 勾选框 16px 在手机上点不准：批量删除点错代价大。24px 是 WCAG 2.5.8 的下限（明细页的勾选框是裸 input、没有 label 兜热区） */
-  input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; vertical-align: -6px; }
+  .only-narrow { display: inline-flex; }
   /* iOS Safari 会把字号小于 16px 的输入框所在页面放大且不自动缩回：窄屏统一抬到 16px
      （.amount-input input 的 30px 选择器更具体，不受影响） */
   input, select, textarea { font-size: 16px; }
   /* 对比表区间列不换行后要收一点内边距，否则整表会比卡片宽 6px、冒出横向滚动条 */
   .table-compare td, .table-compare th { padding: 8px; }
-  /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域 */
-  .acc-actions a { padding: 8px 4px; }
   .table.responsive th:nth-child(n+5):not(.col-act),
   .table.responsive td:nth-child(n+5):not(.col-act) { display: none; }
 
@@ -918,7 +970,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--border);
-    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
+    padding: 5px max(4px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left, 0px));
     justify-content: space-around; align-items: flex-end;
   }
   .mobile-nav a {
@@ -935,34 +987,20 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .mobile-nav .fab .ic { width: 24px; height: 24px; }
 
   /* AI 面板：避开底部导航（入口按钮在窄屏本来就隐藏，见本块末尾的 .ai-fab { display:none }） */
-  .ai-panel { right: 12px; bottom: calc(140px + env(safe-area-inset-bottom, 0px) + var(--kb, 0px)); height: min(480px, calc(100vh - 170px - var(--kb, 0px))); }
+  .ai-panel { right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(140px + env(safe-area-inset-bottom, 0px) + var(--kb, 0px)); height: min(480px, calc(100vh - 170px - var(--kb, 0px))); }
 
   /* ---- 触控目标与可读性 ---- */
-  /* 流水行的编辑 / 删除原来只隔 4px：点偏 4px 就删一笔（软删可恢复，但列表要整页重载） */
-  .txn-act { gap: 12px; }
-  /* 分页链接原来 32px：连点两页容易点偏 */
-  .pager a, .pager span { min-width: 44px; height: 44px; }
   /* 设置页标签栏原来横向滚动且没有任何滚动提示：后几个标签（通知推送 / 站点设置 / 系统管理 / 运行信息）在屏外找不到 */
   .tabs { flex-wrap: wrap; overflow-x: visible; }
-  /* 纯文字链接原来只有约 18px 高、紧挨着 36px 的按钮：补上下内边距把可点区域撑开（行内元素的 padding 不影响行高） */
-  a.tiny { padding: 8px 4px; }
-  /* 分类 / 标签行内的编辑与删除原来各 32px 宽、只隔 4px，删除不可逆 */
-  .chip { gap: 8px; }
-  .chip .btn-xs { min-width: 40px; min-height: 40px; }
   /* 底栏文字原来只有 10px */
   .mobile-nav a { font-size: var(--fs-xs); }
   /* 提示条同理：原来按 64px 算，上沿被顶栏压住 */
   .flash { top: calc(72px + env(safe-area-inset-top, 0px)); }
-  /* toast 原来压在顶栏上（顶栏 69px），8 秒内点顶栏按钮会变成「关掉 toast」 */
-  #toast-box { top: calc(76px + env(safe-area-inset-top, 0px)); }
-  /* /ai 页内嵌面板原来固定 68vh：软键盘弹起后最后几条对话被挡住 */
-  .ai-panel-inline { height: calc(68vh - var(--kb, 0px)); }
 }
 
 @media (max-width: 520px) {
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
-  /* 裸 1fr 的最小值是内容的 min-content：往这两个网格里塞表格 / 长串时会把整页撑出横向滚动条 */
-  .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* .grid-4 / .grid-5 在 820 块里已经是两列（520 ⊂ 820），这里原来又写了一遍纯空操作，删掉 */
   .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .legend-val, .rank-val { flex: 0 0 70px; }
   .rank-name { flex: 0 0 74px; }
@@ -986,8 +1024,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .chart-narrow { display: none; }
   .cal-cell .cal-short { display: none; }
   .cal-cell .cal-full { display: inline; }
-  /* 浮层 / 浮钮 / 提示条打印时都不该出现（fixed 元素在分页打印里会每页重复） */
-  .sidebar, .topbar, .mobile-nav, .btn, .ai-fab, .ai-panel, #toast-box, .bulk-bar, .user-menu, .flash, .skip-link { display: none !important; }
+  /* 浮层 / 浮钮 / 提示条打印时都不该出现（fixed 元素在分页打印里会每页重复）。
+     顶栏要留标题：整条藏掉后印出来的纸没有标题、也看不出是哪份数据 —— 只留 .topbar-title，
+     其余（菜单按钮 / 搜索 / AI / 记一笔 / 用户菜单）照旧隐藏 */
+  .topbar { display: block !important; position: static; border: 0; padding: 0 0 8px; background: none; }
+  .topbar > *:not(.topbar-title) { display: none !important; }
+  .sidebar, .mobile-nav, .btn, .ai-fab, .ai-panel, #toast-box, .bulk-bar, .user-menu, .flash, .skip-link { display: none !important; }
   .content { padding: 0; }
   .card { box-shadow: none; }
   /* 长卡片（导入历史、报表明细）原来 break-inside: avoid 会被整块推到下一页、留大片空白甚至丢内容 */
@@ -1045,9 +1087,43 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   margin-bottom: 16px;
 }
 @media (max-width: 820px) {
-  /* 高度必须减去键盘高度：这条规则在另一处 @media (max-width: 820px) 之后，同特异性、靠后的会覆盖
-     前面那条 calc(68vh - var(--kb))，写死 68vh 就把软键盘避让废掉了 */
+  /* /ai 页内嵌面板：高度必须减去键盘高度（写死 68vh 时软键盘弹起后最后几条对话被挡住） */
   .ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }
+}
+
+/* 软键盘弹起时收起底栏：底栏是 position:fixed; bottom:0，布局视口被键盘压缩后它紧贴键盘上沿，
+   而浏览器把焦点输入框滚进视口时不考虑 fixed 浮层 —— 输入框正好落在底栏后面，用户看不见自己在打什么。
+   打字时底栏本来也用不到（AI 面板已经用 --kb 处理了它自己的浮层）。 */
+body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }
+.mobile-nav { transition: transform .15s ease; }
+
+/* 触控目标：窄屏与触屏设备共用同一套尺寸。
+   触屏设备不只是窄屏：iPhone 横屏 844px、平板横屏都过了 820px 的断点，整块窄屏规则失效 ——
+   退回桌面布局后流水行的编辑 / 删除从 44px 掉回 28px、分页 32px、按钮 26–36px，而误触删除的代价最大。
+   原来这两套规则各写一遍（820 块一份、pointer: coarse 块一份），coarse 那份还漏了 5 条
+   （.txn-act 间距、分页、勾选框、类型切换 / 标签、chip 里的编辑删除），
+   结果横屏触屏上「点偏 4px 就删一笔」的风险原样存在。合并成一个媒体查询后改一处就够。 */
+@media (max-width: 820px), (pointer: coarse) {
+  /* 流水行的编辑 / 删除原来只隔 4px：点偏 4px 就删一笔（软删可恢复，但列表要整页重载） */
+  .txn-act { gap: 12px; }
+  .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }
+  /* 分页链接原来 32px：连点两页容易点偏 */
+  .pager a, .pager span { min-width: 44px; height: 44px; }
+  /* 记一笔页第一个控件（类型切换）、设置页标签、「全选本页」原来只有 24–39px */
+  .type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }
+  .check { min-height: 44px; }
+  /* 勾选框 16px 在手机上点不准：批量删除点错代价大。24px 是 WCAG 2.5.8 的下限（明细页的勾选框是裸 input、没有 label 兜热区） */
+  input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; vertical-align: -6px; }
+  /* 纯文字链接原来只有约 18px 高、紧挨着 36px 的按钮：补上下内边距把可点区域撑开（行内元素的 padding 不影响行高） */
+  a.tiny { padding: 8px 4px; }
+  /* 账户行的「明细 / 编辑 / 余额调整」是纯文字链，手机上点不准：加大点击区域。
+     :not(.btn) 与上面宽屏那条同特异性，靠后的这条在窄屏 / 触屏上生效 */
+  .acc-actions a:not(.btn) { padding: 8px 4px; }
+  /* 空状态里的裸文字链只有 16px 高，手指难点（点错要去设置页改回来） */
+  .empty a { display: inline-block; padding: 8px 4px; }
+  /* 分类 / 标签行内的编辑与删除原来各 32px 宽、只隔 4px，删除不可逆 */
+  .chip { gap: 8px; }
+  .chip .btn-xs { min-width: 40px; min-height: 40px; }
   /* 触控目标补齐：底栏 47px、FAB 48px、行内操作 44px 都已达标，其余控件原来只有 24–38px。
      iOS 44pt / Material 48dp 是主操作的标准；次要控件抬到 32–36px，既够得着又不把窄屏挤满 */
   .ai-icon-btn { min-width: 40px; min-height: 40px; }   /* 再大就把输入框挤没了 */
@@ -1058,29 +1134,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
   .ai-talk { min-height: 44px; }
   .ai-send { min-width: 44px; min-height: 44px; }
   .ai-actions .ai-confirm-btn, .ai-actions .ai-cancel-btn { min-height: 44px; }
-  /* 窄屏不再叠 AI 浮钮：底栏已有 AI 入口（AI 只留一个入口），而浮钮固定在右下角、
+  /* 不再叠 AI 浮钮：底栏已有 AI 入口（AI 只留一个入口），而浮钮固定在右下角、
      正好盖住列表页右对齐的金额。/ai 页仍内嵌同一个面板，功能不受影响 */
-  .ai-fab { display: none; }
-}
-
-/* 软键盘弹起时收起底栏：底栏是 position:fixed; bottom:0，布局视口被键盘压缩后它紧贴键盘上沿，
-   而浏览器把焦点输入框滚进视口时不考虑 fixed 浮层 —— 输入框正好落在底栏后面，用户看不见自己在打什么。
-   打字时底栏本来也用不到（AI 面板已经用 --kb 处理了它自己的浮层）。 */
-body.kb-open .mobile-nav { transform: translateY(120%); pointer-events: none; }
-.mobile-nav { transition: transform .15s ease; }
-
-/* 触屏设备（不只是窄屏）：iPhone 横屏 844px、平板横屏都过了 820px 的断点，整块窄屏规则失效 ——
-   退回桌面布局后流水行的编辑 / 删除从 44px 掉回 28px、分页 32px、按钮 26–36px，
-   而误触删除的代价最大。底栏在横屏下不显示，AI 入口在侧栏，所以浮钮也照旧收掉。 */
-@media (pointer: coarse) {
-  .txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }
-  .ai-icon-btn { min-width: 40px; min-height: 40px; }
-  .nav-toggle, .user-menu-btn { min-width: 44px; min-height: 44px; }
-  .btn-sm, .btn-xs { min-height: 36px; }
-  a.chip, button.chip { min-height: 32px; }
-  .ai-talk { min-height: 44px; }
-  .ai-send { min-width: 44px; min-height: 44px; }
-  .ai-actions .ai-confirm-btn, .ai-actions .ai-cancel-btn { min-height: 44px; }
   .ai-fab { display: none; }
 }
 
@@ -1172,6 +1227,10 @@ body.readonly a[href*="/edit"],
 body.readonly a[href="/import"],
 body.readonly a[href^="/export/"],
 body.readonly form[action^="/export"] { display: none !important; }
+
+/* 跳到「记一笔」的链接（借贷页的「先补记这笔借出 / 借入」）：只读成员点了只会跳 403 整页错误。
+   侧栏与日历的入口在模板里按 canWrite 处理了，这条兜住其余页面将来加的同类链接 */
+body.readonly a[href^="/transactions/new"] { display: none !important; }
 
 /* 行内勾选框对只读成员没有意义（没有任何批量操作可做）：一并收掉 */
 body.readonly .bulk-item,

@@ -1,6 +1,15 @@
 <%
   var prevM = helpers.addMonths(month, -1);
   var nextM = helpers.addMonths(month, 1);
+  // 窄屏格子里放不下七位数金额（实测 390px：-1,000,087 的 scrollWidth 59 > clientWidth 40，被截成「-1,000,08…」）。
+  // 窄屏版到 1 万元就改「万」缩写，完整值在格子的 title 与当天明细里
+  var calShort = function(cents){
+    var n = Math.abs(Number(cents || 0)) / 100;
+    if (n >= 100000000) return (n / 100000000).toFixed(1) + '亿';
+    if (n >= 1000000) return (n / 10000).toFixed(0) + '万';
+    if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+    return helpers.fmtAmount(cents, 0);
+  };
 %>
 
 <%# 窄屏放不下「月份切换 + 本月收支」两排：外层必须能换行，否则整页被顶出横向滚动条 %>
@@ -39,24 +48,13 @@
                style="text-decoration:none;color:inherit;<%= c.expense ? 'background:' + charts.heatBackground(Math.min(c.expense / (maxExpense || 1), 1)) : '' %>">
               <span class="d"><%= c.day %></span>
               <%# 窄屏格子放不下带小数的金额（-121.82 会被截成 -121…），窄屏只出整数部分，完整值在当天明细里 %>
-              <% if (c.expense) { %><span class="e">-<span class="cal-short"><%= helpers.fmtAmount(c.expense, 0) %></span><span class="cal-full"><%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span></span><% } %>
-              <% if (c.income) { %><span class="i">+<span class="cal-short"><%= helpers.fmtAmount(c.income, 0) %></span><span class="cal-full"><%= helpers.fmtAmount(c.income, c.income >= 100000 ? 0 : 2) %></span></span><% } %>
+              <% if (c.expense) { %><span class="e">-<span class="cal-short"><%= calShort(c.expense) %></span><span class="cal-full"><%= helpers.fmtAmount(c.expense, c.expense >= 100000 ? 0 : 2) %></span></span><% } %>
+              <% if (c.income) { %><span class="i">+<span class="cal-short"><%= calShort(c.income) %></span><span class="cal-full"><%= helpers.fmtAmount(c.income, c.income >= 100000 ? 0 : 2) %></span></span><% } %>
             </a>
           <% } %>
         <% }); %>
       </div>
       <div class="tiny muted">颜色越深表示当天支出越多 · 蓝色边框是今天</div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><h2>本月热力分布</h2></div>
-      <%# 宽屏版 viewBox 518 宽，在 336px 的卡片里会被缩到 0.65 倍、日期与金额只剩 7–8px：窄屏换 compact 版 %>
-      <div class="chart-box chart-wide">
-        <%- charts.calendarHeatmap({ month: month, days: days, today: today }) %>
-      </div>
-      <div class="chart-box chart-narrow">
-        <%- charts.calendarHeatmap({ month: month, days: days, today: today, compact: true }) %>
-      </div>
     </div>
   </div>
 
@@ -107,7 +105,7 @@
             </div>
             <%# 行内「编辑」：原来右侧只能看不能动，发现一笔记错了要自己记住日期再去明细页翻出来改 %>
             <% if (ledger && canWrite(ledger.role)) { %>
-              <div class="txn-act" style="opacity:1">
+              <div class="txn-act">
                 <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit?back=<%= encodeURIComponent('/calendar?month=' + month + '&date=' + selected) %>">编辑</a>
               </div>
             <% } %>

@@ -289,7 +289,7 @@ app.use(parseBody(smallJson, jsonParser));
 
 // 安全响应头。不设 X-Frame-Options / frame-ancestors：飞牛桌面需要把应用内嵌进 iframe；
 // 跨站 iframe 拿不到 SameSite=Lax 的会话 Cookie，登录态不会被点击劫持。
-// CSP 用每请求生成的 nonce：视图里有 11 处内联 <script> 与 jsonForScript 注入的数据脚本，
+// CSP 用每请求生成的 nonce：视图里有 19 处内联 <script> 与 jsonForScript 注入的数据脚本，
 // 用 'unsafe-inline' 等于把这层防护整个关掉，所以内联 <script> 在模板里自带 nonce="<%= cspNonce %>"
 //（渲染出口**不能**自动补 —— 那样被注入的脚本也会被补上，等于不拦）。
 //   · 不写 script-src-attr：模板里的内联 onclick / onchange 已全部改成 app.js 按 data 属性绑定；
@@ -307,7 +307,7 @@ app.use((req, res, next) => {
   res.locals.cspNonce = nonce;
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    // 内联 <script> 靠模板里写的 nonce="<%= cspNonce %>" 放行（视图里共 11 个），
+    // 内联 <script> 靠模板里写的 nonce="<%= cspNonce %>" 放行（视图里共 19 个，数字会漂：以 test:static 的扫描为准），
     // 所以被注入的内联脚本拿不到 nonce、会被浏览器拦下 —— 这才是 CSP 对内联 XSS 的真正闭环。
     // ⚠️ 别再回到「渲染出口自动补 nonce」：那样注入的脚本也会被补上，等于不拦。
     `script-src 'self' 'nonce-${nonce}'`,

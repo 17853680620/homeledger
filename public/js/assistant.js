@@ -510,10 +510,16 @@
   /** 金额按币种显示符号：写死 ¥ 的话，本位币不是 CNY 的站点与外币条目都会标错 */
   function fmtCents(c, currency) {
     const cur = String(currency || baseCurrency()).toUpperCase();
-    const known = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥' }[cur];
+    // 表要与服务端 src/lib/util.js 的 CURRENCY_SYMBOL 一致（11 种），少 5 种时外币条目会标成「KRW 」而不是 ₩
+    const known = {
+      CNY: '¥', USD: '$', EUR: '€', GBP: '£', HKD: 'HK$', JPY: '¥',
+      KRW: '₩', SGD: 'S$', AUD: 'A$', CAD: 'C$', TWD: 'NT$',
+    }[cur];
     // 未知币种要拼进 innerHTML：必须转义（服务端 normalizeItem 已收敛成 3 位字母，这里是第二道）
     const sym = known || `${esc(cur)} `;
-    return sym + (Number(c || 0) / 100).toFixed(2);
+    // 用 toLocaleString 而不是 toFixed：大额（房贷 / 理财）在草稿卡里原来没有千分位，
+    // 与账单明细、导入预览（都用千分位）显示成两种样子，核对金额时容易看错位
+    return sym + ((Number(c || 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   }
 
   /** 暂填账户的下拉：选项来自 data.accounts（只在有暂填条目时才非空），选中项是服务端暂填的那个 */

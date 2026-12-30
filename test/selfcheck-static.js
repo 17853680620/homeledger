@@ -552,7 +552,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const layout = fs.readFileSync(path.join(ROOT, 'src/views/layout.ejs'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'public/css/app.css'), 'utf8');
   ok('有「跳到主内容」链接且落点能接住焦点',
-    /class="skip-link" href="#main"/.test(layout) && /<main class="main" id="main" tabindex="-1">/.test(layout) && /\.skip-link \{/.test(css), '');
+    /class="skip-link" href="#content"/.test(layout) && /<main class="main" id="main" tabindex="-1">/.test(layout)
+    && /<div class="content" id="content" tabindex="-1">/.test(layout) && /\.skip-link \{/.test(css), '');
   ok('AI 对话区是 log 语义（读屏能听到 AI 的回复）', /id="aiMsgs"[^>]*role="log"/.test(layout), '');
 }
 
@@ -1533,8 +1534,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && charts.includes('const max = niceMax(maxOf(allVals, 0));')
     && charts.includes('const rawMax = maxOf(allVals, 0);')
     && charts.includes('const rawMin = minOf(allVals, 0);')
-    && charts.includes('maxOf(items.map((i) => Math.abs(Number(i.value) || 0)), 1)')
-    && charts.includes('maxOf(days.map((d) => d.expense || 0), 1)'), '');
+    && charts.includes('maxOf(items.map((i) => Math.abs(Number(i.value) || 0)), 1)'), '');
+  // 原来还有一条 maxOf(days.map(...))，属于已删除的 SVG 日历热力图（见第七十批）
 }
 
 // 第三十三批：净资产走势改 SQL 侧按天聚合 + 报表走势降采样
@@ -2132,8 +2133,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     budgetsView.includes('<% if (canWrite(ledger && ledger.role)) { %><a href="#" class="budget-edit"'), '');
   ok('空状态按只读分文案（只读成员看不到「记一笔」与 AI 入口）',
     listPartial.includes('你在这个账本只能浏览，不能记账'), '');
-  ok('明细页「导出」按只读隐藏',
-    txView.includes('<% if (canWrite(ledger && ledger.role)) { %><a class="btn btn-sm" href="/export">导出</a>'), '');
+  ok('明细页「导出」按只读隐藏，并且带上当前筛选（导出页按这些参数预填 CSV 表单）',
+    txView.includes("if (expFrom) expQs.push('from=' + encodeURIComponent(expFrom));")
+    && txView.includes("if (f.accountId) expQs.push('account_id=' + encodeURIComponent(f.accountId));")
+    && txView.includes('<% if (canWrite(ledger && ledger.role)) { %><a class="btn btn-sm" href="/export<%= expQs.length'), '');
   ok('AI 确认记入失败不甩英文原文，并说明结果未知',
     assistantJs.includes('这几笔是否已入账不确定') && assistantJs.includes("e.name === 'AbortError'"), '');
   ok('报表月份写法不对时给出提示（原来静默退回本月）',
@@ -2301,15 +2304,16 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && appJs.includes('drawerLocked'), '');
   ok('单笔删除后去掉 page 参数再重载（不会停在空页）',
     appJs.includes("u.searchParams.delete('page'); location.replace(u.toString())"), '');
-  ok('toast 的位置交给 CSS（内联 style 会盖掉窄屏媒体查询）',
-    !appJs.includes("top:18px;top:calc(18px") && css.includes('#toast-box { top: calc(18px')
-    && css.includes('#toast-box { top: calc(76px'), '');
+  ok('toast 的位置交给 CSS，并且不压在顶栏上（内联 style 会盖掉媒体查询；顶栏 69px，8 秒内点顶栏按钮会变成「关掉 toast」）',
+    !appJs.includes("top:18px;top:calc(18px") && css.includes('#toast-box { top: calc(76px')
+    && !css.includes('#toast-box { top: calc(18px'), '');
   ok('窄屏触控目标与可读性',
     css.includes('.txn-act { gap: 12px; }') && css.includes('.pager a, .pager span { min-width: 44px; height: 44px; }')
     && css.includes('.tabs { flex-wrap: wrap; overflow-x: visible; }') && css.includes('a.tiny { padding: 8px 4px; }')
     && css.includes('.chip .btn-xs { min-width: 40px; min-height: 40px; }')
     && css.includes('.mobile-nav a { font-size: var(--fs-xs); }')
-    && css.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); }'), '');
+    // .ai-panel-inline 的高度只剩一处（带 min-height 的那条），见第一百二十八批
+    && css.includes('.ai-panel-inline { height: calc(68vh - var(--kb, 0px)); min-height: 360px; margin-bottom: 12px; }'), '');
   ok('日历热力底色上限降到 14%（浅色主题下最深格的金额文字对比度不够）',
     chartsJs.includes('0.06 + i * 0.08') && !chartsJs.includes('0.06 + i * 0.16'), '');
 }
@@ -2436,23 +2440,21 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && schedulerJs.includes('`recurring:catchup:${rule.id}:${from}~${to}`'), '');
 }
 
-// 第七十批：日历热力图的窄屏 compact 版
+// 第七十批：日历热力图的窄屏 compact 版 —— 2026-12-30 整块删除
+// （热力图与它上面的 HTML 日历视图是同一份数据的第二遍渲染：同样的月份网格、同样的金额、同样的色阶，
+//   而且 SVG 版不可点、坐标轴文字还会被缩到 8px 左右。留一条守卫，防止有人再把第二份月历加回来）
 {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   const chartsJs = read('src/lib/charts.js');
   const calendarView = read('src/views/calendar.ejs');
 
-  ok('热力图有 compact 版：格子收窄到 48、字号加大（宽屏 518 宽在 336px 里会被缩到 0.65 倍）',
-    chartsJs.includes("function calendarHeatmap({ month, days = [], today = '', compact = false } = {})")
-    && chartsJs.includes('const cell = compact ? 48 : 74')
-    && chartsJs.includes('const fsDay = compact ? 13 : 12') && chartsJs.includes('const fsAmt = compact ? 11 : 10.5'), '');
-  ok('窄屏只出整数金额、不画收入行（完整值在 title 与当天明细里）',
-    chartsJs.includes('const amtText = compact ? `-${fmtAmount(d.expense, 0)}`')
-    && chartsJs.includes('if (!compact && d.income > 0)'), '');
-  ok('日历页两版按媒体查询二选一（chart-wide / chart-narrow）',
-    calendarView.includes('<div class="chart-box chart-wide">')
-    && calendarView.includes('<div class="chart-box chart-narrow">')
-    && calendarView.includes('charts.calendarHeatmap({ month: month, days: days, today: today, compact: true })'), '');
+  ok('日历页只有一份月历：SVG 热力图已删除，charts.js 不再导出 calendarHeatmap',
+    !chartsJs.includes('calendarHeatmap')
+    && !calendarView.includes('chart-box')
+    && !calendarView.includes('本月热力分布'), '');
+  ok('日历格子的色阶仍然走 heatBackground（HTML 格子靠它上色，删热力图不能把这条带走）',
+    chartsJs.includes('function heatBackground(intensity)')
+    && calendarView.includes('charts.heatBackground('), '');
 }
 
 // 第七十一批：数字型筛选参数非法 / 重复时不再静默丢弃
@@ -2801,7 +2803,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const dbJs = read('src/db.js');
 
   ok('首页的「最近 8 笔」走 listRecent（不跑 count + sum 聚合，口径与列表一致）',
-    dashJs.includes('const recent = txn.listRecent(ledgerId, 8);')
+    // 条数抽成 RECENT_LIMIT 并传给视图：列表里的口径标签要跟实际条数一致
+    dashJs.includes('const RECENT_LIMIT = 8;')
+    && dashJs.includes('const recent = txn.listRecent(ledgerId, RECENT_LIMIT);')
+    && dashJs.includes('recentLimit: RECENT_LIMIT,')
     && txnJs.includes('function listRecent(ledgerId, limit = 8) {')
     && txnJs.includes('WHERE t.ledger_id = ? AND t.deleted_at IS NULL ORDER BY t.txn_date DESC, t.id DESC LIMIT ?')
     && txnJs.includes('listTransactions, listRecent, findBrokenRuleItem, groupByDate, getTransaction,'), '');
@@ -3064,7 +3069,15 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const listView = read('src/views/partials/txn-list.ejs');
 
   ok('触屏设备（不只是窄屏）也有 44px 触控目标：横屏一过 820px 断点就退回 28px，误触删除的代价最大',
-    cssJs.includes('@media (pointer: coarse)') && cssJs.includes('.txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }'), '');
+    // 2026-12-30：窄屏块与 pointer:coarse 块合并成一个媒体查询（原来各写一份，coarse 那份还漏了 5 条）
+    cssJs.includes('@media (max-width: 820px), (pointer: coarse)')
+    && cssJs.includes('.txn-act .btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--fs-lg); }')
+    && cssJs.includes('.txn-act { gap: 12px; }')
+    && cssJs.includes('input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; vertical-align: -6px; }')
+    && cssJs.includes('.type-tabs a, .type-tabs button, .tabs a { min-height: 44px; }')
+    && cssJs.includes('.check { min-height: 44px; }')
+    && cssJs.includes('.chip { gap: 8px; }')
+    && !cssJs.includes('@media (pointer: coarse) {'), '');
   ok('AI 面板的模态框锁也覆盖 skip-link（它是 body 的直接子元素，不锁的话焦点能 Tab 出去）',
     asstJs.includes("document.querySelector('.skip-link')"), '');
   ok('分类 emoji 与通知图标标为装饰（aria-hidden），通知级别用文字表达',
@@ -3231,8 +3244,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('账本页点「编辑」跳过来后焦点落在编辑表单上（给容器而不是输入框：手机上不弹软键盘）',
     ledgersView.includes('id="edit-<%= l.id %>" tabindex="-1"')
     && ledgersView.includes('el.focus({ preventScroll: true });'), '');
-  ok('带触屏的设备一律放开流水行的编辑 / 删除（主指针是鼠标时 hover: none 不成立）',
-    css.includes('@media (hover: none), (any-pointer: coarse) { .txn-act { opacity: 1; } }'), '');
+  ok('带触屏的设备一律放开流水行的删除按钮（主指针是鼠标时 hover: none 不成立）；编辑常驻显示',
+    css.includes('@media (hover: none), (any-pointer: coarse) { .txn-act .btn[data-del-txn] { opacity: 1; } }')
+    && css.includes('.txn-act .btn[data-del-txn] { opacity: 0;')
+    && !css.includes('.txn-act { opacity: 0;'), '');
   ok('只靠 title 传达的口径补了只给读屏的文本（分类近一年金额、日合计只算本页）；关于页假按钮标成不可用',
     css.includes('.sr-only {')
     && catView.includes('<span class="sr-only">近一年 <%= c.stat.cnt %> 笔，共 <%= helpers.fmtAmount(c.stat.total) %></span>')
@@ -3380,8 +3395,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('还款 / 账单日提醒里的金额用站点本位币（账户 currency 只是标签）',
     schedJs.includes('const amountText = (cents) => `${fmtAmount(cents)}（${txn.baseCurrency()}）`;')
     && !schedJs.includes('amountText(debt, a.currency)'), '');
-  ok('外币行补「折合本位币」；账户币种标明只是标签；订阅月均 / 全年带币种',
-    txnList.includes('折合 <%= helpers.money(Math.abs(Number(t.amount_base_cents || 0)), baseCurrency) %>')
+  ok('外币行主数字给折合本位币、原币金额放在下面那行（列表按本位币排序、小计与页头合计也都按本位币算）；账户币种标明只是标签；订阅月均 / 全年带币种',
+    txnList.includes('helpers.fmtAmount(Math.abs(Number(t.amount_base_cents || 0)))')
+    && txnList.includes('<%= t.currency %> <%= helpers.fmtAmount(amtValue) %>')
     && accView.includes('只是标签：余额与额度一律按站点本位币')
     && accView.includes('<%= a.currency %>（仅标签）')
     && subView.includes('月均 <%= helpers.money(it.monthly_cents, it.currency) %>')
@@ -4007,11 +4023,18 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('环形图不再算出负的 dasharray（SVG 会忽略非法值，那一段就画成整圈把别的分类盖住）',
     charts.includes('const gap = Math.min(2, len * 0.25);') && charts.includes('const dash = Math.max(len - gap, 0);')
     && charts.includes('if (dash < 0.3) return;'), '');
-  ok('日历热力只在当天真有支出时画支出行（只有收入 / 转账的日子原来印「-0.00」）',
-    charts.includes('只在当天真有支出时才画支出行') && charts.includes('if (d.expense > 0) {'), '');
+  ok('日历格只在当天真有支出时才画支出行（只有收入 / 转账的日子不能印「-0.00」；SVG 热力图已删，判据落在 HTML 格子上）',
+    read('src/views/calendar.ejs').includes('<% if (c.expense) { %><span class="e">')
+    && !charts.includes('calendarHeatmap'), '');
   ok('Y 轴刻度标签按「一格代表多少」定小数位（原来一律取整，1 元以内的数据印成「1 / 0 / 0 / 0 / 0」）',
-    charts.includes('function tickDecimals(step) {') && charts.includes('nf(val, tickDec)')
+    charts.includes('function tickDecimals(step) {')
+    && charts.includes('ticks.push(nf(max - (max * i) / 4, tickDec))')
+    && charts.includes('ticks.push(nf(max - (span * i) / 4, tickDec))')
     && !charts.includes('text-anchor="end">${nf(val, 0)}</text>'), '');
+  ok('Y 轴左边距按最宽的刻度标签算（七位数金额的标签原来会被 viewBox 裁掉左边）',
+    charts.includes('function axisPadLeft(base, ticks, fs) {')
+    && charts.includes('const padL = axisPadLeft(')
+    && charts.includes('text-anchor="end">${ticks[i]}</text>'), '');
   ok('首页环形图与图例同一个分母：超过 8 个分类时补「其余 N 个分类」',
     dashView.includes('var donutItems = cats.slice(0, 8).map(') && dashView.includes("donutItems.push({ name: '其余 '")
     && dashView.includes('charts.donutLegend(donutItems)') && !dashView.includes('donutLegend(donutItems, cur.expense / 100)')
@@ -4275,9 +4298,10 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   const debts = read('src/views/debts.ejs');
   const layout = read('src/views/layout.ejs');
   const blank = read('src/views/layout-blank.ejs');
-  ok('已读通知不再整行压暗；待确认流水只压标题与金额',
+  ok('已读通知不再整行压暗；待确认流水只压标题（金额压到 0.7 只有 2.93–3.63:1，低于 AA）',
     notif.includes('改成在时间后面标「已读」') && !notif.includes("n.is_read ? 'opacity:.62' : ''")
-    && css.includes('.txn.pending .txn-title, .txn.pending .txn-amt { opacity: .7; }'), '');
+    && css.includes('.txn.pending .txn-title { opacity: .7; }')
+    && !css.includes('.txn.pending .txn-amt'), '');
   ok('网格里的卡片间距交给 gap（原来 margin 与 gap 叠成 32px）',
     css.includes('.grid-2 > .card, .grid-3 > .card, .grid-4 > .card, .grid-5 > .card { margin-bottom: 0; }')
     && css.includes('.txn-side > .card { margin-bottom: 0; }')
@@ -4524,7 +4548,8 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
   ok('移除不存在的成员给提示；导入历史超过 20 条时说明总数；失败明细措辞改准',
     adm.includes("if (!m) { res.flash('error', '成员不存在或已被移出'); return res.redirect('/members'); }")
     && adm.includes('const jobsTotal = Number(get(') && impView.includes('共 <%= jobsTotal %> 条')
-    && impView.includes('其余未保存（当时只保留前 200 条）') && impFailView.includes('其余未保存）'), '');
+    && impView.includes("'，其余未保存' + (j.failed > 200 ? '（当时只保留前 200 条）' : '')")
+    && impFailView.includes('其余未保存）'), '');
   ok('报表净资产走势的说明含借贷应收 / 应付',
     repView.includes('并含借贷应收 / 应付'), '');
 }
@@ -4613,8 +4638,9 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     asJs.includes('data.sentImages = sentImages') && asJs.includes('截图还留在「账单截图」里')
     && asJs.includes('function manualHref(it) {') && asJs.includes('到「记一笔」补录')
     && asJs.includes('点条目可以带预填到「记一笔」补录'), '');
-  ok('截图库：未关联截图写明怎么留着用',
-    attView.includes('用「上传截图」重新选一次'), '');
+  ok('截图库：未关联截图写明怎么留着用（指向编辑页底部的「关联到这一笔」，不是重新上传）',
+    attView.includes('点「关联到这一笔」把它挂上去')
+    && !attView.includes('用「上传截图」重新选一次'), '');
 }
 
 // 第一百五十批：口径与交互小项（订阅待扣按期数 / 本位币下拉同判据 / 切主题不丢标签 / 待确认筛选 / 小结截断说明）
@@ -4678,8 +4704,12 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     appJs.includes('window.hlInitLightbox = initLightbox;') && appJs.includes("img.setAttribute('data-zoom-bound', '1')"), '');
   ok('AI 面板：重写气泡后焦点交回气泡；部分失败时截图张数按剩下的算',
     asJs.includes('bubble.tabIndex = -1;') && asJs.includes('next.sentImages = (next.images || []).length;'), '');
-  ok('明细页 chip 的选中态有 aria-current、整排有组名',
-    txnView.includes('aria-current="true"') && txnView.includes('role="group" aria-label="快捷筛选"'), '');
+  ok('明细页 chip 的选中态有 aria-current；筛选分成三组各有组名（同一个组里不能有两个 aria-current）',
+    txnView.includes('aria-current="true"')
+    && txnView.includes('role="group" aria-label="快捷筛选：时间范围"')
+    && txnView.includes('role="group" aria-label="快捷筛选：类型与状态"')
+    && txnView.includes('role="group" aria-label="快捷筛选：来源"')
+    && txnView.includes('<details class="filter-more" id="txn-filter-more" open>'), '');
   ok('截图库：未关联提示按写权限给不同说法',
     attView.includes('canWrite(ledger && ledger.role)') && attView.includes('请让有编辑权限的成员'), '');
   ok('设置页：本位币下拉 aria-describedby 指向原因；旧 help 文案与判据一致',

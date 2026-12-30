@@ -62,7 +62,10 @@ router.get('/', auth.requireLogin, (req, res) => {
   });
 
   // 只要 8 行：走 listRecent，不跑 listTransactions 的 count + sum（那是整本账扫一遍，20 万行约 216ms）
-  const recent = txn.listRecent(ledgerId, 8);
+  // 条数抽成常量并传给视图：列表里「最近 8 条」的口径标签要跟实际条数一致（首页没有分页，
+  // 日合计标签不能写「跨页」）
+  const RECENT_LIMIT = 8;
+  const recent = txn.listRecent(ledgerId, RECENT_LIMIT);
   // 按日期分组：最近 8 笔常常跨好几天，原来模板把它们全挂在最新一天的标题下，用户会照着错的日期核对金额。
   // groupByDate 内部会补「关联了几张截图」，不用再单独调一次 attachCounts。
   const recentGroups = txn.groupByDate(recent);
@@ -102,6 +105,7 @@ router.get('/', auth.requireLogin, (req, res) => {
     cats,
     overview,
     budgets,
+    recentLimit: RECENT_LIMIT,
     recent,
     recentGroups,
     todayExpense,

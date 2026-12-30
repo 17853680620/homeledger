@@ -258,18 +258,21 @@
   <% } %>
 
   <div class="divider"></div>
-  <div class="tiny muted mono" style="line-height:1.9;word-break:break-all">
+  <%# 示例地址原来写死 127.0.0.1:5111：改过端口、走域名或反代的用户照抄连不上，会先怀疑令牌签发有问题。
+      加载后用 location.origin 换掉（无 JS 时保留这个默认值，只是不准） %>
+  <div class="tiny muted mono" id="curl-examples" style="line-height:1.9;word-break:break-all">
     # 连通测试<br>
-    curl http://127.0.0.1:5111/api/open/ping -H "Authorization: Bearer hl_xxxx"<br>
+    curl <span class="curl-origin">http://127.0.0.1:5111</span>/api/open/ping -H "Authorization: Bearer hl_xxxx"<br>
     # 发截图 / 文字自动记账（confirm=true 直接入库）<br>
-    curl -X POST http://127.0.0.1:5111/api/open/ai/bill -H "Authorization: Bearer hl_xxxx" \<br>
+    curl -X POST <span class="curl-origin">http://127.0.0.1:5111</span>/api/open/ai/bill -H "Authorization: Bearer hl_xxxx" \<br>
     &nbsp;&nbsp;-H "Content-Type: application/json" \<br>
     &nbsp;&nbsp;-d '{"images":["data:image/png;base64,…"],"confirm":true}'<br>
     # 直接记一笔<br>
-    curl -X POST http://127.0.0.1:5111/api/open/transactions -H "Authorization: Bearer hl_xxxx" \<br>
+    curl -X POST <span class="curl-origin">http://127.0.0.1:5111</span>/api/open/transactions -H "Authorization: Bearer hl_xxxx" \<br>
     &nbsp;&nbsp;-H "Content-Type: application/json" \<br>
     &nbsp;&nbsp;-d '{"type":"expense","amount":88,"category":"餐饮","account":"微信零钱","merchant":"肯德基","note":"晚餐"}'
   </div>
+  <script nonce="<%= cspNonce %>">(function(){var els=document.querySelectorAll('#curl-examples .curl-origin');for(var i=0;i<els.length;i++){els[i].textContent=location.origin;}})();</script>
 </div>
 
 <div class="card" id="mcp" data-tab="mcp" role="tabpanel" aria-labelledby="tab-mcp">
@@ -696,10 +699,9 @@
             <option value="<%= c %>" <%= settings['site.currency'] === c ? 'selected' : '' %>><%= c %></option>
           <% }); %>
         </select>
-        <% if (currencyBlockers.length) { %>
-          <div class="tiny muted" id="currency-lock-why">已有<%= currencyBlockers.join('、') %>，不能再改本位币：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率</div>
-        <% } %>
-        <div class="help" id="currency-lock-why">有了流水、账户余额、订阅、预算、储蓄目标、借贷台账或周期账单之后不可更改：这些金额都按当时的本位币折算，改了报表会整体错一个汇率</div>
+        <%# 两段说明原来各挂一个 id="currency-lock-why"：有流水之后两段同时渲染，页面里出现重复 id，
+            aria-describedby 只会指到第一段（读屏听不到下面那条判据）。合成一个元素、一个 id %>
+        <div class="help" id="currency-lock-why"><% if (currencyBlockers.length) { %>已有<%= currencyBlockers.join('、') %>，不能再改本位币：这些金额都是按当时的本位币记的，改了报表与净资产会整体错一个汇率<br><% } %>有了流水、账户余额、订阅、预算、储蓄目标、借贷台账或周期账单之后不可更改：这些金额都按当时的本位币折算，改了报表会整体错一个汇率</div>
       </div>
       <div class="field" style="flex:1;min-width:140px">
         <label for="f-security.login_max_fail">登录失败上限（次）</label>

@@ -413,6 +413,12 @@ function inferAccountType(name) {
   if (/储值|预付|购物卡|加油卡|交通卡/.test(s)) return 'prepaid';
   if (/基金|股票|证券|理财|投资/.test(s)) return 'investment';
   if (/房贷|车贷|贷款|借款/.test(s)) return 'loan';
+  // 实物资产 / 应收 / 应付原来一条规则都没有 → 落到 other，而账户页的「一键纠正」会照着把
+  // 「自住房产（南山）：实物资产 → 其他」「借给小明的钱：应收款 → 其他」改错。放在 loan 之后：
+  // 「购车贷款」先命中 loan，不会被「车」带成实物资产
+  if (/房产|住房|不动产|贵金属|黄金|金条|车位/.test(s)) return 'real_asset';
+  if (/应收|借给|别人欠/.test(s)) return 'receivable';
+  if (/应付|欠别人|欠款/.test(s)) return 'payable';
   if (/现金/.test(s)) return 'cash';
   // 裸「卡」字不能当储蓄卡：健身卡、医保卡、门禁卡都会被带成 debit，
   // 而「一键纠正」会照着改类型、把它们从总负债/总资产的归类里挪走。认不准就落到 other，不猜。

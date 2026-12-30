@@ -75,9 +75,10 @@
         </div>
 
         <div class="field">
-          <label for="f-amount">金额</label>
+          <label for="f-amount">金额<span id="amt-cur-label" class="muted"></span></label>
           <div class="amount-input">
-            <%# 符号跟着站点本位币走：写死 ¥ 的话，本位币改成 USD/EUR/HKD/SGD 后这里还挂着 ¥ %>
+            <%# 符号跟着站点本位币走：写死 ¥ 的话，本位币改成 USD/EUR/HKD/SGD 后这里还挂着 ¥；
+                选了外币时由下面的 change 回调换成该币种符号（原来永远是本位币符号，选 USD 填 20 显示成「¥ 20」） %>
             <span class="cur"><%= helpers.currencySymbol(baseCurrency) %></span>
             <input type="text" name="amount" id="f-amount" inputmode="decimal" value="<%= amountValue %>" required autocomplete="off">
           </div>
@@ -154,13 +155,15 @@
               <label for="f-currency">币种</label>
               <select name="currency" id="f-currency">
                 <% var CURRENCY_OPTIONS = ['CNY','USD','EUR','HKD','JPY','GBP','KRW','SGD','AUD','CAD','TWD']; %>
+                <%# data-symbol：金额框前缀要跟着所选币种变（见下面 change 回调）—— 原来永远是本位币符号，
+                    选 USD 填 20 时输入框里写着「¥ 20」，实际记的是 20 美元 × 汇率 %>
                 <% CURRENCY_OPTIONS.forEach(function(c){ %>
-                  <option value="<%= c %>" <%= t.currency === c ? 'selected' : '' %>><%= c %></option>
+                  <option value="<%= c %>" <%= t.currency === c ? 'selected' : '' %> data-symbol="<%= helpers.currencySymbol(c) %>"><%= c %></option>
                 <% }); %>
                 <%# 开放 API / MCP / AI 能写入这 11 个之外的币种（如 CHF）：不补这一项的话浏览器会静默选中第一项 CNY，
                     用户只改备注保存就把外币按 1:1 记成本位币（100 CHF × 8.2 变成 100 元，余额直接少一大截） %>
                 <% if (t.currency && CURRENCY_OPTIONS.indexOf(t.currency) < 0) { %>
-                  <option value="<%= t.currency %>" selected><%= t.currency %>（当前值）</option>
+                  <option value="<%= t.currency %>" selected data-symbol="<%= helpers.currencySymbol(t.currency) %>"><%= t.currency %>（当前值）</option>
                 <% } %>
               </select>
             </div>
@@ -214,6 +217,14 @@
             聚焦时才出现的一行链接，把焦点直接送到保存按钮（不选分类也能记） %>
         <a class="skip-cat" href="#submit-btn">跳过分类选择，直接到保存</a>
 
+        <%# 两三百个分类一次铺开（实测手机上从 2100px 铺到 4500px），找「停车」「猫粮」要滚很久：
+            按名字过滤一下（app.js 的 initTxnForm 里处理，只隐藏不匹配的项，清空即恢复） %>
+        <div class="field mb12">
+          <label class="tiny muted" for="cat-search">搜索分类</label>
+          <input type="search" id="cat-search" autocomplete="off">
+        </div>
+        <div class="empty hidden" id="cat-search-empty">没有匹配的分类</div>
+
         <% ['expense','income'].forEach(function(kind){ %>
           <div class="cat-section <%= kind === catKind ? '' : 'hidden' %>" data-cat-kind="<%= kind %>">
             <div class="type-tabs mb12" style="background:transparent;border:0;padding:0;gap:6px">
@@ -247,6 +258,11 @@
 
       <%# 窄屏下这张卡排在近两百项分类栅格之后，选完分类还要再滚一屏才看得到保存（app.css 里吸在底栏上方） %>
       <div class="card txn-save-bar">
+        <%# 窄屏上保存卡在分类卡**之前**（见 app.js 的 initTxnSaveOrder）：填完金额就看到保存按钮，
+            很容易没选分类直接存成「未分类」。把当前分类摆在这里，没选时一眼看得见，点「去选择」滚到分类卡 %>
+        <div class="tiny muted mb8" id="save-cat-row">分类：<b id="save-cat-name">未选择</b>
+          <button class="btn btn-sm btn-ghost btn-xs" type="button" id="save-cat-go">去选择</button>
+        </div>
         <div class="row">
           <button class="btn btn-primary btn-lg" type="submit" id="submit-btn" style="flex:1"><%= mode === 'edit' ? '保存修改' : '保存这一笔' %></button>
           <a class="btn btn-lg" href="<%= back %>">取消</a>
@@ -524,5 +540,22 @@
       if (box) box.open = true;
     });
   }
+  // 金额框前缀与标签跟着所选币种走（option 上带 data-symbol）：原来永远是本位币符号，
+  // 选 USD 填 20 时输入框里写着「¥ 20」，实际记的是 20 美元 × 汇率 —— 差额直接进账本
+  (function(){
+    var sel = document.querySelector('#txn-form select[name="currency"]');
+    var sym = document.querySelector('#txn-form .amount-input .cur');
+    var label = document.getElementById('amt-cur-label');
+    if (!sel) return;
+    var sync = function(){
+      var opt = sel.options[sel.selectedIndex];
+      var code = String(sel.value || '').toUpperCase();
+      var s = opt && opt.getAttribute('data-symbol');
+      if (sym && s) sym.textContent = s;
+      if (label) label.textContent = code && code !== baseCur ? '（' + code + '，原币）' : '';
+    };
+    sel.addEventListener('change', sync);
+    sync();
+  })();
 })();
 </script>

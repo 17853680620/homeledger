@@ -1,5 +1,5 @@
 <div class="row between mb12">
-  <div class="muted small">共 <%= total %> 张截图，存放在 NAS 的 data/uploads 目录中</div>
+  <div class="muted small">共 <%= total %> 张截图</div>
   <a class="btn btn-sm btn-primary" href="/ai">＋ 上传新截图</a>
 </div>
 
@@ -20,7 +20,9 @@
               <div class="tiny" style="color:var(--warn)">未关联记录，<%= a.cleanupInDays %> 天后自动清理</div>
               <%# 只读成员进不了编辑页（路由要写权限、样式也藏了编辑入口）：别给一条做不到的指令 %>
               <% if (canWrite(ledger && ledger.role)) { %>
-                <div class="tiny muted">要留着用：打开对应那笔的「编辑」页，用「上传截图」重新选一次</div>
+                <%# 原来的说法（打开对应那笔的编辑页重新上传）做不到：未关联的截图没有「对应那笔」，重新上传只会多一张重复图。
+                    真正能救它的是任意一笔的编辑页底部的「关联到这一笔」 %>
+                <div class="tiny muted">要留着用：在任意一笔的「编辑」页底部点「关联到这一笔」把它挂上去（重新上传只会多一张重复图）</div>
               <% } else { %>
                 <div class="tiny muted">要留着用：请让有编辑权限的成员在那笔的「编辑」页补传</div>
               <% } %>

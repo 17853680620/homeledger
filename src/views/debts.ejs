@@ -2,12 +2,12 @@
   <div class="stat">
     <div class="label">别人欠我（应收）</div>
     <div class="value amount income"><%= helpers.money(receivable, baseCurrency) %></div>
-    <div class="delta">未结清的借出款项</div>
+    <div class="delta">未结清的借出款项<% if (typeof netReceivable !== 'undefined' && netReceivable !== receivable) { %> · 其中 <%= helpers.money(netReceivable, baseCurrency) %> 已计入净资产<% } %></div>
   </div>
   <div class="stat">
     <div class="label">我欠别人（应付）</div>
     <div class="value amount expense"><%= helpers.money(payable, baseCurrency) %></div>
-    <div class="delta">未结清的借入款项</div>
+    <div class="delta">未结清的借入款项<% if (typeof netPayable !== 'undefined' && netPayable !== payable) { %> · 其中 <%= helpers.money(netPayable, baseCurrency) %> 已计入净资产<% } %></div>
   </div>
   <div class="stat">
     <div class="label">净头寸</div>
@@ -15,6 +15,10 @@
     <div class="delta">应收 − 应付</div>
   </div>
 </div>
+<%# 两个口径的差别写在卡片下面：手工登记的台账（没记过流水）不计入净资产，首页与报表里的「含应收 / 应付」会比这里小 %>
+<% if (typeof netReceivable !== 'undefined' && (netReceivable !== receivable || netPayable !== payable)) { %>
+  <div class="notice small mb16">这里的应收 / 应付按<b>台账记录</b>合计；首页与报表里的「含应收 / 应付」只算<b>有流水支撑</b>的部分 —— 手工登记的台账（没记过借出 / 借入流水）不计入净资产，所以那两个页面上的数会比这里小。</div>
+<% } %>
 <%# 列表截到 300 条时要说明：上方合计是全量聚合，列表只是前 300 条 %>
 <% if (typeof openCount === 'number' && openCount > openListed) { %>
   <div class="notice mb16">未结清台账共 <%= openCount %> 条，下面只列出前 <%= openListed %> 条；上方合计是全部 <%= openCount %> 条的。</div>

@@ -82,7 +82,8 @@ router.post('/settings/notify/send', admin, u.asyncRoute(async (req, res) => {
   const cfg = cfgLib.getNotifyConfig();
   const ledgerId = cfgLib.resolveLedgerId(cfg);
   if (!ledgerId) {
-    res.flash('error', '没有可汇总的账本');
+    // 原来只说「没有可汇总的账本」：用户不知道是没选、还是选中的账本已归档 / 删除
+    res.flash('error', '还没有可汇总的账本：请在通知设置里「汇总哪个账本」选一个（选中的账本如果已归档或删除，也要重新选）');
     return res.redirect('/settings#notify');
   }
   try {
@@ -106,7 +107,7 @@ router.get('/settings/notify/preview', admin, (req, res) => {
   const cfg = cfgLib.getNotifyConfig();
   const ledgerId = cfgLib.resolveLedgerId(cfg);
   if (!ledgerId) {
-    res.flash('error', '没有可汇总的账本');
+    res.flash('error', '还没有可汇总的账本：请在通知设置里「汇总哪个账本」选一个（选中的账本如果已归档或删除，也要重新选）');
     return res.redirect('/settings#notify');
   }
   const data = digest.buildDigest(ledgerId, freq);

@@ -80,13 +80,14 @@
         <div class="txn-amt amount <%= t.flow === 'in' ? 'income' : t.flow === 'out' ? 'expense' : '' %>"><%= t.flow === 'in' ? '+' : t.flow === 'out' ? '-' : '' %><%= helpers.money(Math.abs(Number(t.amount_cents)), t.currency) %></div>
         <%# 恢复是这里唯一的主操作：不能沿用列表页「悬停才出现」的写法；只读成员不给（点了只会跳 403） %>
         <% if (canWrite(ledger && ledger.role)) { %>
-        <div class="txn-act" style="opacity:1">
+        <div class="txn-act">
           <form method="post" action="/transactions/bulk">
             <input type="hidden" name="_csrf" value="<%= csrf %>">
             <input type="hidden" name="ids" value="<%= t.id %>">
             <input type="hidden" name="action" value="restore">
             <input type="hidden" name="back" value="<%= backTo %>">
-            <button class="btn btn-sm btn-ghost" type="submit">恢复</button>
+            <%# 按钮名带上是哪一笔：回收站一页几十条「恢复」，读屏听不出是哪一条（与勾选框的 aria-label 同源） %>
+            <button class="btn btn-sm btn-ghost" type="submit" aria-label="恢复 <%= helpers.relDate(t.txn_date) %> 的 <%= t.merchant || t.note || t.category_path || '未分类' %> <%= helpers.money(t.amount_cents, t.currency) %>">恢复</button>
           </form>
         </div>
         <% } %>

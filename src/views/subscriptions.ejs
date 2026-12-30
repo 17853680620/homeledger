@@ -58,16 +58,18 @@
 
 <div class="grid grid-4 mb16">
   <div class="stat">
+    <%# 原来这里用 sums.live（生效 + 试用），下面的分组标题却写「生效中（active.length）」：
+        同一个词在同一页指两个集合，数字还互相打架。卡片改成与分组同一口径，已暂停 / 已取消分开列 %>
     <div class="label">生效中订阅</div>
-    <div class="value"><%= sums.live.length %></div>
+    <div class="value"><%= sums.active.length %></div>
     <div class="delta">
-      <% if (sums.trials.length) { %>试用中 <%= sums.trials.length %> · <% } %>已暂停 <%= sums.paused.length + sums.canceled.length %>
+      试用中 <%= sums.trials.length %> · 已暂停 <%= sums.paused.length %> · 已取消 <%= sums.canceled.length %>
     </div>
   </div>
   <div class="stat">
     <div class="label">每月固定支出</div>
     <div class="value amount expense"><%= helpers.money(sums.monthlyTotal, baseCurrency) %></div>
-    <div class="delta">按当前生效订阅摊平到每月<%= sums.foreignLiveCount ? ' · 另有 ' + sums.foreignLiveCount + ' 项外币订阅未计入' : '' %></div>
+    <div class="delta">按当前生效订阅摊平到每月<%= sums.trials.length ? '（含试用中 ' + sums.trials.length + ' 项）' : '' %><%= sums.foreignLiveCount ? ' · 另有 ' + sums.foreignLiveCount + ' 项外币订阅未计入' : '' %></div>
   </div>
   <div class="stat">
     <div class="label">每年合计</div>

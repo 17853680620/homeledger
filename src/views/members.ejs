@@ -105,7 +105,7 @@
           <% if (!i.used_by && (!i.expires_at || i.expires_at >= today)) { %>
             <%# 邀请链接要发给别人：只给相对路径的话手机上得手动补域名，这里给可点的链接 + 一键复制完整地址 %>
             <div class="tiny mt8 row" style="gap:6px;align-items:center">
-              <a class="mono" href="/join/<%= i.code %>">/join/<%= i.code %></a>
+              <a class="mono invite-link" href="/join/<%= i.code %>">/join/<%= i.code %></a>
               <button class="btn btn-sm btn-ghost btn-xs" type="button" data-copy="/join/<%= i.code %>">复制链接</button>
               <form method="post" action="/members/invites/<%= i.id %>/revoke" style="display:inline" data-confirm="作废这条邀请链接？作废后它立即失效，外人拿到的链接也进不来。">
                 <input type="hidden" name="_csrf" value="<%= csrf %>">

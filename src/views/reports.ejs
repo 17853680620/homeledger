@@ -68,7 +68,9 @@
     <div class="label">支出合计</div>
     <div class="value amount expense"><%= helpers.fmtAmount(sum.expense) %></div>
     <div class="delta"><%= range.label %></div>
-    <div class="tiny muted">按整笔金额统计，不含 AA 分摊</div>
+    <%# 储蓄目标勾了「记一笔流水」时，存入会记成一笔没有分类的支出：报表与预算的「支出」都把它算进去了，
+        不说的话用户会以为哪里记错了 %>
+    <div class="tiny muted">按整笔金额统计，不含 AA 分摊；含储蓄目标存入（勾了「记一笔流水」的那笔）</div>
   </div>
   <div class="stat">
     <div class="label">收入合计</div>
@@ -94,10 +96,13 @@
 <div class="card">
   <div class="card-head"><h2>同期对比</h2></div>
   <div class="scroll-x">
-    <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「环比」—— 那正是这张表存在的理由。
-        外面已套 .scroll-x，横向滚动即可 %>
+    <%# 不用 responsive：窄屏会隐藏第 5 列起，正好是「本期对比」—— 那正是这张表存在的理由。
+        外面已套 .scroll-x，横向滚动即可。
+        列名原来写「环比」：值其实是「本期支出比该行区间支出的涨跌」，却印在「上月 / 去年同期」那两行上，
+        逐行读的人会理解成「上月比它的上个月涨了」。改成「本期对比」并在表下写清口径 %>
+    <div class="tiny muted hide-wide mb4">表格可左右滑动查看完整列</div>
     <table class="table table-compare">
-      <thead><tr><th>区间</th><th class="num">支出</th><th class="num">收入</th><th class="num">结余</th><th class="num">环比</th></tr></thead>
+      <thead><tr><th>区间</th><th class="num">支出</th><th class="num">收入</th><th class="num">结余</th><th class="num">本期对比</th></tr></thead>
       <tbody>
         <tr>
           <td class="bold">本期<span class="hide-narrow">（<%= range.label %>）</span></td>
@@ -128,6 +133,7 @@
         </tr>
       </tbody>
     </table>
+    <div class="tiny muted mt8">「本期对比」= 本期支出比该行区间支出的涨跌（↑ 表示本期花得更多）</div>
     <% if (compare.partial) { %>
       <div class="tiny muted mt8">本月还没过完：上月与去年同月的对比区间收窄到 1~<%= compare.dayNo %> 日（与本期已过天数对齐），避免「少记了几天」被算成涨跌</div>
     <% } %>
@@ -201,7 +207,7 @@
         <% }); %>
       </div>
       <% if (cats.length > 8) { %>
-        <div class="tiny muted mt8">下钻标签只列前 8 个一级分类，共 <%= cats.length %> 个；其余的可用页面上方的搜索筛选按分类查看</div>
+        <div class="tiny muted mt8">下钻标签只列前 8 个一级分类，共 <%= cats.length %> 个；其余的到 <a href="/search">搜索筛选</a> 按分类查看</div>
       <% } %>
       <% if (String(topId) === '-1') { %>
         <%# 未分类下钻时给一条去明细的入口：报表只能看到金额，具体是哪几笔得去账单明细看（明细页的分类下拉已支持「未分类」） %>
@@ -227,15 +233,17 @@
   </div>
 </div>
 
-<div class="grid grid-2">
+<div class="grid grid-main">
   <div class="card">
     <div class="card-head"><h2>星期消费分布</h2><span class="muted small">看你的钱花在哪几天</span></div>
-    <%# 宽屏 SVG 在 330px 的框里会被缩到 0.46 倍、坐标轴字根本看不清（见 charts.js 的 compact 注释）：窄屏另渲染一份 %>
+    <%# 这张图原来放在 grid-2 的半宽卡片里：720 宽的 viewBox 在约 544px 的框里被缩到 0.76 倍，
+        坐标轴字只剩 8px 左右（实测 getBBox 后的渲染字号）。挪到 grid-main 的宽列（约 700px）并把
+        viewBox 收到 640 之后接近 1:1；窄屏仍然换 compact 版（宽屏 SVG 在 330px 的框里会被缩到 0.46 倍、坐标轴字根本看不清） %>
     <div class="chart-box chart-wide">
       <%- charts.barChart({
         labels: weekdayLabels,
         series: [{ name: '支出', color: charts.COLORS.expense, data: weekday.map(function(v){ return v / 100; }) }],
-        height: 190, showLegend: false
+        height: 190, showLegend: false, width: 640
       }) %>
     </div>
     <div class="chart-box chart-narrow">

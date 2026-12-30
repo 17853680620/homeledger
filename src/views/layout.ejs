@@ -29,7 +29,9 @@
     服务端 requireLedgerWrite 仍逐条拦，这里只是不把点了必跳 403 整页错误的入口摆出来 %>
 <body class="<%= ledger && !canWrite(ledger.role) ? 'readonly' : '' %>">
 <%# 跳到主内容：键盘/读屏用户按 Tab 第一下就能跳过侧栏二十多个链接 %>
-<a class="skip-link" href="#main">跳到主内容</a>
+<%# 落点从 #main 改成 #content：main 的第一个子元素是顶栏，跳过去之后第一下 Tab 是搜索按钮，
+    还要过 AI / 记一笔 / 用户菜单才到正文；直接落到正文容器上（同样 tabindex="-1" 能接住焦点） %>
+<a class="skip-link" href="#content">跳到主内容</a>
 <div class="shell">
 
   <aside class="sidebar" id="sidebar">
@@ -42,10 +44,12 @@
     <form class="ledger-switch" method="post" action="/ledgers/switch">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <input type="hidden" name="back" value="<%= backUrl %>">
-      <label for="f-ledger_id">当前账本</label>
-      <select name="ledger_id" data-auto-submit id="f-ledger_id">
+      <%# 账本种类原来拼在 option 文本里（「（家庭）」）：侧栏只有 224px，名字一长就被硬裁成半个字
+          （实测文字 165px / 可用 127px）。种类改放到标签行，option 只留图标 + 名字 %>
+      <label for="f-ledger_id">当前账本<% if (ledger && ledger.kind === 'family') { %> <span class="muted">· 家庭</span><% } %></label>
+      <select name="ledger_id" data-auto-submit id="f-ledger_id" title="<%= ledger ? ledger.name : '' %>">
         <% ledgers.forEach(function(l){ %>
-          <option value="<%= l.id %>" <%= ledger && ledger.id === l.id ? 'selected' : '' %>><%= l.icon %> <%= l.name %><%= l.kind === 'family' ? '（家庭）' : '' %></option>
+          <option value="<%= l.id %>" <%= ledger && ledger.id === l.id ? 'selected' : '' %>><%= l.icon %> <%= l.name %></option>
         <% }); %>
       </select>
     </form>
@@ -86,6 +90,9 @@
         <a class="nav-item <%= activeNav === 'tags' ? 'active' : '' %>" <%- activeNav === 'tags' ? 'aria-current="page"' : '' %> href="/tags"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.3"/></svg>标签管理</a>
         <%# 账单截图库原来没有导航入口：只能从 AI 记账页或某笔记录的编辑页绕进去，想找以前拍过的截图很难 %>
         <a class="nav-item <%= activeNav === 'attachments' ? 'active' : '' %>" <%- activeNav === 'attachments' ? 'aria-current="page"' : '' %> href="/attachments"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 3-3 4 4"/></svg>账单截图</a>
+        <%# 回收站原来只有账单明细页右上角一个入口：用户误删后想找回时得先想到去明细页。
+            它是用户会主动回来找的页面，入口放进侧栏（activeNav 由 /transactions/trash 传 'trash'） %>
+        <a class="nav-item <%= activeNav === 'trash' ? 'active' : '' %>" <%- activeNav === 'trash' ? 'aria-current="page"' : '' %> href="/transactions/trash"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg>回收站</a>
         <%# 只读成员不显示导入 / 导出：导入页与导出下载都要求写权限，点了只会跳 403 整页错误 %>
         <% if (ledger && canWrite(ledger.role)) { %>
         <a class="nav-item <%= activeNav === 'import' ? 'active' : '' %>" <%- activeNav === 'import' ? 'aria-current="page"' : '' %> href="/import"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="M8 11l4 4 4-4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>账单导入</a>
@@ -137,10 +144,14 @@
         <% if (typeof sub !== 'undefined' && sub) { %><div class="sub"><%= sub %></div><% } %>
       </div>
       <a class="btn btn-sm" href="/search" title="搜索" aria-label="搜索"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></a>
+      <%# 手机上顶栏原本没有通知入口（通知中心在侧栏第 21 项，抽屉首屏看不到），未读提醒等于看不见。
+          窄屏补一个带未读数的铃铛；宽屏由侧栏的「通知中心」提供，这里不显示（.only-narrow） %>
+      <a class="btn btn-sm btn-icon only-narrow" href="/notifications" aria-label="通知中心<%= unreadCount ? '（' + unreadCount + ' 条未读）' : '' %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.5V11a6 6 0 1 0-12 0v5.5L4.5 18.5h15z"/><path d="M10 21h4"/></svg><% if (unreadCount) { %><span class="count"><%= unreadCount %></span><% } %></a>
       <%# AI 记账入口放在顶栏：原来固定在右下角，实测会压住「记一笔」的「取消」、预算的「创建预算」等按钮。
           窄屏 / 触屏由 CSS 隐藏（底栏与侧栏已有同一个入口），/ai 页由 assistant.js 加 .hidden %>
-      <% if (ledger && canWrite(ledger.role)) { %><button id="aiFab" class="btn btn-sm ai-fab" type="button" title="AI 记账" aria-label="AI 记账"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg></button><% } %>
-      <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a><% } %>
+      <% if (ledger && canWrite(ledger.role)) { %><button id="aiFab" class="btn btn-sm ai-fab" type="button" title="AI 记账（浮窗，不离开当前页）" aria-label="AI 记账（浮窗，不离开当前页）"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/></svg></button><% } %>
+      <%# 窄屏由底栏中间的圆形「记一笔」提供同一个入口：顶栏再摆一个是重复入口，还把标题挤没了（.hide-narrow） %>
+      <% if (ledger && canWrite(ledger.role)) { %><a class="btn btn-sm btn-primary hide-narrow" href="/transactions/new"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>记一笔</a><% } %>
       <div class="user-menu" id="userMenu">
         <%# 窄屏下 .user-menu-name 被隐藏，按钮就没有可访问名称了（读屏只念「按钮」）；头像的 title 原来写
             「点击更换头像」，但窄屏点头像只是展开菜单（app.js 里直接 return），文案与行为相反 —— 都去掉，名称交给 aria-label %>
@@ -179,7 +190,7 @@
       </div>
     </header>
 
-    <div class="content">
+    <div class="content" id="content" tabindex="-1">
       <% if (flash) { %>
         <%# 这段标记是事实上的契约：青账的契约驱动用 <div class="flash 类型"><span>… 正则解析它，
             外部脚本也可能这么解析 —— 不要往这个 div 上加属性（role / aria-live 会让正则失配）。
@@ -189,6 +200,11 @@
       <%# 服务端提示条要播报给读屏：不能给上面那个 div 加属性（青账契约按正则解析它），套一层又会把它
           变成 sticky 的包含块（吸顶失效）—— 所以用这个常驻的 sr-only live region，由 app.js 在加载后写入内容 %>
       <div id="flash-say" class="sr-only" role="status" aria-live="polite"></div>
+      <%# 只读成员原来整页没有一句说明：入口都按权限收掉了，但「管理 →」「去处理」这些链接还在，
+          家人点下去才发现不行。顶部给一句说清身份与怎么办 %>
+      <% if (ledger && !canWrite(ledger.role)) { %>
+        <div class="notice mb12">你在这个账本是<b>只读成员</b>：可以查看全部账目，但不能记账或修改。需要记账的话，请让账本管理员到「成员权限」里把你的角色改成「成员」。</div>
+      <% } %>
       <%- body %>
     </div>
   </main>

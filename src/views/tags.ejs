@@ -7,7 +7,7 @@
   <% } else { %>
     <div class="row wrap" style="gap:8px">
       <% tags.forEach(function(t){ %>
-        <span class="chip" style="border-color:<%= t.color %>55">
+        <span class="chip tag-chip" style="border-color:<%= t.color %>55">
           <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:<%= t.color %>"></span>
           <a href="/transactions?tag_id=<%= t.id %>" style="color:inherit"><%= t.name %></a>
           <span class="muted tiny"><%= t.cnt %> 笔<% if (t.income) { %> · 收入 <%= helpers.fmtAmount(t.income) %><% } %><% if (t.expense) { %> · 支出 <%= helpers.fmtAmount(t.expense) %><% } %></span>

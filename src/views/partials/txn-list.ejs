@@ -2,8 +2,12 @@
   // 交易列表渲染（按日期分组）
   // 需要：groups（txn.groupByDate 的结果）
   // 可选：bulk（显示批量勾选框）、emptyHint（空列表时的提示，缺省是「还没有记录」）
+  // 可选：paged（默认 true）。首页只取最近几条、没有分页，日合计标签不能写「跨页」
+  // 可选：recentLimit（paged=false 时标签里写的条数，由路由传进来，避免与实际条数漂移）
   var showCheckbox = typeof bulk !== 'undefined' && bulk;
   var emptyHint = typeof emptyHint !== 'undefined' ? emptyHint : '';
+  var isPaged = typeof paged === 'undefined' ? true : paged;
+  var recentLimit = typeof recentLimit !== 'undefined' ? recentLimit : 0;
 %>
 <% if (!groups || !groups.length) { %>
   <div class="empty">
@@ -21,23 +25,32 @@
   </div>
 <% } else { %>
   <% groups.forEach(function(g){ %>
-    <div class="txn-day">
+    <ul class="txn-day">
       <%# 按金额排序时整页一组（date 为空）：不渲染日期头，否则同一天会散成好几个小计头 %>
       <% if (g.date) { %><div class="txn-day-head">
         <% if (showCheckbox) { %><label class="check-hit" style="margin-right:2px"><input type="checkbox" class="bulk-all-day" aria-label="全选本日"></label><% } %>
-        <span class="bold" style="color:var(--text-2)"><%= helpers.relDate(g.date) %></span>
+        <%# 日期用 h2：读屏能按标题在一天一组之间跳转（原来整页只有 div，读屏没法导航分组） %>
+        <h2 class="txn-date"><%= helpers.relDate(g.date) %></h2>
         <span class="muted tiny"><%= helpers.weekdayOf(g.date) %></span>
         <span class="day-sum">
           <% if (g.income) { %><span class="amount income">+<%= helpers.fmtAmount(g.income) %></span><% } %>
           <% if (g.expense) { %><span class="amount expense">-<%= helpers.fmtAmount(g.expense) %></span><% } %>
           <%# 日合计只统计本页的流水（groupByDate 对传进来的这一页求和）：某天超过一页时，
               翻页后同一天会显示两个不同的合计，与页头的全量合计对不上。标注口径，别让用户拿来对账。
+              另外它走报表口径（不含转账 / 借贷 / 投资），而行金额按资金方向算 —— 不说清楚的话
+              用户把行金额加起来对不上小计，会以为账错了。
               口径原来只在 title 里：读屏基本不念 title，补一段只给读屏的文本（.sr-only 视觉上隐藏） %>
-          <% if (g.income || g.expense) { %><span class="muted tiny" title="只统计本页显示的流水，跨页时同一天的合计会分在两页">本页<span class="sr-only">（只统计本页显示的流水，跨页时同一天的合计会分在两页）</span></span><% } %>
+          <% if (g.income || g.expense) { %>
+            <% if (isPaged) { %>
+              <span class="muted tiny" title="只统计本页显示的流水，不含转账 / 借贷 / 投资；跨页时同一天的合计会分在两页">本页<span class="sr-only">（只统计本页显示的流水，不含转账 / 借贷 / 投资；跨页时同一天的合计会分在两页）</span></span>
+            <% } else { %>
+              <span class="muted tiny" title="只统计最近 <%= recentLimit %> 条里的当日流水，不含转账 / 借贷 / 投资">最近 <%= recentLimit %> 条<span class="sr-only">（只统计最近 <%= recentLimit %> 条里的当日流水，不含转账 / 借贷 / 投资）</span></span>
+            <% } %>
+          <% } %>
         </span>
       </div><% } %>
       <% g.items.forEach(function(t){ %>
-        <div class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
+        <li class="txn <%= t.status === 'pending' ? 'pending' : '' %>">
           <%# 只读成员不显示勾选框：批量条里的操作全是写操作，点了只会跳 403 整页错误 %>
           <% if (showCheckbox && canWrite(ledger && ledger.role)) { %>
             <label class="check-hit"><input type="checkbox" class="bulk-item" name="ids" value="<%= t.id %>" form="bulk-form" aria-label="选择 <%= helpers.relDate(g.date || t.txn_date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"></label>
@@ -68,7 +81,8 @@
                 <span class="chip <%= t.reimbursed_at ? 'income' : 'warn' %>"><%= t.reimbursed_at ? '已报销' : '待报销' %></span>
               <% } %>
               <% if (t.status === 'pending') { %><span class="chip">待确认</span><% } %>
-              <% if (t.attachment_count) { %><span class="chip" title="已关联账单截图"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg> <%= t.attachment_count %></span><% } %>
+              <%# 附件数：含义原来只在 title 里（读屏基本不念、触屏没有悬停），补一段只给读屏的文本 %>
+              <% if (t.attachment_count) { %><span class="chip" title="已关联账单截图"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg> <%= t.attachment_count %><span class="sr-only"> 张账单截图</span></span><% } %>
               <% if (t.source === 'ai_screenshot' || t.source === 'ai_chat' || t.source === 'api_open_ai') { %><span class="chip primary">AI</span><% } %>
               <% if (t.source === 'import') { %><span class="chip">导入</span><% } %>
               <% if (t.source === 'recurring') { %><span class="chip">周期</span><% } %>
@@ -91,22 +105,29 @@
             var amtValue = t.flow === 'adjust' ? Math.abs(Number(t.amount_cents)) : t.amount_cents;
           %>
           <div class="txn-amt amount <%= amtClass %>">
-            <%= amtSign %><%= helpers.fmtAmount(amtValue) %>
-            <%# 外币行：原币金额 + 币种 + 折合本位币。列表按本位币排序 / 筛选、页头合计也是本位币，
-                只显示原币的话「100.00 USD」会排在「700.00」前面（看着像排序错乱），明细也加不出页头的合计。
+            <%# 外币行：主数字给折合本位币、原币金额放到下面那行。列表按本位币排序 / 筛选，
+                日期小计与页头合计也都按本位币算 —— 主数字给原币的话「100.00 USD」会排在「700.00」前面
+                （看着像排序错乱），把行金额加起来也对不出小计。
                 取绝对值：符号已经由上面的 amtSign 给了（余额调整的金额本身带负号） %>
-            <% if (t.currency !== baseCurrency) { %><div class="tiny muted"><%= t.currency %> · 折合 <%= helpers.money(Math.abs(Number(t.amount_base_cents || 0)), baseCurrency) %></div><% } %>
+            <% if (t.currency !== baseCurrency) { %>
+              <%= amtSign %><%= helpers.fmtAmount(Math.abs(Number(t.amount_base_cents || 0))) %>
+              <div class="tiny muted"><%= t.currency %> <%= helpers.fmtAmount(amtValue) %></div>
+            <% } else { %>
+              <%= amtSign %><%= helpers.fmtAmount(amtValue) %>
+            <% } %>
           </div>
           <%# 只读成员不显示编辑 / 删除：点了只会跳 403 整页错误（邀请流程把只读当正式角色给，进去却处处撞墙） %>
           <% if (canWrite(ledger && ledger.role)) { %>
           <div class="txn-act">
-            <%# 带 back：编辑完 / 取消要回到当前筛选与页码（单笔删除走 reload，筛选是保留的，两边行为要一致） %>
-            <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit?back=<%= encodeURIComponent(backUrl || '/transactions') %>" title="编辑" aria-label="编辑"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></a>
-            <button class="btn btn-sm btn-ghost" type="button" data-del-txn="<%= t.id %>" title="删除" aria-label="删除"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg></button>
+            <%# 带 back：编辑完 / 取消要回到当前筛选与页码（单笔删除走 reload，筛选是保留的，两边行为要一致）
+                aria-label 带上是哪一笔：一页 40 行里 40 个一模一样的「编辑 / 删除」，读屏用户没法判断点的是哪笔
+                （写法与上面勾选框的 aria-label 同源） %>
+            <a class="btn btn-sm btn-ghost" href="/transactions/<%= t.id %>/edit?back=<%= encodeURIComponent(backUrl || '/transactions') %>" title="编辑" aria-label="编辑 <%= helpers.relDate(g.date || t.txn_date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></a>
+            <button class="btn btn-sm btn-ghost" type="button" data-del-txn="<%= t.id %>" title="删除" aria-label="删除 <%= helpers.relDate(g.date || t.txn_date) %> 的 <%= t.merchant || t.note || t.category_name || t.type_label %> <%= helpers.fmtAmount(t.amount_cents) %>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg></button>
           </div>
           <% } %>
-        </div>
+        </li>
       <% }); %>
-    </div>
+    </ul>
   <% }); %>
 <% } %>

@@ -680,8 +680,12 @@ router.get('/debts', auth.requireLogin, (req, res) => {
   const receivable = Number(totals?.receivable || 0);
   const payable = Number(totals?.payable || 0);
   const openCount = Number(totals?.open_count || 0);
+  // 首页与报表的「含应收 / 应付」只算有流水支撑的部分（debtNetAt），手工台账不计入 ——
+  // 同一件事在三个页面是三个数，汇总卡上直接把两个口径都写出来
+  const netSide = txn.debtNetAt(ledgerId);
   res.render('debts', {
     title: '借贷台账', activeNav: 'debts', debts, receivable, payable,
+    netReceivable: Number(netSide?.receivable || 0), netPayable: Number(netSide?.payable || 0),
     // 列表截到 300 条时把未结清的总数给页面：合计是全量，列表只是前 300 条，要说清楚
     openCount, openListed: open.length,
     form: fd.txFormData(ledgerId),

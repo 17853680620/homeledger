@@ -135,7 +135,9 @@ function readServerLog() {
 
     // 批量删除会弹 confirm：不接管的话弹窗会挂住后续调用（Playwright 默认直接 dismiss，删除就不发生）
     // 这里统一 accept —— 冒烟要的就是走完「删除 → 进回收站」这一段
-    page.on('dialog', (d) => d.accept());
+    // 记录每一条确认框再统一 accept：原来无条件 accept，「该弹没弹」和「不该弹却弹」都测不出来
+    const dialogs = [];
+    page.on('dialog', (d) => { dialogs.push(String(d.message() || '')); d.accept(); });
 
     page.on('pageerror', (e) => problems.push(`[${current}] JS 异常：${e.message}`));
     page.on('console', (m) => {
@@ -162,6 +164,17 @@ function readServerLog() {
     await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: PAGE_TIMEOUT_MS });
     if (await page.locator('nav').count() === 0) problems.push('[登录后] 页面里没有侧栏导航 —— 登录可能没成功');
 
+    // 重复 id 扫描抽成函数：页面遍历与「带数据后重访 /settings」共用
+    // （getElementById 只认文档顺序里的第一个，页面脚本会静默改到别的元素上）
+    const dupIdsOf = async (pg) => pg.evaluate(() => {
+      const seen = new Map();
+      for (const el of document.querySelectorAll('[id]')) {
+        if (!el.id) continue;
+        seen.set(el.id, (seen.get(el.id) || 0) + 1);
+      }
+      return [...seen.entries()].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
+    });
+
     let pagesVisited = 0;
     for (const p of PAGES) {
       current = p;
@@ -177,15 +190,11 @@ function readServerLog() {
         await page.waitForTimeout(200);
         // 重复 id：getElementById 只认文档顺序里的第一个，页面脚本会静默改到别的元素上
         // （新建表单写死 f-*-2、编辑表单用 f-*-<实体 id> 时，库里存在 id=2 的实体就撞了）
-        const dupIds = await page.evaluate(() => {
-          const seen = new Map();
-          for (const el of document.querySelectorAll('[id]')) {
-            if (!el.id) continue;
-            seen.set(el.id, (seen.get(el.id) || 0) + 1);
-          }
-          return [...seen.entries()].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
-        });
+        const dupIds = await dupIdsOf(page);
         if (dupIds.length) problems.push(`[${p}] 页面里有重复 id：${dupIds.join('、')}`);
+        // 横向溢出：整页出现横向滚动条（手机上最容易被当成「页面坏了」；标签页的长胶囊曾经这样）
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (overflow > 1) problems.push(`[${p}] 页面横向溢出 ${overflow}px`);
         pagesVisited++;
       } catch (e) {
         problems.push(`[${p}] 打开页面时中断：${e.message}`);
@@ -194,6 +203,8 @@ function readServerLog() {
     if (pagesVisited !== PAGES.length) {
       problems.push(`[覆盖面] 只走完了 ${pagesVisited}/${PAGES.length} 个页面`);
     }
+    if (dialogs.length) problems.push(`[页面遍历] 只是打开页面不该弹确认框，却弹了：${dialogs.join(' | ')}`);
+    dialogs.length = 0;
 
     /* --- 账户详情页：需要 id，但默认账本自带预设账户，从 /accounts 里取第一条详情链接即可（不用造数据） --- */
     current = '/accounts/:id（账户详情）';
@@ -214,10 +225,12 @@ function readServerLog() {
        只 GET 页面抓不到「表单提交 → 落库 → 列表渲染」这一段：模板能渲染，提交却 400 或记错账户，页面照样 200 */
     current = '/transactions/new（提交一笔）';
     const marker = `smoke-${Date.now().toString(36)}`;
+    let createdOne = false;
     await page.goto(`${BASE}/transactions/new`, { waitUntil: 'load' });
     if (!(await page.evaluate(() => !!document.getElementById('txn-form')))) {
       problems.push(`[${current}] 记一笔页没有 #txn-form 表单`);
     } else {
+      createdOne = true;
       await page.fill('#f-amount', '12.34');
       await page.fill('#f-merchant', marker);
       // 先挂导航等待再提交：提交后服务端 302 回 /transactions，顺序反了会漏掉这次跳转
@@ -241,6 +254,37 @@ function readServerLog() {
         const editResp = await page.goto(BASE + editHref, { waitUntil: 'load' });
         if (!editResp || editResp.status() !== 200) problems.push(`[${current}] 状态码 ${editResp ? editResp.status() : 0}`);
         else if (!(await page.content()).includes(marker)) problems.push(`[${current}] 编辑页没带出这一笔的商家`);
+      }
+    }
+
+    if (createdOne) {
+      // 带数据后重访 /settings 再扫一遍重复 id：全新库里 currencyBlockers 为空，
+      // 「两段说明各挂一个 id」的重复只有在有流水之后才同时渲染（2026-12-30 修过一次，冒烟原来抓不到）
+      current = '/settings（带数据后）';
+      await page.goto(`${BASE}/settings`, { waitUntil: 'load' });
+      const dupAfter = await dupIdsOf(page);
+      if (dupAfter.length) problems.push(`[${current}] 页面里有重复 id：${dupAfter.join('、')}`);
+      // 没选分类就保存应该弹过「未分类」确认（窄屏上保存按钮排在分类卡之前，很容易漏选）
+      if (!dialogs.some((m) => /未分类/.test(m))) {
+        problems.push(`[${current}] 记一笔没选分类就保存时没有弹「未分类」确认（实际弹了：${dialogs.join(' | ') || '无'}）`);
+      }
+      dialogs.length = 0;
+
+      // 吸顶偏移必须 ≥ 顶栏实测高度：69 / 72 / 70 三个魔数原来谁都没跟顶栏绑在一起，
+      // 顶栏一改高（长标题换行、加按钮、safe-area 生效）吸顶条就被盖住，而静态断言只看字符串
+      for (const [path, sel, label] of [['/transactions', '.txn-day-head', '日期条'], ['/calendar', '#cal-day-detail', '日历当天明细'], ['/budgets', '.sticky-side', '预算侧栏']]) {
+        current = `吸顶偏移 ${label}（${path}）`;
+        await page.goto(BASE + path, { waitUntil: 'load' });
+        const r = await page.evaluate((s) => {
+          const el = document.querySelector(s);
+          const top = document.querySelector('.topbar');
+          if (!el || !top) return null;
+          const cs = getComputedStyle(el);
+          const v = cs.position === 'sticky' ? parseFloat(cs.top) : parseFloat(cs.scrollMarginTop);
+          return { offset: Number.isFinite(v) ? v : null, topbarH: Math.round(top.getBoundingClientRect().height) };
+        }, sel);
+        if (!r || r.offset === null) problems.push(`[${current}] 没找到 ${sel}（或算不出偏移），这条断言没跑起来`);
+        else if (r.offset < r.topbarH) problems.push(`[${current}] 吸顶偏移 ${r.offset}px 小于顶栏实测高度 ${r.topbarH}px —— 滚动时会被顶栏盖住`);
       }
     }
 
@@ -286,6 +330,11 @@ function readServerLog() {
         });
         await afterDelete;
         if ((await page.content()).includes(marker)) problems.push(`[${current}] 批量删除后这笔还在明细列表里`);
+        // 删除类操作必须弹二次确认：没弹就是「点一下就删」，弹多了说明有别的守卫在乱拦
+        if (dialogs.length !== 1 || !/删除/.test(dialogs[0])) {
+          problems.push(`[${current}] 批量删除应该恰好弹一条删除确认，实际：${dialogs.join(' | ') || '无'}`);
+        }
+        dialogs.length = 0;
         current = '/transactions/trash（删除后）';
         const trashResp = await page.goto(`${BASE}/transactions/trash`, { waitUntil: 'load' });
         if (!trashResp || trashResp.status() !== 200) problems.push(`[${current}] 状态码 ${trashResp ? trashResp.status() : 0}`);
@@ -310,6 +359,64 @@ function readServerLog() {
       }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 触屏 context（hasTouch + isMobile）：@media (hover: none) 与 (pointer: coarse) 整块在原来的冒烟里从未命中 ——
+    // 横屏手机 / 平板过了 820px 断点后退回桌面布局，删除按钮 26px、分页 32px、勾选框 16px，点偏 4px 就删一笔
+    for (const [w, h, label] of [[390, 844, '竖屏'], [844, 390, '横屏']]) {
+      current = `触屏 ${label}`;
+      const tctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const tp = await tctx.newPage();
+      tp.setDefaultTimeout(PAGE_TIMEOUT_MS);
+      await tp.goto(`${BASE}/login`, { waitUntil: 'load' });
+      await tp.fill('#f-username', ADMIN_USER);
+      await tp.fill('#f-password', ADMIN_PASSWORD);
+      await tp.click('form[action="/login"] button[type="submit"]');
+      await tp.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: PAGE_TIMEOUT_MS });
+      // 全新库 + 交互②已经把标记那笔删了：先在这个 context 里记一笔，断言才有行可量
+      tp.on('dialog', (d) => d.accept());
+      await tp.goto(`${BASE}/transactions/new`, { waitUntil: 'load' });
+      await tp.fill('#f-amount', '1.00');
+      await tp.evaluate(() => { const it = document.querySelector('.cat-section:not(.hidden) .cat-item'); if (it) it.click(); });
+      const afterCreate = tp.waitForNavigation({ waitUntil: 'load', timeout: PAGE_TIMEOUT_MS });
+      await tp.evaluate(() => document.getElementById('txn-form').requestSubmit());
+      await afterCreate;
+      await tp.goto(`${BASE}/transactions`, { waitUntil: 'load' });
+      const r = await tp.evaluate(() => {
+        const rect = (el) => { const b = el.getBoundingClientRect(); return { w: Math.round(b.width), h: Math.round(b.height) }; };
+        const act = document.querySelector('.txn-act');
+        const del = act && act.querySelector('.btn[data-del-txn]');
+        const btn = act && act.querySelector('.btn');
+        const pager = document.querySelector('.pager a');
+        const cb = document.querySelector('input.bulk-item');
+        const fab = document.getElementById('aiFab');
+        return {
+          delOpacity: del ? getComputedStyle(del).opacity : null,
+          actBtn: btn ? rect(btn) : null,
+          actGap: act ? getComputedStyle(act).columnGap : null,
+          pager: pager ? rect(pager) : null,
+          checkbox: cb ? rect(cb) : null,
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          aiFabDisplay: fab ? getComputedStyle(fab).display : null,
+          mobileNavDisplay: getComputedStyle(document.querySelector('.mobile-nav')).display,
+        };
+      });
+      if (!r.actBtn) {
+        problems.push(`[${current}] 明细页没有流水行，这条断言没跑起来`);
+      } else {
+        if (r.delOpacity !== '1') problems.push(`[${current}] 触屏下删除按钮不可见（opacity=${r.delOpacity}）—— 只能靠悬停出现的按钮手指点不到`);
+        if (r.actBtn.w < 44 || r.actBtn.h < 44) problems.push(`[${current}] 行内操作按钮只有 ${r.actBtn.w}×${r.actBtn.h}，触屏应 ≥ 44×44`);
+        if (r.actGap !== '12px') problems.push(`[${current}] 行内操作按钮间距 ${r.actGap}，触屏应为 12px`);
+      }
+      if (r.checkbox && (r.checkbox.w < 24 || r.checkbox.h < 24)) problems.push(`[${current}] 勾选框只有 ${r.checkbox.w}×${r.checkbox.h}，触屏应 ≥ 24×24`);
+      if (r.pager && (r.pager.w < 44 || r.pager.h < 44)) problems.push(`[${current}] 分页链接只有 ${r.pager.w}×${r.pager.h}，触屏应 ≥ 44×44`);
+      if (r.overflow > 1) problems.push(`[${current}] 页面横向溢出 ${r.overflow}px`);
+      if (w > 820) {
+        // 横屏过了 820px 断点：底栏不显示、AI 入口在侧栏，浮钮必须收掉
+        if (r.aiFabDisplay !== 'none') problems.push(`[${current}] 横屏触屏下 AI 浮钮仍然显示（${r.aiFabDisplay}）`);
+        if (r.mobileNavDisplay !== 'none') problems.push(`[${current}] 横屏触屏下底部导航仍然显示（${r.mobileNavDisplay}）`);
+      }
+      await tctx.close();
+    }
 
     // 非安全上下文（局域网 http 访问）走 execCommand 兜底：返回 false 表示没复制进去，
     // 不能提示「已复制 ✓」—— 用户以为复制好了，剪贴板其实是空的
@@ -451,7 +558,7 @@ function readServerLog() {
       if (top < 0) problems.push(`[无障碍] 聚焦后跳到主内容链接仍不可见（top=${top}px）`);
       await page.click('.skip-link');
       const landed = await page.evaluate(() => (document.activeElement && document.activeElement.id) || '');
-      if (landed !== 'main') problems.push(`[无障碍] 点跳到主内容后焦点落在「${landed}」，应落在 main`);
+      if (landed !== 'content') problems.push(`[无障碍] 点跳到主内容后焦点落在「${landed}」，应落在正文容器 #content（跳到 main 的话第一下 Tab 是顶栏的搜索按钮）`);
     }
 
     // AI 面板：dialog 语义 + 焦点管理 + 背景锁定
