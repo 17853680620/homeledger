@@ -5138,6 +5138,17 @@ ok('本地流式识别：桥接模块 + 路由 + 前端分片上传',
     && app182.includes('if (help.id) return;') && app182.includes("help.closest('.field')"), '');
 }
 
+// 第一百八十三批：.help 挂接生成的 id 必须唯一（设置页 API Key 字段挂了两条说明）
+{
+  const app183 = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const settings183 = fs.readFileSync(path.join(ROOT, 'src/views/settings.ejs'), 'utf8');
+  ok('.help 挂接生成的 id 带元素序号（同一字段挂两条说明也不会撞 id）',
+    app183.includes("const id = 'hl-help-' + i;") && !app183.includes("'hl-help-' + (ctrl.id || i)"), '');
+  ok('回归场景还在：设置页 API Key 字段确实有两条 .help',
+    settings183.includes('<div class="help">粘贴服务商发给你的 API Key')
+    && settings183.includes('<div class="help">已保存 Key。'), '');
+}
+
 // 逐条输出放在最后：之前写在第 80 批前面，导致第 80 批及之后的断言只计数、不打印（失败时看不到是哪条）
 console.log(out.join('\n'));
 const fails = out.filter((l) => l.startsWith('FAIL')).length;

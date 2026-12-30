@@ -2525,7 +2525,9 @@
       if (!field) return;
       const ctrl = field.querySelector('input:not([type="hidden"]), select, textarea');
       if (!ctrl) return;
-      const id = 'hl-help-' + (ctrl.id || i);
+      // 用元素序号而不是控件 id：同一个字段挂两条说明时（设置页「API Key」就是）按控件 id 生成会撞成同一个 id，
+      // 重复 id 是非法 HTML，且 aria-describedby 只会解析到第一条
+      const id = 'hl-help-' + i;
       help.id = id;
       const cur = ctrl.getAttribute('aria-describedby');
       ctrl.setAttribute('aria-describedby', cur ? cur + ' ' + id : id);
